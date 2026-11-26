@@ -1,5 +1,7 @@
 # UniXNU-enuma
 
+**display-chain r2 单次刷写及重启（2026-11-26，`self-checked`）**：见 [记录](docs/bootprogress-display-chain-r2-flash-20261126.md)；启动未观察，阶段不提升。
+
 **Legacy open r4 单次刷写及重启（2026-11-26，`self-checked`）**：见 [记录](docs/bootprogress-legacy-open-r4-flash-20261126.md)；启动未观察，阶段不提升。
 
 **HID event r2 单次刷写及重启（2026-11-26，`self-checked`）**：见 [记录](docs/bootprogress-hid-event-r2-flash-20261126.md)；HID 未观察，阶段不提升。
