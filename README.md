@@ -1,5 +1,7 @@
 # UniXNU-enuma
 
+**HID event r2 单次刷写及重启（2026-11-26，`self-checked`）**：见 [记录](docs/bootprogress-hid-event-r2-flash-20261126.md)；HID 未观察，阶段不提升。
+
 **run-state r9 单次刷写、重启及单帧观察（2026-11-26，`self-checked`）**：见 [记录](docs/bootprogress-run-state-r9-flash-20261126.md)；阶段不提升。
 
 **display events r4 单次刷写、另行授权重启及两帧观察（2026-11-26，`self-checked`）**：见 [记录](docs/bootprogress-display-events-r4-flash-20261126.md)；阶段不提升。
