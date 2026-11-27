@@ -23,6 +23,7 @@
 - 2026-11-19 Data seed 生成（`self-checked`，主机 macOS 15 VM，无构建/无上机）：`--gib` 只有 3..1024，先建 3 GiB 再 `diskutil apfs resizeContainer … 2147m` → 2,146,996,224 B（524,169 块）；`out/data-seed-macos-20261119/data.dbr` 1,142,976 B `c89592f8…0470`，卷 UUID `62F1BC9E-…4B4F` 缩容前后不变，容器 UUID `1BB8501A-…8224`。**临时 seed**（initrd + ADT `ephemeral-storage = 1` + 无 store 窗口），不是持久 Data。见 `docs/data-seed-20261119-generation.md`。
 - 2026-11-27 崩溃观测探针候选（仅主机，`self-checked`）：`candidates/crash-observe-20261127/`，基于 r2 seed + display-chain 内核，仅替换 `Payloads/kernel.macho`；`boot.img` `5af3a277…7e2a45262`；未接设备、未审查。见 `docs/crash-observe-20261127.md`。
 - 2026-11-27 崩溃观测探针 v2（仅主机，`self-checked`）：`candidates/crash-observe-probe2-20261127/`，固定四槽改为 `mobileactivationd`/`containermanagerd`/`securityd`/`lsd`，其余与 r1 相同；以 r1 `boot.img` 为底只换内核、seed 保持 r2，`boot.img` `457a957a…d24b8b3b`；未接设备、未审查。见 `docs/crash-observe-probe2-20261127.md`。
+- 2026-11-27 keystore 接线恢复候选（仅主机，`self-checked`）：`candidates/keystore-restore-20261127/`，只给 `bsd_init.o` 补 `-D XNU_ENUMA_KEYSTORE=1`（恢复 r40/r64 既有写法），`_bsd_init` 对探针调用 1 次（基线 0）；`boot.img` `1390197051…a4dd97c`，seed r3 `2cf7601d…` 不变；未接设备、未审查。见 `docs/keystore-restore-20261127.md`。
 - 下一步：查 r44 共享缓存 fixup 未命中原因；受测入口与证据边界见 `docs/enuma-r44-device-20261123.md`，新设备操作须另获授权，阶段不提升（`self-checked`）。
 - 按 `docs/enuma-r40-device-20261123.md` 的只读几何边界继续核实备份 GPT、LUN 容量及 store gate（`self-checked`）。
 - 触摸只读采集结果与未解轴位图见 `docs/touch-evidence-inventory-20261122.md` §6；后续需确认轴范围、触点数和固件本体（`self-checked`）。
