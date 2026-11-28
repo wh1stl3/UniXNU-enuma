@@ -1,9 +1,7 @@
 # backboardd presenter sync skip r3（2026-11-28）
 
-`self-checked`，仅主机候选；最终候选 diff 待 `deep_reviewer`、最终构建待
-独立 `verifier`。未接设备、未刷写、未重启、未访问 claim；不提升阶段。
-主控提供单变量方案已获 `reviewer PASS WITH CONDITIONS` 及 deep 方案审查，
-但具体条件和会话未提供；这不是最终 r3 字节的审查，也不是设备操作授权。
+`self-checked`，本文为部署前主机候选记录；最终审验结果由主控提供，见下节。
+本次构建未接设备、未刷写、未重启、未访问 claim；不提升阶段。
 
 ## 变量与代价
 
@@ -61,6 +59,22 @@ ADT、trustcache、seed 的哈希均相等。boot 解出 ramdisk 与新 payload
 这些是包内差异，不是供体指令在 boot 中的物理位置。槽容量
 201,326,592 B，候选剩余 31,375,360 B。
 
+## 最终审验（主控提供）
+
+- `deep_reviewer` 会话 `ses_dde423c64ffeGtKNCX3X9864D2` 对提交
+  `8028ffacd619234301eb613a7baa01d41c8db546`、镜像
+  `21f272465f646a6df6023cf83df3539394ace63e9a3d7ed9ee6f22957dbfea02`
+  给出 **PASS WITH CONDITIONS**：正判据须同一轮、同一个 `backboardd`
+  实例、同一次 block 6 的 `DD → DE`，期间无换代；只有 DD 而无 DE 只能报
+  「观察窗内未捕获匹配退出」；panic、崩溃或换代即停。NOP 会丢失 underlay/
+  overlay 副作用，可能引入新的等待或崩溃。现有按进程名累计的计数本身不
+  证明实例和事件配对。
+- 独立 `verifier` 会话 `ses_ddd50b792ffe9IW9o89nAOTokv` **PASS**：
+  第一次主机 ASan 抖动；第二次 pass1/pass2 均 exit 0，同路径
+  `identical: true`，boot SHA-256 与上表逐字符一致，两条 fixup 回读字节
+  正确，记录检查 43 区域通过。ASan 抖动的具体错误和成因未提供，不能进一步
+  定性。上述均为主控转述，不是本记录作者复跑。
+
 ## 校验、判据和复跑
 
 - 配方复用 `UniXNU-enuma@eaa0e2535d29ec4120c0831d5af5d54be07088ce` 的
@@ -76,8 +90,8 @@ ADT、trustcache、seed 的哈希均相等。boot 解出 ramdisk 与新 payload
   `text-fixup0`、`text-fixup1` tunable。不是设备端应用证据。
 - 同一路径第二次构建输出 `"identical": true`，详见本地
   `reproduce.json`；最终配置从 boot 回读并逐项校验。
-- 正判据为同一轮观察见 `DD → DE`；因计数按进程名累计、不绑定实例/线程，
-  事件不自动证明 fixup 命中或等待根因。应另记录精确 fixup 应用证据。
+- 正判据和停止条件见上节；应另记录精确 fixup 应用证据。即使正判据成立，
+  也不自动证明 fixup 命中或等待根因。
 
 独立复跑（WSL root，使用新输出目录）：
 
