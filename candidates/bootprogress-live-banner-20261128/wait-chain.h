@@ -20,7 +20,7 @@ struct enuma_wait_id {
 };
 struct enuma_wait_hop {
 	struct bt_main main;
-	struct enuma_wait_id id, peer;
+	struct enuma_wait_id expected, observed, peer;
 	uint64_t tid, event, kernel[12];
 	unsigned status, state, hint;
 	char name[32];
@@ -37,6 +37,42 @@ enuma_wait_same(struct enuma_wait_id a, struct enuma_wait_id b)
 }
 
 static inline void
+enuma_wait_changed(struct enuma_wait_hop *h)
+{
+	h->status = WAIT_CHANGED;
+	memset(&h->main, 0, sizeof(h->main));
+	memset(h->kernel, 0, sizeof(h->kernel));
+	h->tid = h->event = 0;
+	h->state = h->hint = 0;
+	h->peer = (struct enuma_wait_id){0};
+}
+
+/* Pass a single observation by value: comparison and recording never read
+ * an independently changing ID a second time. */
+static inline int
+enuma_wait_bind(struct enuma_wait_hop *h, struct enuma_wait_id observed,
+    const char *focus, const char *name)
+{
+	h->observed = observed;
+	if (!observed.task_id || (focus && strcmp(focus, name)) ||
+	    (h->expected.task_id && !enuma_wait_same(h->expected, observed))) {
+		enuma_wait_changed(h);
+		return 0;
+	}
+	return 1;
+}
+
+static inline int
+enuma_wait_revalidate(struct enuma_wait_hop *h, struct enuma_wait_id now,
+    int same_proc_generation)
+{
+	if (same_proc_generation && enuma_wait_same(h->observed, now))
+		return 1;
+	enuma_wait_changed(h);
+	return 0;
+}
+
+static inline void
 enuma_wait_format(const struct enuma_wait_hop *h, unsigned n,
     char rows[ENUMA_WAIT_ROWS][ENUMA_WAIT_COLS])
 {
@@ -50,8 +86,9 @@ enuma_wait_format(const struct enuma_wait_hop *h, unsigned n,
 	};
 	const struct bt_entry *e = &h->main.entry;
 	const unsigned c = ENUMA_WAIT_COLS;
+	struct enuma_wait_id id = h->observed.task_id ? h->observed : h->expected;
 	snprintf(rows[0], c, "STK%u %.31s p%d id=%llx %s",
-	    n, h->name, h->id.pid, (unsigned long long)h->id.task_id, status[h->status]);
+	    n, h->name, id.pid, (unsigned long long)id.task_id, status[h->status]);
 	if (h->status != WAIT_SAMPLED && h->status != WAIT_NO_REGS) {
 		snprintf(rows[1], c, "wait%u state=unavailable", n);
 		snprintf(rows[2], c, "peer%u unavailable", n);

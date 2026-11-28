@@ -78,15 +78,13 @@ void enuma_live_drain(void);
 void
 enuma_live_drain(void)
 {
-	/* IOService::actionStop invokes stop on the termination thread, with
-	 * interrupts enabled. Returning from a bad context would let it detach
-	 * underneath a writer. Never wait or release the slot in that context. */
+	/* IOService::actionStop enters the shared provider/family workloop
+	 * gate. An impossible bad caller cannot detach underneath a writer. */
 	if (!enuma_bp_waitable() ||
 	    __atomic_load_n(&enuma_live_operation_owner, __ATOMIC_ACQUIRE) == current_thread())
 		panic("enuma live: non-waitable or recursive stop");
-	/* The admission gate is closed before waiting. No work-loop or VC lock is
-	 * acquired by the row worker. The stop caller must not hold the gate
-	 * of a different work loop needed by an admitted CPU copy. */
+	/* At ordinary stop the shared gate excludes all admitted C++ paths.
+	 * A last banner row can still be active and holds no workloop/VC lock. */
 	while (enuma_live_busy(&enuma_live_gate))
 		enuma_bp_wait(NULL);
 }

@@ -49,6 +49,8 @@ PINS = {
     R1 / "video_console.o": "d8224714246548138fea266659d289129a19a45d33c9825b8628dc9bfb7c2a4e",
     R1 / "prelink.macho": BASE_MEMBERS["Payloads/kernel.macho"],
     DISPLAY / "NativeLegacyDisplay.cpp": "33d1aa8bc25bd3e8aefcc300eafff1def6bbae7a5ff4b474a4601b2e0eb47dbf",
+    DISPLAY / "EnumaLegacyDisplay.cpp": "bd075b7148a326dc3114a0d526a19016989700755e17ea896e5233cd82de3c13",
+    DISPLAY / "display-events.inc": "46cff296d660e41c60484e2fa39f9827a0319c279cedbaf72f28a1d04617dc00",
     DISPLAY / "commands.json": "fec6716b578208446222152ffa99c6cb5cb97ca5d8080f439c5a6c372cd13af9",
     DISPLAY / "libEnumaGopLegacy.a": "1bccae1dff30ef5fdd2bc687489b06fe34eadda81d7b8f8022251fbec435bf75",
     DISPLAY / "EnumaLegacyDisplay.o": "6d7c76cbb08b5573d0aa8123ce02f0dd8a1667597fd1898fa6232b0fc9d7129e",
@@ -135,8 +137,9 @@ def stage():
     for name, expected in PANEL.items():
         need(sha(R1 / name) == expected, "panel input drift: " + name)
         shutil.copyfile(R1 / name, OUT / name)
+    shutil.copyfile(DISPLAY / "display-events.inc", OUT / "display-events.inc")
     for name in ("live-banner.inc", "live-gate.h", "live-copy.h", "live-raster.h",
-                 "boot-panel.h", "wait-probe.inc", "wait-chain.h"):
+                 "boot-panel.h", "wait-probe.inc", "wait-chain.h", "live-provider.h"):
         shutil.copyfile(HERE / name, OUT / name)
     spec = importlib.util.spec_from_file_location("trace_stage", HERE / "trace-stage.py")
     trace = importlib.util.module_from_spec(spec)
@@ -175,17 +178,36 @@ enuma_live_mapping_valid(const PE_Video *video)
 
     source = (DISPLAY / "NativeLegacyDisplay.cpp").read_text()
     source = one(source, "#include <pexpert/pexpert.h>\n",
-                 '#include <pexpert/pexpert.h>\n#include "live-copy.h"\n')
+                 '#include <pexpert/pexpert.h>\n#include "live-copy.h"\n#include "live-provider.h"\n')
+    source = one(source, "    IOMemoryMap *bootMapping=nullptr;",
+                 "    IOMemoryMap *bootMapping=nullptr;\n    IOWorkLoop *liveLoop=nullptr;")
     source = one(source, "    void free() override {stopVsync();",
-                  "    void free() override {enuma_live_close();stopVsync();")
+                 """    IOPlatformDevice *makeLiveNub() {
+        // The family creates this loop in init, before we expose the nub.
+        IOWorkLoop *loop=getWorkLoop();
+        if(!loop || liveLoop)return nullptr;
+        EnumaLiveNub *nub=new EnumaLiveNub;
+        if(!nub)return nullptr;
+        loop->retain();
+        liveLoop=loop;
+        nub->bind(*loop);
+        return nub;
+    }
+    void free() override {enuma_live_close();stopVsync();""")
+    source = one(source, "OSSafeReleaseNULL(bootMapping);IOMobileFramebufferLegacy::free();",
+                 "OSSafeReleaseNULL(bootMapping);OSSafeReleaseNULL(liveLoop);IOMobileFramebufferLegacy::free();")
     source = one(source, "    void stop(IOService *provider) override {\n",
                   "    void stop(IOService *provider) override {\n"
-                  "        enuma_live_close();\n        enuma_live_drain();\n")
+                  "        enuma_live_close();\n"
+                  "        if(!enuma_bp_scanout_context() || !liveLoop ||\n"
+                  "           provider->getWorkLoop()!=liveLoop || !liveLoop->inGate())\n"
+                  '            panic("enuma live: stop outside bound provider/family gate");\n'
+                  "        enuma_live_drain();\n")
     source = one(source, "    void kickSwapQueue() override {\n        armVsync();\n",
                  """    void kickSwapQueue() override {
         if(!enuma_bp_scanout_context())return;
         EnumaLiveReference<NativeLegacyDisplay> self(*this);
-        IOWorkLoop *loop=getWorkLoop();
+        IOWorkLoop *loop=liveLoop;
         if(!loop)return;
         if(loop->inGate()){kickGated();return;}
         EnumaLiveReference<IOWorkLoop> workloop(*loop);
@@ -196,6 +218,7 @@ enuma_live_mapping_valid(const PE_Video *video)
         loop->runAction(action,this);
     }
     __attribute__((noinline)) void kickGated() {
+        if(getWorkLoop()!=liveLoop)return;
         if(kicking){rekick=true;return;}
         EnumaLiveOperation operation;
         if(!operation)return;
@@ -208,8 +231,9 @@ enuma_live_mapping_valid(const PE_Video *video)
                  """    bool startHardware() override {
         if(!enuma_bp_scanout_context())return false;
         EnumaLiveReference<NativeLegacyDisplay> self(*this);
-        IOWorkLoop *loop=getWorkLoop();
-        if(!loop || loop->inGate())return startHardwareGated();
+        IOWorkLoop *loop=liveLoop;
+        if(!loop)return false;
+        if(loop->inGate())return startHardwareGated();
         EnumaLiveReference<IOWorkLoop> workloop(*loop);
         auto action=[](OSObject *obj,void *,void *,void *,void *)->IOReturn {
             return static_cast<NativeLegacyDisplay *>(obj)->startHardwareGated() ?
@@ -218,6 +242,7 @@ enuma_live_mapping_valid(const PE_Video *video)
         return loop->runAction(action,this)==kIOReturnSuccess;
     }
     __attribute__((noinline)) bool startHardwareGated() {
+        if(getWorkLoop()!=liveLoop)return false;
         EnumaLiveOperation operation;
         if(!operation)return false;
         unsigned enabled=0;
@@ -289,6 +314,22 @@ enuma_live_mapping_valid(const PE_Video *video)
                  "        liveCopy.complete();\n        {uint64_t copyEnd;")
     (OUT / "NativeLegacyDisplay.cpp").write_text(source)
 
+    source = (OUT / "NativeLegacyDisplay.cpp").read_text()
+    source += """
+extern "C" IOPlatformDevice *enuma_live_make_nub(IOService *display)
+{
+    return static_cast<NativeLegacyDisplay *>(display)->makeLiveNub();
+}
+"""
+    (OUT / "NativeLegacyDisplay.cpp").write_text(source)
+    source = (DISPLAY / "EnumaLegacyDisplay.cpp").read_text()
+    source = one(source, "IOService *native_legacy_display_allocate(void);",
+                 "IOPlatformDevice *enuma_live_make_nub(IOService *);\n"
+                 "IOService *native_legacy_display_allocate(void);")
+    source = one(source, "    nub = new IOPlatformDevice;",
+                 "    nub = enuma_live_make_nub(displayObject);")
+    (OUT / "EnumaLegacyDisplay.cpp").write_text(source)
+
 
 def replay(base, tag, record, replacements, env, extra=()):
     argv = list(record["argv"])
@@ -343,17 +384,20 @@ def qualify_late():
 def compile_link(base, env):
     commands = json.loads((R1 / "commands.json").read_text())
     display = json.loads((DISPLAY / "commands.json").read_text())
+    prefix = (f"-ffile-prefix-map={OUT}=.",)
     replay(base, "compile-video_console.o", commands["compile-video_console.o"],
            [(R1 / "video_console.c", OUT / "video_console.c"),
-            (R1 / "video_console.o", OUT / "video_console.o")], env)
+             (R1 / "video_console.o", OUT / "video_console.o")], env, prefix)
     replay(base, "compile-NativeLegacyDisplay.o", display["compile-NativeLegacyDisplay.o"],
            [(DISPLAY / "NativeLegacyDisplay.cpp", OUT / "NativeLegacyDisplay.cpp"),
-            (DISPLAY / "NativeLegacyDisplay.o", OUT / "NativeLegacyDisplay.o")], env)
+             (DISPLAY / "NativeLegacyDisplay.o", OUT / "NativeLegacyDisplay.o")], env, prefix)
     replay(base, "late", display["late"],
            [(DISPLAY / "NativeLegacyDisplay.o", OUT / "NativeLegacyDisplay.o"),
             (DISPLAY / "NativeLegacyDisplay.late.o", OUT / "NativeLegacyDisplay.late.o")], env)
     slots = qualify_late()
-    shutil.copyfile(DISPLAY / "EnumaLegacyDisplay.o", OUT / "EnumaLegacyDisplay.o")
+    replay(base, "compile-EnumaLegacyDisplay.o", display["compile-EnumaLegacyDisplay.o"],
+           [(DISPLAY / "EnumaLegacyDisplay.cpp", OUT / "EnumaLegacyDisplay.cpp"),
+            (DISPLAY / "EnumaLegacyDisplay.o", OUT / "EnumaLegacyDisplay.o")], env, prefix)
     replay(base, "archive", display["archive"],
            [(DISPLAY / "libEnumaGopLegacy.a", OUT / "libEnumaGopLegacy.a"),
             (DISPLAY / "NativeLegacyDisplay.late.o", OUT / "NativeLegacyDisplay.late.o"),
@@ -367,13 +411,15 @@ def compile_link(base, env):
            [(R1 / "link.filelist", OUT / "link.filelist"),
             (R1 / "native.macho", OUT / "native.macho"),
             (R1 / "native-link.map", OUT / "native-link.map"),
-            (DISPLAY / "libEnumaGopLegacy.a", OUT / "libEnumaGopLegacy.a")], env)
+             (DISPLAY / "libEnumaGopLegacy.a", OUT / "libEnumaGopLegacy.a")], env,
+           ("-Xlinker", "-oso_prefix", "-Xlinker", str(OUT) + "/"))
     replay(base, "prelink", commands["prelink"],
            [(R1 / "native.macho", OUT / "native.macho"),
             (R1 / "prelink.macho", OUT / "prelink.macho")], env)
     for name in ("native.macho", "prelink.macho"):
         need(not base.run("undefined-" + name, ["llvm-nm", "-u", OUT / name], env=env).strip(),
              "undefined symbols: " + name)
+        need(os.fsencode(OUT) not in (OUT / name).read_bytes(), "output path in " + name)
     return slots
 
 

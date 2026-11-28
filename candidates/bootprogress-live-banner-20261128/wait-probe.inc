@@ -12,11 +12,21 @@
 /* bsd/sys/proc.h; this TU otherwise uses Mach-private headers. */
 extern proc_t proc_find(int);
 extern int proc_rele(proc_t);
+extern int proc_pidversion(proc_t);
+extern uint64_t proc_uniqueid(proc_t);
 
 static unsigned wait_lock;
 static struct enuma_wait_snapshot wait_published;
 static uint64_t wait_generation;
 static void enuma_live_trace_ready(void);
+
+static uint64_t
+wait_task_id(task_t task)
+{
+	/* task_set_uniqueid changes this aligned ARM64 field on exec. Take a
+	 * single-copy observation, not a lifetime promise. */
+	return __atomic_load_n(&task->task_uniqueid, __ATOMIC_ACQUIRE);
+}
 
 static void
 wait_lookup_peer(struct enuma_wait_hop *h, ipc_space_t space)
@@ -46,12 +56,11 @@ wait_lookup_peer(struct enuma_wait_hop *h, ipc_space_t space)
 		return;
 	uintptr_t receiver = 0;
 	int pid = ipc_port_get_receiver_task_locked(port, &receiver);
-	/* The port lock protects its in-space receive right; task teardown
-	 * removes that right before freeing the space's task. Copy the
-	 * immutable task ID here, never carry the task pointer past unlock. */
+	/* The port lock protects the in-space receive right. Record only one
+	 * moment's PID and task ID; never carry the task pointer past unlock. */
 	e->peer_code = PEER_NO_RECEIVER;
 	if (pid > 0 && receiver) {
-		h->peer = (struct enuma_wait_id){pid, ((task_t)receiver)->task_uniqueid};
+		h->peer = (struct enuma_wait_id){pid, wait_task_id((task_t)receiver)};
 		e->peer_code = PEER_OWNER;
 	}
 	ip_mq_unlock(port);
@@ -113,8 +122,7 @@ wait_capture_task(struct enuma_wait_hop *h, task_t task)
 		}
 		ml_set_interrupts_enabled(irq);
 		if (!stable) {
-			h->status = WAIT_CHANGED;
-			h->peer = (struct enuma_wait_id){0};
+			enuma_wait_changed(h);
 		}
 	}
 	h->event = VM_KERNEL_UNSLIDE_OR_PERM(h->event);
@@ -129,7 +137,11 @@ wait_capture_task(struct enuma_wait_hop *h, task_t task)
 struct enuma_wait_select {
 	const char *name;
 	struct enuma_wait_hop *hop;
-	task_t task;
+	struct enuma_wait_proc {
+		task_t task;
+		uint64_t uniqueid;
+		int pidversion;
+	} proc;
 };
 
 /* Same proc_iterate selection/callout split as BootProcessProbe.c. Only
@@ -140,26 +152,46 @@ wait_selected(proc_t proc, void *arg)
 	return !strcmp(proc_best_name(proc), ((struct enuma_wait_select *)arg)->name);
 }
 
-static task_t
-wait_get_task(proc_t proc, struct enuma_wait_hop *h)
+static void
+wait_get_task(proc_t proc, struct enuma_wait_hop *h, const char *focus,
+    struct enuma_wait_proc *bound)
 {
 	task_t task = proc_task(proc);
-	if (!task || (h->id.task_id && h->id.task_id != task->task_uniqueid)) {
-		h->status = WAIT_CHANGED;
-		return TASK_NULL;
-	}
-	h->id = (struct enuma_wait_id){proc_pid(proc), task->task_uniqueid};
-	strlcpy(h->name, proc_best_name(proc), sizeof(h->name));
+	int pidversion = proc_pidversion(proc);
+	char name[sizeof(h->name)];
+	strlcpy(name, proc_best_name(proc), sizeof(name));
+	const struct enuma_wait_id observed = {proc_pid(proc), task ? wait_task_id(task) : 0};
+	/* proc_iterate saved only the filter's PID. Verify the actual referenced
+	 * proc again, including its name for the chain head. */
+	if (!enuma_wait_bind(h, observed, focus, name))
+		return;
+	strlcpy(h->name, name, sizeof(h->name));
+	*bound = (struct enuma_wait_proc){task, proc_uniqueid(proc), pidversion};
 	task_reference(task);
-	return task;
+}
+
+static bool
+wait_identity_current(struct enuma_wait_hop *h, const struct enuma_wait_proc *bound)
+{
+	proc_t proc = proc_find(h->observed.pid);
+	if (!proc) {
+		enuma_wait_changed(h);
+		return false;
+	}
+	task_t task = proc_task(proc);
+	bool same_proc = task == bound->task && proc_uniqueid(proc) == bound->uniqueid &&
+	    proc_pidversion(proc) == bound->pidversion;
+	const struct enuma_wait_id now = {proc_pid(proc), same_proc ? wait_task_id(task) : 0};
+	proc_rele(proc);
+	return enuma_wait_revalidate(h, now, same_proc);
 }
 
 static int
 wait_selected_capture(proc_t proc, void *arg)
 {
 	struct enuma_wait_select *pick = arg;
-	if (!pick->task)
-		pick->task = wait_get_task(proc, pick->hop);
+	if (!pick->proc.task)
+		wait_get_task(proc, pick->hop, pick->name, &pick->proc);
 	return PROC_RETURNED;
 }
 
@@ -172,28 +204,31 @@ wait_capture(const char *focus)
 	struct enuma_wait_hop *h = &draft.hop[0];
 	h->status = WAIT_MISSING;
 	strlcpy(h->name, focus, sizeof(h->name));
-	struct enuma_wait_select pick = { focus, h, TASK_NULL };
+	struct enuma_wait_select pick = { .name = focus, .hop = h };
 	proc_iterate(PROC_ALLPROCLIST | PROC_NOWAITTRANS, wait_selected_capture,
 	    &pick, wait_selected, &pick);
-	task_t task = pick.task;
-	for (unsigned i = 0; i < ENUMA_WAIT_HOPS && task; ++i) {
+	struct enuma_wait_proc bound = pick.proc;
+	for (unsigned i = 0; i < ENUMA_WAIT_HOPS && bound.task; ++i) {
 		h = &draft.hop[i];
-		wait_capture_task(h, task);
-		task_deallocate(task);
-		task = TASK_NULL;
+		if (wait_identity_current(h, &bound)) {
+			wait_capture_task(h, bound.task);
+			(void)wait_identity_current(h, &bound);
+		}
+		task_deallocate(bound.task);
+		bound = (struct enuma_wait_proc){0};
 		if (i + 1 == ENUMA_WAIT_HOPS || !h->peer.task_id)
 			break;
 		struct enuma_wait_hop *next = &draft.hop[i + 1];
-		next->id = h->peer;
+		next->expected = h->peer;
 		next->status = WAIT_MISSING;
 		for (unsigned j = 0; j <= i; ++j)
-			if (enuma_wait_same(draft.hop[j].id, next->id))
+			if (enuma_wait_same(draft.hop[j].observed, next->expected))
 				next->status = WAIT_CYCLE;
 		if (next->status == WAIT_CYCLE)
 			break;
-		proc_t proc = proc_find(next->id.pid);
+		proc_t proc = proc_find(next->expected.pid);
 		if (proc) {
-			task = wait_get_task(proc, next);
+			wait_get_task(proc, next, NULL, &bound);
 			proc_rele(proc);
 		}
 	}
