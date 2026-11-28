@@ -1078,3 +1078,17 @@ completion = ["Parent-reported observations, review attribution and current cand
 limits = ["No device, original image or video was accessed by this record author. Review conditions and independent verifier commands were not supplied. The migration failure cause, all AKS operations, GUI, persistence and the conflicting image identity remain unproven."]
 next_action = ["The present status is recorded in docs/SESSION-HANDOFF-20261128.md."]
 evidence = [{ kind = "source", reference = "docs/crash-keystore-observation-20261128.md", result = "Parent-reported device observations and review attribution with locally checked boot image hashes; no stage promotion." }, { kind = "source", reference = "docs/once-panel-20261128.md", result = "Parent-reported once-panel device observation and review; the low 32-bit USTACK frames are not independently symbolizable." }, { kind = "source", reference = "docs/ustack-symbolize-20261128.md", result = "Parent reports Astra deep review and independent verifier replay of the full-address candidate, which remains unflashed." }]
+
+[[area]]
+id = "enuma-worktree-backlog-20261128"
+status = "planned"
+components = []
+paths = [".gitignore", "scripts/clean-out-20261125.sh", "scripts/compile-kern-exec-20261125.py", "scripts/fix-and-compile-20261125.py", "scripts/inject-hooks-and-rebuild.py", "docs/worktree-backlog-20261128.md"]
+inputs = ["Thirteen previously untracked enuma files and the existing BootProgress source provenance record."]
+configuration = ["Archive four historical local scripts with only one trailing CRLF normalized; precisely ignore two accidental logs and seven locally retained page derivatives whose upstream copyright notice is unresolved."]
+procedure = ["Read and hash each file; preserve all local files; do not execute historical scripts or remove generated material."]
+findings = ["Seven page inputs remain outside Git under the existing sheng MIT notice boundary. Two root files are packaging command output. Four source scripts are preserved without a new functional or device validation claim."]
+completion = ["Inventory, source boundaries and exact ignore rules are documented; no deletion or device operation."]
+limits = ["The scripts are historical and unverified; the cleanup apply mode and core-tree injection are not authorized by archival. The ignored page inputs are not available from a fresh checkout."]
+next_action = ["Continue the separately specified host-only live-banner candidate after the backlog commit."]
+evidence = [{ kind = "source", reference = "docs/worktree-backlog-20261128.md", result = "Self-checked per-file content classification and SHA-256; no historical script execution or device access." }]

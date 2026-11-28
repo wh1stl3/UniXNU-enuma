@@ -10,3 +10,16 @@ __pycache__/
 *.dtb
 *.macho
 .env
+
+# Local page derivatives: upstream MIT copyright notice not established.
+/candidates/bootprogress-upstream-20261126/page.h
+/candidates/bootprogress-upstream-20261126/sample.inc
+/candidates/bootprogress-upstream-2x-20261126/page.h
+/candidates/bootprogress-upstream-2x-20261126/sample.inc
+/candidates/bootprogress-wrap-20261126/page.h
+/candidates/bootprogress-wrap-20261126/sample.inc
+/candidates/keystore-panel-20261127/sample.inc
+
+# Accidental output from a packaging command run in the repository root.
+/commands.json
+/read-before-unixnu.toml.log
