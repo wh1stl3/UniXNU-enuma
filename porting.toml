@@ -1092,3 +1092,17 @@ completion = ["Inventory, source boundaries and exact ignore rules are documente
 limits = ["The scripts are historical and unverified; the cleanup apply mode and core-tree injection are not authorized by archival. The ignored page inputs are not available from a fresh checkout."]
 next_action = ["Continue the separately specified host-only live-banner candidate after the backlog commit."]
 evidence = [{ kind = "source", reference = "docs/worktree-backlog-20261128.md", result = "Self-checked per-file content classification and SHA-256; no historical script execution or device access." }]
+
+[[area]]
+id = "enuma-live-banner-20261128"
+status = "planned"
+components = []
+paths = ["candidates/bootprogress-live-banner-20261128/**", "docs/bootprogress-live-banner-20261128.md"]
+inputs = ["SYS 179 r2 boot 8f1cf5aae9fe4dfffceb02de15d328dd56bfc124c9d80c3f2d4eaa0f83e9b4cc and its pinned CPU Legacy/boot-page objects; provenance and local inputs are recorded in the candidate document."]
+configuration = ["An independent post-handoff framebuffer banner reuses the r2 trace and text-fixup arguments and reads existing observation snapshots and msgbuf; default recipe and series remain unchanged."]
+procedure = ["Run the candidate build under WSL root in a fresh output directory and run --pass2 at the same path; inspect extracted members, gate/raster fixture, display ABI and call edges."]
+findings = ["The banner is admitted only after a completed validated CPU scanout and checks the original VC mapping against the current video state. Copy, panic and mapping retirement have separate gate operations; review of all real writers and lifetime remains required.", "Census is the existing one-shot log and EXIT lines are limited by the last 4 KiB of msgbuf. Per-name process entries do not prove liveness or pair exec and exit fields.", "The first successful copy starts the worker; later copies do not trigger immediate refresh. Each build uses a new extraction directory and runs tools without a controlling terminal; repeated noninteractive mcopy overwrite is exercised."]
+completion = ["Host build, gate/raster fixture, final display ABI and same-path second build self-checked; independent review and verification have not run."]
+limits = ["No device operation or pixel output observed. Deep review must assess scanout exclusion, teardown contexts, panic interleavings and the mapping/backing lifetime before any deployment."]
+next_action = ["Arrange deep review and independent verification; do not automatically access a device."]
+evidence = [{ kind = "host", reference = "docs/bootprogress-live-banner-20261128.md", command = "WSL root python3.11 -B candidates/bootprogress-live-banner-20261128/build.py out/bootprogress-live-banner-20261128-r5; repeat at the same path with --pass2; run build-enuma-gop-legacy.py --inspect --check-vtable", revision = "c69ba5046e4b292c6a7edff6a6751df57006b07e", result = "Self-checked: boot 169951232 bytes SHA256 38f5aa55251ff69d573249db85fe8534afb02f917adabb312e6656978b143398; only Payloads/kernel.macho changed from r2; same-path rebuild identical, ASan/UBSan gate/raster and noninteractive overwrite tests, 31 final ABI checks and 358 slots. No device action; revision identifies prior HEAD, not candidate source provenance." }]
