@@ -8,6 +8,7 @@
 
 ## 基线
 - 2026-11-28 live 横幅暂停；r8 deep FAIL、r9 部分修复及恢复条件见 `docs/bootprogress-live-banner-20261128.md`，不得部署（部分 `self-checked`）。
+- 2026-11-28 presenter sync skip r3 仅主机候选，待 deep 最终审查及独立 verifier；见 `docs/bb-kdebug-trace-r3-presenter-skip-20261128.md`（`self-checked`，阶段不提升）。
 - 2026-11-28 SYS 179 r1 单次观察与 r2 口述、vision 抽帧观察见 `docs/bb-kdebug-trace-device-20261128.md`、`docs/bb-kdebug-trace-r2-device-20261128.md`（`self-checked`，阶段不提升）。
 - 活动基座：`D:/Code/PortingiOS/UniXNU`，固定 `693f5d9cae8a408dd18b39f3f9fdc4228c934241`；只读，不随上游HEAD自动换pin。
 - **已是官方 format 2**：`schema_version = 2`、`feeds.toml`（钉 `FFT-infra/UniXNU-sm8250-common@166235ec…`）、`dts/enuma.dts`、`configs/enuma_defconfig`、`patches/xnu/series`、`porting.toml`、`scripts/package.sh`、`.github/workflows/*`。
