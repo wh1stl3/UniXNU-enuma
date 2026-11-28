@@ -1,8 +1,9 @@
 # r2 交接后 live diagnostics 横幅（2026-11-28）
 
-主机候选，`self-checked`；未部署、未接设备、未提升阶段。最终启动链与并发
-改动须 `deep_reviewer` 审查，最终构建与测试须 `verifier` 独立复跑；
-审查和单独设备授权之前不得部署。
+主机候选 r8，`self-checked`；未部署、未接设备、未提升阶段。用户转述
+`deep_reviewer` 对 r5 判定 **FAIL / CHANGES REQUIRED**：退役未排空已准入
+copy，panic 与仅禁用横幅的路径未区分。r8 是修复后的新候选，尚未复审，
+最终构建与测试亦须 `verifier` 独立复跑；复审和单独设备授权之前不得部署。
 
 ## 目标与边界
 
@@ -25,69 +26,88 @@ D1/D2/DD/DE 观察、原 trace 配置和
 将该行所有字段绑定同一实例。`CRASH ovf` 沿用原面板动态项截断计数，
 另列 `table-drop`；快照非跨采样事务。
 
-采用 XNU 编译单元原有 `iso_font`，不复制外部字模。用户确认字号只需足够大；
-所记录的 1600×2560 几何选择 2× 8×16 字格，即 16×32 像素。r2 旧诊断页
-实际上用的是 `GLYPH_FONT` 6×14、2×，故本横幅不是旧页相同字形或行高。
-该几何下写入固定矩形 x=[8,1592)、y=[2224,2544)，位于屏幕下部；实际
-logo 的位置及横幅是否避开它尚无运行证据。所有写入按经过验证的宽、
-高、pitch 和映射长度限界，不触及 pitch padding。
+按用户后续要求复用旧 bootprogress 页实际的 `GLYPH_FONT`、
+`panel_scale` 和 `panel_cells`；字形为 5×12，字格 6×14，enuma
+1600×2560 选择 2× 后为 **12×28 像素**，与旧页字形、列宽及行高一致。
+横幅 119 列 × 10 行，写入 x=[8,1436)、y=[2264,2544)；旧 r5 的 16×32
+`iso_font`、99 列和矩形已被替代。实际 logo 位置及横幅是否避开它尚无
+运行证据；写入按宽、高、pitch 和映射长度限界，不触及 pitch padding。
 
 ## 同步设计及待审查点
 
-独立原子 gate 保留 permanent STOP。每次实际 blank/half/BGRA CPU copy
-在 `native_legacy_prepare_scanout` 成功后预留 copy lease，等已准入的横幅
-行退出，copy 成功且 barrier 后才释放并允许横幅；多个在途 copy 不准入
-横幅。横幅只以单行 lease 写像素，行内关中断、写后 `dsb st` 再释放。
-worker 使用 `THREAD_CALL_OPTIONS_ONCE`；固定 XNU 源 `osfmk/kern/thread_call.h:77–78`
-注明运行中的同一 call 被重提交时要等本次返回，故其静态行/日志缓冲不由
-同一 call 的两个实例同时使用。
-`stop`、`free` 与旧 `bootMapping` 替换前置永久停止并排空横幅写行；
-panic 只置停止位、不等待，已准入的一行仍可完成。初次及后续 copy 前
-检查初始 VC 映射地址/几何与当前 `vinfo` 和 Legacy 视频参数一致，不一致
-则永久拒绝横幅，原 scanout 继续。旧映射绑定、上游 `BP_GUI`/转换门、
-display ABI 和 panic 路径均为既有实现。
+独立原子 gate 区分 `STOP`（设备退役）、`PANIC`、`DISABLED`（仅横幅）
+与 `UPDATE`（映射槽发布）。`kickOnce` 在首次读取 `bootMapping` 前短暂
+准入并 retain 映射，随后退出该短 lease，再做源映射、布局/视频校验及
+`native_legacy_prepare_scanout`。blank/half/BGRA 真正写入前重新准入，
+比较槽与 retained 指针仍是同一代；等待已准入横幅行退出，直到最后一次
+store 的 `dsb sy` 后才释放 copy lease。失败路径也在释放 lease 前执行
+barrier，随后才释放 source 或进入原 completion/重入路径。首次成功 copy
+可启动横幅，后续仍按一秒周期刷新。
 
-**待 deep 审查**：全部映射失效/其他写者是否确实经过上述钩子；stop/free
-在非 waitable 上下文忙等行退出的可达性和界限；panic 与已准入的一行、
-scanout、teardown 的交错；以及 worker 自身的数据快照和线程生命周期。
-固定矩形不是 GUI 帧缓冲的排他所有权，刷新会遮盖该区域，屏幕可能闪烁。
-编译和主机测试不建立设备映射寿命、logo 输出或运行时安全。
+`startHardware` 初次发布和替换在 `UPDATE` 下关闭新准入并排空既有行和
+copy；已有映射的替换另置永久 `STOP`。`stop/free` 先置 `STOP`，等待行、
+copy 计数及在途 `UPDATE` 全部退出后才继续；等待未设置强制释放超时。
+panic hook 只置 `PANIC`、不 drain；prepare 后才遇 panic 的 copy 直接拒绝，
+等待行时遇 panic 则退出 copy lease 而不等行。若只是横幅 VC 映射校验
+不符，则置 `DISABLED` 并等已在途的行退出，正常 scanout 仍可准入。
+横幅只以单行 lease 写像素，关中断、`dsb st` 后释放。
+
+worker 使用 `THREAD_CALL_OPTIONS_ONCE`；固定 XNU 源
+`osfmk/kern/thread_call.h:77–78` 注明运行中的同一 call 被重提交时要等
+本次返回。`BP_GUI` 后既有 `bp_transition_begin` 拒绝普通 VC 转换；
+这与 mapping retain、stop/free 的调用域都仍是待复审的静态依据。
+
+**待 deep 复审**：① 逐路覆盖首发/替换/stop/free、其他潜在映射失效和
+写者，及 `IOMemoryMap` retain 对实际 backing 的寿命契约；② 外层锁、工作
+循环、更新与非 waitable 调用的反向依赖、永久等待和对象生命周期，尤其
+stop/free 彼此及 `startHardware` 后续回调是否串行；③ panic 与 copy、
+update、在途行/teardown 的所有交错；④ VC 映射与 worker 生命周期。
+固定矩形不是 GUI 帧缓冲的排他所有权，可能闪烁；主机测试不建立真实
+映射寿命、运行时安全或像素可见性。
 
 ## 主机产物及复现
 
 | 项 | 字节 | SHA-256 |
 | --- | ---: | --- |
 | r2 基线 boot | 169,951,232 | `8f1cf5aae9fe4dfffceb02de15d328dd56bfc124c9d80c3f2d4eaa0f83e9b4cc` |
-| `out/bootprogress-live-banner-20261128-r5/boot.img` | 169,951,232 | `38f5aa55251ff69d573249db85fe8534afb02f917adabb312e6656978b143398` |
-| r5 内核成员 | 124,801,024 | `08d002e0650201ac273719af01fcb2d62f79ec75d29ddd1ffd8d048a411805b5` |
-| r5 payload | 167,772,160 | `c048fc964c430800b961c20932b4f707a4f9507ddded0cefcfac974655fb6dee` |
+| `out/bootprogress-live-banner-20261128-r8/boot.img` | 169,951,232 | `1374fe407f21e5cc5fd4ee97d7f481db9948461ebc54c80863b00031e494d08a` |
+| r8 内核成员 | 124,801,024 | `953d304ed5095803f64a16b17f31bdca5ca75b9486924f96dc62157a2107c8db` |
+| r8 payload | 167,772,160 | `f1caca8a7ca821e2dad3aaa6584708a9e75ac7d3a23deccc015d192afa201a21` |
 
 相对 r2，五个 FAT 文件中仅 `Payloads/kernel.macho` 不同；`unixnu.toml`、
 ADT、trustcache、scratch seed 不变。Android header 与 shim/FD/DTB 不变，
 ramdisk 之外仅 header image ID 变化；槽余量 31,375,360 B。
 重编 `video_console.o` 和 CPU Legacy 的 `NativeLegacyDisplay` 对象并重链；
 其他 filelist 与对象沿用 r1，包底使用 r2。编译对象 358 个 Legacy 虚表槽
-和基线符号序一致；native/prelink 无 undefined；最终 kick 中 prepare 和
-live-copy-begin 各三个调用点、live BB 读取及 copy 完成调用点存在。
+和基线符号序一致；native/prelink 无 undefined；最终 kick 有三个 prepare
+和三个 copy wrapper 调用、一个 pin begin/end，wrapper 调入 copy admission
+并包含身份不匹配释放；startHardware 包含三个 update 钩子，stop/free
+调用 retire，copy release 包含 barrier。
 另对最终 prelink 实际运行既有 `build-enuma-gop-legacy.py --inspect
---check-vtable`，检查 31 项、重核 358 个槽；反汇编确认 `stop`、`free`、
-`startHardware` 各有一次 live-retire 调用、panic 入口有一次原
-`enuma_bp_panic` 调用。这些是主机静态核查，不证明运行时调用顺序。
+--check-vtable`，检查 31 项、重核 358 个槽；反汇编确认 panic 入口有一次
+原 `enuma_bp_panic` 调用。这些是主机静态核查，不证明运行时调用顺序。
 
 主机 ASan/UBSan 测试运行生产 gate/raster：并发 copy/行互斥压力、停止、
 copy 失败、映射长度拒绝、1600×2560 有 pitch padding 的完整矩形及前后
-guard；并检查失败 copy 不激活、首次成功 copy 激活、后续成功 copy
-不重复激活以及 STOP 后不能激活。测试不能代替最终内核上下文或实机
-调度验证。
+guard；95 个可打印字符的 14 个 glyph 行、两倍垂直缩放逐像素与旧页
+`panel_cells` 比较。另以生产 gate 和 `EnumaLiveCopy` 包装、模拟
+`IOMemoryMap`/内核等待与 barrier，定向交错：行写期间 copy 阻塞并
+stop/replace，直到最后 store/barrier 前均保持同代有效；退役后拒绝新
+copy；prepare 与 reserve 之间或等待行期间注入 panic；仅禁用横幅仍准入
+copy；初次发布/替换、发布中 retire 及等待发布时 panic。模拟不是实际
+内核调度或 IOMemoryMap 寿命证明。
 
-同一路径 r5 以 `--pass2` 重建，`reproduce.json` 记录 `"same_path": true`
+同一路径 r8 以 `--pass2` 重建，`reproduce.json` 记录 `"same_path": true`
 和 `"identical": true`，两遍 boot、内核、payload、FAT 成员及检查结果一致。
 两遍均运行了在已有本地输出上 `mcopy -o` 的无控制终端覆盖测试；
 提取目录分别独立生成，`mcopy`/`mdir` 超时为 120 秒。日志和 manifest
-留在忽略的 r5 输出目录，尚无独立 verifier 结果。
+留在忽略的 r8 输出目录，尚无独立 verifier 结果。
 
 历史 r4 第二遍因 `mcopy` 提示覆盖而等待终端，用户授权停止，结果为
 `read-before-unixnu.toml exit -9`；保留 r4 输出但不作为复现或部署候选。
+历史 r6 首遍在最终调用边检查失败：编译器把 copy admission 放在 C++
+wrapper 内；r7 已按实际两级调用重建，之后又补首次映射发布同步，故 r6/r7
+均为中间输出，不是最终候选。
 
 ## 来源与复跑
 
@@ -96,11 +116,39 @@ guard；并检查失败 copy 不激活、首次成功 copy 激活、后续成功
 检查思路（本仓 `c69ba5046e4b292c6a7edff6a6751df57006b07e`，
 BSD-2-Clause-Patent）；CPU display 源为既有 enuma 隔离配方所固定的
 `UniXNU/GopFramebuffer@e47c1b8de169cd2bd0b885c7d85e433010e3cdf2`
-（BSD-2-Clause-Patent），XNU `iso_font` 来自
-`apple-oss-distributions/xnu@d8b80295118ef25ac3a784134bcf95cd8e88109f`
-（APSL-2.0，原文件内有字体使用许可说明）。旧页面派生文本仍只从本机
-忽略的既有输出读取，不复制入候选源码；其许可证边界见
-[来源审计](bootprogress-source-provenance-20261126.md)。
+（BSD-2-Clause-Patent）。旧页 painter 从本机忽略的固定 `page.h` 读取，
+不复制到候选源码；`UniXNU/UniXNU-sheng@c8f92b208068eeaa4cd2b0f592671f04ee70076e`
+的 painter/page MIT 权利人通知仍未闭合，见
+[来源审计](bootprogress-source-provenance-20261126.md)，该问题不因本次复用而解除。
+`GLYPH_FONT` 的 `Font.h` 来自
+`wh1stl3/uefi-enuma@964dffaae931e4eaddc9b4229d509227c02d5969`，
+SHA-256 `7749b211129f6f669f53fd9ee16b8e8dc9464aad41ba1bb6f7ce9b45c4eb2f1d`，
+其原始版权和许可如下：
+
+```text
+Copyright (C) 2008, The Android Open Source Project, All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+- Redistributions of source code must retain the above copyright
+  notice, this list of conditions and the following disclaimer.
+- Redistributions in binary form must reproduce the above copyright
+  notice, this list of conditions and the following disclaimer in the
+  documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED "AS IS" AND ANY EXPRESS OR IMPLIED
+WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS
+BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
+BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE
+OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
+IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
 
 独立 verifier 使用新的输出目录，在 WSL root：
 
@@ -110,6 +158,14 @@ cd /mnt/d/Code/PortingiOS/enuma/UniXNU-enuma
   candidates/bootprogress-live-banner-20261128/build.py out/bootprogress-live-banner-verify
 /home/wh1stl3/.local/bin/python3.11 -B \
   candidates/bootprogress-live-banner-20261128/build.py out/bootprogress-live-banner-verify --pass2
+PATH=/home/wh1stl3/.local/bin:/opt/unixnu-linux/llvm/bin:/usr/bin:/bin \
+  /home/wh1stl3/.local/bin/python3.11 -B candidates/bootprogress-20261125/build-enuma-gop-legacy.py \
+  --candidate out/bootprogress-live-banner-verify/prelink.macho \
+  --plan out/bootprogress-live-banner-verify/prelink.json \
+  --source out/bootprogress-display-source-20261125 \
+  --tree /mnt/d/Code/PortingiOS/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree \
+  --inspect out/bootprogress-live-banner-verify/final-abi.json \
+  --check-vtable out/bootprogress-full-link-20261125-r6/display/result.json
 cd /mnt/d/Code/PortingiOS/UniXNU
 /home/wh1stl3/.local/bin/python3.11 -B scripts/porting-record.py check \
   --device /mnt/d/Code/PortingiOS/enuma/UniXNU-enuma \

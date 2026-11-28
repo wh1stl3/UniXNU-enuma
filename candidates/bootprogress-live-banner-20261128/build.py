@@ -22,6 +22,7 @@ R1 = DEV / "out/bb-kdebug-trace-20261128-r1"
 R2 = DEV / "out/bb-kdebug-trace-20261128-r2"
 DISPLAY = DEV / "out/bootprogress-display-events-20261126-r4"
 R6_DISPLAY = DEV / "out/bootprogress-full-link-20261125-r6/display"
+FONT_DIR = DISPLAY / "reference"
 ARGS = [x for x in sys.argv[1:] if not x.startswith("--")]
 PASS2 = "--pass2" in sys.argv
 OUT = Path(ARGS[0]).resolve() if ARGS else DEV / "out/bootprogress-live-banner-20261128-r1"
@@ -50,6 +51,7 @@ PINS = {
     DISPLAY / "commands.json": "fec6716b578208446222152ffa99c6cb5cb97ca5d8080f439c5a6c372cd13af9",
     DISPLAY / "libEnumaGopLegacy.a": "1bccae1dff30ef5fdd2bc687489b06fe34eadda81d7b8f8022251fbec435bf75",
     DISPLAY / "EnumaLegacyDisplay.o": "6d7c76cbb08b5573d0aa8123ce02f0dd8a1667597fd1898fa6232b0fc9d7129e",
+    FONT_DIR / "Font.h": "7749b211129f6f669f53fd9ee16b8e8dc9464aad41ba1bb6f7ce9b45c4eb2f1d",
 }
 PANEL = {
     "sample.inc": "82215975c4fadfd1cee23d0879850bc9bbbacab5422d1631fc8fd8d300597f00",
@@ -106,7 +108,8 @@ def helper():
         argv = [str(arg) for arg in argv]
         directory = str(cwd or OUT)
         log = OUT / (tag + ("-pass2" if PASS2 else "") + ".log")
-        timeout = 120 if Path(argv[0]).name in ("mcopy", "mdir") else None
+        timeout = (120 if Path(argv[0]).name in ("mcopy", "mdir") else
+                   30 if tag in ("test-live", "test-live-copy") else None)
         try:
             proc = subprocess.run(argv, cwd=directory, env=env or os.environ,
                                   stdin=subprocess.DEVNULL, start_new_session=True,
@@ -173,20 +176,45 @@ enuma_live_mapping_valid(const PE_Video *video)
                  "    void free() override {enuma_live_retire();stopVsync();")
     source = one(source, "    void stop(IOService *provider) override {\n",
                  "    void stop(IOService *provider) override {\n        enuma_live_retire();\n")
-    source = one(source, "                OSSafeReleaseNULL(bootMapping);bootMapping=mapping;",
-                 "                if(bootMapping)enuma_live_retire();\n"
-                 "                OSSafeReleaseNULL(bootMapping);bootMapping=mapping;")
+    source = one(source,
+                 "                OSSafeReleaseNULL(bootMapping);bootMapping=mapping;mapping=nullptr;primary=video.v_display==1;\n"
+                 "                valid=native_legacy_gop_mapping_observed(this,bootMapping,width,height);",
+                 "                if(!enuma_live_update_begin()){OSSafeReleaseNULL(mapping);return false;}\n"
+                 "                IOMemoryMap *previous=bootMapping;\n"
+                 "                if(previous)enuma_live_update_replaced();\n"
+                 "                bootMapping=mapping;mapping=nullptr;primary=video.v_display==1;\n"
+                 "                IOMemoryMap *installed=bootMapping;installed->retain();\n"
+                 "                enuma_live_update_end();OSSafeReleaseNULL(previous);\n"
+                 "                valid=native_legacy_gop_mapping_observed(this,installed,width,height);\n"
+                 "                installed->release();")
+    start = source.index("    __attribute__((noinline)) void kickOnce() {\n")
+    end = source.index("    // The GPU client reported", start)
+    kick = source[start:end]
+    need(kick.count("bootMapping") == 21, "kick mapping references")
+    kick = kick.replace("bootMapping", "scanoutMapping")
+    kick = one(kick,
+               "        if(enabled!=1 || !logicalPM || !scanoutMapping || !primary){stat(3);return;}\n",
+               "        if(enabled!=1 || !logicalPM || !primary){stat(3);return;}\n"
+               "        EnumaLiveCopy liveCopy(bootMapping);\n"
+               "        IOMemoryMap *const scanoutMapping=liveCopy.get();\n"
+               "        if(!scanoutMapping){stat(3);return;}\n")
+    source = source[:start] + kick + source[end:]
     source = one(source,
                  "            if(!native_legacy_prepare_scanout(&blank)) {native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}\n",
                  "            if(!native_legacy_prepare_scanout(&blank)) {native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}\n"
-                 "            EnumaLiveCopy liveCopy(&blank);\n")
+                 "            if(!liveCopy.begin(&blank)) {native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}\n")
+    source = one(source,
+                 "                scanoutMapping->getLength(),blank.v_rowBytes,bw,bh,0xff000000U)) {\n"
+                 "                native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;\n",
+                 "                scanoutMapping->getLength(),blank.v_rowBytes,bw,bh,0xff000000U)) {\n"
+                 "                liveCopy.cancel();native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;\n")
     source = one(source, '            __asm__ volatile("dsb sy" ::: "memory");\n            shadowValid=false;',
                  '            __asm__ volatile("dsb sy" ::: "memory");\n'
                  "            liveCopy.complete();\n            shadowValid=false;")
     source = one(source,
                  "            if(!native_legacy_prepare_scanout(&video)) {OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}\n",
                  "            if(!native_legacy_prepare_scanout(&video)) {OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}\n"
-                 "            EnumaLiveCopy liveCopy(&video);\n")
+                 "            if(!liveCopy.begin(&video)) {OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}\n")
     source = one(source,
                  '            __asm__ volatile("dsb sy" ::: "memory");\n'
                  "            {uint64_t copyEnd;",
@@ -196,7 +224,17 @@ enuma_live_mapping_valid(const PE_Video *video)
             OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;
         }
 """
-    source = one(source, anchor, anchor + "        EnumaLiveCopy liveCopy(&video);\n")
+    source = one(source, anchor, anchor +
+                 "        if(!liveCopy.begin(&video)) {\n"
+                 "            OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;\n"
+                 "        }\n")
+    source = one(source,
+                 "                source->getLength(),sourceStride,width,height)) {\n"
+                 "                OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;\n"
+                 "            }\n            stored=length;",
+                 "                source->getLength(),sourceStride,width,height)) {\n"
+                 "                liveCopy.cancel();OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;\n"
+                 "            }\n            stored=length;")
     source = one(source,
                  '        __asm__ volatile("dsb sy" ::: "memory");\n'
                  "        {uint64_t copyEnd;",
@@ -381,20 +419,38 @@ def pack(base, env):
 def checks(base, env):
     kernel = OUT / "prelink.macho"
     kick = "__ZN19NativeLegacyDisplay8kickOnceEv"
+    begin = "__ZN13EnumaLiveCopy5beginEPK8PE_Video"
+    start = "__ZN19NativeLegacyDisplay13startHardwareEv"
+    stop = "__ZN19NativeLegacyDisplay4stopEP9IOService"
+    free = "__ZN19NativeLegacyDisplay4freeEv"
     result = {}
-    for symbol in (kick, "_enuma_live_refresh", "_enuma_live_retire",
+    for symbol in (kick, begin, start, stop, free, "_enuma_live_refresh", "_enuma_live_retire",
                    "_enuma_live_copy_begin", "_enuma_live_copy_done", "_enuma_bp_panic"):
         text = base.run("disasm-" + symbol.lstrip("_"),
                         ["llvm-objdump", "-d", "--disassemble-symbols=" + symbol, kernel], env=env)
         need("<" + symbol + ">:" in text, "missing final symbol: " + symbol)
         result[symbol] = text
     kick_code = result[kick]
-    for name, count in (("_native_legacy_prepare_scanout", 3), ("_enuma_live_copy_begin", 3)):
+    for name, count in (("_native_legacy_prepare_scanout", 3), (begin, 3),
+                        ("_enuma_live_pin_begin", 1), ("_enuma_live_pin_end", 1)):
         need(len(re.findall(r"\bbl\s+[^\n]*<" + name + ">", kick_code)) == count,
              "final kick edge: " + name)
+    need(len(re.findall(r"\bbl\s+[^\n]*<_enuma_live_copy_begin>", result[begin])) == 1,
+         "final begin-to-admission edge")
+    need("<_enuma_live_copy_done>" in result[begin], "identity-rejection release edge")
+    for symbol in ("_enuma_live_update_begin", "_enuma_live_update_replaced", "_enuma_live_update_end"):
+        need(len(re.findall(r"\bbl\s+[^\n]*<" + symbol + ">", result[start])) == 1,
+             "final mapping update edge: " + symbol)
+    for symbol in (stop, free):
+        need("<_enuma_live_retire>" in result[symbol], "final retirement edge: " + symbol)
+    need("dsb" in result["_enuma_live_copy_done"], "final copy store barrier")
     need("<_enuma_live_copy_done>" in kick_code, "copy completion edge")
     need("<_enuma_bb_read>" in result["_enuma_live_refresh"], "live BB reader edge")
-    return {"kick_prepare_edges": 3, "kick_live_copy_begin_edges": 3,
+    return {"kick_prepare_edges": 3, "kick_live_copy_wrapper_edges": 3,
+            "wrapper_live_copy_begin_edges": 1, "wrapper_rejection_releases": True,
+            "kick_pin_begin_edges": 1, "kick_pin_end_edges": 1,
+            "mapping_update_edges": 3, "stop_free_retire_edges": True,
+            "copy_release_barrier": True,
             "live_copy_completion_present": True, "live_bb_reader_present": True,
             "zero_undefined_native_and_prelink": True}
 
@@ -407,9 +463,15 @@ def build():
     env = base.linux_env()
     test_env = {**os.environ, "PATH": "/usr/bin:/bin", "ASAN_OPTIONS": "detect_leaks=0"}
     base.run("compile-test-live", ["/usr/bin/cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+             "-Wno-unused-function",
              "-fsanitize=address,undefined", "-fno-pie", "-no-pie", "-pthread",
-             "-I", HERE, HERE / "test-live.c", "-o", OUT / "test-live"], env=test_env)
+             "-I", HERE, "-I", OUT, "-I", FONT_DIR,
+             HERE / "test-live.c", "-o", OUT / "test-live"], env=test_env)
     base.run("test-live", [OUT / "test-live"], env=test_env)
+    base.run("compile-test-live-copy", ["/usr/bin/c++", "-std=c++17", "-Wall", "-Wextra",
+             "-Werror", "-fsanitize=address,undefined", "-fno-pie", "-no-pie", "-pthread",
+             "-I", HERE, HERE / "test-live-copy.cpp", "-o", OUT / "test-live-copy"], env=test_env)
+    base.run("test-live-copy", [OUT / "test-live-copy"], env=test_env)
     slots = compile_link(base, env)
     result = pack(base, env)
     result["kernel_checks"] = checks(base, env)

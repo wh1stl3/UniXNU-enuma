@@ -1,6 +1,6 @@
 # UniXNU-enuma
 
-**2026-11-28 live 横幅候选（`self-checked`，仅主机）**：同路径复建及边界见[记录](docs/bootprogress-live-banner-20261128.md)；待 deep 审查和独立复核，未部署。
+**2026-11-28 live 横幅 r8（`self-checked`，仅主机）**：r5 deep FAIL 后的修复及同路径复建见[记录](docs/bootprogress-live-banner-20261128.md)；r8 待 deep 复审和独立复核，未部署。
 
 **2026-11-28 崩溃与 AKS（`self-checked`）**：`_main.cold.5+0x60` 对应 `main:354` 的 `Migration failed.`；AKS `reg=0 pub=1 match=1 aksid=998bcde4175b1d7a`。见[观察](docs/crash-keystore-observation-20261128.md)，阶段不提升。
 **2026-11-28 seed 路线（`self-checked`）**：MCM 使用随机 v4 UUID 目录，预补同名 SystemGroup 目录路线已证伪；见[观察](docs/crash-keystore-observation-20261128.md)。

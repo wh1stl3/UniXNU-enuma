@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* Separate post-GUI observer. The boot page's permanent BP_STOP is unchanged.
- * Only the already-linked enuma observers and XNU's iso_font are consumed. */
+ * Reuse the already-linked enuma observers and boot-page painter. */
 #include "live-gate.h"
 #include "live-raster.h"
 
@@ -17,50 +17,88 @@ static void
 enuma_live_panic(void)
 {
 	/* Panic cannot wait on a writer that it may have interrupted. */
-	enuma_live_stop(&enuma_live_gate);
+	enuma_live_panic_gate(&enuma_live_gate);
+}
+
+static void
+enuma_live_wait(void *unused __unused)
+{
+	if (enuma_bp_waitable())
+		enuma_bp_wait(NULL);
+	else
+		__asm__ volatile("yield" ::: "memory");
 }
 
 void enuma_live_retire(void);
 void
 enuma_live_retire(void)
 {
-	if (!__atomic_load_n(&enuma_live_initialized, __ATOMIC_ACQUIRE))
-		return;
 	enuma_live_stop(&enuma_live_gate);
-	/* One admitted row cannot voluntarily block and has interrupts masked.
-	 * Waitable callers yield to the scheduler; non-waitable teardown can only
-	 * spin until a row running on another CPU has published its exit. */
-	while (enuma_live_writing(&enuma_live_gate)) {
-		if (enuma_bp_waitable())
-			enuma_bp_wait(NULL);
-		else
-			__asm__ volatile("yield" ::: "memory");
-	}
+	/* The admission gate is closed before waiting. No work-loop or VC lock is
+	 * acquired here; neither an admitted row nor the bounded copy completion
+	 * acquires such a lock before publishing its release. Never time out and
+	 * free the mapping while a lease or slot update is still outstanding. */
+	while (enuma_live_busy(&enuma_live_gate))
+		enuma_live_wait(NULL);
+}
+
+int enuma_live_update_begin(void);
+int
+enuma_live_update_begin(void)
+{
+	return enuma_live_admit_update(&enuma_live_gate, enuma_live_wait, NULL);
+}
+
+void enuma_live_update_replaced(void);
+void
+enuma_live_update_replaced(void)
+{
+	enuma_live_stop(&enuma_live_gate);
+}
+
+void enuma_live_update_end(void);
+void
+enuma_live_update_end(void)
+{
+	enuma_live_end_update(&enuma_live_gate);
+}
+
+int enuma_live_pin_begin(void);
+int
+enuma_live_pin_begin(void)
+{
+	return enuma_live_reserve_copy(&enuma_live_gate);
+}
+
+void enuma_live_pin_end(void);
+void
+enuma_live_pin_end(void)
+{
+	(void)enuma_live_copy_end(&enuma_live_gate, 0);
+}
+
+static int
+enuma_live_banner_valid(void *video)
+{
+	return __atomic_load_n(&enuma_live_initialized, __ATOMIC_ACQUIRE) &&
+	    enuma_live_mapping_valid((const PE_Video *)video);
 }
 
 int enuma_live_copy_begin(const PE_Video *);
 int
 enuma_live_copy_begin(const PE_Video *video)
 {
-	if (!__atomic_load_n(&enuma_live_initialized, __ATOMIC_ACQUIRE))
-		return 0;
-	if (!enuma_live_mapping_valid(video)) {
-		enuma_live_retire();
-		return 0;
-	}
-	if (!enuma_live_reserve_copy(&enuma_live_gate))
-		return 0;
-	while (enuma_live_writing(&enuma_live_gate))
-		enuma_bp_wait(NULL); /* kickOnce already checked waitable context. */
-	return 1;
+	/* kickOnce checked waitable context before reaching this path. */
+	return enuma_live_admit_copy(&enuma_live_gate, enuma_live_banner_valid,
+	    (void *)video, enuma_bp_wait, NULL);
 }
 
-void enuma_live_copy_done(int, int);
+void enuma_live_copy_done(int);
 void
-enuma_live_copy_done(int reserved, int completed)
+enuma_live_copy_done(int completed)
 {
-	if (!reserved)
-		return;
+	/* Also covers an early failure after a partially issued pixel store. */
+	__asm__ volatile("dsb sy" ::: "memory");
 	if (__atomic_load_n(&enuma_bp_gate.state, __ATOMIC_ACQUIRE) & BP_PANIC)
 		enuma_live_panic();
 	if (enuma_live_copy_end(&enuma_live_gate, completed))
@@ -195,7 +233,8 @@ enuma_live_refresh(void *a __unused, void *b __unused)
 {
 	const struct bp_framebuffer *fb = &enuma_bp_map;
 	uint32_t state = __atomic_load_n(&enuma_live_gate.state, __ATOMIC_ACQUIRE);
-	if ((state & ENUMA_LIVE_STOP) || !(state & ENUMA_LIVE_READY))
+	if ((state & (ENUMA_LIVE_STOP | ENUMA_LIVE_PANIC | ENUMA_LIVE_DISABLED)) ||
+	    !(state & ENUMA_LIVE_READY))
 		return;
 	if (__atomic_load_n(&enuma_bp_gate.state, __ATOMIC_ACQUIRE) & BP_PANIC) {
 		enuma_live_panic();
@@ -211,14 +250,15 @@ enuma_live_refresh(void *a __unused, void *b __unused)
 			ml_set_interrupts_enabled(ints);
 			break;
 		}
-		unsigned textrow = y / (16 * geometry.scale);
-		enuma_live_raster_row(fb, &geometry, y, enuma_live_rows[textrow], iso_font);
+		unsigned textrow = y / (14 * geometry.scale);
+		enuma_live_raster_row(fb, &geometry, y, enuma_live_rows[textrow]);
 		__asm__ volatile("dsb st" ::: "memory");
 		enuma_live_row_end(&enuma_live_gate);
 		ml_set_interrupts_enabled(ints);
 	}
 schedule:
-	if (!(__atomic_load_n(&enuma_live_gate.state, __ATOMIC_ACQUIRE) & ENUMA_LIVE_STOP)) {
+	if (!(__atomic_load_n(&enuma_live_gate.state, __ATOMIC_ACQUIRE) &
+	    (ENUMA_LIVE_STOP | ENUMA_LIVE_PANIC | ENUMA_LIVE_DISABLED))) {
 		uint64_t deadline;
 		clock_interval_to_deadline(1, NSEC_PER_SEC, &deadline);
 		thread_call_enter_delayed(&enuma_live_call, deadline);

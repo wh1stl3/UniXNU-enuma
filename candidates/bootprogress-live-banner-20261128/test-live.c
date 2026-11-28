@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "../bootprogress-20261125/framebuffer.h"
+#include "page.h"
 #include "live-gate.h"
 #include "live-raster.h"
 
@@ -84,6 +85,16 @@ test_gate(void)
 	enuma_live_stop(&stopped);
 	assert(!enuma_live_copy_end(&stopped, 1));
 	assert(!(stopped.state & ENUMA_LIVE_READY));
+
+	struct enuma_live_gate disabled = {0};
+	enuma_live_disable(&disabled);
+	assert(enuma_live_reserve_copy(&disabled));
+	assert(!enuma_live_copy_end(&disabled, 1));
+	assert(!enuma_live_row_begin(&disabled));
+
+	struct enuma_live_gate panicked = {0};
+	enuma_live_panic_gate(&panicked);
+	assert(!enuma_live_reserve_copy(&panicked));
 }
 
 static void
@@ -96,16 +107,14 @@ test_pixels(void)
 	memset(memory, 0xa5, bytes + 2 * GUARD);
 	struct bp_framebuffer fb = { memory + GUARD, bytes, W, H, STRIDE };
 	struct enuma_live_geometry g;
-	unsigned char font[256 * 16] = {0};
-	font['A' * 16] = 1;
 	assert(enuma_live_geometry(&fb, &g));
-	assert(g.scale == 2 && g.cols == 99 && g.top >= H / 2);
+	assert(g.scale == 2 && g.cols == 119 && g.top == 2264 && g.height == 280);
 	for (unsigned y = 0; y < g.height; ++y)
-		enuma_live_raster_row(&fb, &g, y, "A", font);
+		enuma_live_raster_row(&fb, &g, y, "A");
 	for (unsigned y = 0; y < H; ++y) {
 		for (unsigned x = 0; x < STRIDE; ++x) {
 			int inside = y >= g.top && y < g.top + g.height &&
-			    x >= 8 * 4 && x < (8 + g.cols * 8 * g.scale) * 4;
+			    x >= 8 * 4 && x < (8 + g.cols * 6 * g.scale) * 4;
 			if (!inside)
 				assert(memory[GUARD + (size_t)y * STRIDE + x] == 0xa5);
 		}
@@ -114,9 +123,23 @@ test_pixels(void)
 		assert(memory[i] == 0xa5);
 		assert(memory[GUARD + bytes + i] == 0xa5);
 	}
-	uint32_t *first = (uint32_t *)(memory + GUARD + (size_t)g.top * STRIDE) + 8;
-	assert(first[0] == 0x00ffffff && first[1] == 0x00ffffff);
-	assert(first[2] == 0x00203b58);
+	/* Compare every glyph row and horizontal pixel with the actual old page
+	 * painter and its pinned GLYPH_FONT, not a separately invented bitmap. */
+	struct panel_line line = {0};
+	for (unsigned i = 0; i < 95; ++i)
+		line.text[i] = (char)(32 + i);
+	line.fg = 0x00ffffff;
+	line.bg = 0x00203b58;
+	uint32_t reference[119 * 12];
+	for (unsigned gy = 0; gy < 14; ++gy) {
+		panel_cells(reference, gy, g.scale, g.cols, &line, NULL);
+		for (unsigned sy = 0; sy < g.scale; ++sy) {
+			unsigned y = gy * g.scale + sy;
+			enuma_live_raster_row(&fb, &g, y, line.text);
+			uint32_t *actual = (uint32_t *)(memory + GUARD + (size_t)(g.top + y) * STRIDE) + 8;
+			assert(!memcmp(reference, actual, sizeof(reference)));
+		}
+	}
 	fb.mapped = bytes - STRIDE;
 	assert(!enuma_live_geometry(&fb, &g));
 	fb.mapped = bytes;
