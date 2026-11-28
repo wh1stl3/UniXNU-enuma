@@ -4,7 +4,7 @@
 
 ## 设备
 
-- 当前运行 once-panel r1 `d36f7cd515921517948b8f1a1c910257c0eb9dcb363431fefd119e927563866c`，停在诊断页；最近一次重启为 2026-11-28 15:41 +08:00。见 [观察](once-panel-20261128.md)。
+- 最新主控转述为 SYS 179 r1 单次上机，见 [观察](bb-kdebug-trace-device-20261128.md)；当前 live 状态未核验。
 
 ## 观察与判读
 
@@ -18,7 +18,7 @@
 
 - keystore-panel 的本地 `sample.inc` 因既有 sheng 派生文本版权通知边界未纳入提交；仓内候选源码不完整。见 [记录](keystore-panel-20261127.md)。
 - 完整地址版 `09dfc4b7acb92a877b42a8c37d75544cc747c3ee1fcc428b77ce46a69f81af5a`：已构建，Astra `deep_reviewer` PASS WITH CONDITIONS，`verifier` PASS，未刷写、未上机。见 [记录](ustack-symbolize-20261128.md)。
-- SYS 180 kdebug 草案已阻塞；SYS 179 block 标记候选 `62d0aee13ca86815db0123367bf6f8999bc2cceb79860a8e7f78c863bd1cec4e` 已主机构建及同路径复建（`self-checked`），深审与独立复跑进行中、未上机；方案 A 参数为 `trace=1 trace_wrap=1 trace_typefilter=S0x2b8a`。见 [记录](bb-kdebug-trace-20261128.md)。
+- SYS 180 草案已阻塞；SYS 179 r1 已单次上机、r2 已主机构建但待最终审查和独立复跑。见 [r1 观察](bb-kdebug-trace-device-20261128.md)及 [r2 记录](bb-kdebug-trace-r2-20261128.md)（`self-checked`）。
 
 ## claim 状态
 

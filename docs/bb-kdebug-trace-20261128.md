@@ -1,5 +1,8 @@
 # backboardd SYS 179 / boot kdebug 探针（2026-11-28）
 
+构建时快照；后续 r1 上机见 [观察](bb-kdebug-trace-device-20261128.md)，
+r2 候选见 [记录](bb-kdebug-trace-r2-20261128.md)。
+
 `self-checked`，仅主机；最终启动参数和并发 diff 待 `deep_reviewer`，最终构建
 及 fixture 待独立 `verifier`。未接设备、未建 claim、未刷写、未 push；正式
 阶段不提升。此候选不同于 `bb-kdebug-20261128` 的 SYS 180 阻塞草稿。
