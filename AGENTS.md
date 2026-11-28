@@ -7,7 +7,7 @@
 官方设备索引把 enuma 归档为 `SM8250`（系列名）；本仓与 board.toml 一律写 `SM8250-AC`。
 
 ## 基线
-- 2026-11-28 SYS 179 r1 单次观察与 r2 用户口述屏幕观察见 `docs/bb-kdebug-trace-device-20261128.md`、`docs/bb-kdebug-trace-r2-device-20261128.md`（`self-checked`，阶段不提升）。
+- 2026-11-28 SYS 179 r1 单次观察与 r2 口述、vision 抽帧观察见 `docs/bb-kdebug-trace-device-20261128.md`、`docs/bb-kdebug-trace-r2-device-20261128.md`（`self-checked`，阶段不提升）。
 - 活动基座：`D:/Code/PortingiOS/UniXNU`，固定 `693f5d9cae8a408dd18b39f3f9fdc4228c934241`；只读，不随上游HEAD自动换pin。
 - **已是官方 format 2**：`schema_version = 2`、`feeds.toml`（钉 `FFT-infra/UniXNU-sm8250-common@166235ec…`）、`dts/enuma.dts`、`configs/enuma_defconfig`、`patches/xnu/series`、`porting.toml`、`scripts/package.sh`、`.github/workflows/*`。
 - SoC 共享仓 `../UniXNU-sm8250-common` 是社区 `FFT-infra/UniXNU-sm8250-common`（kona：DTSI + 两条 SMP/拓扑补丁 + A650 GMU kit）的检出；origin 指本仓 fork，upstream 指 FFT-infra。同 SoC 的 alioth 已用它跑到桌面；**AC 特有的 CPU/GPU 频率档、电源票与热区仍须本板提供**。
