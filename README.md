@@ -2,7 +2,7 @@
 
 **2026-11-28 live 横幅（暂停，部分 `self-checked`）**：r8 deep FAIL，r9 仅部分修复；暂停原因和恢复条件见[记录](docs/bootprogress-live-banner-20261128.md)，不得部署。
 
-**2026-11-28 presenter sync skip r3（`self-checked`）**：单次 `boot_b` 刷写及后续单次重启见[设备记录](docs/bb-kdebug-trace-r3-presenter-skip-device-20261128.md)；等待录像，阶段不提升。
+**2026-11-28 presenter sync skip r3（`self-checked`）**：单次刷写、重启及更新后的用户口述见[设备记录](docs/bb-kdebug-trace-r3-presenter-skip-device-20261128.md)；等待录像和后续画面，阶段不提升。
 
 **2026-11-28 崩溃与 AKS（`self-checked`）**：`_main.cold.5+0x60` 对应 `main:354` 的 `Migration failed.`；AKS `reg=0 pub=1 match=1 aksid=998bcde4175b1d7a`。见[观察](docs/crash-keystore-observation-20261128.md)，阶段不提升。
 **2026-11-28 seed 路线（`self-checked`）**：MCM 使用随机 v4 UUID 目录，预补同名 SystemGroup 目录路线已证伪；见[观察](docs/crash-keystore-observation-20261128.md)。
