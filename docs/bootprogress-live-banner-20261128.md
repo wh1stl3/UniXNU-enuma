@@ -1,9 +1,49 @@
 # r2 交接后 live diagnostics 横幅（2026-11-28）
 
-主机候选 r8，`self-checked`；未部署、未接设备、未提升阶段。用户转述
+用户转述 `deep_reviewer` 对 r8 判定 **FAIL**。用户决定转向「alioth 离线
+对照 + block 6 标记/超时 panic」，横幅候选暂停；r9 仅完成换代和 update
+等待的部分修复。**非 waitable free/stop 拆分未完成，没有 r9 完整构建、
+复现结果或可部署候选，不得部署**；未接设备、未提升阶段。
+
+## r9 部分修复、暂停与恢复条件
+
+- `startHardware` 的 `UPDATE` 换代将横幅置 `DISABLED`，不再把换代当作
+  设备 `STOP`。同一次主机交错检查旧代已 pin 的晚到 copy 被槽身份检查
+  拒绝、新代 copy 准入并完成、旧横幅不再获得写行；单独检查真正
+  `STOP` 后旧代和新代均拒绝。模拟映射，不证明内核运行时寿命。
+- `startHardware` 在创建新映射前检查可等待上下文；update admission 对
+  非 waitable 直接拒绝且不调用等待，waitable 时使用现有的 scheduler
+  等待，不再复用 `yield` 自旋。现有 `enuma_live_retire()` 的非 waitable
+  自旋 **尚未修复**。
+- 阻塞依据：固定 XNU `libkern/c++/OSObject.cpp:203–229` 在虚调用 `free`
+  前将引用计数标为 `0xffff`；`libkern/libkern/c++/OSObject.h:273–285`
+  要求 `free` 返回时释放资源、最后调用父类。不能在 `free()` 里临时
+  retain `this` 并将整个对象排队。`iokit/Kernel/IOService.cpp:3139–3145`
+  在 `stop()` 返回后立即 close/detach；将整个 stop 延后也不能保持原有
+  同步顺序。当前 `EnumaLiveCopy` 在 pin lease 结束后仍持有指向对象
+  `bootMapping` 成员的引用，异步释放对象前还须解决这段生命周期。
+- 恢复时按用户转述的 `deep_reviewer` 设计完成：`free()` 只幂等关闭
+  准入、不等待且父类最后调用；真正 `stop()` 修改队列或释放映射前完成
+  排空，并证明整个同步调用与 stop 串行；为 `kickSwapQueue()` 和
+  `startHardware()` 的全部同步调用建立有效强引用。必要时仅按
+  `IOService::didTerminate` 契约延后终止，不把同步 copy 改为异步作业。
+  不得以超时释放、裸指针 worker 或返回后补做 `super::stop/free`
+  冒充修复。
+- 恢复验证还须覆盖五个对象生命周期冻结窗口、部分初始化且未 stop 的
+  free、终止时在途行/copy 的 barrier 顺序及 UPDATE 准入后未提交的交错；
+  保留本次换代三断言。完成后重新完整构建并在同一路径 `--pass2`，
+  再送 deep 复审和独立 verifier；本次暂停不授权恢复或设备操作。
+- 本次 `self-checked`：ASan/UBSan 两个主机 fixture（包括上述三断言及
+  非 waitable update 拒绝）；受影响的 `video_console.c` 与
+  `NativeLegacyDisplay.cpp` ARM64 编译单元各 exit 0。只做单对象编译，
+  没有链接、打包、`--pass2` 或独立 verifier 复跑。
+
+## r8 历史设计与构建（deep FAIL，不可部署）
+
+用户转述
 `deep_reviewer` 对 r5 判定 **FAIL / CHANGES REQUIRED**：退役未排空已准入
-copy，panic 与仅禁用横幅的路径未区分。r8 是修复后的新候选，尚未复审，
-最终构建与测试亦须 `verifier` 独立复跑；复审和单独设备授权之前不得部署。
+copy，panic 与仅禁用横幅的路径未区分。下列 r8 设计与构建是历史快照，
+不得把其主机测试误作 r8 审查通过。
 
 ## 目标与边界
 

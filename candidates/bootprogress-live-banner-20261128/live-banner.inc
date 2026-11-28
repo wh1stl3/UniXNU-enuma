@@ -46,14 +46,15 @@ int enuma_live_update_begin(void);
 int
 enuma_live_update_begin(void)
 {
-	return enuma_live_admit_update(&enuma_live_gate, enuma_live_wait, NULL);
+	return enuma_live_admit_update(&enuma_live_gate, enuma_bp_waitable(),
+	    enuma_bp_wait, NULL);
 }
 
 void enuma_live_update_replaced(void);
 void
 enuma_live_update_replaced(void)
 {
-	enuma_live_stop(&enuma_live_gate);
+	enuma_live_disable(&enuma_live_gate);
 }
 
 void enuma_live_update_end(void);

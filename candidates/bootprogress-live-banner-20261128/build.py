@@ -176,6 +176,10 @@ enuma_live_mapping_valid(const PE_Video *video)
                  "    void free() override {enuma_live_retire();stopVsync();")
     source = one(source, "    void stop(IOService *provider) override {\n",
                  "    void stop(IOService *provider) override {\n        enuma_live_retire();\n")
+    source = one(source, "    bool startHardware() override {\n        unsigned enabled=0;\n",
+                 "    bool startHardware() override {\n"
+                 "        if(!enuma_bp_scanout_context())return false;\n"
+                 "        unsigned enabled=0;\n")
     source = one(source,
                  "                OSSafeReleaseNULL(bootMapping);bootMapping=mapping;mapping=nullptr;primary=video.v_display==1;\n"
                  "                valid=native_legacy_gop_mapping_observed(this,bootMapping,width,height);",

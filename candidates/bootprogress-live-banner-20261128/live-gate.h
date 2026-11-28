@@ -98,11 +98,13 @@ enuma_live_busy(const struct enuma_live_gate *gate)
 }
 
 /* Publish or replace the mapping slot only with scanout admission closed.
- * A second publisher refuses instead of waiting on the first publisher. */
+ * Non-waitable callers and a second publisher refuse before changing state. */
 static inline int
-enuma_live_admit_update(struct enuma_live_gate *gate, void (*wait)(void *),
-    void *wait_arg)
+enuma_live_admit_update(struct enuma_live_gate *gate, int waitable,
+    void (*wait)(void *), void *wait_arg)
 {
+	if (!waitable)
+		return 0;
 	uint32_t old = __atomic_load_n(&gate->state, __ATOMIC_RELAXED);
 	do {
 		if (old & (ENUMA_LIVE_STOP | ENUMA_LIVE_PANIC | ENUMA_LIVE_UPDATE))

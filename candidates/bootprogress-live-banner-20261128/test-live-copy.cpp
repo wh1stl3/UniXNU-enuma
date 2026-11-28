@@ -86,13 +86,13 @@ enuma_live_retire(void)
 extern "C" int
 enuma_live_update_begin(void)
 {
-	return enuma_live_admit_update(&gate, wait_row, nullptr);
+	return enuma_live_admit_update(&gate, 1, wait_row, nullptr);
 }
 
 extern "C" void
 enuma_live_update_replaced(void)
 {
-	enuma_live_stop(&gate);
+	enuma_live_disable(&gate);
 }
 
 extern "C" void
@@ -117,16 +117,17 @@ until(const std::atomic<unsigned> &value, unsigned expected)
 		std::this_thread::yield();
 }
 
-/* Both stop and replacement close the same admission domain; replacement
- * differs only in what happens to the slot after the drain. */
+/* True retirement refuses both stale and subsequent mappings. */
 static void
-test_retire(bool replace)
+test_retire()
 {
 	reset();
 	IOMemoryMap original(1), replacement(2);
 	IOMemoryMap *slot = &original;
 	PE_Video video{true};
 	std::atomic<unsigned> prepared{0}, run{0}, copying{0}, finish{0}, retired{0};
+	EnumaLiveCopy late(slot);
+	assert(late.get() == &original);
 
 	assert(enuma_live_reserve_copy(&gate));
 	assert(enuma_live_copy_end(&gate, 1));
@@ -152,7 +153,7 @@ test_retire(bool replace)
 		enuma_live_retire();
 		assert(barrier.load() == 1);
 		original.valid = false;
-		slot = replace ? &replacement : nullptr;
+		slot = nullptr;
 		retired = 1;
 	});
 	while (!(__atomic_load_n(&gate.state, __ATOMIC_ACQUIRE) & ENUMA_LIVE_STOP))
@@ -170,8 +171,8 @@ test_retire(bool replace)
 	copy.join();
 	stop.join();
 	assert(retired.load() && !original.valid.load() && barrier.load() == 1);
-	assert(slot == (replace ? &replacement : nullptr));
-	assert(original.refs.load() == 1);
+	assert(slot == nullptr && !late.begin(&video));
+	slot = &replacement;
 	EnumaLiveCopy rejected(slot);
 	assert(rejected.get() == nullptr);
 }
@@ -236,22 +237,40 @@ test_mapping_publication_and_replacement()
 	reset();
 	IOMemoryMap original(6), replacement(7);
 	IOMemoryMap *slot = nullptr;
+	PE_Video video{true};
 	assert(enuma_live_update_begin());
 	assert(!enuma_live_reserve_copy(&gate));
 	assert(!enuma_live_update_begin());
 	slot = &original;
 	enuma_live_update_end();
-	{
-		EnumaLiveCopy pin(slot);
-		assert(pin.get() == &original);
-	}
+	assert(enuma_live_reserve_copy(&gate));
+	assert(enuma_live_copy_end(&gate, 1));
+	EnumaLiveCopy old(slot);
+	assert(old.get() == &original); /* prepared, but not yet a pixel lease */
 	assert(enuma_live_update_begin());
 	assert(!enuma_live_reserve_copy(&gate));
 	enuma_live_update_replaced();
 	slot = &replacement;
 	enuma_live_update_end();
-	EnumaLiveCopy rejected(slot);
-	assert(rejected.get() == nullptr);
+	assert(!old.begin(&video)); /* a late old generation must not store */
+	assert(!(__atomic_load_n(&gate.state, __ATOMIC_ACQUIRE) & ENUMA_LIVE_STOP));
+	EnumaLiveCopy current(slot);
+	assert(current.get() == &replacement && current.begin(&video));
+	assert(current.get()->generation == 7 && current.get()->valid.load());
+	current.complete(); /* a new generation can complete normal scanout */
+	assert(!enuma_live_row_begin(&gate)); /* old banner remains disabled */
+}
+
+static void
+test_nonwaitable_update_refused()
+{
+	reset();
+	assert(enuma_live_reserve_copy(&gate));
+	uint32_t before = __atomic_load_n(&gate.state, __ATOMIC_ACQUIRE);
+	assert(!enuma_live_admit_update(&gate, 0, wait_row, nullptr));
+	assert(__atomic_load_n(&gate.state, __ATOMIC_ACQUIRE) == before);
+	assert(waits.load() == 0);
+	(void)enuma_live_copy_end(&gate, 0);
 }
 
 static void
@@ -305,14 +324,14 @@ test_panic_cancels_waiting_update()
 int
 main()
 {
-	test_retire(false);
-	test_retire(true);
+	test_retire();
 	test_panic_between_prepare_and_reserve();
 	test_panic_while_waiting();
 	test_banner_only_disabled();
 	test_mapping_publication_and_replacement();
+	test_nonwaitable_update_refused();
 	test_retire_waits_for_publication();
 	test_panic_cancels_waiting_update();
-	puts("live copy stop/replace, publication, panic and banner-only disable: ok");
+	puts("live copy replacement, retirement, update context and panic: ok");
 	return 0;
 }
