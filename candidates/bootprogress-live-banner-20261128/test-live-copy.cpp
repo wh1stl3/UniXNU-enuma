@@ -76,11 +76,35 @@ enuma_live_copy_done(int completed)
 }
 
 extern "C" void
-enuma_live_retire(void)
+enuma_live_close(void)
 {
 	enuma_live_stop(&gate);
+}
+
+extern "C" void
+enuma_live_drain(void)
+{
 	while (enuma_live_busy(&gate))
 		std::this_thread::yield();
+}
+
+static void
+enuma_live_retire()
+{
+	enuma_live_close();
+	enuma_live_drain();
+}
+
+extern "C" int
+enuma_live_operation_begin(void)
+{
+	return enuma_live_begin_operation(&gate);
+}
+
+extern "C" void
+enuma_live_operation_end(void)
+{
+	enuma_live_end_operation(&gate);
 }
 
 extern "C" int
@@ -321,6 +345,90 @@ test_panic_cancels_waiting_update()
 	assert(!enuma_live_busy(&gate));
 }
 
+static void
+test_full_operation_and_free()
+{
+	for (unsigned window = 0; window < 5; ++window) {
+		reset();
+		IOMemoryMap object(window);
+		IOMemoryMap mapping(window);
+		IOMemoryMap *slot = &mapping;
+		PE_Video video{true};
+		std::atomic<unsigned> entered{0}, resume{0}, retired{0}, draining{0};
+		std::thread operation([&] {
+			EnumaLiveReference<IOMemoryMap> owner(object);
+			auto freeze = [&] {
+				entered = 1;
+				until(resume, 1);
+				assert(object.refs.load() == 1);
+			};
+			if (!window)
+				freeze(); /* strong owner waiting for gated callback */
+			EnumaLiveOperation admitted_operation;
+			if (!window) {
+				assert(!admitted_operation);
+				return;
+			}
+			assert(admitted_operation);
+			if (window == 1) {
+				freeze(); /* admitted, before slot pin */
+				EnumaLiveCopy copy(slot);
+				assert(!copy.get());
+			} else {
+				EnumaLiveCopy copy(slot);
+				if (window == 2) {
+					freeze(); /* pin dropped, retained mapping still held */
+					assert(copy.get() == &mapping && !copy.begin(&video));
+				} else {
+					assert(copy.begin(&video));
+					if (window == 3)
+						freeze(); /* stores authorized, before barrier */
+					copy.complete();
+					if (window == 4)
+						freeze(); /* after barrier, completion still in flight */
+				}
+			}
+		});
+		until(entered, 1);
+		object.release(); /* independently drop original reference */
+		enuma_live_close();
+		assert(enuma_live_busy(&gate) == (window != 0));
+		std::thread stop([&] {
+			draining = 1;
+			enuma_live_drain();
+			assert(mapping.refs.load() == 1);
+			assert(barrier.load() == (window >= 3 ? 1u : 0u));
+			retired = 1;
+		});
+		until(draining, 1);
+		if (window)
+			assert(!retired.load());
+		else
+			until(retired, 1);
+		assert(!enuma_live_operation_begin());
+		resume = 1;
+		operation.join();
+		stop.join();
+		assert(retired.load() && object.refs.load() == 0);
+	}
+	reset();
+	enuma_live_close();
+	enuma_live_close();
+	assert(!enuma_live_busy(&gate) && !enuma_live_operation_begin());
+}
+
+static void
+test_uncommitted_update()
+{
+	reset();
+	assert(enuma_live_update_begin() && enuma_live_can_commit_update(&gate));
+	enuma_live_close();
+	assert(!enuma_live_can_commit_update(&gate));
+	assert(enuma_live_busy(&gate));
+	enuma_live_update_end();
+	enuma_live_drain();
+}
+
 int
 main()
 {
@@ -332,6 +440,8 @@ main()
 	test_nonwaitable_update_refused();
 	test_retire_waits_for_publication();
 	test_panic_cancels_waiting_update();
+	test_full_operation_and_free();
+	test_uncommitted_update();
 	puts("live copy replacement, retirement, update context and panic: ok");
 	return 0;
 }

@@ -1,5 +1,109 @@
 # r2 交接后 live diagnostics 横幅（2026-11-28）
 
+## 2026-11-29：同 donor 等待链候选
+
+本轮用户恢复候选并明确授权复制指定 sheng 原始源码；只做主机候选，不部署。
+包底是 presenter-sync-skip r3；保留两个 backboardd fixup、SYS 179 trace、
+ADT、trustcache 和 scratch seed。默认配方和 series 不变。
+
+### 来源
+
+`UniXNU/UniXNU-sheng` 的历史 `da9fab96aea0b5dcdb3bef730b10397276514dac`
+和 `0c2046b84dbee545e7e3923eb74d7bb1ce020978` 的 `board.toml:9–15`
+均默认 `iPad7,1 / iPadOS 17.7.11 / 21H461`。五个文件在这两次提交
+逐字节相同，因此统一使用 `da9fab9`。比较点 `c8f92b208068eeaa4cd2b0f592671f04ee70076e`
+是缓存镜像的 `main`，默认 `ipados-27.0.1-24A446`，另有 21H461
+override；仅 `BootProcessProbe.c` 与同 donor 版本相同，其余四个不同。
+未以 27 的参数或行为推断 21H461。
+
+| `package/` 文件 | `da9fab9` Git blob | SPDX |
+| --- | --- | --- |
+| `BootProcessProbe.c` | `73a9ab327f7f7021a2679b3d02fda65b648cb428` | BSD-2-Clause-Patent |
+| `BootUiTraceProbe.c` | `fc3b4cc5824cfb415989b5f4bd351d46cb4a5039` | MIT |
+| `BootUiTraceCore.h` | `3ecf40ef79aa4e7ad7e0110d8b05301d2b805225` | MIT |
+| `BootUiTraceDetails.h` | `70baf550d4c5721fc94fdf96baf7dcf1bbcc11a6` | MIT |
+| `BootProgress.c` | `67d49e34bca6aa8dbe6d2875587ebfb52869b8cd` | MIT |
+
+`trace-stage.py` 复核 blob 后原样复制到本地候选输出，再生成带 SPDX
+标识的编译切片；保留进程遍历 ABI、寄存器提取、VM 读取和帧步进、
+detail 布局与原版 `px_text` 字形位序。Git 仅存 enuma 适配与提取器。
+用户授权仅作为本轮实施决定；四个 MIT 文件仍缺版权和许可正文，不宣称
+许可闭合，也不以 BSD 根许可替代。BSD 根许可原通知见[来源审计](bootprogress-source-provenance-20261126.md)。
+未使用此前扣留的 `page.h`/`sample.inc`；前置页保留 enuma 独立证据面板，
+但旧的长 UFS/日志和活动时间布局不在该候选中。字体沿用下文钉住的 enuma
+固件 `Font.h`。
+
+### 实现和审查边界
+
+- `wait-probe.inc` 用独立 kernel worker 按两秒周期采样目标（默认
+  SpringBoard）首线程及最多两跳。`proc_iterate` 回调只定位并引用 task；
+  `mach_msg2` 以固定 xnu-10063 的 `-47`、x1 options 和 x3 低半部
+  remote 解释，只在对应的 Mach 端口 wait 上尝试。每个 hop 复制当前
+  receive-right owner 的 `(pid, task_uniqueid)`，用两值复核后续
+  `proc_find`、拒绝 PID 复用与环。send-right owner 是候选关系，不等于
+  已确认等待者、消息匹配或因果栈。
+- task/thread/map/space 生命周期分开；只在 sched try-lock 内检查
+  TH 状态、保存态与有界 kernel frames，锁外读用户 map，复查线程
+  状态与切换计数后才允许跟随。renderer 只尝试复制完整快照，锁外格式化，
+  新 generation 主动提交刷新；超过六秒丢弃旧帧/边并明确标示陈旧。
+  缺页可阻塞 worker，但不阻塞扫描输出或退役。
+- `live-banner.inc` 用 119 列 × 22 行，前三类原观察继续保留，并为目标和
+  两跳各出 4 行 `STK`/`wait state`/`peer`/用户帧。1600×2560 上用 12×28
+  字格，区域 x=[8,1436)、y=[1928,2544)。像素仍按行租约保护；
+  真实首个 CPU scanout 才启用。本轮没有证明现场 logo 与横幅共存或连续可见。
+- `build.py` 注入的 Legacy wrapper 在入口持有强引用，并在已有
+  workloop gate 内同步运行（`startHardware` 在早期无 loop 时由
+  operation 槽串行化）。`free` 幂等关闭，不等该 gate；`stop` 先关闭再
+  排空行、copy、UPDATE 和完整 operation 后才触及队列和映射。非法
+  非 waitable/递归 `stop` 不排空也不继续释放，故障停止而不返回给
+  `actionStop`。非 waitable kick/start/update 直接拒绝。UPDATE 未经提交
+  检查遇 STOP/PANIC 则不发布；通过检查后的在途发布由 stop 排空。
+  换代置 `DISABLED`，不置 `STOP`；blank / half / BGRA 三路在第一次
+  store 前复核保留映射与槽一致，`dsb` 后出租约。panic 只关准入。
+
+须由 `deep_reviewer` 审定实际 family `getWorkLoop` 生命周期与调用域、
+`stop` 的 gate/锁顺序与重入可达性、失败启动和 `free`/banner VC backing、
+panic 交错、IPC port lock 对 receiver task ID 的保护、ABI、用户缺页
+和两跳竞态。主机 fixture 不建立这些内核运行时契约。
+
+### r5 主机结果（`self-checked`）
+
+`out/bootprogress-live-wait-20261129-r5/boot.img` 为 **169,951,232 B**，
+SHA-256 `9157a603cc67480724bfb57cebd9c1541c228ef61dd70ca561c8759e4e5020eb`。
+同路径 pass1 / `--pass2` 均退出 0，`reproduce.json` 中
+`same_path: true`、`identical: true`。相对 presenter-sync-skip r3，
+只有 FAT 中的 `Payloads/kernel.macho` 改变；槽余量 31,375,360 B。
+两遍 ASan/UBSan 跑过 gate/有界像素、95 glyph 与同 donor 原版
+`px_text` 像素对照、并发互斥、五个生命周期窗口、未提交 UPDATE、
+换代及 panic、PID 身份和缺页/三跳角色行 fixture（目标加两跳）。
+ARM64 重编两单元、native/prelink 无 undefined，最终三条 scanout
+copy 边与 stop/free 分离通过；`--inspect --check-vtable` 退出 0，
+复核 31 项原版 ABI 及 358 个 Legacy 槽。未接设备，未进行独立审验。
+
+复跑（WSL root；`<out>` 两遍相同，首遍为新的 `out/` 子目录）：
+
+```sh
+cd /mnt/d/Code/PortingiOS/enuma/UniXNU-enuma
+p=/home/wh1stl3/.local/bin/python3.11
+b=candidates/bootprogress-live-banner-20261128/build.py
+o=out/bootprogress-live-wait-verifier
+"$p" -B "$b" "$o"
+"$p" -B "$b" "$o" --pass2
+export PATH=/home/wh1stl3/.local/bin:/opt/unixnu-linux/llvm/bin:/usr/bin:/bin
+"$p" -B candidates/bootprogress-20261125/build-enuma-gop-legacy.py \
+  --candidate "$o/prelink.macho" --plan "$o/prelink.json" \
+  --source out/bootprogress-display-source-20261125 \
+  --tree /mnt/d/Code/PortingiOS/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree \
+  --inspect "$o/final-abi.json" \
+  --check-vtable out/bootprogress-full-link-20261125-r6/display/result.json
+cd /mnt/d/Code/PortingiOS/UniXNU
+"$p" -B scripts/porting-record.py check \
+  --device /mnt/d/Code/PortingiOS/enuma/UniXNU-enuma \
+  --base origin/feat/step10-ramblock-probe
+```
+
+## 2026-11-28 历史记录
+
 用户转述 `deep_reviewer` 对 r8 判定 **FAIL**。用户决定转向「alioth 离线
 对照 + block 6 标记/超时 panic」，横幅候选暂停；r9 仅完成换代和 update
 等待的部分修复。**非 waitable free/stop 拆分未完成，没有 r9 完整构建、
@@ -190,7 +294,7 @@ OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
 IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-独立 verifier 使用新的输出目录，在 WSL root：
+以下是 r8 历史复跑命令，需历史配方（不能用当前等待链版本代替）。在 WSL root：
 
 ```sh
 cd /mnt/d/Code/PortingiOS/enuma/UniXNU-enuma

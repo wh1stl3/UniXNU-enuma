@@ -8,9 +8,12 @@
 #include <string.h>
 
 #include "../bootprogress-20261125/framebuffer.h"
-#include "page.h"
+#include "boot-panel.h"
 #include "live-gate.h"
 #include "live-raster.h"
+
+static struct { uintptr_t frame; unsigned scale, stride; } display;
+#include "sheng-reference-pixels.inc"
 
 static struct enuma_live_gate gate;
 static unsigned writer_active, copies_active;
@@ -108,7 +111,7 @@ test_pixels(void)
 	struct bp_framebuffer fb = { memory + GUARD, bytes, W, H, STRIDE };
 	struct enuma_live_geometry g;
 	assert(enuma_live_geometry(&fb, &g));
-	assert(g.scale == 2 && g.cols == 119 && g.top == 2264 && g.height == 280);
+	assert(g.scale == 2 && g.cols == 119 && g.top == 1928 && g.height == 616);
 	for (unsigned y = 0; y < g.height; ++y)
 		enuma_live_raster_row(&fb, &g, y, "A");
 	for (unsigned y = 0; y < H; ++y) {
@@ -123,21 +126,23 @@ test_pixels(void)
 		assert(memory[i] == 0xa5);
 		assert(memory[GUARD + bytes + i] == 0xa5);
 	}
-	/* Compare every glyph row and horizontal pixel with the actual old page
-	 * painter and its pinned GLYPH_FONT, not a separately invented bitmap. */
+	/* Compare every glyph pixel against the same-donor original px_text. */
 	struct panel_line line = {0};
 	for (unsigned i = 0; i < 95; ++i)
 		line.text[i] = (char)(32 + i);
 	line.fg = 0x00ffffff;
 	line.bg = 0x00203b58;
-	uint32_t reference[119 * 12];
+	uint32_t reference[28][119 * 12];
+	display.frame = (uintptr_t)reference;
+	display.scale = g.scale;
+	display.stride = sizeof(reference[0]);
+	px_text(0, 0, line.text, g.cols, line.fg, line.bg);
 	for (unsigned gy = 0; gy < 14; ++gy) {
-		panel_cells(reference, gy, g.scale, g.cols, &line, NULL);
 		for (unsigned sy = 0; sy < g.scale; ++sy) {
 			unsigned y = gy * g.scale + sy;
 			enuma_live_raster_row(&fb, &g, y, line.text);
 			uint32_t *actual = (uint32_t *)(memory + GUARD + (size_t)(g.top + y) * STRIDE) + 8;
-			assert(!memcmp(reference, actual, sizeof(reference)));
+			assert(!memcmp(reference[y], actual, sizeof(reference[y])));
 		}
 	}
 	fb.mapped = bytes - STRIDE;

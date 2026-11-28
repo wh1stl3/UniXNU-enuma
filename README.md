@@ -1,6 +1,6 @@
 # UniXNU-enuma
 
-**2026-11-28 live 横幅（暂停，部分 `self-checked`）**：r8 deep FAIL，r9 仅部分修复；暂停原因和恢复条件见[记录](docs/bootprogress-live-banner-20261128.md)，不得部署。
+**2026-11-29 live 横幅 + 等待链候选**：使用同 donor 的 sheng 源码，保留 presenter-sync-skip r3 参数；主机结果和许可欠债见[记录](docs/bootprogress-live-banner-20261128.md)。待 deep/独立复跑，不部署。
 
 **2026-11-28 presenter sync skip r3（`self-checked`）**：单次刷写、重启及更新后的用户口述见[设备记录](docs/bb-kdebug-trace-r3-presenter-skip-device-20261128.md)；等待录像和后续画面，阶段不提升。
 

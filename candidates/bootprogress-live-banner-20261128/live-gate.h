@@ -18,7 +18,8 @@ enum {
 	ENUMA_LIVE_READY = 1u << 28,
 	ENUMA_LIVE_UPDATE = 1u << 27,
 	ENUMA_LIVE_WRITING = 1u << 26,
-	ENUMA_LIVE_COUNT = ENUMA_LIVE_WRITING - 1
+	ENUMA_LIVE_OPERATION = 1u << 25,
+	ENUMA_LIVE_COUNT = ENUMA_LIVE_OPERATION - 1
 };
 
 static inline int
@@ -37,7 +38,9 @@ enuma_live_reserve_copy(struct enuma_live_gate *gate)
 static inline int
 enuma_live_row_begin(struct enuma_live_gate *gate)
 {
-	uint32_t old = ENUMA_LIVE_READY;
+	uint32_t old = __atomic_load_n(&gate->state, __ATOMIC_RELAXED);
+	if ((old & ~ENUMA_LIVE_OPERATION) != ENUMA_LIVE_READY)
+		return 0;
 	return __atomic_compare_exchange_n(&gate->state, &old,
 	    old | ENUMA_LIVE_WRITING, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
 }
@@ -91,10 +94,29 @@ enuma_live_writing(const struct enuma_live_gate *gate)
 }
 
 static inline int
+enuma_live_begin_operation(struct enuma_live_gate *gate)
+{
+	uint32_t old = __atomic_load_n(&gate->state, __ATOMIC_RELAXED);
+	do {
+		if (old & (ENUMA_LIVE_STOP | ENUMA_LIVE_PANIC | ENUMA_LIVE_OPERATION))
+			return 0;
+	} while (!__atomic_compare_exchange_n(&gate->state, &old,
+	    old | ENUMA_LIVE_OPERATION, 1, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED));
+	return 1;
+}
+
+static inline void
+enuma_live_end_operation(struct enuma_live_gate *gate)
+{
+	__atomic_fetch_and(&gate->state, ~ENUMA_LIVE_OPERATION, __ATOMIC_RELEASE);
+}
+
+static inline int
 enuma_live_busy(const struct enuma_live_gate *gate)
 {
 	return (__atomic_load_n(&gate->state, __ATOMIC_ACQUIRE) &
-	    (ENUMA_LIVE_UPDATE | ENUMA_LIVE_WRITING | ENUMA_LIVE_COUNT)) != 0;
+	    (ENUMA_LIVE_UPDATE | ENUMA_LIVE_WRITING | ENUMA_LIVE_OPERATION |
+	    ENUMA_LIVE_COUNT)) != 0;
 }
 
 /* Publish or replace the mapping slot only with scanout admission closed.
@@ -127,6 +149,14 @@ static inline void
 enuma_live_end_update(struct enuma_live_gate *gate)
 {
 	__atomic_fetch_and(&gate->state, ~ENUMA_LIVE_UPDATE, __ATOMIC_RELEASE);
+}
+
+static inline int
+enuma_live_can_commit_update(const struct enuma_live_gate *gate)
+{
+	/* STOP drains an update that crosses this point before STOP was set. */
+	return !(__atomic_load_n(&gate->state, __ATOMIC_ACQUIRE) &
+	    (ENUMA_LIVE_STOP | ENUMA_LIVE_PANIC));
 }
 
 /* The caller releases an admitted lease only after the final store barrier.

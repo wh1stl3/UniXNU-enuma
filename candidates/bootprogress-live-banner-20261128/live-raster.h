@@ -2,7 +2,7 @@
 #ifndef ENUMA_LIVE_RASTER_H
 #define ENUMA_LIVE_RASTER_H
 
-enum { LIVE_ROWS = 10, LIVE_COLS = 120 };
+enum { LIVE_DIAG_ROWS = 10, LIVE_ROWS = LIVE_DIAG_ROWS + 12, LIVE_COLS = 120 };
 struct enuma_live_geometry {
 	unsigned scale, cols, top, height;
 };
@@ -36,10 +36,14 @@ enuma_live_raster_row(const struct bp_framebuffer *fb,
 	volatile uint32_t *dst = (volatile uint32_t *)(fb->base +
 	    (size_t)(g->top + y) * fb->stride) + 8;
 	struct panel_line line;
-	snprintf(line.text, sizeof(line.text), "%s", text);
+	size_t n = strlen(text);
+	if (n >= sizeof(line.text))
+		n = sizeof(line.text) - 1;
+	memcpy(line.text, text, n);
+	line.text[n] = 0;
 	line.fg = textrow == 0 ? 0x00ffffff : 0x00e5e7eb;
 	line.bg = textrow == 0 ? 0x00203b58 : 0x000d1117;
-	panel_cells(dst, glyphrow, g->scale, g->cols, &line, NULL);
+	panel_cells(dst, glyphrow, g->scale, g->cols, &line);
 }
 
 #endif

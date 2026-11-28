@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Host-only r2 repack with a separately synchronized post-handoff banner."""
+"""Host-only presenter-skip r3 repack with post-handoff wait diagnostics."""
 import hashlib
 import importlib.util
 import json
@@ -19,28 +19,29 @@ HERE = Path(__file__).resolve().parent
 DEV = HERE.parents[1]
 CORE = DEV.parents[1] / "UniXNU"
 R1 = DEV / "out/bb-kdebug-trace-20261128-r1"
-R2 = DEV / "out/bb-kdebug-trace-20261128-r2"
+R2 = DEV / "out/bb-kdebug-trace-20261128-r3-presenter-skip"
 DISPLAY = DEV / "out/bootprogress-display-events-20261126-r4"
 R6_DISPLAY = DEV / "out/bootprogress-full-link-20261125-r6/display"
 FONT_DIR = DISPLAY / "reference"
 ARGS = [x for x in sys.argv[1:] if not x.startswith("--")]
 PASS2 = "--pass2" in sys.argv
-OUT = Path(ARGS[0]).resolve() if ARGS else DEV / "out/bootprogress-live-banner-20261128-r1"
+OUT = Path(ARGS[0]).resolve() if ARGS else DEV / "out/bootprogress-live-wait-20261129"
 EXTRACT = None
 EPOCH = 315532800
 CORE_PIN = "693f5d9cae8a408dd18b39f3f9fdc4228c934241"
 MEMBER = "::/EFI/UniXNU/"
 FIXUP = "text-fixup0=backboardd,23bcc,03cd0114,c0035fd6"
+FIXUP1 = "text-fixup1=backboardd,8ba08,452f0094,1f2003d5"
 TRACE = ("trace=1", "trace_wrap=1", "trace_typefilter=S0x2b8a")
 BASE_MEMBERS = {
-    "unixnu.toml": "0ab547ad99bd27c9485518af41b71acdde42682f81f3a082ee1fe064cfe5b7ea",
+    "unixnu.toml": "2b163491cf242cfcffc1428d23d4f15d31bb9f1df11a13485f061e6a48c04b07",
     "Payloads/kernel.macho": "bb7f0e0fb46440e440690e378ef722084864fc962433fde0d37947667f337e7b",
     "Payloads/kernel.macho.adt": "1fb896cf756f7cfbd93ac99ddb9ed6ac062ece28697a487708b6bbe3449a7457",
     "Payloads/kernel.macho.trustcache": "7416ca4f8377146626bb284e2133c76bee6cb4e3ee0af5d648b186235a7323a7",
     "Payloads/scratch-data.img": "2cf7601d6668b65d3cb5d9dd72c2cd7d5f10abb739068c7df9942f281d6635e2",
 }
 PINS = {
-    R2 / "boot.img": "8f1cf5aae9fe4dfffceb02de15d328dd56bfc124c9d80c3f2d4eaa0f83e9b4cc",
+    R2 / "boot.img": "21f272465f646a6df6023cf83df3539394ace63e9a3d7ed9ee6f22957dbfea02",
     R1 / "commands.json": "94e272d00718cb1604249af8dc47f00a8757ba3a73fedc43abef68140db38d2a",
     R1 / "link.filelist": "3a2cd34792afb6fcf804aab149c95676b79941ece155289ca3e3aa1676658b68",
     R1 / "video_console.c": "81b4fe597a6ac4b1ace16be18e2e3d8934882bdb8aa6578324d25f747c419dc5",
@@ -54,8 +55,6 @@ PINS = {
     FONT_DIR / "Font.h": "7749b211129f6f669f53fd9ee16b8e8dc9464aad41ba1bb6f7ce9b45c4eb2f1d",
 }
 PANEL = {
-    "sample.inc": "82215975c4fadfd1cee23d0879850bc9bbbacab5422d1631fc8fd8d300597f00",
-    "page.h": "d7201acc2329721eb7cd2f67e4b08ab1a3b107b62239f59990ac3846c68071e6",
     "page.inc": "bcd53cf4e79dd27fd478a510fc66cc2e9c74c7c1a53ebd0fc8bec8c0c5f4ae55",
     "refresh.inc": "86d9f88022ba30eb3c1fe41ce00577d741ff790bacf55f013f65a350d0bd2479",
     "display-events.h": "e8d01c28a9860d27143451cdac8597aad676d33b8c9f32ecc25639670a41851f",
@@ -109,7 +108,7 @@ def helper():
         directory = str(cwd or OUT)
         log = OUT / (tag + ("-pass2" if PASS2 else "") + ".log")
         timeout = (120 if Path(argv[0]).name in ("mcopy", "mdir") else
-                   30 if tag in ("test-live", "test-live-copy") else None)
+                    30 if tag in ("test-live", "test-live-copy", "test-wait-chain") else None)
         try:
             proc = subprocess.run(argv, cwd=directory, env=env or os.environ,
                                   stdin=subprocess.DEVNULL, start_new_session=True,
@@ -136,16 +135,21 @@ def stage():
     for name, expected in PANEL.items():
         need(sha(R1 / name) == expected, "panel input drift: " + name)
         shutil.copyfile(R1 / name, OUT / name)
-    for name in ("live-banner.inc", "live-gate.h", "live-copy.h", "live-raster.h"):
+    for name in ("live-banner.inc", "live-gate.h", "live-copy.h", "live-raster.h",
+                 "boot-panel.h", "wait-probe.inc", "wait-chain.h"):
         shutil.copyfile(HERE / name, OUT / name)
+    spec = importlib.util.spec_from_file_location("trace_stage", HERE / "trace-stage.py")
+    trace = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(trace)
+    trace.stage(DEV, OUT, need, one)
 
     source = (R1 / "renderer.inc").read_text()
     source = one(source, "extern void enuma_bp_panic(void);\n",
                  "static void enuma_live_panic(void);\nextern void enuma_bp_panic(void);\n")
     source = one(source, "\tbp_panic(&enuma_bp_gate);\n",
                  "\tenuma_live_panic();\n\tbp_panic(&enuma_bp_gate);\n")
-    source = one(source, '#include "refresh.inc"\n',
-                 '#include "live-banner.inc"\n#include "refresh.inc"\n')
+    source = one(source, '#include "sample.inc"\n#include "refresh.inc"\n',
+                  '#include "live-banner.inc"\n#include "refresh.inc"\n')
     source = one(source, "\tthread_call_setup_with_options(&enuma_bp_call, enuma_bp_refresh, NULL,\n",
                  "\tenuma_live_setup();\n\tthread_call_setup_with_options(&enuma_bp_call, enuma_bp_refresh, NULL,\n")
     (OUT / "renderer.inc").write_text(source)
@@ -173,17 +177,56 @@ enuma_live_mapping_valid(const PE_Video *video)
     source = one(source, "#include <pexpert/pexpert.h>\n",
                  '#include <pexpert/pexpert.h>\n#include "live-copy.h"\n')
     source = one(source, "    void free() override {stopVsync();",
-                 "    void free() override {enuma_live_retire();stopVsync();")
+                  "    void free() override {enuma_live_close();stopVsync();")
     source = one(source, "    void stop(IOService *provider) override {\n",
-                 "    void stop(IOService *provider) override {\n        enuma_live_retire();\n")
+                  "    void stop(IOService *provider) override {\n"
+                  "        enuma_live_close();\n        enuma_live_drain();\n")
+    source = one(source, "    void kickSwapQueue() override {\n        armVsync();\n",
+                 """    void kickSwapQueue() override {
+        if(!enuma_bp_scanout_context())return;
+        EnumaLiveReference<NativeLegacyDisplay> self(*this);
+        IOWorkLoop *loop=getWorkLoop();
+        if(!loop)return;
+        if(loop->inGate()){kickGated();return;}
+        EnumaLiveReference<IOWorkLoop> workloop(*loop);
+        auto action=[](OSObject *obj,void *,void *,void *,void *)->IOReturn {
+            static_cast<NativeLegacyDisplay *>(obj)->kickGated();
+            return kIOReturnSuccess;
+        };
+        loop->runAction(action,this);
+    }
+    __attribute__((noinline)) void kickGated() {
+        if(kicking){rekick=true;return;}
+        EnumaLiveOperation operation;
+        if(!operation)return;
+        kicking=true;
+        armVsync();
+""")
+    source = one(source, "        if(kicking){rekick=true;return;}\n        kicking=true;",
+                 "")
     source = one(source, "    bool startHardware() override {\n        unsigned enabled=0;\n",
-                 "    bool startHardware() override {\n"
-                 "        if(!enuma_bp_scanout_context())return false;\n"
-                 "        unsigned enabled=0;\n")
+                 """    bool startHardware() override {
+        if(!enuma_bp_scanout_context())return false;
+        EnumaLiveReference<NativeLegacyDisplay> self(*this);
+        IOWorkLoop *loop=getWorkLoop();
+        if(!loop || loop->inGate())return startHardwareGated();
+        EnumaLiveReference<IOWorkLoop> workloop(*loop);
+        auto action=[](OSObject *obj,void *,void *,void *,void *)->IOReturn {
+            return static_cast<NativeLegacyDisplay *>(obj)->startHardwareGated() ?
+                kIOReturnSuccess : kIOReturnNotReady;
+        };
+        return loop->runAction(action,this)==kIOReturnSuccess;
+    }
+    __attribute__((noinline)) bool startHardwareGated() {
+        EnumaLiveOperation operation;
+        if(!operation)return false;
+        unsigned enabled=0;
+""")
     source = one(source,
                  "                OSSafeReleaseNULL(bootMapping);bootMapping=mapping;mapping=nullptr;primary=video.v_display==1;\n"
                  "                valid=native_legacy_gop_mapping_observed(this,bootMapping,width,height);",
-                 "                if(!enuma_live_update_begin()){OSSafeReleaseNULL(mapping);return false;}\n"
+                  "                if(!enuma_live_update_begin()){OSSafeReleaseNULL(mapping);return false;}\n"
+                  "                if(!enuma_live_update_can_commit()){enuma_live_update_end();OSSafeReleaseNULL(mapping);return false;}\n"
                  "                IOMemoryMap *previous=bootMapping;\n"
                  "                if(previous)enuma_live_update_replaced();\n"
                  "                bootMapping=mapping;mapping=nullptr;primary=video.v_display==1;\n"
@@ -362,7 +405,7 @@ def pack(base, env):
     need(sha(overwrite_probe) == BASE_MEMBERS["unixnu.toml"],
          "noninteractive mcopy overwrite")
     before = members(base, payload, "before", env)
-    need(before == BASE_MEMBERS, "r2 extracted members")
+    need(before == BASE_MEMBERS, "r3 extracted members")
     staged = OUT / "staged-kernel.macho"
     shutil.copyfile(OUT / "prelink.macho", staged)
     os.utime(staged, (EPOCH, EPOCH))
@@ -372,12 +415,12 @@ def pack(base, env):
     after = members(base, payload, "after", env)
     changed = sorted(k for k in before if before[k] != after[k])
     need(changed == ["Payloads/kernel.macho"] and after[changed[0]] == sha(staged),
-         "unexpected r2 member changes")
+         "unexpected r3 member changes")
     config = tomllib.loads((EXTRACT / "after-unixnu.toml").read_text())
     args = next(x for x in config["entry"] if x["id"] == "xnu")["args"].split()
-    need(all(args.count(arg) == 1 for arg in (*TRACE, FIXUP)), "r2 trace/fixup args")
+    need(all(args.count(arg) == 1 for arg in (*TRACE, FIXUP, FIXUP1)), "r3 trace/fixup args")
 
-    # Reuse the exact r2 shim+FD+DTB kernel and official mkbootimg settings.
+    # Reuse the exact r3 shim+FD+DTB kernel and official mkbootimg settings.
     # This avoids bootimg.build's TemporaryDirectory deletion: no input or
     # pre-existing file is removed by this recipe.
     sys.path.insert(0, str(CORE / "scripts"))
@@ -424,12 +467,12 @@ def checks(base, env):
     kernel = OUT / "prelink.macho"
     kick = "__ZN19NativeLegacyDisplay8kickOnceEv"
     begin = "__ZN13EnumaLiveCopy5beginEPK8PE_Video"
-    start = "__ZN19NativeLegacyDisplay13startHardwareEv"
+    start = "__ZN19NativeLegacyDisplay18startHardwareGatedEv"
     stop = "__ZN19NativeLegacyDisplay4stopEP9IOService"
     free = "__ZN19NativeLegacyDisplay4freeEv"
     result = {}
-    for symbol in (kick, begin, start, stop, free, "_enuma_live_refresh", "_enuma_live_retire",
-                   "_enuma_live_copy_begin", "_enuma_live_copy_done", "_enuma_bp_panic"):
+    for symbol in (kick, begin, start, stop, free, "_enuma_live_refresh", "_enuma_live_close",
+                    "_enuma_live_copy_begin", "_enuma_live_copy_done", "_enuma_bp_panic"):
         text = base.run("disasm-" + symbol.lstrip("_"),
                         ["llvm-objdump", "-d", "--disassemble-symbols=" + symbol, kernel], env=env)
         need("<" + symbol + ">:" in text, "missing final symbol: " + symbol)
@@ -442,18 +485,21 @@ def checks(base, env):
     need(len(re.findall(r"\bbl\s+[^\n]*<_enuma_live_copy_begin>", result[begin])) == 1,
          "final begin-to-admission edge")
     need("<_enuma_live_copy_done>" in result[begin], "identity-rejection release edge")
-    for symbol in ("_enuma_live_update_begin", "_enuma_live_update_replaced", "_enuma_live_update_end"):
-        need(len(re.findall(r"\bbl\s+[^\n]*<" + symbol + ">", result[start])) == 1,
+    for symbol, count in (("_enuma_live_update_begin", 1), ("_enuma_live_update_can_commit", 1),
+                          ("_enuma_live_update_replaced", 1), ("_enuma_live_update_end", 2)):
+        need(len(re.findall(r"\bbl\s+[^\n]*<" + symbol + ">", result[start])) == count,
              "final mapping update edge: " + symbol)
     for symbol in (stop, free):
-        need("<_enuma_live_retire>" in result[symbol], "final retirement edge: " + symbol)
+        need("<_enuma_live_close>" in result[symbol], "final close edge: " + symbol)
+    need("<_enuma_live_drain>" in result[stop] and "<_enuma_live_drain>" not in result[free],
+         "final stop/free drain split")
     need("dsb" in result["_enuma_live_copy_done"], "final copy store barrier")
     need("<_enuma_live_copy_done>" in kick_code, "copy completion edge")
     need("<_enuma_bb_read>" in result["_enuma_live_refresh"], "live BB reader edge")
     return {"kick_prepare_edges": 3, "kick_live_copy_wrapper_edges": 3,
             "wrapper_live_copy_begin_edges": 1, "wrapper_rejection_releases": True,
             "kick_pin_begin_edges": 1, "kick_pin_end_edges": 1,
-            "mapping_update_edges": 3, "stop_free_retire_edges": True,
+             "mapping_update_edges": 5, "stop_free_drain_split": True,
             "copy_release_barrier": True,
             "live_copy_completion_present": True, "live_bb_reader_present": True,
             "zero_undefined_native_and_prelink": True}
@@ -476,6 +522,11 @@ def build():
              "-Werror", "-fsanitize=address,undefined", "-fno-pie", "-no-pie", "-pthread",
              "-I", HERE, HERE / "test-live-copy.cpp", "-o", OUT / "test-live-copy"], env=test_env)
     base.run("test-live-copy", [OUT / "test-live-copy"], env=test_env)
+    base.run("compile-test-wait-chain", ["/usr/bin/cc", "-std=gnu11", "-Wall",
+             "-Wextra", "-Werror", "-Wno-unused-function", "-fsanitize=address,undefined",
+             "-fno-pie", "-no-pie", "-I", OUT, HERE / "test-wait-chain.c",
+             "-o", OUT / "test-wait-chain"], env=test_env)
+    base.run("test-wait-chain", [OUT / "test-wait-chain"], env=test_env)
     slots = compile_link(base, env)
     result = pack(base, env)
     result["kernel_checks"] = checks(base, env)
