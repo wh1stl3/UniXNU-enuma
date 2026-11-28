@@ -9,6 +9,7 @@
 #include <libkern/c++/OSSymbol.h>
 #include <mach/kmod.h>
 #include <pexpert/pexpert.h>
+#include "EnumaAksReport.h"
 
 extern kmod_info_t g_kernel_kmod_info;
 extern "C" OSReturn OSKextRegisterBoardClasses(const char *, void (*)(void));
@@ -64,7 +65,6 @@ extern "C" void enuma_keystore_probe(void)
         else status = OSKextRegisterBoardClasses(g_kernel_kmod_info.name, native_keyevents_static_init);
         name->release();
     }
-    printf("enuma-aks: reg %#x\n", static_cast<unsigned>(status));
 
     IOService *service = status == kOSReturnSuccess ? native_keyevents_allocate() : nullptr;
     bool attached = service && service->init() && service->attach(provider);
@@ -73,12 +73,11 @@ extern "C" void enuma_keystore_probe(void)
         if (attached) service->detach(provider);
         OSSafeReleaseNULL(service);
     }
-    printf("enuma-aks: pub %d\n", published);
 
     OSDictionary *matching = published ? IOService::serviceMatching("AppleKeyStore") : nullptr;
     IOService *matched = matching ? IOService::waitForMatchingService(matching, 1000000000ULL) : nullptr;
-    printf("enuma-aks: match %d %.52s\n", matched && matched == service,
-        matched ? matched->getMetaClass()->getClassName() : "-");
+    const bool matched_self = matched && matched == service;
+    const char *matched_class = matched ? matched->getMetaClass()->getClassName() : "-";
     OSSafeReleaseNULL(matched);
     OSSafeReleaseNULL(matching);
 
@@ -92,5 +91,16 @@ extern "C" void enuma_keystore_probe(void)
         prefix[2 * i + 1] = digits[id[i] & 15];
     }
     prefix[2 * count] = '\0';
-    printf("enuma-aks: aksid %zu %s\n", size, count ? prefix : "-");
+
+    /* Publish the computed values for the diagnostic page fixed row. The
+     * panel only reads this structure; observed is stored last so a reader
+     * never sees a partially filled report. */
+    enuma_aks_report.reg = status;
+    enuma_aks_report.published = published ? 1 : 0;
+    enuma_aks_report.matched = matched_self ? 1 : 0;
+    strlcpy(enuma_aks_report.klass, matched_class, sizeof(enuma_aks_report.klass));
+    strlcpy(enuma_aks_report.id, count ? prefix : "0", sizeof(enuma_aks_report.id));
+    __atomic_store_n(&enuma_aks_report.observed, 1, __ATOMIC_RELEASE);
 }
+
+extern "C" struct enuma_aks_report enuma_aks_report = {};

@@ -1,5 +1,8 @@
 # 崩溃观测探针（2026-11-27）
 
+> 下方「仅主机」是构建当时的范围；后续实机观察和审查见
+> [崩溃与 AppleKeyStore 观察](crash-keystore-observation-20261128.md)。
+
 `self-checked`，仅主机侧。未接设备、未建 claim、未刷写、未 push；没有设备启动、
 运行期 Data 挂载、`mobileactivationd` 退出原因或持久化证据。本文件只记录候选
 构建、主机测试和静态反汇编核对，不提升阶段。

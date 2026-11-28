@@ -1,5 +1,10 @@
 # UniXNU-enuma
 
+**2026-11-28 崩溃与 AKS（`self-checked`）**：`_main.cold.5+0x60` 对应 `main:354` 的 `Migration failed.`；AKS `reg=0 pub=1 match=1 aksid=998bcde4175b1d7a`。见[观察](docs/crash-keystore-observation-20261128.md)，阶段不提升。
+**2026-11-28 seed 路线（`self-checked`）**：MCM 使用随机 v4 UUID 目录，预补同名 SystemGroup 目录路线已证伪；见[观察](docs/crash-keystore-observation-20261128.md)。
+**2026-11-28 USTACK（`self-checked`）**：已上机版 `n=4` 只有低 32 位；完整地址版 `09dfc4b7…` 已审已验、未刷写。见[观察](docs/once-panel-20261128.md)及[候选](docs/ustack-symbolize-20261128.md)。
+**2026-11-28 block 标记（`self-checked`）**：SYS 179 方案 A `trace=1 trace_wrap=1 trace_typefilter=S0x2b8a` 已主机构建，深审与独立复跑进行中、未上机；见[记录](docs/bb-kdebug-trace-20261128.md)。
+
 **display-chain r2 单次刷写及重启（2026-11-26，`self-checked`）**：见 [记录](docs/bootprogress-display-chain-r2-flash-20261126.md)；单帧观察，阶段不提升。
 
 **Legacy open r4 单次刷写及重启（2026-11-26，`self-checked`）**：见 [记录](docs/bootprogress-legacy-open-r4-flash-20261126.md)；启动未观察，阶段不提升。

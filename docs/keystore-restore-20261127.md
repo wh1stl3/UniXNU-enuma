@@ -1,5 +1,8 @@
 # 恢复 `XNU_ENUMA_KEYSTORE=1` 的 bsd_init.o 编译回归（2026-11-27）
 
+> 下方「仅主机」是构建当时的范围；后续实机观察和审查见
+> [崩溃与 AppleKeyStore 观察](crash-keystore-observation-20261128.md)。
+
 `self-checked`，仅主机侧。未接设备、未建 claim、未刷写、未 push。没有设备启动、
 `enuma-aks` 运行期输出、AppleKeyStore 注册/发布或持久化证据。本文件只记录候选
 构建、接线核对和静态差异，不提升阶段。
