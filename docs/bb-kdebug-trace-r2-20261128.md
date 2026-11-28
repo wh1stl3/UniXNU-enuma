@@ -1,5 +1,8 @@
 # backboardd CoreAccessories 绕过候选 r2（2026-11-28）
 
+> 本文为上机前主机快照；后续单次 boot 与审验状态见
+> [设备记录](bb-kdebug-trace-r2-device-20261128.md)。
+
 `self-checked`，仅主机；r2 未上机，最终 diff 待 `reviewer`、最终构建待独立
 `verifier`。不提升阶段。r1 设备观察见
 [独立记录](bb-kdebug-trace-device-20261128.md)。
