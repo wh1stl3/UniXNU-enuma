@@ -7,7 +7,7 @@
 官方设备索引把 enuma 归档为 `SM8250`（系列名）；本仓与 board.toml 一律写 `SM8250-AC`。
 
 ## 基线
-- 2026-11-29 live 等待链 r12 rowtag 单次 `boot_b` 刷写、未重启，见 `docs/bootprogress-live-wait-device-20261129.md`（`self-checked`）。
+- 2026-11-29 live 等待链 r12 rowtag 单次刷写及后续单次重启见 `docs/bootprogress-live-wait-device-20261129.md`；等待录像（`self-checked`）。
 - 2026-11-29 live 等待链 r11 单次刷写、重启及用户提供的 `vision` 判读见 `docs/bootprogress-live-wait-device-20261129.md`（`self-checked`）。
 - 2026-11-29 live 等待链 r10 单次刷写、重启及主控提供的离线符号化与录像转述见 `docs/bootprogress-live-wait-device-20261129.md`（`self-checked`）。
 - 2026-11-29 live 等待链 r9 单次刷写、重启及主控提供的 `vision` owner 页判读见 `docs/bootprogress-live-wait-device-20261129.md`（`self-checked`）。

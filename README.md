@@ -1,6 +1,6 @@
 # UniXNU-enuma
 
-**2026-11-29 live 等待链 r12 rowtag（`self-checked`）**：单次 `boot_b` 刷写、未重启，见[设备记录](docs/bootprogress-live-wait-device-20261129.md#r12-rowtag-最终审验与写前状态)；运行时未验证。
+**2026-11-29 live 等待链 r12 rowtag（`self-checked`）**：单次 `boot_b` 刷写及后续单次重启见[设备记录](docs/bootprogress-live-wait-device-20261129.md#r12-rowtag-最终审验与写前状态)；等待录像，阶段不提升。
 
 **2026-11-29 live 等待链 r11（`self-checked`）**：单次刷写、重启及用户提供的 `vision` 判读见[设备记录](docs/bootprogress-live-wait-device-20261129.md#r11-审验登记与上机判据)；阶段不提升。
 
