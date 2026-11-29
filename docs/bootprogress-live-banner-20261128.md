@@ -1,5 +1,68 @@
 # r2 交接后 live diagnostics 横幅（2026-11-28）
 
+## r11：SpringBoard / lsd 双根与深页占位（仅主机）
+
+以 r10 的源码和打包流程为基线；本轮源码基底为
+`d7f4327f2ec4bc903047ce5b29d6edc222fe0ccc`，活动 UniXNU 基座仍固定
+`693f5d9cae8a408dd18b39f3f9fdc4228c934241`，不随上游 HEAD 换 pin。
+
+- 第二根由 `backboardd/BB` 换为 `lsd/LS`，第一根保持
+  `SpringBoard/SB`。进程筛选和回调绑定仍按进程名精确比较；owner
+  快照根码来自标签首字母，第二根由 `B` 变为 `L`。`BB seq(last16)`
+  是独立的 backboardd trace 字段，保留不变。采样 lsd 不代表已证明
+  SpringBoard 的 XPC 对端就是 lsd。
+- 对新鲜、绑定仍有效但 `owner.applicable=false` 的 owner F9–F24
+  页，用冻结快照的普通栈第 0 切片格式化 `STK`、wait、rel 三行，
+  第四行显示 `OWNER<n> s=<根码><hex-gen> deep-stack=not-applicable`。
+  深页索引不传给普通栈 formatter。F1–F8、已解析 owner、失效及超时
+  分支均沿用 r10；必须按页眉 `snap=` 配对，不把占位当 owner 栈。
+- 22 行、119 显示列、12×28 字元、时间、24 帧 owner 上限和 wait
+  参数解码不变；未更改 framebuffer、copy、显示生命周期或终止 gate。
+  此结果未证明设备进程存在、界面运行、实时等待关系或持久化。
+
+主机结果（`self-checked`）：`out/bootprogress-live-wait-owner-r11/`
+与 `out/bootprogress-live-wait-owner-r11-cross/` 的 `boot.img` 均为
+169,951,232 B，SHA-256 均为
+`411119bf8dd10aa3471a2b052cc8b796875f508c57cb24c4c77fd1fa7f6a33f0`；
+跨目录 `cmp` 退出 0，主目录 `--pass2` 的 `identical` 为 `true`。
+四组 ASan/UBSan 主机测试覆盖既有身份、缺页隔离、显示 gate/copy，
+以及从实际源码提取的根选择、浅页与 F9–F24 占位、resolved、身份
+失效、timeout 和 stale。保留 `BB seq(last16)` 的源字符串检查；
+打包成员相对 presenter-sync-skip r3 仅替换 `Payloads/kernel.macho`。
+最终 Legacy ABI 检查 31 项、358 槽；`sys_ulock.o` 与三个 Legacy
+显示 C++ 对象的哈希均与 r10 相同。未接设备、未部署。
+
+待主控送 `deep_reviewer`：实际筛选与进程名复核、根码切换、
+深页占位与冻结身份、失效/超时及显示生命周期无变化。独立 `verifier`
+须在新目录重跑最终构建/测试与 ABI/记录检查；此候选尚未独立复核，
+不得将 r10 的审验或设备授权套用于 r11。
+
+独立复跑（WSL root，两个输出目录须不存在）：
+
+```sh
+cd /mnt/d/Code/PortingiOS/enuma/UniXNU-enuma
+p=/home/wh1stl3/.local/bin/python3.11
+b=candidates/bootprogress-live-banner-20261128/build.py
+a=out/bootprogress-live-wait-owner-r11-verify-a
+z=out/bootprogress-live-wait-owner-r11-verify-b
+"$p" -B "$b" "$a"
+"$p" -B "$b" "$z"
+"$p" -B "$b" "$a" --pass2
+sha256sum "$a/boot.img" "$z/boot.img"
+cmp "$a/boot.img" "$z/boot.img"
+export PATH=/home/wh1stl3/.local/bin:/opt/unixnu-linux/llvm/bin:/usr/bin:/bin
+"$p" -B candidates/bootprogress-20261125/build-enuma-gop-legacy.py \
+  --candidate "$a/prelink.macho" --plan "$a/prelink.json" \
+  --source out/bootprogress-display-source-20261125 \
+  --tree /mnt/d/Code/PortingiOS/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree \
+  --inspect "$a/final-abi.json" \
+  --check-vtable out/bootprogress-full-link-20261125-r6/display/result.json
+cd /mnt/d/Code/PortingiOS/UniXNU
+"$p" -B scripts/porting-record.py check \
+  --device /mnt/d/Code/PortingiOS/enuma/UniXNU-enuma \
+  --base origin/feat/step10-ramblock-probe
+```
+
 ## r10：同一 owner 快照的深栈与 Mach 入参（仅主机）
 
 本轮只给 r9 观察到的 SpringBoard owner 路径补诊断证据，不把目标 TID

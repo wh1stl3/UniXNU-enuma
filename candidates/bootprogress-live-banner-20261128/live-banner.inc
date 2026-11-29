@@ -23,8 +23,8 @@ static unsigned enuma_live_initialized;
 static char enuma_live_rows[LIVE_ROWS][LIVE_COLS];
 static char enuma_live_log[LIVE_LOG_BYTES + 1];
 static unsigned enuma_wait_worker_state[ENUMA_WAIT_ROOTS];
-static const char *const enuma_wait_focus[ENUMA_WAIT_ROOTS] = {"SpringBoard", "backboardd"};
-static const char *const enuma_wait_label[ENUMA_WAIT_ROOTS] = {"SB", "BB"};
+static const char *const enuma_wait_focus[ENUMA_WAIT_ROOTS] = {"SpringBoard", "lsd"};
+static const char *const enuma_wait_label[ENUMA_WAIT_ROOTS] = {"SB", "LS"};
 static uint64_t enuma_diag_epoch;
 static thread_t enuma_live_operation_owner;
 extern bool bsd_log_lock(bool);
@@ -428,8 +428,11 @@ enuma_live_sample_trace(uint64_t generation[ENUMA_WAIT_ROOTS])
 						    enuma_wait_label[root][0], (unsigned long long)f->generation, rows);
 					else if (page.slice < ENUMA_CHAIN_PAGES)
 						enuma_wait_format(&f->hop[i], i, page.slice, rows);
-					else
-						memset(rows, 0, ENUMA_WAIT_ROWS * LIVE_COLS);
+					else {
+						enuma_wait_format(&f->hop[i], i, 0, rows);
+						snprintf(rows[3], LIVE_COLS, "OWNER%u s=%c%llx deep-stack=not-applicable",
+						    i, enuma_wait_label[root][0], (unsigned long long)f->generation);
+					}
 				} else if (fresh && !page.owners) {
 					enuma_wait_format(&view->hop[i], i, page.slice, rows);
 				} else {

@@ -1108,6 +1108,20 @@ next_action = ["Continue the separately specified host-only live-banner candidat
 evidence = [{ kind = "source", reference = "docs/worktree-backlog-20261128.md", result = "Self-checked per-file content classification and SHA-256; no historical script execution or device access." }]
 
 [[area]]
+id = "enuma-live-wait-owner-r11"
+status = "planned"
+components = []
+paths = ["candidates/bootprogress-live-banner-20261128/**", "docs/bootprogress-live-banner-20261128.md"]
+inputs = ["R10 at d7f4327f2ec4bc903047ce5b29d6edc222fe0ccc; fixed UniXNU 693f5d9cae8a408dd18b39f3f9fdc4228c934241 and unchanged presenter-sync-skip r3 package inputs."]
+configuration = ["Keep SpringBoard/SB first; select lsd/LS second, with root code L. Preserve the independent BB trace, existing display lifecycle, 119x22 geometry, timing, 24 owner frames and wait arguments."]
+procedure = ["Build in two fresh output directories, rerun same-path pass2, compare boot images, run the actual extracted root-selection and page-format fixtures alongside existing identity, isolation and display gate tests, inspect final Legacy ABI and run porting-record check."]
+findings = ["For a valid frozen hop without an applicable owner, F9-F24 shows the first three lines of the ordinary stack formatter at slice zero and a root-and-generation-tagged not-applicable fourth line; shallow, resolved, invalid, stale and timeout branches remain unchanged.", "The selected process name is an independent diagnostic target, not proof that lsd is the SpringBoard XPC peer. BB seq(last16) remains a separate backboardd trace."]
+completion = ["Host self-check: four ASan/UBSan test suites, final Legacy ABI inspection with 31 checks and 358 slots, and comparisons of the unchanged sys_ulock and three Legacy display objects against r10. Two distinct output directories produced identical boot images; primary pass2 returned identical=true."]
+limits = ["No device action, runtime validation, independent deep review or verifier replay. R10's review and device authorization do not apply to r11. Frozen data requires matching root and generation; the placeholder is not an owner stack."]
+next_action = ["Parent to send the final candidate to deep_reviewer and independent verifier; no device action without separate authorization."]
+evidence = [{ kind = "host", reference = "docs/bootprogress-live-banner-20261128.md", revision = "d7f4327f2ec4bc903047ce5b29d6edc222fe0ccc", command = "WSL root build.py out/bootprogress-live-wait-owner-r11 and out/bootprogress-live-wait-owner-r11-cross; primary --pass2; cmp; final --inspect --check-vtable", result = "Built from the recorded pre-change base with this change. Both boot images 169951232 bytes, SHA-256 411119bf8dd10aa3471a2b052cc8b796875f508c57cb24c4c77fd1fa7f6a33f0; cmp exit 0, pass2 identical=true. Self-checked only; no device action." }]
+
+[[area]]
 id = "enuma-live-wait-owner-r10"
 status = "planned"
 components = []

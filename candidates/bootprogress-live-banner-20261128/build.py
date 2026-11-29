@@ -113,7 +113,8 @@ def helper():
         directory = str(cwd or OUT)
         log = OUT / (tag + ("-pass2" if PASS2 else "") + ".log")
         timeout = (120 if Path(argv[0]).name in ("mcopy", "mdir") else
-                    30 if tag in ("test-live", "test-live-copy", "test-wait-chain") else None)
+                    30 if tag in ("test-live", "test-live-copy", "test-wait-chain",
+                                  "test-live-trace") else None)
         try:
             proc = subprocess.run(argv, cwd=directory, env=env or os.environ,
                                   stdin=subprocess.DEVNULL, start_new_session=True,
@@ -569,6 +570,25 @@ def checks(base, env):
              "owner_lookup_reference_present": True, "zero_undefined_native_and_prelink": True}
 
 
+def stage_trace_test():
+    banner = (HERE / "live-banner.inc").read_text()
+    probe = (HERE / "wait-probe.inc").read_text()
+
+    def section(source, start, end):
+        need(source.count(start) == 1 and source.count(end) == 1, "trace fixture anchors")
+        first, last = source.index(start), source.index(end)
+        need(first < last, "trace fixture anchor order")
+        return source[first:last]
+
+    need(banner.count('"BB seq(last16): %s"') == 1, "independent BB trace field")
+    focus = section(banner, "static const char *const enuma_wait_focus[",
+                    "static uint64_t enuma_diag_epoch;")
+    select = section(probe, "struct enuma_wait_select {", "static void\nwait_get_task(")
+    trace = section(banner, "static void\nenuma_live_sample_trace(",
+                    "static void\nenuma_live_refresh(")
+    (OUT / "test-live-trace-extract.inc").write_text(focus + select + trace)
+
+
 def build():
     need(subprocess.check_output(["git", "-C", str(CORE), "rev-parse", "HEAD"],
                                  text=True).strip() == CORE_PIN, "UniXNU pin drift")
@@ -592,6 +612,12 @@ def build():
              HERE / "test-wait-chain.c",
              "-o", OUT / "test-wait-chain"], env=test_env)
     base.run("test-wait-chain", [OUT / "test-wait-chain"], env=test_env)
+    stage_trace_test()
+    base.run("compile-test-live-trace", ["/usr/bin/cc", "-std=gnu11", "-Wall",
+             "-Wextra", "-Werror", "-Wno-unused-function", "-fsanitize=address,undefined",
+             "-fno-pie", "-no-pie", "-I", OUT, "-I", XNU_HEADERS,
+             HERE / "test-live-trace.c", "-o", OUT / "test-live-trace"], env=test_env)
+    base.run("test-live-trace", [OUT / "test-live-trace"], env=test_env)
     slots = compile_link(base, env)
     result = pack(base, env)
     result["kernel_checks"] = checks(base, env)
