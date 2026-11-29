@@ -552,5 +552,26 @@ r12 claim、未刷写或重启；最终审验在写前以提交
 - 已提示用户录像：查看 LS chain 是否命中方法体/completion adapter，
   并记录 TID、等待点、页眉及地址行 `s=L<gen>`。按上述审验条件，
   页眉、地址行和命中 TID/时间行必须同代且帧号清晰，撕裂或缺标即弃；
-  命中不证明处理了 SpringBoard 特定请求。录像、设备屏幕及
-  panic/崩溃/重启循环情况均待用户提供；正式阶段不提升。
+  命中不证明处理了 SpringBoard 特定请求。当时录像、设备屏幕及
+  panic/崩溃/重启循环情况尚待用户提供；后续关键帧判读见下。
+
+### r12 rowtag LS chain：用户提供的 vision 关键帧判读
+
+用户提供 `vision` 对 r12 录像的关键帧抽查，提取目录为本地
+`C:/Users/Administrator/AppData/Local/Temp/opencode/enuma-r12-handler-video-20261129/`。
+本记录作者未独立视觉复核；用户未提供具体帧文件名或时间戳，录像及
+帧图不入 Git。抽查不是逐帧全量。
+
+- 所报 LS/chain 关键帧均为 `no-hit checked=2 fail=0 trunc=1`；
+  `STK0 lsd p77 id=12f no selected thread`。未见 `LS0 s=L<gen>`
+  地址行，也无命中 TID/时间。
+- `checked=2` 是每轮实际检查数；`trunc=1` 表示浅栈在 8 帧处截断。
+  这是有覆盖缺口的 no-hit，不能据此认定请求未送达或全部线程均未
+  处理请求；不从未显示的地址行推断命中。
+- 所报关键帧中 `BB seq: D1 D2 DD DE` 不变，
+  `DISPLAY VALIDATE/PREPARE=1`；`SB gen 21→181`，
+  `CRASH` 的 `mobileactivationd` 继续。
+
+以上仅覆盖所抽查关键帧，不能排除帧间命中或变化；没有命中地址、
+TID/时间也无法检验命中栈的跨页同代配对。本记录轮未接设备或重启；
+不证明服务完成、图形交互或持久化，正式阶段不提升。
