@@ -1,5 +1,92 @@
 # r2 交接后 live diagnostics 横幅（2026-11-28）
 
+## r9：双根与 ulock owner（仅主机候选）
+
+r8 实机首帧的 `state=1 hint=10 trap=544` 不是 Mach 对端等待：
+XNU `thread.h:479`、`block_hint.h:43`、`syscalls.master:856` 分别对应
+`TH_WAIT`、`kThreadWaitUserLock`、`sys_ulock_wait2(operation, addr, value,
+timeout, value2)`。`opt` 与 `remote` 是 r8 的错误标签，不是 owner
+证据；首帧 `x1=0x201914878` 是锁地址。`sys_ulock.c:505–546` 按
+`x0` 低 8 位分 opcode（旧 syscall 515 转至 wait2）。
+
+- 固定 `d8b80295` 的 `bsd/kern/sys_ulock.c:164–167,681–742`
+  对私有 `UL_UNFAIR_LOCK`（02）维护 `ull_owner` 的 +1 thread 引用，
+  这是该对象**最近一次内核确认**的 owner，不是保证仍持锁的证明。
+  `:1048–1057` 可更新或清空它。compare-and-wait 类不建立 owner；
+  共享 unfair opcode 04 不在本候选解析域。只在用户态锁类型与
+  syscall 同时匹配时解码参数；非 Mach 不伪造 Mach 边。
+- 构建只将 `wait-owner.inc` 附在生成目录的固定 `sys_ulock.c` 后。
+  `ULL_MUST_EXIST` 以 `(waiter task, 用户地址)` 找既有对象，不分配、
+  不用 event 还原指针，也不读取晚到的用户锁字。先对比对象 event
+  和 opcode；持有 ull 锁期间由 Mach 编译单元 try-lock waiter，
+  复核状态/hint/event/c_switch，再给 cached owner 增一引用。
+  `ull_put` 后才按 owner 的实际 TID/任务代次取状态和用户帧；
+  读完再查一次对象、waiter 和 owner 身份。所有 owner 引用在锁外释放。
+  `owner=changed`/`unresolvable` 不保留旧 owner 栈。`ONCPU` 或
+  `RUNNABLE` 不读运行中的 PCB，显示 `user-stack=unavailable`。
+  `same` 是连续发布的相同身份/锁地址/操作/owner 组合次数，不是等待时长，
+  不能排除采样间已获锁或再次等待。
+- SpringBoard 和 backboardd 均标 `first`，不推断后者首线程是 render。
+  两个固定 worker 分别持有 draft/快照/锁及两跳预算；一根缺页不会占住
+  另一根的发布槽。超过 6 秒显示 `sample-timeout` 或 `stale`，不取消
+  在途 VM 读取。诊断页与 banner 共用 `up`（Mach uptime）和
+  `diag+`（首次诊断采样起的秒数，用于对齐录像）；每根保留自己的
+  `gen`、`age`、`sample_up`（该次遍历开始时刻，不是每帧同时采集）。
+- `cache_slide` 来自 XNU telemetry 所用的 task 字段：`task.c:1690` 的
+  `UINT32_MAX` 表未缓存，`vm_shared_region.c:1043–1048` 成功设置，
+  `0` 是有效值。前后核对 slide 及进程代次，缺同步采集的 cache UUID
+  不输出。无内核栈时只显示经复核且 XNU 能去 slide 的 `continuation`，
+  不显示参数或将其当作当前 PC；`k=ok` 表示取到至少首个合法内核帧，
+  非完整 unwind。
+- 矩形、22 行/119 列/12×28、row lease、copy、终止 gate 不改。
+  两根摘要常驻（替代最旧两条 EXIT 行），详情每三秒轮换根/owner 或
+  chain/帧组；每组最多四条完整地址，轮换可看到全部八个用户 FP 帧。
+
+**deep 待审**：`ull_get` bucket→ull 与新增 ull→sched try-lock、
+waitq/turnstile 的反向依赖、事件对象复用及 owner +1 引用、运行线程
+PCB 禁读和 continuation/stack handoff、exec 与 slide 稳定性、双 worker
+缺页隔离。主机测试不能建立这些内核契约；r8 的上机授权不延伸到 r9。
+
+### r9 主机结果（`self-checked`）
+
+`out/bootprogress-live-wait-owner-r9/boot.img` 与
+`out/bootprogress-live-wait-owner-r9-cross/boot.img` 均为 169,951,232 B，
+SHA-256 均为 `d06ab93d9859eb47abed6a33b3c745c768d150bf48980e2223e00937ddc605ef`；
+跨路径 `cmp` 退出 0；主目录 `--pass2` 退出 0、`identical: true`。
+交叉目录的初次组合命令用尽 120 秒，停在其 pass2；该轮不计为成功
+复建，后续主目录单独重跑 pass2。相对 presenter-sync-skip r3 只变内核成员。
+三个 Legacy C++ 对象与 r8 字节相同，ABI 检查 31 项和 358 槽；
+native/prelink 无 undefined，成品中有 owner lookup → waiter 检查和
+thread retain 边。ASan/UBSan wait fixture 核对四种 owner 标签、同组合
+计数及换 owner 重置、ULOCK/psynch 解码、完整帧切片、exec 清空、
+一根模拟 VM 缺页期间另一根八次发布；既有 gate/字体/并发 fixture 通过。
+
+独立复跑（WSL root；两个输出均须新建，给三次构建各自足够超时）：
+
+```sh
+cd /mnt/d/Code/PortingiOS/enuma/UniXNU-enuma
+p=/home/wh1stl3/.local/bin/python3.11
+b=candidates/bootprogress-live-banner-20261128/build.py
+a=out/bootprogress-live-wait-owner-r9-verify-a
+z=out/bootprogress-live-wait-owner-r9-verify-b
+"$p" -B "$b" "$a"
+"$p" -B "$b" "$z"
+"$p" -B "$b" "$a" --pass2
+sha256sum "$a/boot.img" "$z/boot.img"
+cmp "$a/boot.img" "$z/boot.img"
+export PATH=/home/wh1stl3/.local/bin:/opt/unixnu-linux/llvm/bin:/usr/bin:/bin
+"$p" -B candidates/bootprogress-20261125/build-enuma-gop-legacy.py \
+  --candidate "$a/prelink.macho" --plan "$a/prelink.json" \
+  --source out/bootprogress-display-source-20261125 \
+  --tree /mnt/d/Code/PortingiOS/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree \
+  --inspect "$a/final-abi.json" \
+  --check-vtable out/bootprogress-full-link-20261125-r6/display/result.json
+cd /mnt/d/Code/PortingiOS/UniXNU
+"$p" -B scripts/porting-record.py check \
+  --device /mnt/d/Code/PortingiOS/enuma/UniXNU-enuma \
+  --base origin/feat/step10-ramblock-probe
+```
+
 ## 2026-11-29：同 donor 等待链候选
 
 当时用户恢复候选并明确授权复制指定 sheng 原始源码；该轮只做主机候选。

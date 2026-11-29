@@ -5,6 +5,7 @@
 #include <ipc/ipc_port.h>
 #include <ipc/ipc_space.h>
 #include <vm/vm_map.h>
+#include <ptrauth.h>
 #include "wait-chain.h"
 #include "sheng-proc.inc"
 #include "sheng-trace.inc"
@@ -14,11 +15,28 @@ extern proc_t proc_find(int);
 extern int proc_rele(proc_t);
 extern int proc_pidversion(proc_t);
 extern uint64_t proc_uniqueid(proc_t);
+extern boolean_t machine_thread_on_core(thread_t);
+extern thread_t enuma_ulock_owner_observe(thread_t, uint64_t, unsigned, uint64_t, unsigned *);
 
-static unsigned wait_lock;
-static struct enuma_wait_snapshot wait_published;
-static uint64_t wait_generation;
+static struct enuma_wait_channel wait_channel[ENUMA_WAIT_ROOTS];
 static void enuma_live_trace_ready(void);
+
+int enuma_ulock_waiter_matches(thread_t, uint64_t, unsigned);
+int
+enuma_ulock_waiter_matches(thread_t waiter, uint64_t event, unsigned switches)
+{
+	int match = 0; /* busy, not a confirmed change */
+	bool irq = ml_set_interrupts_enabled(false);
+	if (simple_lock_try(&waiter->sched_lock, &thread_lck_grp)) {
+		unsigned mask = TH_WAIT | TH_RUN | TH_TERMINATE | TH_TERMINATE2;
+		match = (waiter->state & mask) == TH_WAIT &&
+		    waiter->block_hint == kThreadWaitUserLock &&
+		    waiter->c_switch == switches && waiter->wait_event == event ? 1 : -1;
+		thread_unlock(waiter);
+	}
+	ml_set_interrupts_enabled(irq);
+	return match;
+}
 
 static uint64_t
 wait_task_id(task_t task)
@@ -32,10 +50,7 @@ static void
 wait_lookup_peer(struct enuma_wait_hop *h, ipc_space_t space)
 {
 	struct bt_entry *e = &h->main.entry;
-	e->peer_code = PEER_NO_WAIT;
-	if ((h->state & (TH_WAIT | TH_RUN | TH_TERMINATE | TH_TERMINATE2)) != TH_WAIT ||
-	    (h->hint != kThreadWaitPortReceive && h->hint != kThreadWaitPortSetReceive &&
-	    h->hint != kThreadWaitPortSend && h->hint != kThreadWaitPortSendInTransit))
+	if (e->peer_code != PEER_OTHER_TRAP)
 		return;
 	/* syscall_sw.h: -47; mach_msg2_trap takes options in x1 and the
 	 * packed remote/local names in x3 (remote in the low half).
@@ -66,9 +81,62 @@ wait_lookup_peer(struct enuma_wait_hop *h, ipc_space_t space)
 	ip_mq_unlock(port);
 }
 
-static void
-wait_capture_task(struct enuma_wait_hop *h, task_t task)
+static uint32_t
+wait_cache_slide(task_t task)
 {
+	/* XNU uses UINT32_MAX until the shared-region mapping has supplied a
+	 * slide. Read the same cached field as telemetry, including valid zero. */
+	return __atomic_load_n(&task->task_shared_region_slide, __ATOMIC_ACQUIRE);
+}
+
+static uint64_t
+wait_continuation(thread_t thread)
+{
+	return VM_KERNEL_UNSLIDE((uintptr_t)ptrauth_strip(thread->continuation,
+	    ptrauth_key_function_pointer));
+}
+
+static void wait_capture_task(struct enuma_wait_hop *, task_t, thread_t, struct enuma_owner_sample *);
+
+static void
+wait_capture_owner(struct enuma_owner_sample *result, const struct enuma_wait_hop *h,
+    thread_t waiter, unsigned switches)
+{
+	const struct bt_entry *e = &h->main.entry;
+	if (!h->sleeping || h->hint != kThreadWaitUserLock || (e->trap != 515 && e->trap != 544))
+		return;
+	result->applicable = true;
+	result->status = enuma_owner_opcode((unsigned)e->regs[0] & 0xff);
+	if (result->status != OWNER_RESOLVED)
+		return;
+	thread_t owner = enuma_ulock_owner_observe(waiter, h->event, switches, e->regs[1], &result->status);
+	if (!owner)
+		return;
+	task_t owner_task = get_threadtask(owner); /* owner reference pins its task */
+	struct enuma_wait_hop *view = &result->thread;
+	view->observed = (struct enuma_wait_id){task_pid(owner_task), wait_task_id(owner_task)};
+	view->tid = thread_tid(owner);
+	wait_capture_task(view, owner_task, owner, NULL);
+	/* Recheck the waiter and cached owner under a fresh short lookup; the
+	 * owner's VM access above was outside any locks in this subsystem. */
+	unsigned verify;
+	thread_t again = enuma_ulock_owner_observe(waiter, h->event, switches, e->regs[1], &verify);
+	if (again != owner || view->observed.task_id != wait_task_id(owner_task) ||
+	    view->observed.pid != task_pid(owner_task) || view->status == WAIT_CHANGED) {
+		result->status = verify == OWNER_UNRESOLVABLE && !again ?
+		    OWNER_UNRESOLVABLE : OWNER_CHANGED;
+		enuma_wait_changed(view);
+	}
+	if (again)
+		thread_deallocate(again);
+	thread_deallocate(owner);
+}
+
+static void
+wait_capture_task(struct enuma_wait_hop *h, task_t task, thread_t selected,
+    struct enuma_owner_sample *owner)
+{
+	h->cache_slide = UINT32_MAX;
 	h->status = WAIT_TASK_BUSY;
 	if (!task_lock_try(task))
 		return;
@@ -79,10 +147,11 @@ wait_capture_task(struct enuma_wait_hop *h, task_t task)
 	}
 	vm_map_t map = task->map;
 	vm_map_reference(map);
+	h->cache_slide = wait_cache_slide(task);
 	ipc_space_t space = task->itk_space;
 	if (space)
 		is_reference(space);
-	thread_t thread = (thread_t)queue_first(&task->threads);
+	thread_t thread = selected ? selected : (thread_t)queue_first(&task->threads);
 	thread_reference(thread);
 	unsigned switches = 0;
 	h->status = WAIT_THREAD_BUSY;
@@ -91,9 +160,15 @@ wait_capture_task(struct enuma_wait_hop *h, task_t task)
 		h->tid = thread->thread_id;
 		h->state = (unsigned)thread->state;
 		h->hint = thread->block_hint;
+		h->sleeping = (h->state & (TH_WAIT | TH_RUN | TH_TERMINATE | TH_TERMINATE2)) == TH_WAIT;
+		h->runnable = (h->state & TH_RUN) != 0;
+		h->on_core = h->runnable && machine_thread_on_core(thread);
 		h->event = (uint64_t)thread->wait_event;
 		switches = thread->c_switch;
-		bt_kernel_stack(thread, h->kernel);
+		h->kstatus = bt_kernel_stack(thread, h->kernel);
+		if (h->kstatus == KSTACK_NO_STACK)
+			h->continuation = wait_continuation(thread);
+		h->main.entry.peer_code = enuma_wait_peer_class(h->sleeping, h->hint);
 		h->status = WAIT_NO_REGS;
 		arm_saved_state_t *saved = thread->machine.upcb;
 		/* Do not read a PCB a running thread may be updating on another CPU. */
@@ -109,25 +184,45 @@ wait_capture_task(struct enuma_wait_hop *h, task_t task)
 
 	if (h->status == WAIT_SAMPLED) {
 		struct bt_entry *e = &h->main.entry;
-		wait_lookup_peer(h, space);
+		if (!selected)
+			wait_lookup_peer(h, space);
+		if (owner)
+			wait_capture_owner(owner, h, thread, switches);
 		if (!e->error)
 			bt_walk(e, read_user, map);
 		memcpy(h->main.frames, e->frames, sizeof(e->frames));
+	}
+	if (h->status == WAIT_SAMPLED || h->status == WAIT_NO_REGS) {
 		irq = ml_set_interrupts_enabled(false);
 		bool stable = false;
 		if (simple_lock_try(&thread->sched_lock, &thread_lck_grp)) {
 			stable = switches == thread->c_switch && h->state == (unsigned)thread->state &&
 			    h->hint == thread->block_hint && h->event == (uint64_t)thread->wait_event;
+			if (stable && h->kstatus == KSTACK_NO_STACK)
+				stable = !thread->kernel_stack && h->continuation == wait_continuation(thread);
 			thread_unlock(thread);
 		}
 		ml_set_interrupts_enabled(irq);
-		if (!stable) {
+		if (!stable || wait_cache_slide(task) != h->cache_slide) {
 			enuma_wait_changed(h);
+			if (owner && owner->applicable) {
+				owner->status = OWNER_CHANGED;
+				enuma_wait_changed(&owner->thread);
+			}
 		}
 	}
 	h->event = VM_KERNEL_UNSLIDE_OR_PERM(h->event);
-	for (unsigned i = 0; i < BT_KFRAMES && h->kernel[i]; ++i)
-		h->kernel[i] = VM_KERNEL_UNSLIDE(h->kernel[i]);
+	if (h->kstatus == KSTACK_OK) {
+		for (unsigned i = 0; i < BT_KFRAMES; ++i) {
+			h->kernel[i] = VM_KERNEL_UNSLIDE(h->kernel[i]);
+			if (!h->kernel[i]) {
+				memset(&h->kernel[i], 0, (BT_KFRAMES - i) * sizeof(h->kernel[0]));
+				if (!i)
+					h->kstatus = KSTACK_INVALID;
+				break;
+			}
+		}
+	}
 	thread_deallocate(thread);
 	if (space)
 		is_release(space);
@@ -196,12 +291,13 @@ wait_selected_capture(proc_t proc, void *arg)
 }
 
 static void
-wait_capture(const char *focus)
+wait_capture(struct enuma_wait_channel *channel, const char *focus)
 {
-	static struct enuma_wait_snapshot draft;
-	memset(&draft, 0, sizeof(draft));
-	draft.started = mach_absolute_time();
-	struct enuma_wait_hop *h = &draft.hop[0];
+	struct enuma_wait_snapshot *draft = &channel->draft;
+	memset(draft, 0, sizeof(*draft));
+	draft->started = mach_absolute_time();
+	__atomic_store_n(&channel->active_since, draft->started, __ATOMIC_RELEASE);
+	struct enuma_wait_hop *h = &draft->hop[0];
 	h->status = WAIT_MISSING;
 	strlcpy(h->name, focus, sizeof(h->name));
 	struct enuma_wait_select pick = { .name = focus, .hop = h };
@@ -209,20 +305,23 @@ wait_capture(const char *focus)
 	    &pick, wait_selected, &pick);
 	struct enuma_wait_proc bound = pick.proc;
 	for (unsigned i = 0; i < ENUMA_WAIT_HOPS && bound.task; ++i) {
-		h = &draft.hop[i];
+		h = &draft->hop[i];
 		if (wait_identity_current(h, &bound)) {
-			wait_capture_task(h, bound.task);
-			(void)wait_identity_current(h, &bound);
+			wait_capture_task(h, bound.task, THREAD_NULL, &draft->owner[i]);
+			if (!wait_identity_current(h, &bound) && draft->owner[i].applicable) {
+				draft->owner[i].status = OWNER_CHANGED;
+				enuma_wait_changed(&draft->owner[i].thread);
+			}
 		}
 		task_deallocate(bound.task);
 		bound = (struct enuma_wait_proc){0};
 		if (i + 1 == ENUMA_WAIT_HOPS || !h->peer.task_id)
 			break;
-		struct enuma_wait_hop *next = &draft.hop[i + 1];
+		struct enuma_wait_hop *next = &draft->hop[i + 1];
 		next->expected = h->peer;
 		next->status = WAIT_MISSING;
 		for (unsigned j = 0; j <= i; ++j)
-			if (enuma_wait_same(draft.hop[j].observed, next->expected))
+			if (enuma_wait_same(draft->hop[j].observed, next->expected))
 				next->status = WAIT_CYCLE;
 		if (next->status == WAIT_CYCLE)
 			break;
@@ -232,21 +331,8 @@ wait_capture(const char *focus)
 			proc_rele(proc);
 		}
 	}
-	if (!__atomic_exchange_n(&wait_lock, 1, __ATOMIC_ACQUIRE)) {
-		draft.generation = wait_published.generation + 1;
-		wait_published = draft;
-		__atomic_store_n(&wait_generation, draft.generation, __ATOMIC_RELEASE);
-		__atomic_store_n(&wait_lock, 0, __ATOMIC_RELEASE);
+	bool published = enuma_wait_publish(channel);
+	__atomic_store_n(&channel->active_since, 0, __ATOMIC_RELEASE);
+	if (published)
 		enuma_live_trace_ready();
-	}
-}
-
-static bool
-wait_snapshot(struct enuma_wait_snapshot *out)
-{
-	if (__atomic_exchange_n(&wait_lock, 1, __ATOMIC_ACQUIRE))
-		return false;
-	*out = wait_published;
-	__atomic_store_n(&wait_lock, 0, __ATOMIC_RELEASE);
-	return true;
 }

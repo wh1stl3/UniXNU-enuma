@@ -42,14 +42,17 @@ def stage(dev, out, need, one):
     regs = trace[start:trace.index("\n  }", start)]
     start = trace.index("static void bt_kernel_stack(")
     stack = trace[start:trace.index("#define BT_ROLES", start)]
+    stack = one(stack, "static void bt_kernel_stack", "static unsigned bt_kernel_stack")
     stack = one(stack, " if(!thread->kernel_stack)return;", """
- if((thread->state & (TH_WAIT|TH_RUN|TH_TERMINATE|TH_TERMINATE2)) != TH_WAIT)return;
- if(!thread->kernel_stack || kernel_stack_size<16)return;""")
+ if((thread->state & (TH_WAIT|TH_RUN|TH_TERMINATE|TH_TERMINATE2)) != TH_WAIT)return KSTACK_NA;
+ if(!thread->kernel_stack)return KSTACK_NO_STACK;
+ if(kernel_stack_size<16)return KSTACK_INVALID;""")
     stack = one(stack, " uint64_t fp=state->machine.ss.fp;out[0]=state->machine.ss.lr;",
                 """ if((uintptr_t)state<low || sizeof(*state)>high-low ||
-    (uintptr_t)state>high-sizeof(*state))return;
+    (uintptr_t)state>high-sizeof(*state))return KSTACK_INVALID;
  uint64_t fp=state->machine.ss.fp;out[0]=state->machine.ss.lr;""")
     stack = one(stack, "fp+16<=high", "fp<=high-16")
+    stack = stack.rstrip()[:-1] + " return out[0] ? KSTACK_OK : KSTACK_INVALID;\n}\n"
     (out / "sheng-trace.inc").write_text(
         "// SPDX-License-Identifier: MIT\n#define BT_KFRAMES 12\n" + read + stack +
         "static void sheng_read_regs(arm_saved_state_t *state, struct bt_entry *e) {\n" +

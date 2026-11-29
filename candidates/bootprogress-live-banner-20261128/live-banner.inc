@@ -22,7 +22,10 @@ static thread_call_data_t enuma_live_call;
 static unsigned enuma_live_initialized;
 static char enuma_live_rows[LIVE_ROWS][LIVE_COLS];
 static char enuma_live_log[LIVE_LOG_BYTES + 1];
-static unsigned enuma_wait_worker_state;
+static unsigned enuma_wait_worker_state[ENUMA_WAIT_ROOTS];
+static const char *const enuma_wait_focus[ENUMA_WAIT_ROOTS] = {"SpringBoard", "backboardd"};
+static const char *const enuma_wait_label[ENUMA_WAIT_ROOTS] = {"SB", "BB"};
+static uint64_t enuma_diag_epoch;
 static thread_t enuma_live_operation_owner;
 extern bool bsd_log_lock(bool);
 extern void bsd_log_unlock(void);
@@ -53,14 +56,13 @@ enuma_live_trace_ready(void)
 }
 
 static void
-enuma_wait_worker(void *arg __unused, wait_result_t result __unused)
+enuma_wait_worker(void *arg, wait_result_t result __unused)
 {
-	char focus[32] = "SpringBoard";
-	PE_parse_boot_argn("boot-ui-focus2", focus, sizeof(focus));
-	focus[sizeof(focus) - 1] = 0;
+	unsigned root = (unsigned)(uintptr_t)arg;
+	struct enuma_wait_channel *channel = &wait_channel[root];
 	while (enuma_live_open()) {
-		wait_capture(focus);
-		if (assert_wait_timeout((event_t)&enuma_wait_worker_state, THREAD_UNINT,
+		wait_capture(channel, enuma_wait_focus[root]);
+		if (assert_wait_timeout((event_t)channel, THREAD_UNINT,
 		    2, NSEC_PER_SEC) == THREAD_WAITING)
 			thread_block(THREAD_CONTINUE_NULL);
 	}
@@ -219,8 +221,7 @@ enuma_live_log_lines(void)
 	ml_set_interrupts_enabled(ints);
 	snprintf(enuma_live_rows[5], LIVE_COLS, "PROC census: %s",
 	    available ? "not retained in msgbuf tail" : "msgbuf busy");
-	for (unsigned i = 7; i < LIVE_DIAG_ROWS; ++i)
-		snprintf(enuma_live_rows[i], LIVE_COLS, "EXIT: not retained in msgbuf tail");
+	snprintf(enuma_live_rows[7], LIVE_COLS, "EXIT: not retained in msgbuf tail");
 	if (!available)
 		return;
 
@@ -242,8 +243,6 @@ enuma_live_log_lines(void)
 		if (census)
 			snprintf(enuma_live_rows[5], LIVE_COLS, "PROC census (one-shot): %.92s", census);
 		if (exit) {
-			for (unsigned i = LIVE_DIAG_ROWS - 1; i > 7; --i)
-				memcpy(enuma_live_rows[i], enuma_live_rows[i - 1], LIVE_COLS);
 			snprintf(enuma_live_rows[7], LIVE_COLS, "EXIT (msgbuf): %.100s", exit);
 			++exits;
 		}
@@ -253,6 +252,24 @@ enuma_live_log_lines(void)
 }
 
 /* Retain enuma's early evidence panels without the withheld sample/painter. */
+static uint64_t
+enuma_diag_ms(uint64_t ticks)
+{
+	uint64_t ns;
+	absolutetime_to_nanoseconds(ticks, &ns);
+	return ns / NSEC_PER_MSEC;
+}
+
+static uint64_t
+enuma_diag_elapsed(uint64_t now)
+{
+	uint64_t epoch = 0;
+	if (__atomic_compare_exchange_n(&enuma_diag_epoch, &epoch, now, false,
+	    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+		epoch = now;
+	return enuma_diag_ms(now >= epoch ? now - epoch : 0);
+}
+
 static void
 panel_sample(struct panel_page *page)
 {
@@ -262,7 +279,13 @@ panel_sample(struct panel_page *page)
 	struct enuma_bp_run_report run;
 	bool proc_ok = enuma_bp_proc_snapshot(&proc);
 	memset(page, 0, sizeof(*page));
-	panel_line(&page->main[0], "UniXNU enuma | boot diagnostics", PANEL_WHITE, 0x203b58);
+	uint64_t ticks = mach_absolute_time();
+	unsigned long long up = enuma_diag_ms(ticks), elapsed = enuma_diag_elapsed(ticks);
+	snprintf(page->main[0].text, PANEL_COLS,
+	    "UniXNU enuma | boot diagnostics | up=%llu.%03llus diag+%llu.%03llus",
+	    up / 1000, up % 1000, elapsed / 1000, elapsed % 1000);
+	page->main[0].fg = PANEL_WHITE;
+	page->main[0].bg = 0x203b58;
 	snprintf(page->main[5].text, PANEL_COLS, "boot checkpoint=%u",
 	    __atomic_load_n(&enuma_bp_stage, __ATOMIC_RELAXED));
 	page->main[5].fg = PANEL_CYAN;
@@ -336,33 +359,66 @@ enuma_live_sample(void)
 	enuma_live_log_lines();
 }
 
-static uint64_t
-enuma_live_sample_trace(void)
+static void
+enuma_live_sample_trace(uint64_t generation[ENUMA_WAIT_ROOTS])
 {
-	static struct enuma_wait_snapshot sample;
-	(void)wait_snapshot(&sample);
-	uint64_t age = 0;
-	if (sample.generation)
-		absolutetime_to_nanoseconds(mach_absolute_time() - sample.started, &age);
-	bool fresh = sample.generation && age <= 6 * (uint64_t)NSEC_PER_SEC;
+	static struct enuma_wait_snapshot sample[ENUMA_WAIT_ROOTS];
+	const uint64_t now = mach_absolute_time();
+	unsigned long long up = enuma_diag_ms(now), elapsed = enuma_diag_elapsed(now);
+	const unsigned phase = (unsigned)(elapsed / 3000 % (ENUMA_WAIT_ROOTS * 4));
+	const unsigned active_root = phase % ENUMA_WAIT_ROOTS;
+	const unsigned frame_slice = phase / (2 * ENUMA_WAIT_ROOTS);
+	const bool owners = (phase / ENUMA_WAIT_ROOTS) % 2 == 0;
+	const uint64_t stale_ms = ENUMA_WAIT_STALE_SEC * 1000;
 	snprintf(enuma_live_rows[0], LIVE_COLS,
-	    "UniXNU enuma | live diagnostics | wait chain gen=%llu age=%llums%s",
-	    (unsigned long long)sample.generation,
-	    (unsigned long long)(age / NSEC_PER_MSEC), fresh ? "" : " stale/unavailable");
-	for (unsigned i = 0; i < ENUMA_WAIT_HOPS; ++i) {
-		char (*rows)[LIVE_COLS] = &enuma_live_rows[LIVE_DIAG_ROWS + i * ENUMA_WAIT_ROWS];
-		if (fresh) {
-			enuma_wait_format(&sample.hop[i], i, rows);
+	    "UniXNU enuma | up=%llu.%03llus diag+%llu.%03llus | detail=%s/%s F%u-%u",
+	    up / 1000, up % 1000, elapsed / 1000, elapsed % 1000, enuma_wait_label[active_root],
+	    owners ? "owner" : "chain", 1 + 4 * frame_slice, 4 + 4 * frame_slice);
+	for (unsigned root = 0; root < ENUMA_WAIT_ROOTS; ++root) {
+		struct enuma_wait_channel *channel = &wait_channel[root];
+		struct enuma_wait_snapshot *view = &sample[root];
+		(void)enuma_wait_read(channel, view);
+		generation[root] = view->generation;
+		uint64_t active = __atomic_load_n(&channel->active_since, __ATOMIC_ACQUIRE);
+		unsigned long long age = view->generation && now >= view->started ?
+		    enuma_diag_ms(now - view->started) : 0;
+		unsigned long long sampled = view->generation ? enuma_diag_ms(view->started) : 0;
+		bool timeout = active && now >= active && enuma_diag_ms(now - active) > stale_ms;
+		bool fresh = view->generation && age <= stale_ms && !timeout;
+		const char *status = timeout ? "sample-timeout" : fresh ? "fresh" :
+		    view->generation ? "stale" : enuma_wait_worker_state[root] == 2 ? "start-failed" : "awaiting";
+		const struct enuma_wait_hop *head = &view->hop[0];
+		const bool slide_valid = fresh && head->status == WAIT_SAMPLED && head->cache_slide != UINT32_MAX;
+		char slide[12] = "na";
+		if (slide_valid)
+			snprintf(slide, sizeof(slide), "%08x", head->cache_slide);
+		if (view->generation) {
+			snprintf(enuma_live_rows[8 + root], LIVE_COLS,
+			    "%s %s first gen=%llu age=%llums sample_up=%llu.%03llus %s cache_slide=%s",
+			    enuma_wait_label[root], enuma_wait_focus[root],
+			    (unsigned long long)view->generation, age, sampled / 1000, sampled % 1000,
+			    status, slide);
 		} else {
-			memset(rows, 0, ENUMA_WAIT_ROWS * LIVE_COLS);
-			snprintf(rows[0], LIVE_COLS, "STK%u %s", i, sample.generation ?
-			    "stale (worker has not published)" : (enuma_wait_worker_state == 2 ?
-			    "worker start failed" : "awaiting first sample"));
-			snprintf(rows[1], LIVE_COLS, "wait%u state=unavailable", i);
-			snprintf(rows[2], LIVE_COLS, "peer%u unavailable", i);
+			snprintf(enuma_live_rows[8 + root], LIVE_COLS,
+			    "%s %s first gen=0 age=na sample_up=na %s cache_slide=na",
+			    enuma_wait_label[root], enuma_wait_focus[root], status);
+		}
+		if (root == active_root) {
+			for (unsigned i = 0; i < ENUMA_WAIT_HOPS; ++i) {
+				char (*rows)[LIVE_COLS] = &enuma_live_rows[LIVE_DIAG_ROWS + i * ENUMA_WAIT_ROWS];
+				if (fresh && owners && view->owner[i].applicable) {
+					enuma_owner_format(&view->hop[i], &view->owner[i], i, frame_slice, rows);
+				} else if (fresh) {
+					enuma_wait_format(&view->hop[i], i, frame_slice, rows);
+				} else {
+					memset(rows, 0, ENUMA_WAIT_ROWS * LIVE_COLS);
+					snprintf(rows[0], LIVE_COLS, "STK%u %s", i, status);
+					snprintf(rows[1], LIVE_COLS, "wait=- state=unavailable");
+					snprintf(rows[2], LIVE_COLS, "rel=none reason=unavailable");
+				}
+			}
 		}
 	}
-	return sample.generation;
 }
 
 static void
@@ -377,16 +433,19 @@ enuma_live_refresh(void *a __unused, void *b __unused)
 		enuma_live_panic();
 		return;
 	}
-	if (!enuma_wait_worker_state) {
-		thread_t worker;
-		kern_return_t kr = kernel_thread_start_priority(enuma_wait_worker, NULL,
-		    BASEPRI_KERNEL, &worker);
-		enuma_wait_worker_state = kr == KERN_SUCCESS ? 1 : 2;
-		if (kr == KERN_SUCCESS)
-			thread_deallocate(worker);
+	for (unsigned root = 0; root < ENUMA_WAIT_ROOTS; ++root) {
+		if (!enuma_wait_worker_state[root]) {
+			thread_t worker;
+			kern_return_t kr = kernel_thread_start_priority(enuma_wait_worker, (void *)(uintptr_t)root,
+			    BASEPRI_KERNEL, &worker);
+			enuma_wait_worker_state[root] = kr == KERN_SUCCESS ? 1 : 2;
+			if (kr == KERN_SUCCESS)
+				thread_deallocate(worker);
+		}
 	}
 	enuma_live_sample();
-	uint64_t generation = enuma_live_sample_trace();
+	uint64_t generation[ENUMA_WAIT_ROOTS];
+	enuma_live_sample_trace(generation);
 	struct enuma_live_geometry geometry;
 	if (!enuma_live_geometry(fb, &geometry))
 		goto schedule;
@@ -408,8 +467,12 @@ schedule:
 		clock_interval_to_deadline(1, NSEC_PER_SEC, &deadline);
 		thread_call_enter_delayed(&enuma_live_call, deadline);
 		/* A publication can overlap this call's delayed reschedule. */
-		if (generation != __atomic_load_n(&wait_generation, __ATOMIC_ACQUIRE))
-			thread_call_enter(&enuma_live_call);
+		for (unsigned root = 0; root < ENUMA_WAIT_ROOTS; ++root) {
+			if (generation[root] != __atomic_load_n(&wait_channel[root].generation, __ATOMIC_ACQUIRE)) {
+				thread_call_enter(&enuma_live_call);
+				break;
+			}
+		}
 	}
 }
 

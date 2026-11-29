@@ -18,6 +18,8 @@ sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 DEV = HERE.parents[1]
 CORE = DEV.parents[1] / "UniXNU"
+XNU_HEADERS = CORE / "out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/osfmk"
+ULOCK = XNU_HEADERS.parent / "bsd/kern/sys_ulock.c"
 R1 = DEV / "out/bb-kdebug-trace-20261128-r1"
 R2 = DEV / "out/bb-kdebug-trace-20261128-r3-presenter-skip"
 DISPLAY = DEV / "out/bootprogress-display-events-20261126-r4"
@@ -41,6 +43,7 @@ BASE_MEMBERS = {
     "Payloads/scratch-data.img": "2cf7601d6668b65d3cb5d9dd72c2cd7d5f10abb739068c7df9942f281d6635e2",
 }
 PINS = {
+    ULOCK: "0882575230601b76769186e9871c003f2d5b8af08b9a64358149e919d2632427",
     R2 / "boot.img": "21f272465f646a6df6023cf83df3539394ace63e9a3d7ed9ee6f22957dbfea02",
     R1 / "commands.json": "94e272d00718cb1604249af8dc47f00a8757ba3a73fedc43abef68140db38d2a",
     R1 / "link.filelist": "3a2cd34792afb6fcf804aab149c95676b79941ece155289ca3e3aa1676658b68",
@@ -139,8 +142,10 @@ def stage():
         shutil.copyfile(R1 / name, OUT / name)
     shutil.copyfile(DISPLAY / "display-events.inc", OUT / "display-events.inc")
     for name in ("live-banner.inc", "live-gate.h", "live-copy.h", "live-raster.h",
-                 "boot-panel.h", "wait-probe.inc", "wait-chain.h", "live-provider.h"):
+                 "boot-panel.h", "wait-probe.inc", "wait-chain.h", "live-provider.h",
+                 "wait-owner.h", "wait-owner.inc"):
         shutil.copyfile(HERE / name, OUT / name)
+    (OUT / "sys_ulock.c").write_bytes(ULOCK.read_bytes() + b'\n#include "wait-owner.inc"\n')
     spec = importlib.util.spec_from_file_location("trace_stage", HERE / "trace-stage.py")
     trace = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(trace)
@@ -388,6 +393,9 @@ def compile_link(base, env):
     replay(base, "compile-video_console.o", commands["compile-video_console.o"],
            [(R1 / "video_console.c", OUT / "video_console.c"),
              (R1 / "video_console.o", OUT / "video_console.o")], env, prefix)
+    replay(base, "compile-sys_ulock.o", commands["compile-kdebug.o"],
+           [(R1 / "kdebug.c", OUT / "sys_ulock.c"), (R1 / "kdebug.o", OUT / "sys_ulock.o")],
+           env, prefix)
     replay(base, "compile-NativeLegacyDisplay.o", display["compile-NativeLegacyDisplay.o"],
            [(DISPLAY / "NativeLegacyDisplay.cpp", OUT / "NativeLegacyDisplay.cpp"),
              (DISPLAY / "NativeLegacyDisplay.o", OUT / "NativeLegacyDisplay.o")], env, prefix)
@@ -402,11 +410,15 @@ def compile_link(base, env):
            [(DISPLAY / "libEnumaGopLegacy.a", OUT / "libEnumaGopLegacy.a"),
             (DISPLAY / "NativeLegacyDisplay.late.o", OUT / "NativeLegacyDisplay.late.o"),
             (DISPLAY / "EnumaLegacyDisplay.o", OUT / "EnumaLegacyDisplay.o")], env)
-    for name in ("video_console.o", "NativeLegacyDisplay.late.o", "EnumaLegacyDisplay.o", "libEnumaGopLegacy.a"):
+    for name in ("video_console.o", "sys_ulock.o", "NativeLegacyDisplay.late.o",
+                 "EnumaLegacyDisplay.o", "libEnumaGopLegacy.a"):
         os.utime(OUT / name, (EPOCH, EPOCH))
     files = (R1 / "link.filelist").read_text()
     need(files.count(str(R1 / "video_console.o")) == 1, "video filelist entry")
-    (OUT / "link.filelist").write_text(files.replace(str(R1 / "video_console.o"), str(OUT / "video_console.o")))
+    original_ulock = [path for path in files.splitlines() if path.endswith("/bsd/DEVELOPMENT/sys_ulock.o")]
+    need(len(original_ulock) == 1, "ulock filelist entry")
+    (OUT / "link.filelist").write_text(files.replace(str(R1 / "video_console.o"),
+          str(OUT / "video_console.o")).replace(original_ulock[0], str(OUT / "sys_ulock.o")))
     replay(base, "link", commands["link"],
            [(R1 / "link.filelist", OUT / "link.filelist"),
             (R1 / "native.macho", OUT / "native.macho"),
@@ -542,13 +554,19 @@ def checks(base, env):
     need("dsb" in result["_enuma_live_copy_done"], "final copy store barrier")
     need("<_enuma_live_copy_done>" in kick_code, "copy completion edge")
     need("<_enuma_bb_read>" in result["_enuma_live_refresh"], "live BB reader edge")
+    owner = base.run("disasm-enuma_ulock_owner_observe",
+                     ["llvm-objdump", "-d", "--disassemble-symbols=_enuma_ulock_owner_observe", kernel],
+                     env=env)
+    need("<_enuma_ulock_owner_observe>:" in owner and "<_thread_reference>" in owner and
+         "<_enuma_ulock_waiter_matches>" in owner,
+         "final owner lookup/ref edge")
     return {"kick_prepare_edges": 3, "kick_live_copy_wrapper_edges": 3,
             "wrapper_live_copy_begin_edges": 1, "wrapper_rejection_releases": True,
             "kick_pin_begin_edges": 1, "kick_pin_end_edges": 1,
              "mapping_update_edges": 5, "stop_free_drain_split": True,
             "copy_release_barrier": True,
             "live_copy_completion_present": True, "live_bb_reader_present": True,
-            "zero_undefined_native_and_prelink": True}
+             "owner_lookup_reference_present": True, "zero_undefined_native_and_prelink": True}
 
 
 def build():
@@ -570,7 +588,8 @@ def build():
     base.run("test-live-copy", [OUT / "test-live-copy"], env=test_env)
     base.run("compile-test-wait-chain", ["/usr/bin/cc", "-std=gnu11", "-Wall",
              "-Wextra", "-Werror", "-Wno-unused-function", "-fsanitize=address,undefined",
-             "-fno-pie", "-no-pie", "-I", OUT, HERE / "test-wait-chain.c",
+             "-fno-pie", "-no-pie", "-pthread", "-I", OUT, "-I", XNU_HEADERS,
+             HERE / "test-wait-chain.c",
              "-o", OUT / "test-wait-chain"], env=test_env)
     base.run("test-wait-chain", [OUT / "test-wait-chain"], env=test_env)
     slots = compile_link(base, env)
