@@ -1,6 +1,6 @@
 # media-id 探针：早期全屏诊断页固定 MEDIA 行
 
-**主机候选，`self-checked`，未部署。** 基线为 r13（设备仓 `f50391d`，由 r12-rowtag 派生，基线 `boot.img` SHA-256 `b1296b5cd59019dbec3a1cb2fff2278660d51c825b3b2742be12d3fff3fe84ce`）。只重编 `video_console.o` 和 `libShengUfs.a(NativeUfs.o)`；r13 的 framebuffer map、`renderer.inc`、`refresh.inc`、draw gate 与显示归档/生命周期保持原样。`live-banner.inc` 同时包含早期 `panel_sample()` 和既有 post-handoff 观察器；本轮只改前者，不新增或接线 post-GUI 横幅。
+**候选提交时为主机候选，`self-checked`、未部署。** 基线为 r13（设备仓 `f50391d`，由 r12-rowtag 派生，基线 `boot.img` SHA-256 `b1296b5cd59019dbec3a1cb2fff2278660d51c825b3b2742be12d3fff3fe84ce`）。只重编 `video_console.o` 和 `libShengUfs.a(NativeUfs.o)`；r13 的 framebuffer map、`renderer.inc`、`refresh.inc`、draw gate 与显示归档/生命周期保持原样。`live-banner.inc` 同时包含早期 `panel_sample()` 和既有 post-handoff 观察器；本轮只改前者，不新增或接线 post-GUI 横幅。
 
 ## 接线和状态契约
 
@@ -37,4 +37,4 @@ cd ../../UniXNU
 "$p" -B scripts/porting-record.py check --device ../enuma/UniXNU-enuma --base origin/feat/step10-ramblock-probe
 ```
 
-待 deep 复审最终启动链、显示钩子、release/acquire 与终态无续行；待 verifier 独立复建。真实 framebuffer 可见性、descriptor 响应和阶段进度均未验证；本轮未接设备、刷写或重启。
+候选提交时待 deep 复审最终启动链、显示钩子、release/acquire 与终态无续行，待 verifier 独立复建；当时未接设备、刷写或重启。后续用户提供的审验、判据及设备操作见[设备记录](ufs-media-id-probe-device-20261130.md#固定-media-行候选最终审验与写前状态)。真实 framebuffer 可见性、descriptor 响应和阶段进度均未验证。

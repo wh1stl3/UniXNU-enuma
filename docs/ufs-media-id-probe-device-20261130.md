@@ -2,7 +2,7 @@
 
 ## 最终审验与写前状态
 
-用户本轮仅授权对唯一确认的 enuma 单次刷写 `boot_b`，**不重启、不
+旧候选刷写当轮用户仅授权对唯一确认的 enuma 单次刷写 `boot_b`，**不重启、不
 启动探针**；不刷其他分区、不重试、不对 nuwa 写入或改变其状态。
 审验对象为提交 `67a5b57a86a9e81de1c3bf5ac5f571ee7380195b` 与镜像
 `out/ufs-media-id-probe-20261130-a/boot.img`，169,951,232 B，
@@ -54,6 +54,35 @@ claim、未刷写或重启；最终审验在写前以提交
   exit 0。`00:16:53 +08:00` 写后仅对目标执行只读 `getvar product`，
   返回 `product: enuma`、exit 0；目标当时仍在 fastboot。
 - 无重试、其他分区刷写、切槽、临时 boot、reboot、continue 或设备
-  回读。本轮未启动探针、未观察任何 media-id 终态；刷写返回成功不
-  证明设备侧镜像内容、介质身份或跨启动稳定。等待主控指令，不自动
-  重启；默认准入、`storeBound`、mode 1/2 和正式阶段不变。
+  回读。该轮未启动探针、未观察任何 media-id 终态；刷写返回成功不
+  证明设备侧镜像内容、介质身份或跨启动稳定。该轮没有自动重启；
+  默认准入、`storeBound`、mode 1/2 和正式阶段不变。
+
+## 固定 MEDIA 行候选最终审验与写前状态
+
+用户本轮授权对唯一确认的 enuma 单次刷写 `boot_b`、成功后单次重启；
+不刷其他分区、不重试、不对 nuwa 写入或改变其状态。审验对象为提交
+`04dc22a879f3d247a4c50d495866bdff0759d7a4` 与镜像
+`out/ufs-media-panel-20261130-second/boot.img`，169,951,232 B，
+SHA-256 `729e8bd7371fead1350333627ca260ba3d06ee198a6bc83aa1207a14c8a9867d`。
+此前只刷未启动的是旧镜像 `4e30004f…d34e29e`，不是本次镜像。
+
+### 最终审验（用户提供）
+
+- `deep_reviewer` 会话 `ses_dddca4b8fffeCn2TCH4w8gNqoZ` 对上述提交
+  和镜像给出 **PASS WITH CONDITIONS**，仅限该哈希/参数、唯一 enuma
+  及当轮授权。成功须一帧完整可辨 `MEDIA complete`、VID、`sn`、
+  spec 与 64 个十六进制字符摘要；`sn` 是 serial 内容字节数，不是
+  原始串号。`denied/poison/timeout` 即停止，不重试；持续 `pending/na`、
+  无行或摘要不全记为未取得结果；root-wait 符合设计。
+- 一次 warm 会话一个样本，不能据此认定跨启动稳定；不置 `storeBound`、
+  不签发 ENUSTOR1、不开 mode 1/2，不改变默认准入。
+- `verifier` 会话 `ses_ddd50b792ffe9IW9o89nAOTokv` **PASS**：
+  两目录 boot 镜像均为上述大小和哈希；MEDIA/r13 差分 fixture、
+  宏关闭对照、链接边、ABI 358 槽及记录检查 48 区域通过。上述结果
+  为用户提供，登记者未复跑构建或审查。
+
+登记时主机自检指定新镜像大小与 SHA-256 匹配，尚未枚举设备、未建
+本候选新 claim、未刷写或重启。写前须逐台只读确认唯一 enuma，核对
+槽、解锁、容量和新镜像并创建独立 claim；刷写成功后才执行一次重启。
+提示用户录像/拍照，关注诊断页第 43 行固定 `MEDIA ...`。
