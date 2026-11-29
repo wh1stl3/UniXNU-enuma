@@ -1,0 +1,2634 @@
+{
+  "schema": 1,
+  "description": "Frozen r64 sources and exact host toolchain/dependency inputs; source snapshot includes inactive headers.",
+  "original_capture_sha256": "701376e90e392f149e622d9055649a78bd35c336cfff80353c34e263e5476ac9",
+  "command_sha256": "82fa96782b3da82197ebe04884d6e61b65ab0a45e888f9c10a7a48ae012f1624",
+  "tools": {
+    "compiler": {
+      "path": "/opt/unixnu-linux/llvm/bin/clang-24",
+      "sha256": "ef33ad671b357e1542747fd6776e32c36b01c8ad08aa29fe9f95ff7804cca8f0"
+    },
+    "ar": {
+      "path": "/usr/bin/llvm-ar",
+      "sha256": "08a0bd821e1bd875fa567f4867220426a05abb3e0833d445de86eecef2238304"
+    }
+  },
+  "original_dirs": {
+    "native": "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/out/ufs-sm8250-ustack-20261124-r64/source",
+    "headers": "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source",
+    "device": "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/package",
+    "ram": "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/out/ufs-sm8250-startroot-mode0-20261118-r1/self-check/ram-merged"
+  },
+  "source_files": {
+    "device/EnumaStoreGeometry.inc": "769981c7b24c9d298adcb9e0022dc013158e4ec785b906eee0d06d44220f6a09",
+    "headers/GccUfs.h": "1ef7030533184ecb7efebb8ad3a6fa8e155a8b5b9eea19a6a2af758027d483c3",
+    "headers/LICENSE": "d3cdce3b19df47f2e4dcafdfd54909eb9bc64ac722645ceb1feae58695c97b09",
+    "headers/ObservedSmmu-LICENSE": "d3cdce3b19df47f2e4dcafdfd54909eb9bc64ac722645ceb1feae58695c97b09",
+    "headers/RootCommands.h": "96fe7124912fa748c8aad410cfb02938b937578b288ebe45026f44a762492cdc",
+    "headers/RootDiagnostics.h": "0ad96da909e87d161b17694e32768a9d84500da96f975dcc6913535c413fde29",
+    "headers/RootLayout.h": "3e25127486a5102cd477fcfabd62366a3b3f02bb12a0b8db2294330a4b233484",
+    "headers/RootPublication.h": "3c289b44f4d7c082b3f214eda2d4225f53860dd007f4a89402bdc910f268aeda",
+    "headers/RootQueue.h": "2cb7dc70e08e9836b703bddced7485e0c4c625f4492b62b75529a845840a8aa7",
+    "headers/RootTransportLayout.h": "77699362f09e103ceda0d5f216d0be7749cdc1e88c6143ddd15ceb11dfd42e91",
+    "headers/RootWarmAdopt.h": "bbc53ca79789b34fd036261868860fbc85273aac583e0c2b699b942e3be5fcf2",
+    "headers/RootWarmCapture.h": "a51960c3e396b8a6a95ed40b0a27262d3df39213480307e4c120e9307c187e5b",
+    "headers/RootWarmDiagnostic.h": "fe3d56495fa1dc0acc389e815b1f14c63d35a4e601efaac28d412074b7afc1cf",
+    "headers/RootWarmInput.h": "873d7365237d75896ad8e25fc53ddb662c17c64dade05603411a10632557eb51",
+    "headers/RootWarmReport.h": "1efdc49a61744c34974478d4c8340d4e68963c11478da5597d213ba74a78c835",
+    "headers/RootWarmTarget.h": "43c3255b0431e6303ca83cedd8e613a4803c48a52e350fb885697f059c68075a",
+    "headers/RootWindowRead.h": "e8d98556290cf540204227f863b043eb09996bb87d38e1d6894b83b351c8d112",
+    "headers/SmmuTakeover.h": "54868bf0745ee6093627e73ba8cec9ac3c574446955c359463507d0f122f90a8",
+    "headers/TransferPoll.h": "742df51cdce6d06df6bf93294176f01305c9d1359c8ffdfb99daff7b76a1ece3",
+    "headers/UfsBypassExtent.h": "46af5cddb1c6d430626c39fc819bc601e70da8ead05f2c1c4c5b9090aa3c8290",
+    "headers/UfsEnumaReadContract.h": "7a7d6b2038b07a8baecfffac83ee5c70ca80d4f28e8b58c4ac96ce59274491b9",
+    "headers/UfsEnumaReadEntry.h": "1f350d8ee160cd28bb863f509a46948e926f5e47c4053d9b55a50b6051ee1301",
+    "headers/UfsEnumaReadPackets.h": "67e2a2ccf4cdf29b869cb0dffc19f1679e2cc5c1a7fc84bffac3a97792432414",
+    "headers/UfsEnumaReadTransport.h": "48d1742ee146f3137d79f969dcc4414a7081b7cd47759bda438cfb0d51e2f10c",
+    "headers/UfsObservationContract.h": "71a6d9c159a9a728b737a9c42e8ba9b731823d3f001beefe5e7050ec9fbd1aec",
+    "headers/UfsObservedSmmu.h": "cd1e3bc5e41ccc7958508d8a8a162c6cd13bfb8f8c7ed0ede98223eb4b158c99",
+    "headers/UfsObservedSmmuCapture.h": "6a539abd7f22a031bb4021c759466d85aada1e987e49b7ad8ed2f4035cb090d3",
+    "headers/UfsPlatformEntry.h": "0b62a648c23ce13213796f81083256f8d1a998cf71f1917b59e9bf9f4e0f98ff",
+    "headers/UfsPlatformResources.h": "31f1377ad007cc93b99417b1b2f37264f6f65963d0bd319c8eb43a0c86a43e8a",
+    "headers/UfsReuseAdmission.h": "5711198358051c6dfff40451fe41d86c8462c21e718cd5e04583d4a8a3836c16",
+    "headers/UfsReuseReport.h": "5adef792727c53717de052374f47fe642ca6d8388c3790bb16ba85a61d5fff3f",
+    "headers/UfsTakeoverGates.h": "855988545ad9acd63452b476845a947e46f31b1f26679e374371ab09147090fe",
+    "headers/UfsThreeIdDiagnostic.h": "0733c7cd70a71e0e32de983a1f757f0e23eaf67ce616caf46e392bda303e3b76",
+    "headers/UfsVersionDiagnostic.h": "bbec9149df899593aa98cae2d5004dfe71b324d3b321b4cc31eda64abfe091a2",
+    "headers/UfsVisibleRouteFields.h": "1d8a2f2d8f48b563b8a3eafe83d42d7befaa4d73f1b65a1d1166dff7715bcfc8",
+    "headers/UfsVisibleRoutesDiagnostic.h": "f0228378229d8cc0d13650828835a09778bccc93cb30d3725e814ee0e948eb07",
+    "headers/UfsVisibleRoutesReport.h": "66bed0e2497f866f4e40c941259acfd2814d163fec13316ef9ddd2008d3e358f",
+    "native/NativeUfs.cpp": "7ec57752896a57621ba02a14449a8b81fd15a79a8e0b5a92576c8b2548dfab6b",
+    "ram/LICENSE": "5b1d3d911103cb0f41641ec0964c5ac1f7e229f57aa072b6ac38bae913a1307b",
+    "ram/PersistOverlay.h": "d3de39a34bfeae5b2235a7bdde8653b658b395cd869300190c690e8b4f13616b",
+    "headers/tests/RootLayout.cpp": "e0fe37d24254847ad26e34c872f02b64a47993e0a8c77eeb0bc35a91841a9fe6",
+    "headers/tests/RootPublication.cpp": "18090bc6fad3f1de39ecd83bbb23e904a263520c22c89274b76e7e64276a5b2d",
+    "headers/tests/RootWindowRead.host.cpp": "671fcfd5046e00fed853e3e3141b8f8524474e7132ed3bd84562e175d8044d94"
+  },
+  "dependencies": [
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/san/kasan-blacklist-arm64",
+      "sha256": "06bd0c2b7af9fdc2553aba899a5238d0b6e284bd359750f4630fa2d4835f115e"
+    },
+    {
+      "root": "source",
+      "path": "native/NativeUfs.cpp",
+      "sha256": "7ec57752896a57621ba02a14449a8b81fd15a79a8e0b5a92576c8b2548dfab6b"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/meta_features.h",
+      "sha256": "d157200a4e0481e11d6b148a049da72ade3206a14c6b77e0c69661c78f2c00b8"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/iokitcpp.h",
+      "sha256": "09da9be8942ea8ec0f176e304998f408834bf53d4c6f03c91d7195f10e89da81"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/kdebug.h",
+      "sha256": "63e021288b7e70888d209ffbec5c526f483d39019eb6e68fcc619824435fe9a0"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/networking.h",
+      "sha256": "18f691a09f699bfdadf0c5c78601bda0f5392bd38e4b088ffd0abe4cfce4787d"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/hibernation.h",
+      "sha256": "74e3720b223356e924a95605d1d4e5b5f2828de147cd9a01af5e869efd83b969"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/crypto.h",
+      "sha256": "f539558eeb8cb90cb31c83651d0a990de9aba2c86b2b0e1dc680ced5a30d3a57"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/config_dtrace.h",
+      "sha256": "f8c1ac08c61f8115dc74a10c8cf23803d5d1ba6db06dbdad96562c66f60832c9"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/mach_assert.h",
+      "sha256": "a39983b09d4fab2f28a22ecaa9c8da5d4b991552aa9302967aa300d596ceb179"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/iokit/IOKit/IOService.h",
+      "sha256": "4ab37d4968a4def538eaefc730ee09232182c66e378a5ec89b4c8fede848642d"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/iokit/IOKit/IORegistryEntry.h",
+      "sha256": "860d598cf5c0da16e3adecced6e3ac8b1a1794c763ce7012bea6f2682061136c"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/iokit/IOKit/IOTypes.h",
+      "sha256": "f79e7bf7b97a1afbcb9023a2bc97d4ec3a969182f0dc36d4b9ccc841196266ad"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/cdefs.h",
+      "sha256": "a90a8dc578b095f45de82147096c0cefaf1264320e5c6c6d332b780df4b853af"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/EXTERNAL_HEADERS/ptrcheck.h",
+      "sha256": "1d8c9764147068de332576aa0e5ec63d957647c9f1f0581014fb522b195cf15a"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/iokit/IOKit/system.h",
+      "sha256": "0fb1b02f26511e6fc857a6dbc68e0685c54be8fc7aa268256c00ba9fcbc3652c"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/kern/thread.h",
+      "sha256": "daecd6003e7048356b3eb0f7dd17587b2a7f0e30fd9e0904bb489f3aeb3f5068"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/kern_return.h",
+      "sha256": "4577d58f74dfbb8ef07ce460f82cb7a45999ad2a0479486df8d22658d4847f50"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/machine/kern_return.h",
+      "sha256": "160d3b4460244b7f469a34f3030071bd717d2918cb748527c1207ca78310d51d"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/arm/kern_return.h",
+      "sha256": "c06cb329babef0663cd8c86b5e5f545fafc8d8659bb83cef75506281187ef9f1"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/mach_types.h",
+      "sha256": "fb1d4f5fcd4163f8209289d09f5dab5db615d132bcd853971c73142fd71b1bae"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/EXTERNAL_HEADERS/stdint.h",
+      "sha256": "2291ecc66967238af4c871f5a85e25d8c31769ef6c493cadd4601466715e22c7"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/machine/types.h",
+      "sha256": "76e7c59451d996fe674a6fc7e518366609a95875c9b9aec9fd590a3ac138dddd"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/arm/types.h",
+      "sha256": "83b4738e2536bad884818548d5499c788b63aac572fda43b61154cee85a723f6"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/arm/_types.h",
+      "sha256": "ad7a22ae6c61d7ce8e99c1b61438b99cefca9cf34a1a502c9e9e191d67027d55"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_int8_t.h",
+      "sha256": "607f6beede0251eb801e763493df26fd45d46eb951e4ff9cac17f1ac951b8cc0"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_int16_t.h",
+      "sha256": "e40d40ad59c6dc98577b2c7cfdba1121ebfee17b29e093cbd10b7936df496d8e"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_int32_t.h",
+      "sha256": "77127195e57f1690402377ddd72e3dcda684ddf591346f08ef4772dddcbbc281"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_int64_t.h",
+      "sha256": "a2427b34e5e83996bd28d83cec920cf3b82a366af90e767234557bd11fa33a18"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_u_int8_t.h",
+      "sha256": "7505dbbdf3ecca2b8e585871ad81c0e67a3cb63c97c47abe73fe262e071a3ebb"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_u_int16_t.h",
+      "sha256": "9dabbd8280c28416a5ba115355678d2540588df1a7251bd9b4a13e30c309a71b"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_u_int32_t.h",
+      "sha256": "196cba7a865c086bba457758d3b2605a4c1299c54a758366b7d420a585895f1d"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_u_int64_t.h",
+      "sha256": "d096eee54a5acc2c3cd5cf71256d69198ada8f8d82cdb0a717bc8ed65650ad93"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_intptr_t.h",
+      "sha256": "7b45af46d5dc1c1790e726c0eb7c56be27e1245ee027521520a1fdc9ce300448"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_uintptr_t.h",
+      "sha256": "e435f739013a22883da08b7d8b8819d6fd421756d025b369fecdee90ff40eb39"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/host_info.h",
+      "sha256": "45903a1cb2b253134ae0482299955aeeab76d4bc3ad066c3e0a50e2c2f1eaf42"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/message.h",
+      "sha256": "41d875b0dbdf98ad84802792607d91b7bf2fae28565ec624fd8df8cde96a9fe5"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/EXTERNAL_HEADERS/stddef.h",
+      "sha256": "a9bf26094aa1fc7493589a94776047cde29bfe6917cdb41c605c7d1cddc73939"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/machine/limits.h",
+      "sha256": "50345f1ab843fca787a38c552a84177e678d79dab86e714434f94f2546839357"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/arm/limits.h",
+      "sha256": "9632b8eb7e5a3a6032112574fe1d0d929b826901863c8611f0e8c06323a7afcb"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/arm/_limits.h",
+      "sha256": "b64325f6b5aba08a361b7b8e537df3d8d193538c1d6329a4c4a7e72f5aa63478"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/port.h",
+      "sha256": "6b48b83b2118ccff0e37410e44de6189bbd3c21ab407aa40a66769491ccc77cb"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/boolean.h",
+      "sha256": "c050da6ed29d186ac403c0ba187031aca3ac32da2b4e618e0d0c8ba1b7665523"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/machine/boolean.h",
+      "sha256": "a22e0c8c541b9117a86d85ab4a977eda49917a9867b24576f5972b6fa6554f23"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/arm/boolean.h",
+      "sha256": "03ceda8c88250b93a3bebca92e03dd558e13fe68e83eff6bba5db32f95b48b6d"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/machine/vm_types.h",
+      "sha256": "1c2a4ff4b5843ded602775a447494f353a295015ca8d913a0a13439f4ee28654"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/arm/vm_types.h",
+      "sha256": "b2deb6cfadc2972a42f698b1822393d240f96c1f91426f4f087e0cffc367225d"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/EXTERNAL_HEADERS/Availability.h",
+      "sha256": "9f2368b50f303c6f8313010e33323c52f385fe1a8f281746329f7f736a41f1ae"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/EXTERNAL_HEADERS/AvailabilityInternal.h",
+      "sha256": "b9a1e937266c181b8c61c6da7853303d811f3eeb2f65f9ea9fa1e97db0626aa3"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/fakeroot/usr/local/include/AvailabilityProhibitedInternal.h",
+      "sha256": "0ada99ebdf23d3337dbd7d2830209f227e8c4607892ae5f7c8c862a4732047ee"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/EXTERNAL_HEADERS/ptrauth.h",
+      "sha256": "9a8eb54a418f84216e6c7f0ed0b4206d32917f73015e22e7965ca9075c37bd51"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/appleapiopts.h",
+      "sha256": "efd9793f56c08917cf1ddf5108b78240ede88a5bbc8977d6fdaf1684b6b01c1c"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/os/base.h",
+      "sha256": "39ebc0c1f016a9cd24ee8be1f0f9122020e32bf768904cef55270d78b97c305e"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/os/overflow.h",
+      "sha256": "776965f5343582b345fbe5c6d6b135cc0628d146105639e9339ba53eb69dc1de"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/EXTERNAL_HEADERS/stdbool.h",
+      "sha256": "446ec4556c41c5c4c88ec8c895a179111427e403818d3a0422a88f4ae51ef50b"
+    },
+    {
+      "root": "external",
+      "path": "/opt/unixnu-linux/llvm/lib/clang/24/include/stdbool.h",
+      "sha256": "48655faf4ebd4ca0af26a1ee8e3e16f8dc68385c9cd550ffb3629320681305b3"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/kern/debug.h",
+      "sha256": "024c763b6905a3803fd7e2fc1b74156402bd062167518db3a4da43491dcc41e0"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/kern/kcdata.h",
+      "sha256": "784a0d82bb861eec54f825d60af4b81ec8dd9142993ad9745f4d6273afa2e2cf"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/string.h",
+      "sha256": "d3719b802853af4f1d11ef1953545eb0f668486f758dd3a4bf4c96ce639e731b"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/types.h",
+      "sha256": "f8b136bb10d56bb604e7b253f1ec23858d0b4ae21fe85eaede0ccc66afdb554a"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types.h",
+      "sha256": "05c2492e48ffb3929b077b1d191b25495361c87773a761951f9b61b4602b2f3d"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/machine/_types.h",
+      "sha256": "f27264f8fdec9f164b4fc2b556f666ed7c5c0e5b88fd9f23db0b731ffa6cf864"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_offsetof.h",
+      "sha256": "54838992f46ae7c3376ccd32b1a30fc8cd40418a1b0ace6bd220b9fffa128320"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/machine/endian.h",
+      "sha256": "37f9e1c8599a729e605477a5b6a77cea727fa66816e4585d0dd32e3ba377f450"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/arm/endian.h",
+      "sha256": "2e6a952f394a135df76d9e0c31c5b42ac266fd2ac7f31a7445932b9ed4a08817"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_endian.h",
+      "sha256": "14033d0a2bba2f8a018952cd2929811958a70d304dfb5afb7f5237ee31ea1c19"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/libkern/_OSByteOrder.h",
+      "sha256": "17e0812916668d7179e319a0bc52fb4f2d51d737d06bba4a122bcc1d56f4f69c"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/libkern/arm/OSByteOrder.h",
+      "sha256": "2f293c0246a66b7ea8acd0c3af286574c29b21a999d055c00a7ed2aa734bc961"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/arm/arch.h",
+      "sha256": "9c6c2b16a06afddccc63421fb96e0ba9a444051ba4c9e3a3249e1dfa27bc38cc"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_u_char.h",
+      "sha256": "50e11dbb6152079cdefd9eaf854e3182496130b651142e0fc08fcd1456802e81"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_u_short.h",
+      "sha256": "f78b1ac66a04e293df9a08ce2466401f50075a773c5f64000864b9d59ec4edc9"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_u_int.h",
+      "sha256": "85e9858c13fdc4fb614948fbcadec5f5973dbf6874b97464044a3b4e23486978"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_caddr_t.h",
+      "sha256": "8f3cb6951661925334f0d2b306842b710ba352110234a9f2d688cd79a9848f02"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_dev_t.h",
+      "sha256": "4ba3d19759544b9f7bf424d2a16a518ff586e31ed968d525440e678cfbb07a5d"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_blkcnt_t.h",
+      "sha256": "3526cf25ca7734bf6bc945c9483727b8c1ab3fde5ad8fb23acad7489e231330d"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_blksize_t.h",
+      "sha256": "4331ba446f9b5930e5da1dc065c97e258672ed0cbec5b3f0816c228fd0198955"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_gid_t.h",
+      "sha256": "e687ad58c03701c132a02ebf20699c8cacfd34c3a67271bd2a415a5a8e4a9ea7"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_in_addr_t.h",
+      "sha256": "8da608117e441ff6e6b108d35334d7cf4b346b838522f97bcc621d925e0ba7fe"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_in_port_t.h",
+      "sha256": "cf4b90c7af861346ee46c6b9e5d57cfe20bd62a03b1533ee9a369480ace0bac9"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_ino_t.h",
+      "sha256": "1e067108b372f2c81cfcad28413d6c0d2b9ef21d34fab740c3c8af059deadfea"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_ino64_t.h",
+      "sha256": "f143d5c0bfea65489ef89a866e96c9065d7ac28d62c0cec36f79d4dd7269fd13"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_key_t.h",
+      "sha256": "42e8a3f076c5892d7b8ca5594b15a989eb206df5834070bd2b89b1febb3e9913"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_mode_t.h",
+      "sha256": "7c4261bde41387fc23aefe5dee1e6298ae6b6f5592bca51947fdd9736e0640a6"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_nlink_t.h",
+      "sha256": "7cc46bfc5d0f4238c735ff28bb1a8dcefc26d1f0e52b7098a5c89e68bf87288a"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_id_t.h",
+      "sha256": "fb7255c9872e2a805c206796326e21d47146e22c93c09752126d7166bdaba5e5"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_pid_t.h",
+      "sha256": "052a6dbbec8e30623c2d33dd373992f6c5d0c57c57ed4949d2b48c4ab0976487"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_off_t.h",
+      "sha256": "7b07626d71084f1b3220e045089f54fd30f4d736be9cd0449042c5fe411fc569"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_uid_t.h",
+      "sha256": "d2140a65a17943a857381757c0b73a920f35ade41dc9809437c168be457c276a"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_clock_t.h",
+      "sha256": "e7be094e48f450875288ef68a59409e530dbe2d9449c78ff3d9ea9d654e0e857"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_size_t.h",
+      "sha256": "466586df6a9fa94dbd17fd65ec89aa8252f6784213508cffb8d5da18f5481842"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_ssize_t.h",
+      "sha256": "58eb3bdea24b27e6b5fb45e203e476faf2510b5c0aa81a0b45c17b528aa9c192"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_time_t.h",
+      "sha256": "c0a28cdc5c9c8cf99abea53556895bd8001a6cb13ae6ca9f366955500678b35a"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_useconds_t.h",
+      "sha256": "37c49808a92cc4417181adb1530cc24ca11cc89f064c6c0494a1aff981f92870"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_suseconds_t.h",
+      "sha256": "d799ffc16cf29b6559b36d879fc7d5fec80ec3c39502eaef078ae9178eeaf275"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_rsize_t.h",
+      "sha256": "5756d7c08aed7b65fec529bc57eab103986e2340b77396d9db02c4fd89f4390a"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_errno_t.h",
+      "sha256": "ca230b22b22becab1bb191bfe5a8dd4595ea0566f5c8cc9b299eca308ee5a271"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_fd_def.h",
+      "sha256": "78f8810f1080b28e7857d2b068076ee00912b9a72dbecc470218049f39798579"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_fd_setsize.h",
+      "sha256": "e3f939c5cb0ac33582de3266dc41e5064878d8151800900b9a91b152167ef6d9"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_fd_set.h",
+      "sha256": "551f6071cb842a0988f529eb3e543abd36c15583ed6d5153b28556d8841b53b5"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_fd_clr.h",
+      "sha256": "c6f6dbf7f22f218c13bf0714030e7455ac866ca35ad3fb8134c515c54acc0925"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_fd_zero.h",
+      "sha256": "cc50d427d02466ac54ea805ff363905d861f42a427e34aaffb140992b2d79adf"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_fd_isset.h",
+      "sha256": "ba75c556025875617bb0064f4e2164a5dae669c41c97801675eeb3e1c56db3e2"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_fd_copy.h",
+      "sha256": "52769f18d0c4077216f44d4a4fffc53d621296e62855adde5d79cd79b50f5fd7"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_fsblkcnt_t.h",
+      "sha256": "f986ed21599c2e0e1fc2efb8e014aae5a99e9f40d374a3e1af9b7c98ac9815cf"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_fsfilcnt_t.h",
+      "sha256": "e56f6f9b9c48eb7c035d5241a611169cd130a6319a5d179522c818d9d3384cdb"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/machine/trap.h",
+      "sha256": "a7bf4d94e10bebdd19cba7a63be97939b85f17942939cf1ff713b5bd830023b3"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/arm/trap.h",
+      "sha256": "7c67bcba20f1c1a54be563671be9c2348596e43a0ed659d2e100ea6a9285a4dc"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/san/san/memintrinsics.h",
+      "sha256": "626bf1ae82b43b47ca87bd0a4298e18d2c454480c63f2ff8e291991b50da3a92"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/uuid/uuid.h",
+      "sha256": "50ce8ec9cee87771ff8d7dc668954ff059c3fe4e960d857b5e7c69de5a81acb2"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_uuid_t.h",
+      "sha256": "ba8364ff4aed847f5ca3259e27fc2d1920432d02e8e79c7ac57ec043f1dc2842"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/EXTERNAL_HEADERS/stdarg.h",
+      "sha256": "990404c67d712199daaad8d41af1c807417462867b69c82e21fb6a3464f02b81"
+    },
+    {
+      "root": "external",
+      "path": "/opt/unixnu-linux/llvm/lib/clang/24/include/stdarg.h",
+      "sha256": "ce6e43d79dc89b50208ecf259b1ffd519f5a78cd3a2c7fcaac6386f376b89fef"
+    },
+    {
+      "root": "external",
+      "path": "/opt/unixnu-linux/llvm/lib/clang/24/include/__stdarg_header_macro.h",
+      "sha256": "7b3fbcc442af2508f36bb2dc98d9ad2b8a1f5c0f5333394fb2159c8bd5ecd5b8"
+    },
+    {
+      "root": "external",
+      "path": "/opt/unixnu-linux/llvm/lib/clang/24/include/__stdarg___gnuc_va_list.h",
+      "sha256": "feca975bfdfb254d17458a8e3d51f8ad6d9bdc9fd6287727f0f8b2fb81fcb0b0"
+    },
+    {
+      "root": "external",
+      "path": "/opt/unixnu-linux/llvm/lib/clang/24/include/__stdarg_va_list.h",
+      "sha256": "81c3055f7033e26e7f53705653bc9d69b5202f25c2692e03b3a4f77ff44a7d76"
+    },
+    {
+      "root": "external",
+      "path": "/opt/unixnu-linux/llvm/lib/clang/24/include/__stdarg_va_arg.h",
+      "sha256": "274c75a1db86f649439aa3bcc1dead4170725e6f803925c3fc38a2e93307afdc"
+    },
+    {
+      "root": "external",
+      "path": "/opt/unixnu-linux/llvm/lib/clang/24/include/__stdarg___va_copy.h",
+      "sha256": "f0a8d3c963338173f2d57b2cbc209dde38c90536107b15eb0cf78166d4caee1f"
+    },
+    {
+      "root": "external",
+      "path": "/opt/unixnu-linux/llvm/lib/clang/24/include/__stdarg_va_copy.h",
+      "sha256": "bb195f56cb08d4cee6a60bd9f62f34466e8ac4f89f6fed043b044cb2f7ead010"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/vm_types.h",
+      "sha256": "5010893b91204ffc8a202db6275554f437205a6c61f41711b177c1df6c2c5645"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/vm_statistics.h",
+      "sha256": "c3c28a49f3597c41a968708f4f9fa9f8571afd6ad1ce39661d75a4170063f896"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/machine.h",
+      "sha256": "d8001e350d106083f9571ebd1d30ccbae006487f76ea5bd29cef59bb2ecbf7f8"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/time_value.h",
+      "sha256": "b11b0606d2f5f44bd0fa1728928ff6dd301b42d67d5ab2c035a84be85f1f7b21"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/host_notify.h",
+      "sha256": "31b3050a653a792d3f40294224d5edd5d0257611b48c34e123ee3296b7bf181a"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/host_special_ports.h",
+      "sha256": "ada5ee89705f3423fd16adbc0a814f9bfbdee14053be7c3110e5e5144d85ec3b"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/memory_object_types.h",
+      "sha256": "4b945587d76ecc6cf363492cb5e168679edbeb6ab24fe9e484862d8c42165af2"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/vm_prot.h",
+      "sha256": "0b0dd01c6819a75724400de9c2aeca1348ecab535674f549f1d4b84cfb35570b"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/vm_sync.h",
+      "sha256": "666d92238e97817a42ff7c2aeca7ec701eef133bf895661399dcaac266bd63d2"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/os/refcnt.h",
+      "sha256": "c1841db3343cb6acc4cb986220aac1a8cb81d3731ea202068fb667d0ecab6932"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/EXTERNAL_HEADERS/stdatomic.h",
+      "sha256": "782e502115fa053b32fe805a9a1191a7a2a7788a52578490617f99c2d99e4d25"
+    },
+    {
+      "root": "external",
+      "path": "/opt/unixnu-linux/llvm/lib/clang/24/include/stdatomic.h",
+      "sha256": "728b690f127fc85faa32b9031e3a0019da92f77db92ca91b749571e45617a9ea"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/os/refcnt_internal.h",
+      "sha256": "15865bdecad4128d6c2718f3ee68a0dd34420d523b9aa592ea91dc203fd8653b"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/exception_types.h",
+      "sha256": "58612f14b6cebe98e1d0ff43b3c42406381f4a604bc9ae76a4b5cca1a2be9a53"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/machine/exception.h",
+      "sha256": "50a572de0f7b9ddd7925debb3de372a1535baa0a6955c53e5709cbbf3947be94"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/arm/exception.h",
+      "sha256": "c91ed8a1dc19e768e93cd0d80c9a4ede236dff902fcfa7df3e677268d2391135"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/thread_status.h",
+      "sha256": "ebffe87f2b535072fb6d6da945fbcdd6da7e6eab26bcb5383807d34e0299162b"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/machine/thread_status.h",
+      "sha256": "756a3db7289b7cea839f9bd9e9556427ab3c9effa77e552bdc9b2e6e096d2f7c"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/arm/thread_status.h",
+      "sha256": "b60a7ca29ad85c2da1142c929122ad2dd75496cbacd11ec45f685d57dbcf807e"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/machine/_structs.h",
+      "sha256": "410350f04225bf139bd89f1a99418a55734e4ab2101bb93dc301f790a130f59c"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/arm/_structs.h",
+      "sha256": "4102233310cd4124549e9243208b19e3912c787834d07150398a9b6efec9ebbc"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/machine/thread_state.h",
+      "sha256": "c3f5251c26e2bd1eaad3d57df544254e8ce4ffadde120c5394badcf24f9d6086"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/arm/thread_state.h",
+      "sha256": "ab91af1d14bd3ff1e028709e7d4db215eac0df620ff81ad3aa38ae295a50aed0"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/kern/assert.h",
+      "sha256": "80a2de626d3cee3bfe08d2b2d705002c5be59ffa338dee2f1185b8ab4c34a576"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/kern/macro_help.h",
+      "sha256": "6bf35433d7fab3ea45dd0e19dd0998f59974bf87b2cf2b661be9d45ab3789d24"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/arm64/proc_reg.h",
+      "sha256": "ba73bb4e48d59d630d1d86493601355d57457025f03ba96294da48b80208c741"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/pexpert/pexpert/arm64/board_config.h",
+      "sha256": "163f256a9d868d46756ab5fb774014f3bb5928e146c34db7573e954a45aa39c2"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/pexpert/pexpert/arm64/BCM2837.h",
+      "sha256": "3c1bdce63c7d7b8c45d01b58e414f7ab0012a07e66c6ab7b75dba15cc6eebe34"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach_debug/ipc_info.h",
+      "sha256": "30e7dae3dc521b5394ccc5fdfada8c26b2cec176bbf5bf78ac6d3bae3a9843eb"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/mach_voucher_types.h",
+      "sha256": "0aaabcd2eb7b388e28783241991273be5fdaa0240618e1a2a9ae1a73097a03e6"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/std_types.h",
+      "sha256": "839d581eb7f1b8ac5d74ed9506fd11f49e287e0c2fb39ffc62f9139dffcdf3fb"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/processor_info.h",
+      "sha256": "d96524e982971ed9f369f12247484c8cd956f7aae70e13b7afdc506b80d2f0da"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/machine/processor_info.h",
+      "sha256": "806acb7cca13b111b07ca0aee27c12e72ea264d7e9220ceaeb2c24889129fd1b"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/arm/processor_info.h",
+      "sha256": "221c68381baa90adc77aff8e73cb374f9818534ed6f1661ab1ac1313d3bbb7c6"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/task_info.h",
+      "sha256": "edcb45dcb34bc914b103c068884edb91d91c26df532217fed6b3ce1f2f8f9748"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/policy.h",
+      "sha256": "a457c6acb170fab0e17c517959c01098c9625960e1d077d232a89a5b288595b8"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/task_inspect.h",
+      "sha256": "686e81a4c1c01904b6ce238d98341bc9652dffe7df3e78c2814f12957de04471"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/task_policy.h",
+      "sha256": "3f11a39e36bc01421d747e416c9ecdc4a7ba53401d9a459c2ad2421aeb8be08f"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/task_policy_private.h",
+      "sha256": "ea0682963b62eed6ef17b4bb5e4e1bb32ab4bbf5a343a782fc897f057d223132"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/task_special_ports.h",
+      "sha256": "1229346aa214a879cc8661c1e97752a2a8722b1734add4b43089c834731c088a"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/thread_info.h",
+      "sha256": "0248ce5526e6239e2e6ee824b358a60f74dff68d81a5ff912aea72e15d54440b"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/thread_policy.h",
+      "sha256": "16fd7bc787aaab51fb76a580d4c18d090936b0b9a4c14ec7d395cace5431ab8b"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/thread_policy_private.h",
+      "sha256": "745d86aaf62b50c495fe946e3387f0b1e5de455a911d7ef75896d840685a0dc0"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/thread_special_ports.h",
+      "sha256": "e1bede553979e7d79b9035c351d303a68f1d0384de5e8098929f07d04f34beb1"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/clock_types.h",
+      "sha256": "eadbcec07f37d0f7c07dc4c2f7c3a4c5c6949bcdd54c440b484e69dee55f25f0"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/vm_attributes.h",
+      "sha256": "b00af7534a5025e955c6dec28e8ab2085f652fc59d000f45cf1f9fbe39579222"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/vm_inherit.h",
+      "sha256": "e17decc7bed87d828afbf77199b6263d12c1d5219f0f9c5b6600d81d6463d266"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/vm_purgable.h",
+      "sha256": "d63a19a52f2e9cd3c0b7528111f3ee52609ea52b72f28158c92cddff79826c26"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/vm_behavior.h",
+      "sha256": "d66c8ece3199e00a7de189e4af1d506d083ad76e98b57a2e29797f145037382d"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/vm_region.h",
+      "sha256": "e137d05cf33d62a7303fd5a3f62c6963546fcffbc8fa4aeca65a4d06fa58667d"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/machine/vm_param.h",
+      "sha256": "574cf089b3d18d6334da1339692ffff16d15d5064692af27fc0a94042603a2d8"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/arm/vm_param.h",
+      "sha256": "bf5f061604a02780b13838200ed9c3388c0ffe0631bd85337c49f3b3a1cd3466"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/kmod.h",
+      "sha256": "a8fcc1de6620c9484ff96f699d20d37e2b1504615f2acfc547e8f0d14198a2f7"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/dyld_kernel.h",
+      "sha256": "1fceeeca56348b1aad6e6c97d5b12c5616094459fad45676b0bd57cb603a9c83"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_fsid_t.h",
+      "sha256": "63908a097cb2628d6d652317974e416a0df39e46b1a9a0ab0a10b83ea8948a2f"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_fsobj_id_t.h",
+      "sha256": "f411229eb775e55326d5f3e1e00c822c97fff57e474e5f66574aa1572d67259f"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/vm_param.h",
+      "sha256": "8fd18ed05b56d29bc485b1d014db681502de18100d5978d3da15398bd46b02c3"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/vm/vm_memtag.h",
+      "sha256": "a6eb7c283eb20c8ffacdcbb3bf5b43ad12eaa3f3a80856446739e34989e658a9"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/mach_param.h",
+      "sha256": "eb32eacc91c909cdc66a60a13f79c16cbd7b79cd33aadc9d1772fe71800d8756"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/kern/kern_types.h",
+      "sha256": "6f4328fcd0667a189ffda5e40441cd457409bf8727cf016b6790edf8324b510b"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/vm/vm_kern.h",
+      "sha256": "d955e3a12bd1a44e56e60ff4b12385dd30110d1f55e0977db290dbaaff35e035"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/kern/locks.h",
+      "sha256": "9fe6c3169d91077f51c9864f3372f87981763e958b95934f91a82d5d7ddeab63"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/machine/locks.h",
+      "sha256": "0650343b50c27f44e5a3f68ab742e2acdd3aaddfae50a107c4f554832120d08d"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/arm/locks.h",
+      "sha256": "eb50083f6fd0c6c3a208321eb3d0554dbcf02f2adaf247f1c171bd48975ba3e7"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/kern/lock_types.h",
+      "sha256": "62fc2f824e5f650df19b6327cb3a09d6f86f7c8797fa993c34620f5b2131e04f"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/kern/lock_attr.h",
+      "sha256": "f5235929a5c9456a22d2eda390ee3baede014860772af8795d07112e4e038bf8"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/kern/lock_group.h",
+      "sha256": "4f02514cb8a8dbfba1d08038cfa792c3d1546f5761807b3f5f7bf904b33c3b50"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/kern/queue.h",
+      "sha256": "c7b422e473562a7ecf5345bd4f739f7cfbfbcf4c7906fe7d6092675f4c12a5fd"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/kern/startup.h",
+      "sha256": "1eab0c0f02f3101a26c03b85b09d78784dff77f62d4fc3c5acc2c6e52fa5dd06"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/libkern/section_keywords.h",
+      "sha256": "d191b5e88f9d8418558fe4a12491dd6793553fe889f1ba6e88c577772ca06298"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/kern/lock_mtx.h",
+      "sha256": "e22b95131cb1650c012162a28ac45780ce60765fc89cff5786090cf13753ee31"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/kern/lock_rw.h",
+      "sha256": "95b636c65ab5352a540e06bbddf430ee18b1c7b4c2067301c8813401eedd8d2a"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/kern/ticket_lock.h",
+      "sha256": "148cd1b871b56938b8ee89a6fcaf553527c65038fbadd6d5a3295af0f67754da"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/kern/counter.h",
+      "sha256": "0c588f39122e61bfc7dce5f70c38bed6a49659dccac84980f5c0d1d00e227f6b"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/kern/zalloc.h",
+      "sha256": "98c6c4dc7cb8a93a053ff287cb28630cae0d2a55536bd647f9c9c1e13f19cbb3"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach_debug/zone_info.h",
+      "sha256": "1f919b1ca0f8b4f6ea4f767701d50965c2a6d2b3e8bafca8f5ddb05f60c93cb1"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/os/alloc_util.h",
+      "sha256": "6ed8f292e73da669ede50e3cb83bb6c95380e4fae0914caeaaa18a2da2d18323"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/os/cpp_util.h",
+      "sha256": "e957f06cfd6e27e6e5ed04309a774c83222027ec1c644bbfcee693ffd2ac1861"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/os/atomic.h",
+      "sha256": "1d1e9040d4433cb265abd88a7cd5a5cf576e6652667f2fae5839b1444956cd08"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/kern/cpu_number.h",
+      "sha256": "8c660625c90fb1d6b36cfe2fb3aad4e83872e12b896a3f97f648483cd7bc4fb1"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/machine/cpu_number.h",
+      "sha256": "9b85c05365b8cf50ddce6724444afb6be9a32523e3dd8f56ba10a45e3453a900"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/arm/cpu_number.h",
+      "sha256": "da610f5bcb8ff05bcce9aaa2b77f7a605a39095afed1036273b853a2b213960d"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/kern/percpu.h",
+      "sha256": "6d47bb7fb54989487a7773223ded51ee97050815b61288ede32c0995839812e4"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/kern/priority_queue.h",
+      "sha256": "673ab1518e2812d69d72e528a614361b40dbe6b382fdc51fe69e3f9f92e45076"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/iokit/IOKit/assert.h",
+      "sha256": "d67228bd894e89517c03fb73fd8993f1b7bf2b055eeb994fab3fe1799a86e6ef"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/kern/task.h",
+      "sha256": "5920aeb0d164667466d12757fe76d3dd8885e80fbe0477b1be4674715124d98c"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/kern/task_ref.h",
+      "sha256": "b0f722ecde6c46b489ef92ffbeb7a95d4c9ab6464b1172b72cae50d6fd5bd665"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/kern/btlog.h",
+      "sha256": "2940b16fa48ee24e2d7c28f8eaf88f4c3f940c8ca4202d383acc83f913572da3"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/kern/kern_cdata.h",
+      "sha256": "e1a7f8b8f03e98f9c06411fac78e6cfa73e5e9de60088a771377c51a3081fb56"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/libkern/zlib.h",
+      "sha256": "a3aa40faa1ecb75e48f7d384fbbe281aa01d126e73a3afa29fbbe030f5c2303d"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/libkern/zconf.h",
+      "sha256": "71d589d47bebbe0f7ce5fc05210faf1e993d9622e85c882439c32456ff12d6ed"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/sfi_class.h",
+      "sha256": "b9ed3dbd2c9f30fd7cfcda12be73b2d2753d566a7ffce654db3346ac0a165ab3"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/kern/cs_blobs.h",
+      "sha256": "7cd21aa6574bd8b934488da8391eb188599873568e486c4a0583c0cd7e0750e0"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/kern/recount.h",
+      "sha256": "c3650c0f1ece4595e4ef7b3ec2c39f8ddd03f7bb3e2321f13c7f6e9c63ae6f72"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/kern_sysctl.h",
+      "sha256": "8b342563abba376ebffb13618dea13aee0238fb676af9a119aec2aa040cc2e7a"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/kern/sched_prim.h",
+      "sha256": "44d7b5b2df700913c933ae7f22e3bf9131410273e56a103adfe1b508b2d5c1ea"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/kern/clock.h",
+      "sha256": "a2657effae6e918f73f815d9c53e73054cd0a716a38a3ccd77b71050e957afe6"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/mach_time.h",
+      "sha256": "2d67a10454e4531fd3b4b9e8d32f2d25402a609581df6fd2e98ff0851cd3f614"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/mach_time_private.h",
+      "sha256": "5851df05aacc2651418ee83aaa0a1d808a1f22d49a53f2a74abd9f9110df1e9c"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/kern/block_hint.h",
+      "sha256": "432fa16a0149dcb3136c7bcf48d5c0e180b94abae34c19d94257d93dd63e7d31"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/kern/ipc_mig.h",
+      "sha256": "87a9f61cbf25277030e4d65ca0fb84110f81303cc3b7afea81d8d00aa2cdb596"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/mig.h",
+      "sha256": "f28d4093d58f9ea2e8f4b8fdc0a4d34793bbca0f963a15f54b5bb96012fde380"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/kdebug.h",
+      "sha256": "71ae39f5e1ddf7736a63255ef218c9e1d31ccaed78fd9472715687c3e133070f"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/kdebug_private.h",
+      "sha256": "406203682421b91e3242b0be38eb38f710fb0bf5629bdea841de451304cf3593"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/kdebug_kernel.h",
+      "sha256": "fa21c615081cef0d5f45d765362b9f20b5b9440467d0bba218c69a998e531b12"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/libkern/libkern.h",
+      "sha256": "b5036cd85a9d75e56189d6f80336a818eab16e776cd3b854e494a1900f13cc3d"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/libkern/crc.h",
+      "sha256": "ee72e1c66e7fb88760ec8970354045554f5b2cfaef677f066cf369c41b82c623"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/libkern/copyio.h",
+      "sha256": "9eaba5b823e52ac4a1ba9c95b4181e8d8829a6226795015b4bd2576f759663f9"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/kern/kalloc.h",
+      "sha256": "1c44d54ce13549d24fb11fb31fafe3678be43daf15e237b5382dc4dd625afa0c"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/mach_interface.h",
+      "sha256": "7cdd657ba2f518372b279cdd9f869ce668362984684d69d24e200f7a840f5f63"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/clock.h",
+      "sha256": "a585e3cd0647600450d10cbd9c04dd8b373e71bcee3ff0a6071521f2ed0d21cd"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/ndr.h",
+      "sha256": "2fe22ecac00808ca9c927748c58f51844fdb3b70f4d0f95cebe1e7fe15ff400c"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/libkern/OSByteOrder.h",
+      "sha256": "d17d3304cb999d80a98165490aa38e0a550a8a3fa914b764e906dd68681bd3c9"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/notify.h",
+      "sha256": "27e62c4585f9b23413df9bf0ce50cf777d619e70d99a63f7132fedaed98b3343"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/mig_errors.h",
+      "sha256": "5f9b82c31996cb2929d7bca5acb91ff5ffb1959e74da7e47deef1e25033a89c6"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/mig_strncpy_zerofill_support.h",
+      "sha256": "20937df811221e2b01bed456cd369a326606ff6f020f9346941f4a688a77118e"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/clock_priv.h",
+      "sha256": "86a9c286baf87975efaaf36326aa35b4e3819d063c62cfd735fc4778d7007e1a"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/clock_reply_server.h",
+      "sha256": "7f28a0ea82331d3110679065a4ad869ee13cec49f57ed342a4398c3e7e8be1c4"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/exc_server.h",
+      "sha256": "3fcd2e12e77ff2e82cac71098e5d33393fa230f8a7770e1f54a60ae9646f5843"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/host_priv.h",
+      "sha256": "d2e965e9026f2bf42d3ec05530fd6179e9c49160b4e783d767e1d73937ff0016"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach_debug/mach_debug_types.h",
+      "sha256": "40fd2fb8998d29e2dbfaaf4ef8540bdebb3e1ebae749b6e82b1d511c8f5113bd"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach_debug/vm_info.h",
+      "sha256": "6fff640b0422da5f051f6373c053a4bc56b800e79fd58baaab50ad3b76fb8892"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach_debug/page_info.h",
+      "sha256": "9c7143b9e06a8b94cc27d98374275699f930ba286e6cbe7193f65d06930d08e6"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach_debug/hash_info.h",
+      "sha256": "43856caea0a9d8c799083e6ff5f2f1806e18ea66fad8e657f83fa4df77e94078"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach_debug/lockgroup_info.h",
+      "sha256": "a009f5856efa59f9e6010447e4b9f38777ff2c624af23abb5dd028a35e99df2e"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/host_security.h",
+      "sha256": "4432dde9bd8a5a5dbad634c0e18d4dcba3d3ce828aeebbf1245fd0ebc0db1fd0"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/mach_exc_server.h",
+      "sha256": "da4e4dd7e3a98d91a668f84555ed31b83dda0917a8d894e3b9bae946f62bccfc"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/mach_host.h",
+      "sha256": "69f14b0aa0225a1d3894359dc789a1922bf318865d1cee3f419ae37cd4732cf7"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/mach_port.h",
+      "sha256": "81111de0a5bd20e3234f93c7e30d5ca4a0bfdb0014ddadec1508edf5d61b46a8"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/notify_server.h",
+      "sha256": "e0d7a13f849c48c543780d79024e2a036e73212a5b3fcfdec0e02ec19002f413"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/processor.h",
+      "sha256": "38346be85c982b3338d8b010b97e64971fb3aba669fbb431889d229b5a75e545"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/processor_set.h",
+      "sha256": "dd9d122040de1765f297bb62724666cffb2df51ea9ea49486616133c9bde2102"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/semaphore.h",
+      "sha256": "7fed6106a3e3a677a617b1e2e35f083b97d3067b8c80146aa3e5d83bdc41190d"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/sync_policy.h",
+      "sha256": "f6eefc41523b41dee1bac5023b5df3018174512fb265f7ce018ba9b3098bbcd2"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/task.h",
+      "sha256": "8daecfbf4fda79cd4665dea30f40ce15a48726b119f1c52086ad3f74f475014e"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/thread_act.h",
+      "sha256": "76125ae98399ee942cc83c1acc2433194c0658823776faf77afad335350fdca9"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/vm_map.h",
+      "sha256": "7a7cd590ff9042f5a816dbff9d4a623673c531e37cd735f80aec3f66c4b03ddd"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/upl.h",
+      "sha256": "eb71ec907e7cafa8aa30b7e38710effb6bdca874acc818b4fe44721153e5da82"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/vm/pmap.h",
+      "sha256": "55b335cc0887eedd378297777bd677719a7cba52df47b8e4fb15cb8a776e9455"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/kern/trustcache.h",
+      "sha256": "60a71bb9b8fc7f1ee2d922c35acd04b606b7a6664cb4c0312f2293b5b80793e2"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/EXTERNAL_HEADERS/CoreEntitlements/CoreEntitlements.h",
+      "sha256": "62a7c7be31ce621feafa48e7bbc425d0700c6a97c9b628fffee0cfbee05df9f2"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/EXTERNAL_HEADERS/CoreEntitlements/Errors.h",
+      "sha256": "828289945e92fce84c21361793389c5e5b7b9bfc9c9b19d3c9ecced1de62b7ea"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/EXTERNAL_HEADERS/CoreEntitlements/Result.h",
+      "sha256": "593a15b66a7eb50e472429f65714c7c1e1534ddbe0d4af93a83d29f155d8bf92"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/EXTERNAL_HEADERS/CoreEntitlements/Runtime.h",
+      "sha256": "9c1b1b6f9a9611b73f6f7d14ea6957432f71e7e043a1774b5fc5c1898cb6b179"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/EXTERNAL_HEADERS/CoreEntitlements/Entitlements.h",
+      "sha256": "9f69e97a9051e3eb176c6abfb26a877efaac37b3863a6ac308247f1661b9ef18"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/EXTERNAL_HEADERS/CoreEntitlements/QueryHelpers.h",
+      "sha256": "7b7cbe31a705edb33d94197a6485ab22844efc3b3701755e3c827306c73159f9"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/EXTERNAL_HEADERS/CoreEntitlements/Serialization.h",
+      "sha256": "633e568105037d86ef436b3c229efab6833f7dec06a95b59598a4105079988b0"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/EXTERNAL_HEADERS/CoreEntitlements/Index.h",
+      "sha256": "cf1b8450bb52c807615d6bd0a12154dc67925841ca48c14231f51b06835af739"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/vm/vm_map.h",
+      "sha256": "aa356431b157c5b73ab4404b7bfb432e40a4773393dd12586a857760c398d76d"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/sdt.h",
+      "sha256": "801a8b5ccfd9ec3c069a4c318f26cedd6611df0a4e0fc9565d1cf1f432756660"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/machine/sdt.h",
+      "sha256": "14ce6242f160de3837971d283c5671468f0070d69b329f48269dc4d68200132a"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/machine/sdt_isa.h",
+      "sha256": "f832143587113bde3dd0f22ae4d1633eae11fc3033cde1c7e9a60b7129fb7fb1"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/arm/sdt_isa.h",
+      "sha256": "d1c70346443402e2e33603025bc61face4d7cc1d6513d9383f40d1ad541df2f5"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/vm/vm_protos.h",
+      "sha256": "27ff0a0f98d452c3fcf9448aee6bcc6faca942508e876ca003c2a3ff9aaf442c"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/vm/vm_options.h",
+      "sha256": "609160dbce41542bd53643a3eabd8a8ba6bad396289796069de7e8da1d883702"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/iokit/IOKit/IOReturn.h",
+      "sha256": "4767dd8a847d4b7dcff0b74c7a67013f0462f3ea6313e5a483f49fe046f93ab1"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/error.h",
+      "sha256": "dc2640f5c3a348c61c0a31644f9208fc3c05002e3659ed03461239c0f8e92728"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/libkern/OSTypes.h",
+      "sha256": "d69bfc819b4c2974d47feef84a9e02b91d723f0901db89e1685d0138a0494f08"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_os_inline.h",
+      "sha256": "0b4aa055199f1aa01485a7951a191aed5e3c8377be334e9a9e928988d52d1409"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/libkern/OSBase.h",
+      "sha256": "d3d2697a914bc09d7542651866598c5ea8eac1a6e7a089b1b9573afd5edfd345"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/device/device_types.h",
+      "sha256": "1b9abf6e3e65537b386db22d315b8432406150e2bd9cc10f753f143c85b191dd"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/iokit/IOKit/IOMapTypes.h",
+      "sha256": "b1f69f417aba9a7bb08b39299b907da369a0d224f23a25a167809227393770c7"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/libkern/c++/OSContainers.h",
+      "sha256": "9880d5d1bce842e3a3999ecd3453e42a7b584f3073f332a5e8771ca3b54da479"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/libkern/c++/OSObject.h",
+      "sha256": "cde117af53211f8f5736f48f477f8821becd478c7310e42ce73f310f0efa1014"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/libkern/c++/OSMetaClass.h",
+      "sha256": "0b47cb07db5854013123fce2972592d63997c8a7bced80b7365bb04af4614647"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/libkern/OSReturn.h",
+      "sha256": "1019477a9f4505a137be2ed14613b9aab1fff1d886b52f06c85ae7ad5cb317d2"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/libkern/c++/OSPtr.h",
+      "sha256": "bf9909387748721dd796a0466bf5b58c72fea51b77a32c7bcbec50be31764d3b"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/iokit/IOKit/IORPC.h",
+      "sha256": "3463c83ffccead1f69c474d0d0ffcb5389cdcff923236d35600e31bcdbd229ce"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/DriverKit/OSObject.h",
+      "sha256": "f7a089df798052ebde3f2372e6ac39806042329c6b771d629a98988280af4d1c"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/libkern/c++/OSBoolean.h",
+      "sha256": "08eeeaa74fc879be3627605a97d085f0bac81ffd401f38c35550ffebb67b6e73"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/libkern/c++/OSString.h",
+      "sha256": "92f2c3342283b19b5d37f66a79f108071ddb3bd1b100bf8aba86c528a088e88d"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/libkern/c++/OSSymbol.h",
+      "sha256": "e601770bdc5b820f4b1e20a8e58311006e14c2b390a37de34ba6b06e80b093bb"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/kern/smr_types.h",
+      "sha256": "3a43b50e194a553fca166c8e42f5768df8585d091968d0b1d819ff14e2c473c7"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/libkern/c++/OSData.h",
+      "sha256": "76086ff4f95332b6cb3b341f55d3fd5687639e51e431ebd71230f16271c8d5b1"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/libkern/c++/OSNumber.h",
+      "sha256": "cdad364e79c106548e30d3972e384d57e55ed043748c4637b8eb7303c6c6337c"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/libkern/c++/OSArray.h",
+      "sha256": "078641c07822cc38b2c7b4eafdf4b4fef9ced3d083b59458d82103d43c551545"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/libkern/c++/OSCollection.h",
+      "sha256": "12d1fbdace076c2ce609e98f351d2e58c46c7fd18ca0c54ac9aa2393c4a28813"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/libkern/c++/OSSet.h",
+      "sha256": "38a4c427eb56b84e62451147f58ce64e7ebbe1fd70fa778cc1308deea8f9d37b"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/libkern/c++/OSOrderedSet.h",
+      "sha256": "c76aa09fd0c76400b8527de1f9b682dd66600a4a9df99d4d27abb46bfc6e36ec"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/libkern/c++/OSCollectionIterator.h",
+      "sha256": "1daa3b1a9e3f634a058e69a311e99b197d6c3a3100ea5c621fdfba72407acebb"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/libkern/c++/OSIterator.h",
+      "sha256": "7e2decf6a33148fe7082b460eabc8c1c84a70fee4e190a687699588c85146517"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/libkern/c++/OSDictionary.h",
+      "sha256": "bfede57a39004d92b59df3cd68b301a116fed830ba0147f841d7da48930bf8fb"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/libkern/c++/OSValueObject.h",
+      "sha256": "36d39fe3517405828cef73399685203d7f31e1165ceb12ac680f28f26e9d784e"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/iokit/IOKit/IOLib.h",
+      "sha256": "f441e41fac4778f9e442251f8f20cb34e9f6d97bc403c340aa02ad597e767c08"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/iokit/IOKit/IOLocks.h",
+      "sha256": "faa50b70f11408be8b132efdf21bd3dc6bab61d4a5b133d923ae50ed901429d1"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/machine/machine_routines.h",
+      "sha256": "a16c509c5c2e413cc3eeb97b916c9e561e16947de65c18416d2de60942773a7a"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/arm/machine_routines.h",
+      "sha256": "710466798e3f3ff00e40072c6714eebe18347af04220f23ab261a3c0612a9f05"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/pexpert/pexpert/pexpert.h",
+      "sha256": "5757553c4545c7dc704f3e2de8129b8308192187ae3235cf146ea6a4f652ef10"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/iokit/IOKit/IOInterrupts.h",
+      "sha256": "12ed6bf742f5c5765fc7ba5bb6566e212117d73a9f183dcc05ee0df87922f8a8"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/libkern/kernel_mach_header.h",
+      "sha256": "2d8f4bafba61fa0bc0f978d23a6e6ae7c5cd4db3f1a13e830eb57582edb01cbc"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/EXTERNAL_HEADERS/mach-o/loader.h",
+      "sha256": "8780a1e622375833b563f488bc820422c2fb5b8727bb8df8ceaa73ab6f0f88e3"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/EXTERNAL_HEADERS/architecture/byte_order.h",
+      "sha256": "a512d027f26005bca984e49a7c8897223bad13e99528e837e847457a09f61347"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/EXTERNAL_HEADERS/mach-o/nlist.h",
+      "sha256": "9e1a328c1a9632fae48d4d95b09d377f5007374ddb8addad97e0841052304c96"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/EXTERNAL_HEADERS/mach-o/reloc.h",
+      "sha256": "2c011c2a5266c4f3966a3eed80fb3348e0c0dc3a545bff36319a8b46d984f327"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/pexpert/pexpert/boot.h",
+      "sha256": "3273a124a1b743e7bf53252e5a2ce158aa63090a25467d6b95e8024a39e3aa4b"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/pexpert/pexpert/machine/boot.h",
+      "sha256": "208e5c5cacd10b9f1c9c5c39a7e66dba22d88a8d3e71ad4b7acc2f455a774bd0"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/pexpert/pexpert/arm64/boot.h",
+      "sha256": "163109e86604a31d7c6f880b4c96bfdecfa110d737f48417adb8e6e5fce0773c"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/pexpert/pexpert/arm/consistent_debug.h",
+      "sha256": "b3fec17406455918e4b836e9f02d6329d8b39b89ea9ffb2709eba99f3fdf02a8"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/pexpert/pexpert/arm/protos.h",
+      "sha256": "23ac6d9f9b7e5f34d911359007cef4394d3d58665c5339de52184cde7fb10b7f"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/kern/sched_hygiene.h",
+      "sha256": "a9c6354c65c39982ef74a7c19eeaaa015bacee6c69123b7cbc0745453676e5d0"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/libkern/locks.h",
+      "sha256": "1e0d33b32c1bf246b882c9ecbaa1d7b930e844413b4bfe721fdd8059cd9875d4"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/libkern/OSAtomic.h",
+      "sha256": "4b1944153e479b7f06eb676d3d799730f3b257f8f704197db7e1c359871cdc82"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/kern/thread_call.h",
+      "sha256": "cf5ffaba639866b36a05ef333b612d000081163cecf811cc00357de934865629"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/libkern/c++/OSSerialize.h",
+      "sha256": "50ba832c24740c2e33afeca54c7fd200eb801bb85f8fcb2c75a98dbe6bd57f5b"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/libkern/c++/OSUnserialize.h",
+      "sha256": "7ad50664216e46a72e9404371f35e692eef136a480741d3e14246c40cef7cb2e"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/iokit/IOKit/IODeviceMemory.h",
+      "sha256": "13127f899ead3da37394532afa6011b817f8b2070d1b3ea806db47b0cf2bccc9"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/iokit/IOKit/IOMemoryDescriptor.h",
+      "sha256": "c34a62377daee000908998bb9013e466d59b8236d6c1e6cadec719655a3e9750"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/DriverKit/IOMemoryDescriptor.h",
+      "sha256": "d7f0f003267a841dff6a0fb3839d735873e36e23d88e097271b6811fe9f7fe57"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/DriverKit/IOMemoryMap.h",
+      "sha256": "6ef8f7b33cf4b4bbfd1021fbad2ea7c73bec53ed80109074ce98a076f6a299a6"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/iokit/IOKit/IOKitDebug.h",
+      "sha256": "5552565aa07c9972c5b4c62a616f08396a627348261e2bd6d8eea632539fa449"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/iokit/IOKit/IONotifier.h",
+      "sha256": "d9bd546bbda8a61b6f9f9cd3e05b4585a34690b40d12d14af09c46f2728bbdee"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/iokit/IOKit/pwr_mgt/IOPMpowerState.h",
+      "sha256": "66e19c7c0544e2523d1dc3617cbf436f0b0b7eff7205651b9f36c3798516a424"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/iokit/IOKit/pwr_mgt/IOPM.h",
+      "sha256": "e9d1b245fd8f964c1a0b84df8b9c45b86cd4593ad01d9d22d47bf0c832a570e7"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/iokit/IOKit/IOMessage.h",
+      "sha256": "f8b13759a23d60957e0547915f4413bc12f393664c6056a1e785405ad4ce77cb"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/iokit/IOKit/IOServicePM.h",
+      "sha256": "7d90a526a5b2e5bbaf0d1fa180ed795347587737817120e1bf59407f7c409136"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/iokit/IOKit/IOReportTypes.h",
+      "sha256": "d6b1a66d6e5933416e025efada06367fe15e642b9120eb0c24c13196a76e705f"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/DriverKit/IOService.h",
+      "sha256": "9629cff4feef2f9e439ef3c5bb7aac683adb3ed99c10426ca04a1cd21d1bb3c5"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/libkern/c++/OSSharedPtr.h",
+      "sha256": "760920935fcb2964dd9a6b78071658a4728d333e7c2f162b92240203d1fc31ad"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/libkern/c++/intrusive_shared_ptr.h",
+      "sha256": "dfc3f7cfb972c53c5f3981946f40b9a574f4e21601845cf44c99b896c015fc1b"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/iokit/IOKit/IOTimeStamp.h",
+      "sha256": "30b49ef0de0663f8eac4ab52ed37c156161895e745b76255b1bc4712ccc7c449"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/iokit/IOKit/IOPlatformExpert.h",
+      "sha256": "786664e851544fb02ae3f6ad1111e4d2293a8008f81db87138dcc823a181cb86"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/iokit/IOKit/IOInterruptController.h",
+      "sha256": "e133249eb223dc610a8648359ed1ddf65b9769ef47ca04965d9d19b518f13d0a"
+    },
+    {
+      "root": "external",
+      "path": "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/.cache/ufs-observation-output-20261112/target2/tree/build/storage-abi/include/IOKit/storage/IOBlockStorageDevice.h",
+      "sha256": "afe6609327355c84a70f764c55291d41931e47dedbfb49dc9a2b3601902cdd9c"
+    },
+    {
+      "root": "external",
+      "path": "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/.cache/ufs-observation-output-20261112/target2/tree/build/storage-abi/include/IOKit/storage/IOStorageDeviceCharacteristics.h",
+      "sha256": "eb054c1ac78d6d893b1c60221aeedad4edddec735836a76924aef722469b2be4"
+    },
+    {
+      "root": "external",
+      "path": "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/.cache/ufs-observation-output-20261112/target2/tree/build/storage-abi/include/TargetConditionals.h",
+      "sha256": "2dbd9a6885bd6ece5195c2f67c75e29c63bd7519cbbe8b6bcc6ebd279de118b2"
+    },
+    {
+      "root": "external",
+      "path": "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/.cache/ufs-observation-output-20261112/target2/tree/build/storage-abi/include/IOKit/storage/IOStorageProtocolCharacteristics.h",
+      "sha256": "704a61da21588227bda6e0fdacadf24e763fe36ff2e215da47b7d922cd619649"
+    },
+    {
+      "root": "external",
+      "path": "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/.cache/ufs-observation-output-20261112/target2/tree/build/storage-abi/include/IOKit/storage/IOStorageControllerCharacteristics.h",
+      "sha256": "5a187d3e33b5a45d1a55b798d80b2973ea5da1b55735f7a6bef5acec024fc844"
+    },
+    {
+      "root": "external",
+      "path": "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/.cache/ufs-observation-output-20261112/target2/tree/build/storage-abi/include/IOKit/storage/IOMedia.h",
+      "sha256": "f8d96b002ec37bdc32e8b715394b8324e399f73ede88ac5d2d9770780e7a3bab"
+    },
+    {
+      "root": "external",
+      "path": "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/.cache/ufs-observation-output-20261112/target2/tree/build/storage-abi/include/IOKit/storage/IOStorage.h",
+      "sha256": "9f8125d6b4fc3915185960f571ba5007ff59bbad362199dddd67c005b294f540"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/kernel_types.h",
+      "sha256": "6613a49ef9167c5cca956ed1eba3314236cf8b0c30a776deb57580a04203f032"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/constrained_ctypes.h",
+      "sha256": "b7a1a4fe34df4b618878f05e6e5d2fa49c2bd388f8957364fafce4c2a4061569"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_mount_t.h",
+      "sha256": "b2e3f4a4bc8f59a6a47e2907ec11a33fa3c406e1a55f81f8ec90ec15acc6b14b"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_vnode_t.h",
+      "sha256": "334e00e29a707f060907cb9f6c946dd9f0dc7102ab9a7c7986ff6f1c670c51ed"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_guid_t.h",
+      "sha256": "7fa1d7251dbc7160b64401e61ec841c0f70414976c8d65b9204887fc65e2c618"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/libkern/libkern/crypto/sha2.h",
+      "sha256": "bf0d9f345cc763fe926d7b9394585df445df146d2f4bc1a844727c8033d2fb94"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/EXTERNAL_HEADERS/corecrypto/ccsha2.h",
+      "sha256": "36e26333dc65fb5cc0c86a136ffdf43a59846bc2cd789b5606204023f5a7aded"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/EXTERNAL_HEADERS/corecrypto/ccdigest.h",
+      "sha256": "02b02dcdd0c9f6920cb86643b435c41f24a11719f391b96b9b5552c30dad4b48"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/EXTERNAL_HEADERS/corecrypto/cc.h",
+      "sha256": "887dfbb571d84cb280ec02d19531668bcffffabc027d69445bda55c1a9c5ec0e"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/EXTERNAL_HEADERS/corecrypto/cc_config.h",
+      "sha256": "933e9851354c42e0afb54cebb7f0cba5b57b76f40a04cc156074e85673e8d8d0"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/EXTERNAL_HEADERS/corecrypto/cc_impl.h",
+      "sha256": "43893747ec0034688355c24b3511d9bf3dcb7c2d793aeaa5f5fad1740e1af306"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/EXTERNAL_HEADERS/corecrypto/cc_error.h",
+      "sha256": "bf31df02aa21dc584c3766b84da121e1790e2473eb9bd22a77502f13dec4d770"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/EXTERNAL_HEADERS/corecrypto/ccn.h",
+      "sha256": "cae75697719dc8806c5549366685ea0c0f249c3fcab478955da2923579500820"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/param.h",
+      "sha256": "054975412e6c24bd225c9ae7b3f5599bbed98a06b36e6be3c350ab00b0c9d412"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_null.h",
+      "sha256": "cffc3b8490d81cca16d8c5ef697f440bc7146ea017e102665cdb099585db19d8"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/syslimits.h",
+      "sha256": "6cebe82961b51188ff024eabc7c1ea25ca2cd06529bbedc31141ed1c4bcfb178"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/machine/param.h",
+      "sha256": "9a03a8edbbe2c4718553013b97dbac07113610350f983994aa53db0db07e0bb5"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/arm/param.h",
+      "sha256": "1aef582d154132ed20b12550abd7bf8893e67ea1e91c3db49fd52872e4ad4ea5"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/arm/_param.h",
+      "sha256": "7df463cd4e47b0bcef897e82b90a5e108715b420f109568864ac720973b85397"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/errno.h",
+      "sha256": "5e1e8440ba793e3c1e0024641d0ba3303cb0c4eccd6cf44968d15cf47748c923"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/time.h",
+      "sha256": "863406e0dbf0b08d6bf8558026207496e292c4c3698f0a85da6706316e6a1ba5"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_timespec.h",
+      "sha256": "3314f260a6b3ce09c02df185ba2253577b2a268dac05d3cad55f76bb3e8019e8"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_timeval.h",
+      "sha256": "f723018fec267200e915777897515b5d7ed20901bcb294873f94b1d835f9ae45"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_timeval64.h",
+      "sha256": "76ac085edf939eac51da6b4a605f42ac3b97e9ea69c6f4935a7c5b3c70721226"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_user_timespec.h",
+      "sha256": "392963851d053be2bae79c3d610c2a24e4013e1efdc896f378aa87ca5d32a94c"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_user32_timespec.h",
+      "sha256": "9089400131e084c3358cab7743cf2d61a54714b5020a9ff0f4767feafee2d0b5"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_user64_timespec.h",
+      "sha256": "2f1a4255b0d6ff44065e01129e55bb48ce1945a2cea163ef3e81fee3787ffa37"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_user_timeval.h",
+      "sha256": "db2121c91df95b1fbcc42c54c3baaadc2d5086c57405d1e2fc0373c42188cb3e"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_user32_timeval.h",
+      "sha256": "f46070705759135cc992a6d2e5fb5b326b405a15ad1836c3428d8f54694c899f"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_user64_timeval.h",
+      "sha256": "813d879dcad2b7b4ef9b8e550144e10556ddc003e34f768d1594ae653653e64e"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_user32_itimerval.h",
+      "sha256": "1f9cd4ad1c7cae980669256bee8dd57b832ea1805586e8adc6c7e0a54a933a57"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_user64_itimerval.h",
+      "sha256": "faf2f8eed84f9f66372ebbea22a6905ca24ae3dbe864ae55deae914a3ac4c668"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/resource.h",
+      "sha256": "2086028b0a49884ae04e02429d12a9b1c8d32b27593ae04f3677180e902c6a2c"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/ucred.h",
+      "sha256": "25b62ef73d2cc2c58c5081e4fea84906d4bffeff428d60f9111ed67c280a6f0b"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/bsm/audit.h",
+      "sha256": "338dff615c1c7d8e3bd3379dd491969f1fb39f0d626e9b1c349f2a66fa9d73f4"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/queue.h",
+      "sha256": "f2514c97985f7409886f8ca0475cd0c2e6a14e2a607cf8be53feddb1a0b02129"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/uio.h",
+      "sha256": "43aa5a54fc30b01d7d1e49123902f33601b8dd78260fbb1d578dc7c3ee937930"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_iovec_t.h",
+      "sha256": "f60cfdd101322d759ce291978284113a4e5a3f867cabecdcc66318a59c0f3884"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/signal.h",
+      "sha256": "3a3d0e76d519bdd4610afd5d12fd6b305ed5cc8510ac12a919436d2439f25302"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/machine/signal.h",
+      "sha256": "09b1798034cf3b5217df3e415d6053df9c2e16b858036fc11888e63f4493f53f"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/arm/signal.h",
+      "sha256": "de0bc923b92bd88f3bd8bcd38b20f8123277732d7d3309cb2a5bdc60bb4dd8c6"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/machine/_mcontext.h",
+      "sha256": "9d3425653d2a1623d785dee4601c3c00e05f4797d7e840b00f17d529f8c6c51e"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/arm/_mcontext.h",
+      "sha256": "6af56aec1a82613dbd54b09d95eaf96fa7b9443a4cf4c7e9ba689f6de6047186"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_sigaltstack.h",
+      "sha256": "2bc87d34186fe6524fe89fa1e2d878462c6688134d03880b8bfa1486db297687"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_ucontext.h",
+      "sha256": "d67fecbd5fba1fc876b41b0a69ff080e3d47c9884f3ea4012f8a334ffda62681"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_sigset_t.h",
+      "sha256": "df99c73ecdbde1fcb3a4a22169871e036240452472b8ea70f287456d42593972"
+    },
+    {
+      "root": "external",
+      "path": "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/.cache/ufs-observation-output-20261112/target2/tree/kits/VerifiedRoot/include/verified_root.h",
+      "sha256": "fef4bdbd541734041c1bd6456cb5aeccb1a1b1fa5912eecf1b8f61bf03d954d4"
+    },
+    {
+      "root": "external",
+      "path": "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/.cache/ufs-observation-output-20261112/target2/tree/drivers/VirtioMmioBlock/VerifiedBlockPolicy.h",
+      "sha256": "61788332a5548eb32c9b6f78a30c2a52ac9ea1c2763e979cfd8d9c82f73fc9bf"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/iokit/IOKit/IOBSD.h",
+      "sha256": "d85609de593b388fcb161e849dd318eb6d608a3d4a26e48d570253b1de2afdcc"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/iokit/IOKit/IOBufferMemoryDescriptor.h",
+      "sha256": "92e19dc6505041fe0ff4b067224473b03f5731f9152915b7399d41524f61e29b"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/DriverKit/IOBufferMemoryDescriptor.h",
+      "sha256": "5a1763c741675125db28741bc4a2be8f785cb95eb6679d4e30763dc5c7cb2dc9"
+    },
+    {
+      "root": "source",
+      "path": "headers/GccUfs.h",
+      "sha256": "1ef7030533184ecb7efebb8ad3a6fa8e155a8b5b9eea19a6a2af758027d483c3"
+    },
+    {
+      "root": "source",
+      "path": "headers/RootDiagnostics.h",
+      "sha256": "0ad96da909e87d161b17694e32768a9d84500da96f975dcc6913535c413fde29"
+    },
+    {
+      "root": "source",
+      "path": "headers/TransferPoll.h",
+      "sha256": "742df51cdce6d06df6bf93294176f01305c9d1359c8ffdfb99daff7b76a1ece3"
+    },
+    {
+      "root": "source",
+      "path": "headers/RootWarmInput.h",
+      "sha256": "873d7365237d75896ad8e25fc53ddb662c17c64dade05603411a10632557eb51"
+    },
+    {
+      "root": "source",
+      "path": "headers/UfsPlatformResources.h",
+      "sha256": "31f1377ad007cc93b99417b1b2f37264f6f65963d0bd319c8eb43a0c86a43e8a"
+    },
+    {
+      "root": "source",
+      "path": "headers/RootWarmDiagnostic.h",
+      "sha256": "fe3d56495fa1dc0acc389e815b1f14c63d35a4e601efaac28d412074b7afc1cf"
+    },
+    {
+      "root": "source",
+      "path": "headers/UfsReuseAdmission.h",
+      "sha256": "5711198358051c6dfff40451fe41d86c8462c21e718cd5e04583d4a8a3836c16"
+    },
+    {
+      "root": "source",
+      "path": "headers/UfsObservationContract.h",
+      "sha256": "71a6d9c159a9a728b737a9c42e8ba9b731823d3f001beefe5e7050ec9fbd1aec"
+    },
+    {
+      "root": "source",
+      "path": "headers/UfsPlatformEntry.h",
+      "sha256": "0b62a648c23ce13213796f81083256f8d1a998cf71f1917b59e9bf9f4e0f98ff"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work/iokit/IOKit/IODeviceTreeSupport.h",
+      "sha256": "88d2ab88f94a50fe24534604750d48023e281d65f2091bd41166e9533a83f1ab"
+    },
+    {
+      "root": "source",
+      "path": "headers/UfsReuseReport.h",
+      "sha256": "5adef792727c53717de052374f47fe642ca6d8388c3790bb16ba85a61d5fff3f"
+    },
+    {
+      "root": "source",
+      "path": "headers/UfsEnumaReadEntry.h",
+      "sha256": "1f350d8ee160cd28bb863f509a46948e926f5e47c4053d9b55a50b6051ee1301"
+    },
+    {
+      "root": "source",
+      "path": "headers/UfsEnumaReadContract.h",
+      "sha256": "7a7d6b2038b07a8baecfffac83ee5c70ca80d4f28e8b58c4ac96ce59274491b9"
+    },
+    {
+      "root": "source",
+      "path": "headers/UfsObservedSmmu.h",
+      "sha256": "cd1e3bc5e41ccc7958508d8a8a162c6cd13bfb8f8c7ed0ede98223eb4b158c99"
+    },
+    {
+      "root": "source",
+      "path": "headers/UfsThreeIdDiagnostic.h",
+      "sha256": "0733c7cd70a71e0e32de983a1f757f0e23eaf67ce616caf46e392bda303e3b76"
+    },
+    {
+      "root": "source",
+      "path": "headers/UfsObservedSmmuCapture.h",
+      "sha256": "6a539abd7f22a031bb4021c759466d85aada1e987e49b7ad8ed2f4035cb090d3"
+    },
+    {
+      "root": "source",
+      "path": "headers/UfsVisibleRoutesReport.h",
+      "sha256": "66bed0e2497f866f4e40c941259acfd2814d163fec13316ef9ddd2008d3e358f"
+    },
+    {
+      "root": "source",
+      "path": "headers/UfsVisibleRoutesDiagnostic.h",
+      "sha256": "f0228378229d8cc0d13650828835a09778bccc93cb30d3725e814ee0e948eb07"
+    },
+    {
+      "root": "source",
+      "path": "headers/UfsVisibleRouteFields.h",
+      "sha256": "1d8a2f2d8f48b563b8a3eafe83d42d7befaa4d73f1b65a1d1166dff7715bcfc8"
+    },
+    {
+      "root": "source",
+      "path": "headers/RootTransportLayout.h",
+      "sha256": "77699362f09e103ceda0d5f216d0be7749cdc1e88c6143ddd15ceb11dfd42e91"
+    },
+    {
+      "root": "source",
+      "path": "headers/RootQueue.h",
+      "sha256": "2cb7dc70e08e9836b703bddced7485e0c4c625f4492b62b75529a845840a8aa7"
+    },
+    {
+      "root": "source",
+      "path": "headers/RootCommands.h",
+      "sha256": "96fe7124912fa748c8aad410cfb02938b937578b288ebe45026f44a762492cdc"
+    },
+    {
+      "root": "source",
+      "path": "headers/RootWarmAdopt.h",
+      "sha256": "bbc53ca79789b34fd036261868860fbc85273aac583e0c2b699b942e3be5fcf2"
+    },
+    {
+      "root": "source",
+      "path": "headers/RootWarmCapture.h",
+      "sha256": "a51960c3e396b8a6a95ed40b0a27262d3df39213480307e4c120e9307c187e5b"
+    },
+    {
+      "root": "source",
+      "path": "headers/RootWarmTarget.h",
+      "sha256": "43c3255b0431e6303ca83cedd8e613a4803c48a52e350fb885697f059c68075a"
+    },
+    {
+      "root": "source",
+      "path": "headers/RootWarmReport.h",
+      "sha256": "1efdc49a61744c34974478d4c8340d4e68963c11478da5597d213ba74a78c835"
+    },
+    {
+      "root": "source",
+      "path": "headers/RootLayout.h",
+      "sha256": "3e25127486a5102cd477fcfabd62366a3b3f02bb12a0b8db2294330a4b233484"
+    },
+    {
+      "root": "source",
+      "path": "headers/RootWindowRead.h",
+      "sha256": "e8d98556290cf540204227f863b043eb09996bb87d38e1d6894b83b351c8d112"
+    },
+    {
+      "root": "source",
+      "path": "headers/RootPublication.h",
+      "sha256": "3c289b44f4d7c082b3f214eda2d4225f53860dd007f4a89402bdc910f268aeda"
+    },
+    {
+      "root": "source",
+      "path": "device/EnumaStoreGeometry.inc",
+      "sha256": "769981c7b24c9d298adcb9e0022dc013158e4ec785b906eee0d06d44220f6a09"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/systm.h",
+      "sha256": "ebefcfa2cef35b4a9b6b69b3913b46cf19494ef844fc05a7babc67b9b25dfb4f"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/ioctl.h",
+      "sha256": "0e04ffc00e601cb42240c56ea32e276c6d6e21d8e870a0a60f0f52afef47f0e1"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/ttycom.h",
+      "sha256": "13fbbbe40ede4ac4260d3de9d01f6780a9cf907b98828372dc8d26a26df4463a"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/ioccom.h",
+      "sha256": "b3284ebc39413010e71d77efbae1b5ec71d2cf0b3c9ae9f2095e7fe827976694"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/filio.h",
+      "sha256": "f1b37346544708083f3ca4bfe6e885e24aede7535834a9d0f228d76fb2214623"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/sockio.h",
+      "sha256": "103aad1969ba7e0e229e75e611d5a14372ef00ee11b990d60fd018dde2e0d587"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/malloc.h",
+      "sha256": "f98e0bc90ac5fa53deecc08bd936ac0d21cdc6568e4a4c06254d03c2c5ef6d04"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/proc.h",
+      "sha256": "d452fb04a2891dc1f8ff7700627667a47c39ad72ca0c13defa1ece6b25f2e172"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/select.h",
+      "sha256": "e6501f5479116b740fd0099210e63c22a58d24b0ee2554e7135b39a4dd856516"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/kern/waitq.h",
+      "sha256": "bc38ec61a2f57e773541b42f6a6c0acc3f6c7a5eea983a1dbd0454901ad009de"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/event.h",
+      "sha256": "a172b971272e10ced09ea58b2d74aea333901b8a7ed27864a261df79adc4714c"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/event_private.h",
+      "sha256": "c999bd04916510e02a628e091b72b4e8aaef813801b30fa4c385cc9be659cfdf"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/pthread/priority_private.h",
+      "sha256": "7471216f3bcf1c07595e9ee29bcada84bb03f0d863a12a3f320bf290f920658f"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/fcntl.h",
+      "sha256": "cd4fe879e46fbdaa8ae275d414fdfee9a7775cb952c31f50a8bcea4996f4132d"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_o_sync.h",
+      "sha256": "76de975c1a6a1c621851079934547a628665d15049a451dc6c7e2ddec779f1b0"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_o_dsync.h",
+      "sha256": "47e59afa1ca0d9beeb20835cbf44ea9d6dddc5bd12822ca35c5c0fc21dd45c49"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_seek_set.h",
+      "sha256": "353b2276ef8132f625b1b780e7593a43183fbf054c1bc906c0515f89dad335c8"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/_types/_s_ifmt.h",
+      "sha256": "95154f4d16869867b303c173ed569ab17957fedb98ce7140583df75bcca2bd9e"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/lock.h",
+      "sha256": "4eb2746b76aa7872a31915b3e0abcda7ab5676dda8f68b20a3ebf6bc9bceab92"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/osfmk/mach/coalition.h",
+      "sha256": "728365bf2918fabc8e1031f43d5f02a8c59d7922d50283525a8274d2538f0eb7"
+    },
+    {
+      "root": "external",
+      "path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/EXPORT_HDRS/bsd/sys/codesign.h",
+      "sha256": "389059c452f924605e2228bb367ea295a19365ee9d62ca716aa2c3c6bd23058c"
+    },
+    {
+      "root": "source",
+      "path": "ram/PersistOverlay.h",
+      "sha256": "d3de39a34bfeae5b2235a7bdde8653b658b395cd869300190c690e8b4f13616b"
+    }
+  ],
+  "expected_object_sha256": "c7acc3659d54138c6eb2a2fec3f421b165fc2909a612ade0bbebee4ae7f4ee32",
+  "expected_archive_sha256": "cef82e0a3093f5e5dd563b328cc140c5a66847183a2ca3c90d1b22282a098b89",
+  "source_provenance": {
+    "device/EnumaStoreGeometry.inc": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma",
+      "copied_from_commit": "d25362df5e4dabee4c2facfdce58e24adc2c3487",
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "package/EnumaStoreGeometry.inc"
+    },
+    "headers/GccUfs.h": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/GccUfs.h",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)",
+      "byte_identical_git_file": "UniXNU/ShengUfs@99d8bcd3e43dd24fc3c8437c67b5d4cc71ab94d0:GccUfs.h"
+    },
+    "headers/LICENSE": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause (copied notice)",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/LICENSE",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)",
+      "byte_identical_git_file": "UniXNU/ShengUfs@99d8bcd3e43dd24fc3c8437c67b5d4cc71ab94d0:LICENSE"
+    },
+    "headers/ObservedSmmu-LICENSE": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause (copied notice)",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/ObservedSmmu-LICENSE",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)",
+      "byte_identical_git_file": "UniXNU/ShengUfs@99d8bcd3e43dd24fc3c8437c67b5d4cc71ab94d0:LICENSE"
+    },
+    "headers/RootCommands.h": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/RootCommands.h",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)"
+    },
+    "headers/RootDiagnostics.h": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/RootDiagnostics.h",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)",
+      "byte_identical_git_file": "UniXNU/ShengUfs@99d8bcd3e43dd24fc3c8437c67b5d4cc71ab94d0:RootDiagnostics.h"
+    },
+    "headers/RootLayout.h": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/RootLayout.h",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)"
+    },
+    "headers/RootPublication.h": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/RootPublication.h",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)",
+      "byte_identical_git_file": "UniXNU/ShengUfs@99d8bcd3e43dd24fc3c8437c67b5d4cc71ab94d0:RootPublication.h"
+    },
+    "headers/RootQueue.h": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/RootQueue.h",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)"
+    },
+    "headers/RootTransportLayout.h": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/RootTransportLayout.h",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)",
+      "byte_identical_git_file": "UniXNU/ShengUfs@99d8bcd3e43dd24fc3c8437c67b5d4cc71ab94d0:RootTransportLayout.h"
+    },
+    "headers/RootWarmAdopt.h": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/RootWarmAdopt.h",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)"
+    },
+    "headers/RootWarmCapture.h": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/RootWarmCapture.h",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)"
+    },
+    "headers/RootWarmDiagnostic.h": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/RootWarmDiagnostic.h",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)"
+    },
+    "headers/RootWarmInput.h": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/RootWarmInput.h",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)"
+    },
+    "headers/RootWarmReport.h": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/RootWarmReport.h",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)"
+    },
+    "headers/RootWarmTarget.h": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/RootWarmTarget.h",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)"
+    },
+    "headers/RootWindowRead.h": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/RootWindowRead.h",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)",
+      "byte_identical_git_file": "UniXNU/ShengUfs@99d8bcd3e43dd24fc3c8437c67b5d4cc71ab94d0:RootWindowRead.h"
+    },
+    "headers/SmmuTakeover.h": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/SmmuTakeover.h",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)",
+      "byte_identical_git_file": "UniXNU/ShengUfs@99d8bcd3e43dd24fc3c8437c67b5d4cc71ab94d0:SmmuTakeover.h"
+    },
+    "headers/TransferPoll.h": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/TransferPoll.h",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)",
+      "byte_identical_git_file": "UniXNU/ShengUfs@99d8bcd3e43dd24fc3c8437c67b5d4cc71ab94d0:TransferPoll.h"
+    },
+    "headers/UfsBypassExtent.h": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/UfsBypassExtent.h",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)"
+    },
+    "headers/UfsEnumaReadContract.h": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/UfsEnumaReadContract.h",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)"
+    },
+    "headers/UfsEnumaReadEntry.h": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/UfsEnumaReadEntry.h",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)"
+    },
+    "headers/UfsEnumaReadPackets.h": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/UfsEnumaReadPackets.h",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)"
+    },
+    "headers/UfsEnumaReadTransport.h": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/UfsEnumaReadTransport.h",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)"
+    },
+    "headers/UfsObservationContract.h": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/UfsObservationContract.h",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)"
+    },
+    "headers/UfsObservedSmmu.h": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/UfsObservedSmmu.h",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)",
+      "documented_algorithm_source": "FFT-infra/NativeUfs-alioth@355d174c6dcf42abea0bf5bf093fe4af0bbd2cbe:SmmuTakeover.h (BSD-2-Clause notice retained)"
+    },
+    "headers/UfsObservedSmmuCapture.h": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/UfsObservedSmmuCapture.h",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)"
+    },
+    "headers/UfsPlatformEntry.h": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/UfsPlatformEntry.h",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)"
+    },
+    "headers/UfsPlatformResources.h": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/UfsPlatformResources.h",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)"
+    },
+    "headers/UfsReuseAdmission.h": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/UfsReuseAdmission.h",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)"
+    },
+    "headers/UfsReuseReport.h": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/UfsReuseReport.h",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)"
+    },
+    "headers/UfsTakeoverGates.h": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/UfsTakeoverGates.h",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)"
+    },
+    "headers/UfsThreeIdDiagnostic.h": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/UfsThreeIdDiagnostic.h",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)"
+    },
+    "headers/UfsVersionDiagnostic.h": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/UfsVersionDiagnostic.h",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)"
+    },
+    "headers/UfsVisibleRouteFields.h": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "MIT",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/UfsVisibleRouteFields.h",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)",
+      "documented_algorithm_source": "UniXNU/UniXNU@693f5d9cae8a408dd18b39f3f9fdc4228c934241:ArmSmmu4KStreams.c (MIT, adapted)"
+    },
+    "headers/UfsVisibleRoutesDiagnostic.h": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/UfsVisibleRoutesDiagnostic.h",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)"
+    },
+    "headers/UfsVisibleRoutesReport.h": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/UfsVisibleRoutesReport.h",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)"
+    },
+    "native/NativeUfs.cpp": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-ustack-20261124-r64/source/NativeUfs.cpp",
+      "generation_script": "wh1stl3/UniXNU-enuma@a05d60c6908834fae9f7eb8f2c46b6ecd169a0ad:scripts/build-enuma-r64-ustack.py"
+    },
+    "ram/LICENSE": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-startroot-mode0-20261118-r1/self-check/ram-merged/LICENSE",
+      "byte_identical_git_file": "UniXNU/RamBlock@4be2d7eb05ef5a98126c91e0302c149140c0e3e1:LICENSE"
+    },
+    "ram/PersistOverlay.h": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-startroot-mode0-20261118-r1/self-check/ram-merged/PersistOverlay.h",
+      "byte_identical_git_file": "UniXNU/RamBlock@4be2d7eb05ef5a98126c91e0302c149140c0e3e1:PersistOverlay.h"
+    },
+    "headers/tests/RootLayout.cpp": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/tests/RootLayout.cpp",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)"
+    },
+    "headers/tests/RootPublication.cpp": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/tests/RootPublication.cpp",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)"
+    },
+    "headers/tests/RootWindowRead.host.cpp": {
+      "copied_from_repository": "wh1stl3/UniXNU-enuma (local working outputs)",
+      "copied_from_commit": null,
+      "license": "BSD-2-Clause-Patent",
+      "copied_from_path": "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/tests/RootWindowRead.host.cpp",
+      "component_repository": "UniXNU/ShengUfs (local modified snapshot; source commit unestablished)"
+    }
+  }
+}

@@ -1,0 +1,4 @@
+Source/** -text
+Source/headers/RootCommands.h whitespace=-blank-at-eof
+compile-command.json -text
+input-pins.json -text
