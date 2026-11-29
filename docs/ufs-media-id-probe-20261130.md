@@ -1,6 +1,6 @@
 # enuma-media-id：生产配置下的终止式只读候选
 
-**仅主机构建，`self-checked`；未部署。** 按主控转述的 deep PASS WITH CONDITIONS 选生产 `startRoot()` 入口，不把 warm 接管引进 `NATIVE_UFS_OBSERVATION_ONLY`。构建派生冻结 r64，未改其快照、默认 recipe、store 模式或 `storeBound`。
+**候选提交时仅主机构建，`self-checked`；当时未部署。** 按主控转述的 deep PASS WITH CONDITIONS 选生产 `startRoot()` 入口，不把 warm 接管引进 `NATIVE_UFS_OBSERVATION_ONLY`。构建派生冻结 r64，未改其快照、默认 recipe、store 模式或 `storeBound`。
 
 ## 入口和终止
 
@@ -31,4 +31,4 @@ cd ../../UniXNU
 "$p" -B scripts/porting-record.py check --device ../enuma/UniXNU-enuma --base origin/feat/step10-ramblock-probe
 ```
 
-待 deep 最终复审：派生 diff/宏和真实链接入口、slot 0 独占与 UCD/cache 覆盖、timeout/fatal backing 留存、终态无续行及诊断可见性。真实控制器响应、同介质 serial 稳定性和屏上可见性均未验证；无设备访问、刷写或重启。
+候选提交时待 deep 最终复审：派生 diff/宏和真实链接入口、slot 0 独占与 UCD/cache 覆盖、timeout/fatal backing 留存、终态无续行及诊断可见性。后续用户提供的审验、判据与设备操作记录见[设备记录](ufs-media-id-probe-device-20261130.md)。真实控制器响应、同介质 serial 稳定性和屏上可见性均未验证。
