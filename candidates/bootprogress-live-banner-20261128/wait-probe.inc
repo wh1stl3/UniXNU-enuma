@@ -96,7 +96,47 @@ wait_continuation(thread_t thread)
 	    ptrauth_key_function_pointer));
 }
 
-static void wait_capture_task(struct enuma_wait_hop *, task_t, thread_t, struct enuma_owner_sample *);
+struct enuma_ls_pick {
+	uint64_t tid;
+	bool truncated;
+};
+
+/* Caller holds the task lock; this returns a borrowed list member. */
+static thread_t
+wait_ls_thread(task_t task, uint64_t tid)
+{
+	unsigned n = 0;
+	thread_t thread;
+	queue_iterate(&task->threads, thread, thread_t, task_threads) {
+		if (n++ == ENUMA_LS_ROSTER)
+			break;
+		if (thread->thread_id == tid)
+			return thread;
+	}
+	return THREAD_NULL;
+}
+
+static bool
+wait_ls_still_listed(task_t task, uint64_t tid)
+{
+	bool live = false;
+	if (!task_lock_try(task))
+		return false;
+	thread_t thread = task->active ? wait_ls_thread(task, tid) : THREAD_NULL;
+	if (thread) {
+		bool irq = ml_set_interrupts_enabled(false);
+		if (simple_lock_try(&thread->sched_lock, &thread_lck_grp)) {
+			live = !(thread->state & (TH_TERMINATE | TH_TERMINATE2));
+			thread_unlock(thread);
+		}
+		ml_set_interrupts_enabled(irq);
+	}
+	task_unlock(task);
+	return live;
+}
+
+static void wait_capture_task(struct enuma_wait_hop *, task_t, thread_t,
+    struct enuma_owner_sample *, struct enuma_ls_pick *);
 
 static void
 wait_capture_owner(struct enuma_owner_sample *result, const struct enuma_wait_hop *h,
@@ -116,7 +156,7 @@ wait_capture_owner(struct enuma_owner_sample *result, const struct enuma_wait_ho
 	struct enuma_wait_hop *view = &result->thread;
 	view->observed = (struct enuma_wait_id){task_pid(owner_task), wait_task_id(owner_task)};
 	view->tid = thread_tid(owner);
-	wait_capture_task(view, owner_task, owner, NULL);
+	wait_capture_task(view, owner_task, owner, NULL, NULL);
 	/* Recheck the waiter and cached owner under a fresh short lookup; the
 	 * owner's VM access above was outside any locks in this subsystem. */
 	unsigned verify;
@@ -134,7 +174,7 @@ wait_capture_owner(struct enuma_owner_sample *result, const struct enuma_wait_ho
 
 static void
 wait_capture_task(struct enuma_wait_hop *h, task_t task, thread_t selected,
-    struct enuma_owner_sample *owner)
+    struct enuma_owner_sample *owner, struct enuma_ls_pick *ls)
 {
 	h->cache_slide = UINT32_MAX;
 	h->status = WAIT_TASK_BUSY;
@@ -144,6 +184,14 @@ wait_capture_task(struct enuma_wait_hop *h, task_t task, thread_t selected,
 		h->status = WAIT_CHANGED;
 		task_unlock(task);
 		return;
+	}
+	if (ls) {
+		selected = wait_ls_thread(task, ls->tid);
+		if (!selected) {
+			h->status = WAIT_CHANGED;
+			task_unlock(task);
+			return;
+		}
 	}
 	vm_map_t map = task->map;
 	vm_map_reference(map);
@@ -186,9 +234,14 @@ wait_capture_task(struct enuma_wait_hop *h, task_t task, thread_t selected,
 		struct bt_entry *e = &h->main.entry;
 		if (!selected)
 			wait_lookup_peer(h, space);
-		if (owner)
+		if (ls) {
+			if (e->peer_code == PEER_OTHER_TRAP)
+				e->peer_code = PEER_LS_SCAN;
+			ls->truncated = enuma_ls_walk(h, read_user, map);
+		}
+		if (owner && (!ls || enuma_ls_selector_hit(h)))
 			wait_capture_owner(owner, h, thread, switches);
-		if (!e->error)
+		if (!ls && !e->error)
 			bt_walk_n(e, read_user, map, h->main.frames, selected ? ENUMA_OWNER_FRAMES : BT_FRAMES);
 	}
 	if (h->status == WAIT_SAMPLED || h->status == WAIT_NO_REGS) {
@@ -290,7 +343,85 @@ wait_selected_capture(proc_t proc, void *arg)
 }
 
 static void
-wait_capture(struct enuma_wait_channel *channel, const char *focus)
+wait_capture_ls(struct enuma_wait_channel *channel, const struct enuma_wait_proc *bound)
+{
+	struct enuma_wait_snapshot *draft = &channel->draft;
+	struct enuma_wait_hop *head = &draft->hop[0];
+	struct enuma_ls_scan *scan = &channel->ls;
+	task_t task = bound->task;
+	if (!task || !wait_identity_current(head, bound)) {
+		memset(scan, 0, sizeof(*scan));
+		memset(&channel->ls_hit, 0, sizeof(channel->ls_hit));
+		memset(&channel->ls_owner, 0, sizeof(channel->ls_owner));
+		return;
+	}
+	uint32_t slide = wait_cache_slide(task);
+	enuma_ls_bind(scan, head->observed, slide);
+	head->status = WAIT_NO_MATCH;
+	if (slide == UINT32_MAX)
+		return;
+	struct enuma_ls_coverage *c = &scan->coverage;
+	if (!c->round || c->complete) {
+		if (!task_lock_try(task))
+			goto out;
+		scan->count = 0;
+		c->partial = false;
+		thread_t thread;
+		queue_iterate(&task->threads, thread, thread_t, task_threads) {
+			if (scan->count == ENUMA_LS_ROSTER) {
+				c->partial = true;
+				break;
+			}
+			scan->tids[scan->count++] = thread->thread_id;
+		}
+		task_unlock(task);
+		++c->round;
+		c->checked = c->failed = c->truncated = 0;
+		c->hit = false;
+		c->complete = scan->count == 0;
+	}
+	for (unsigned n = 0; n < ENUMA_LS_BATCH && !c->complete; ++n) {
+		struct enuma_wait_hop *h = &draft->hop[1]; /* scratch, never published */
+		struct enuma_owner_sample *o = &draft->owner[1];
+		*h = *head;
+		struct enuma_ls_pick pick = {.tid = scan->tids[c->checked]};
+		wait_capture_task(h, task, THREAD_NULL, o, &pick);
+		if (h->status == WAIT_SAMPLED && h->cache_slide != slide)
+			enuma_wait_changed(h);
+		bool hit = enuma_ls_selector_hit(h);
+		enuma_ls_account(scan, h, hit, pick.truncated, mach_absolute_time());
+		if (hit) {
+			channel->ls_hit = *h;
+			channel->ls_owner = *o;
+		}
+		memset(h, 0, sizeof(*h));
+		memset(o, 0, sizeof(*o));
+		if (hit)
+			break; /* publish each hit; continue the roster next tick */
+	}
+out:
+	if (c->hit_tid && !wait_ls_still_listed(task, c->hit_tid))
+		c->hit_tid = c->hit_at = 0;
+	if (!wait_identity_current(head, bound) || wait_cache_slide(task) != slide) {
+		enuma_wait_changed(head);
+		memset(&draft->owner[0], 0, sizeof(draft->owner[0]));
+		memset(scan, 0, sizeof(*scan));
+		memset(&channel->ls_hit, 0, sizeof(channel->ls_hit));
+		memset(&channel->ls_owner, 0, sizeof(channel->ls_owner));
+		return;
+	}
+	if (c->hit_tid) {
+		*head = channel->ls_hit;
+		draft->owner[0] = channel->ls_owner;
+	} else {
+		memset(&channel->ls_hit, 0, sizeof(channel->ls_hit));
+		memset(&channel->ls_owner, 0, sizeof(channel->ls_owner));
+	}
+	draft->ls = *c;
+}
+
+static void
+wait_capture(struct enuma_wait_channel *channel, const char *focus, bool ls)
 {
 	struct enuma_wait_snapshot *draft = &channel->draft;
 	memset(draft, 0, sizeof(*draft));
@@ -303,10 +434,16 @@ wait_capture(struct enuma_wait_channel *channel, const char *focus)
 	proc_iterate(PROC_ALLPROCLIST | PROC_NOWAITTRANS, wait_selected_capture,
 	    &pick, wait_selected, &pick);
 	struct enuma_wait_proc bound = pick.proc;
+	if (ls) {
+		wait_capture_ls(channel, &bound);
+		if (bound.task)
+			task_deallocate(bound.task);
+		goto publish;
+	}
 	for (unsigned i = 0; i < ENUMA_WAIT_HOPS && bound.task; ++i) {
 		h = &draft->hop[i];
 		if (wait_identity_current(h, &bound)) {
-			wait_capture_task(h, bound.task, THREAD_NULL, &draft->owner[i]);
+			wait_capture_task(h, bound.task, THREAD_NULL, &draft->owner[i], NULL);
 			if (!wait_identity_current(h, &bound) && draft->owner[i].applicable) {
 				draft->owner[i].status = OWNER_CHANGED;
 				enuma_wait_changed(&draft->owner[i].thread);
@@ -330,6 +467,7 @@ wait_capture(struct enuma_wait_channel *channel, const char *focus)
 			proc_rele(proc);
 		}
 	}
+publish:;
 	bool published = enuma_wait_publish(channel);
 	__atomic_store_n(&channel->active_since, 0, __ATOMIC_RELEASE);
 	if (published)

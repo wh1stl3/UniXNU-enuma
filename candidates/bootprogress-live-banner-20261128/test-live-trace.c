@@ -89,7 +89,7 @@ test_non_applicable(void)
 		refresh();
 		assert(strstr(enuma_live_rows[0], "detail=LS/owner"));
 		assert(strstr(enuma_live_rows[0], "snap=L58@9.000s"));
-		assert(strstr(enuma_live_rows[9], "LS lsd first gen=88"));
+		assert(strstr(enuma_live_rows[9], "LS lsd g=58"));
 		for (unsigned i = 0; i < ENUMA_WAIT_HOPS; ++i) {
 			char expected[ENUMA_WAIT_ROWS][ENUMA_WAIT_COLS] = {{0}};
 			char (*rows)[LIVE_COLS] = &enuma_live_rows[LIVE_DIAG_ROWS + i * ENUMA_WAIT_ROWS];
@@ -134,7 +134,7 @@ test_resolved_and_timeout(void)
 	owner->thread.main.entry.trap = (uint64_t)-47;
 	for (unsigned i = 0; i < ENUMA_OWNER_FRAMES; ++i)
 		owner->thread.main.frames[i] = 0x7000 + 4 * i;
-	fake_elapsed = 48000; /* next LS owner window, F9-F12 */
+	fake_elapsed = 56000; /* next LS owner window, F9-F12 */
 	refresh();
 	char expected[ENUMA_WAIT_ROWS][ENUMA_WAIT_COLS] = {{0}};
 	enuma_owner_format(&sample->hop[0], owner, 0, 2, 'L', 0x59, expected);
@@ -161,7 +161,7 @@ test_resolved_and_timeout(void)
 
 	/* A stale sample also cannot supply a deep-page placeholder or stack. */
 	fake_now = 26001;
-	fake_elapsed = 80000;
+	fake_elapsed = 96000;
 	refresh();
 	assert(strstr(enuma_live_rows[9], "stale"));
 	assert(!strcmp(enuma_live_rows[10], "STK0 stale"));
@@ -172,12 +172,41 @@ static void
 test_springboard_tag(void)
 {
 	fake_now = 30000;
-	fake_elapsed = 100000; /* SB owner F9-F12 */
+	fake_elapsed = 124000; /* SB owner F9-F12 */
 	seed(0, "SpringBoard", 0x31, 29000);
 	refresh();
 	assert(strstr(enuma_live_rows[0], "detail=SB/owner"));
 	assert(strstr(enuma_live_rows[0], "snap=S31@29.000s"));
 	assert(!strcmp(enuma_live_rows[13], "OWNER0 s=S31 deep-stack=not-applicable"));
+}
+
+static void
+test_ls_chain_scan(void)
+{
+	fake_now = 40000;
+	fake_elapsed = 148000; /* LS chain F1–F4 */
+	seed(1, "lsd", 0x60, 39000);
+	struct enuma_wait_snapshot *sample = &wait_channel[1].latest;
+	sample->ls = (struct enuma_ls_coverage){
+	    .round = 2, .checked = 10, .failed = 2, .truncated = 3,
+	    .complete = true, .hit_at = 38000, .hit_tid = 0xa
+	};
+	sample->hop[0].main.frames[23] = 0x6060;
+	refresh();
+	assert(strstr(enuma_live_rows[0], "detail=LS/chain") && strstr(enuma_live_rows[0], "snap=L60"));
+	assert(strstr(enuma_live_rows[9], "no-hit checked=10 fail=2 trunc=3"));
+	assert(strstr(enuma_live_rows[16], "last-hit=38.000s tid=a historical req=uncorrelated"));
+	sample->generation++;
+	sample->hop[0].main.frames[23] = 0x9090;
+	fake_elapsed += 10000;
+	refresh();
+	assert(strstr(enuma_live_rows[0], "F21-24") && strstr(enuma_live_rows[0], "snap=L60"));
+	assert(strstr(enuma_live_rows[13], "F21:0 0 0 6060"));
+	sample->generation++;
+	sample->hop[0].tid++;
+	refresh();
+	assert(!strcmp(enuma_live_rows[10], "STK0 frozen sample unavailable/changed"));
+	assert(!strstr(enuma_live_rows[16], "last-hit"));
 }
 
 int
@@ -187,5 +216,6 @@ main(void)
 	test_non_applicable();
 	test_resolved_and_timeout();
 	test_springboard_tag();
+	test_ls_chain_scan();
 	puts("live trace root selection, deep pages, resolved, invalid, timeout and stale: ok");
 }

@@ -10,16 +10,17 @@
 enum { ENUMA_WAIT_ROOTS = 2, ENUMA_WAIT_HOPS = 3, ENUMA_WAIT_ROWS = 4, ENUMA_WAIT_COLS = 120,
     ENUMA_WAIT_STALE_SEC = 6, ENUMA_OWNER_FRAMES = 24, ENUMA_WAIT_FRAME_COLS = 4,
     ENUMA_OWNER_PAGES = ENUMA_OWNER_FRAMES / ENUMA_WAIT_FRAME_COLS,
-    ENUMA_CHAIN_PAGES = BT_FRAMES / ENUMA_WAIT_FRAME_COLS };
+    ENUMA_CHAIN_PAGES = BT_FRAMES / ENUMA_WAIT_FRAME_COLS,
+    ENUMA_LS_ROOT = 1, ENUMA_LS_ROSTER = 64, ENUMA_LS_BATCH = 4 };
 _Static_assert(ENUMA_OWNER_FRAMES <= sizeof(((struct bt_main *)0)->frames) / sizeof(uint64_t),
     "owner frames fit snapshot");
 enum enuma_wait_status {
 	WAIT_NO_EDGE, WAIT_MISSING, WAIT_CHANGED, WAIT_TASK_BUSY,
-	WAIT_THREAD_BUSY, WAIT_NO_REGS, WAIT_SAMPLED, WAIT_CYCLE
+	WAIT_THREAD_BUSY, WAIT_NO_REGS, WAIT_SAMPLED, WAIT_CYCLE, WAIT_NO_MATCH
 };
 enum enuma_peer_status {
 	PEER_NO_WAIT, PEER_NON_MACH, PEER_OTHER_TRAP, PEER_RECEIVE_ONLY,
-	PEER_NO_RIGHT, PEER_NO_RECEIVER, PEER_OWNER
+    PEER_NO_RIGHT, PEER_NO_RECEIVER, PEER_OWNER, PEER_LS_SCAN
 };
 enum enuma_kernel_stack_status { KSTACK_NA, KSTACK_OK, KSTACK_NO_STACK, KSTACK_INVALID };
 struct enuma_wait_id {
@@ -35,8 +36,21 @@ struct enuma_wait_hop {
 	bool sleeping, runnable, on_core;
 	char name[32];
 };
+struct enuma_ls_coverage {
+	uint64_t hit_at, hit_tid;
+	unsigned round, checked, failed, truncated;
+	bool complete, partial, hit;
+};
+struct enuma_ls_scan {
+	struct enuma_wait_id id;
+	uint32_t slide;
+	unsigned count;
+	uint64_t tids[ENUMA_LS_ROSTER];
+	struct enuma_ls_coverage coverage;
+};
 struct enuma_wait_snapshot {
 	uint64_t generation, started;
+	struct enuma_ls_coverage ls;
 	struct enuma_wait_hop hop[ENUMA_WAIT_HOPS];
 	struct enuma_owner_sample {
 		struct enuma_wait_hop thread;
@@ -46,6 +60,9 @@ struct enuma_wait_snapshot {
 };
 struct enuma_wait_channel {
 	struct enuma_wait_snapshot draft, latest;
+	struct enuma_ls_scan ls;
+	struct enuma_wait_hop ls_hit;
+	struct enuma_owner_sample ls_owner;
 	uint64_t generation, active_since;
 	unsigned lock;
 };
@@ -64,7 +81,8 @@ static inline struct enuma_wait_page
 enuma_wait_page_at(uint64_t elapsed_ms)
 {
 	enum { OWNER_PHASES = ENUMA_WAIT_ROOTS * ENUMA_OWNER_PAGES,
-	    PHASES = OWNER_PHASES + ENUMA_WAIT_ROOTS * ENUMA_CHAIN_PAGES };
+	    LS_START = OWNER_PHASES + ENUMA_CHAIN_PAGES,
+	    PHASES = LS_START + ENUMA_OWNER_PAGES };
 	uint64_t phase = elapsed_ms / 2000;
 	unsigned n = (unsigned)(phase % PHASES);
 	if (n < OWNER_PHASES) {
@@ -72,8 +90,10 @@ enuma_wait_page_at(uint64_t elapsed_ms)
 		return (struct enuma_wait_page){1 + (phase / PHASES) * ENUMA_WAIT_ROOTS + root,
 			root, n % ENUMA_OWNER_PAGES, true};
 	}
-	n -= OWNER_PHASES;
-	return (struct enuma_wait_page){0, n / ENUMA_CHAIN_PAGES, n % ENUMA_CHAIN_PAGES, false};
+	if (n < LS_START)
+		return (struct enuma_wait_page){0, 0, n - OWNER_PHASES, false};
+	return (struct enuma_wait_page){1 + (phase / PHASES) * ENUMA_WAIT_ROOTS + ENUMA_LS_ROOT,
+	    ENUMA_LS_ROOT, n - LS_START, false};
 }
 
 static inline bool
@@ -93,7 +113,10 @@ enuma_wait_publish(struct enuma_wait_channel *c)
 			    a->main.entry.regs[1] == b->main.entry.regs[1] &&
 			    next->thread.observed.task_id == old->thread.observed.task_id &&
 			    next->thread.tid == old->thread.tid;
-			next->same = equal ? (old->same < UINT32_MAX ? old->same + 1 : old->same) : 1;
+			bool replay = c->draft.ls.hit_tid != 0 &&
+			    c->draft.ls.hit_at == c->latest.ls.hit_at;
+			next->same = !equal ? 1 : replay || old->same == UINT32_MAX ?
+			    old->same : old->same + 1;
 		}
 	}
 	c->latest = c->draft;
@@ -158,6 +181,97 @@ static inline int
 enuma_wait_same(struct enuma_wait_id a, struct enuma_wait_id b)
 {
 	return a.pid == b.pid && a.task_id == b.task_id;
+}
+
+static inline void
+enuma_ls_bind(struct enuma_ls_scan *scan, struct enuma_wait_id id, uint32_t slide)
+{
+	if (!enuma_wait_same(scan->id, id) || scan->slide != slide) {
+		memset(scan, 0, sizeof(*scan));
+		scan->id = id;
+		scan->slide = slide;
+	}
+}
+
+static inline bool
+enuma_ls_selector_pc(uint64_t pc, uint32_t slide)
+{
+	if (slide == UINT32_MAX || pc < slide)
+		return false;
+	pc -= slide;
+	/* 21H461 CoreServices: exclusive selector body or completion adapter. */
+	return (pc >= UINT64_C(0x187cc6a68) && pc < UINT64_C(0x187cc6bb4)) ||
+	    (pc >= UINT64_C(0x187cc7048) && pc < UINT64_C(0x187cc7060));
+}
+
+static inline bool
+enuma_ls_selector_hit(const struct enuma_wait_hop *h)
+{
+	if (h->status != WAIT_SAMPLED)
+		return false;
+	if (enuma_ls_selector_pc(h->main.entry.pc, h->cache_slide))
+		return true;
+	for (unsigned i = 0; i < BT_FRAMES; ++i)
+		if (enuma_ls_selector_pc(h->main.frames[i], h->cache_slide))
+			return true;
+	return false;
+}
+
+struct enuma_ls_reader {
+	bt_reader read;
+	void *context;
+	uint64_t next;
+};
+
+static inline int
+enuma_ls_read(void *context, uint64_t addr, void *out, unsigned size)
+{
+	struct enuma_ls_reader *r = context;
+	int err = r->read(r->context, addr, out, size);
+	if (!err)
+		memcpy(&r->next, out, sizeof(r->next));
+	return err;
+}
+
+static inline bool
+enuma_ls_walk(struct enuma_wait_hop *h, bt_reader read, void *context)
+{
+	struct bt_entry *e = &h->main.entry;
+	struct enuma_ls_reader r = {read, context, 0};
+	if (e->error)
+		return false;
+	bt_walk_n(e, enuma_ls_read, &r, h->main.frames, BT_FRAMES);
+	bool truncated = !e->error && r.next != 0;
+	if (truncated && enuma_ls_selector_hit(h)) {
+		struct bt_entry tail = {.fp = r.next};
+		bt_walk_n(&tail, read, context, h->main.frames + BT_FRAMES,
+		    ENUMA_OWNER_FRAMES - BT_FRAMES);
+		e->error = tail.error;
+	}
+	return truncated;
+}
+
+static inline void
+enuma_ls_account(struct enuma_ls_scan *scan, const struct enuma_wait_hop *h,
+    bool hit, bool truncated, uint64_t at)
+{
+	struct enuma_ls_coverage *c = &scan->coverage;
+	++c->checked;
+	c->failed += h->status != WAIT_SAMPLED || h->main.entry.error != 0;
+	c->truncated += truncated;
+	c->complete = c->checked == scan->count;
+	if (hit) {
+		c->hit = true;
+		c->hit_at = at;
+		c->hit_tid = h->tid;
+	}
+}
+
+static inline const char *
+enuma_ls_result(const struct enuma_ls_coverage *c)
+{
+	return !c->round ? "no-scan" : c->hit ? "hit" : !c->complete ? "scanning" :
+	    c->partial ? "partial-no-hit" : "no-hit";
 }
 
 static inline bool
@@ -257,11 +371,11 @@ enuma_wait_format(const struct enuma_wait_hop *h, unsigned n, unsigned frame_sli
 {
 	static const char *const status[] = {
 		"no upstream edge", "not found", "identity/state changed", "task busy",
-		"thread busy", "no saved ARM64 registers", "sampled", "cycle"
+		"thread busy", "no saved ARM64 registers", "sampled", "cycle", "no selected thread"
 	};
 	static const char *const peer[] = {
 		"not-waiting", "non-mach", "no-matching-mach-msg2", "not-send-recv",
-		"no-send-right", "no-user-receiver", "receiver-owner-candidate"
+		"no-send-right", "no-user-receiver", "receiver-owner-candidate", "ls-no-ipc-follow"
 	};
 	static const char *const kstack[] = {"na", "ok", "no-stack", "invalid"};
 	const struct bt_entry *e = &h->main.entry;

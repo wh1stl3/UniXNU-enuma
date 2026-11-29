@@ -233,7 +233,7 @@ test_frozen_owner(void)
 	page = enuma_wait_page_at(12000);
 	assert(page.owners && page.root == 1 && !page.slice);
 	assert(!enuma_wait_page_at(24000).owners);
-	page = enuma_wait_page_at(32000);
+	page = enuma_wait_page_at(40000);
 	assert(page.owners && page.root == 0 && !page.slice && page.window != w.key);
 	enuma_owner_freeze(&w, page.window, &live, true);
 	assert(w.valid == 7 && w.sample.generation == 89);
@@ -249,6 +249,64 @@ test_frozen_owner(void)
 	assert(w.valid == 0); /* root identity invalidates every detail */
 	enuma_owner_freeze(&w, page.window + 1, &live, false);
 	assert(w.valid == 0);
+}
+
+static void
+test_ls_scan(void)
+{
+	const uint64_t method = UINT64_C(0x187cc6a68), adapter = UINT64_C(0x187cc7048);
+	const uint32_t slide = 0xfb14000;
+	assert(enuma_ls_selector_pc(method, 0));
+	assert(enuma_ls_selector_pc(method + slide, slide));
+	assert(!enuma_ls_selector_pc(method + slide - 1, slide));
+	assert(enuma_ls_selector_pc(UINT64_C(0x187cc6bb3) + slide, slide));
+	assert(!enuma_ls_selector_pc(UINT64_C(0x187cc6bb4) + slide, slide));
+	assert(enuma_ls_selector_pc(adapter + slide, slide) &&
+	    !enuma_ls_selector_pc(adapter + slide + 0x18, slide));
+	assert(!enuma_ls_selector_pc(UINT64_C(0x187d63cd0), 0) &&
+	    !enuma_ls_selector_pc(UINT64_C(0x187d7c9c8), 0));
+	assert(!enuma_ls_selector_pc(method, UINT32_MAX) && !enuma_ls_selector_pc(0, slide));
+
+	struct enuma_ls_scan scan = {0};
+	enuma_ls_bind(&scan, (struct enuma_wait_id){1, 2}, slide);
+	scan.count = 2;
+	scan.coverage.round = 1;
+	struct enuma_wait_hop h = {.status = WAIT_SAMPLED, .cache_slide = slide, .tid = 7};
+	h.main.entry.fp = 0x3000;
+	h.main.frames[BT_FRAMES] = method + slide; /* outside shallow bound */
+	unsigned reads = 0;
+	assert(enuma_ls_walk(&h, deep_reader, &reads) && reads == BT_FRAMES);
+	assert(!enuma_ls_selector_hit(&h));
+	enuma_ls_account(&scan, &h, false, true, 10);
+	assert(!strcmp(enuma_ls_result(&scan.coverage), "scanning"));
+	h.status = WAIT_NO_REGS;
+	enuma_ls_account(&scan, &h, false, false, 11);
+	assert(!strcmp(enuma_ls_result(&scan.coverage), "no-hit") &&
+	    scan.coverage.checked == 2 && scan.coverage.failed == 1 && scan.coverage.truncated == 1);
+	scan.coverage.partial = true;
+	assert(!strcmp(enuma_ls_result(&scan.coverage), "partial-no-hit"));
+	h.status = WAIT_SAMPLED;
+	h.main.entry.pc = adapter + slide;
+	reads = 0;
+	assert(enuma_ls_walk(&h, deep_reader, &reads) && reads == ENUMA_OWNER_FRAMES);
+	assert(h.main.frames[23] == 0x405c && !h.main.frames[24]);
+	enuma_ls_account(&scan, &h, true, true, 12);
+	assert(scan.coverage.hit_tid == 7 && scan.coverage.hit_at == 12);
+	enuma_ls_bind(&scan, (struct enuma_wait_id){1, 2}, slide);
+	assert(scan.coverage.hit_tid == 7);
+	enuma_ls_bind(&scan, (struct enuma_wait_id){1, 3}, slide);
+	assert(!scan.coverage.round && !scan.coverage.hit_tid && !scan.coverage.checked);
+
+	struct enuma_wait_channel channel = {0};
+	channel.draft.hop[0] = h;
+	channel.draft.owner[0].status = OWNER_RESOLVED;
+	channel.draft.owner[0].thread.tid = 8;
+	channel.draft.ls.hit_tid = h.tid;
+	channel.draft.ls.hit_at = 100;
+	assert(enuma_wait_publish(&channel) && channel.latest.owner[0].same == 1);
+	assert(enuma_wait_publish(&channel) && channel.latest.owner[0].same == 1);
+	channel.draft.ls.hit_at++;
+	assert(enuma_wait_publish(&channel) && channel.latest.owner[0].same == 2);
 }
 
 static struct enuma_wait_channel channels[ENUMA_WAIT_ROOTS];
@@ -299,6 +357,7 @@ main(void)
 	test_decode();
 	test_owner();
 	test_frozen_owner();
+	test_ls_scan();
 	test_channels();
 	for (unsigned i = 0; i < ENUMA_WAIT_HOPS; ++i) {
 		struct enuma_wait_hop *h = &snapshot.hop[i];

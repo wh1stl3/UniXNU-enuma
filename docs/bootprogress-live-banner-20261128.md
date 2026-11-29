@@ -1,5 +1,48 @@
 # r2 交接后 live diagnostics 横幅（2026-11-28）
 
+## r12：LS 实例内有界 selector 扫描（仅主机）
+
+- `SB` 仍取 SpringBoard 首线程和原有 Mach 等待链。`LS` 精确匹配
+  进程名 `lsd`（本 donor 的 `/usr/libexec/lsd`，不是路径认证），
+  不再默认首线程，不从命中线程新增 IPC 跟随。
+- 每轮在 task 锁下记最多 64 个 TID，每次发布最多尝试 4 个。
+  命中则先发布，再从游标继续。超限标 `cap`；未命中报告
+  `partial-no-hit`，不算全覆盖。新线程下轮纳入。仅在实例与 slide
+  相同且最后命中 TID 仍列在任务中、未终止时保留历史样本；验证锁忙
+  也撤下样本。没有跨 tick 持有的线程引用。
+- 匹配限当前 PC 或前 8 个用户 FP 帧，以同实例 cached slide 去滑动。
+  仅接受 21H461 CoreServices `[0x187cc6a68,0x187cc6bb4)` 和专属
+  adapter `[0x187cc7048,0x187cc7060)`；共享处理、recovery、blocking
+  fetch、队列名与 msgid 都不算。slide 未知不扫描。命中后沿同一
+  FP 链续读至 24 帧上限，再复核线程状态、slide 和进程身份。
+  FP 读取仍在 task、scheduler 和 ulock 锁外。
+- 摘要的 `r` 是扫描轮；`checked` 计已尝试 roster 项，`fail` 计无
+  有效保存态或回溯错误，`trunc` 计浅栈到 8 帧后仍有下一帧。
+  LS 摘要的 `g` 为十六进制发布代次，`@` 为本次扫描开始的 uptime。
+  两计数可以重叠。`no-hit checked=N` 不代表请求未送达。
+  历史命中时间与 TID 随 LS 冻结详情显示，不当作线程当前状态，
+  重发同一历史样本也不会增加 owner 的 `same`。
+  运行中的线程不读 PCB，计入尝试失败。LS 线程读缺页会影响本根，
+  不占 SpringBoard 的发布槽。
+- `LS/chain` 六页展示同一冻结样本的 F1–F24；SB chain、两根 owner
+  格式和深页占位保留。轮换 40 秒，22 行 / 119 列 / 12×28 与
+  framebuffer/copy/终止不改。`req=uncorrelated` 表示 selector 栈
+  不关联 SpringBoard 的具体请求。completion 调用、回复提交和
+  客户端返回是三个不同事件，均未观测或推断。
+
+主机结果（`self-checked`）：`out/bootprogress-live-wait-lsd-r12-final/`
+和 `out/bootprogress-live-wait-lsd-r12-final-cross/` 的 `boot.img`
+均为 169,951,232 B，SHA-256
+`8ac9e1a33bf378fda53377f98a55e3a8c62d251a10df7507adeb38d501325efe`。
+跨目录 `cmp` 退出 0；同路径 `--pass2` 返回 `identical: true`。
+四组 ASan/UBSan 测试通过，Legacy ABI 检查 31 项 / 358 槽，
+`sys_ulock.o` 和三个显示 C++ 对象与 r11 字节一致。未接设备。
+
+复跑使用下列 r11 主机命令，换成两个全新 r12 输出目录。普通 deep
+重点审查 roster 上限、退出/exec/slide 撤销、既有 task→sched
+try-lock 与引用生命周期、续读边界和历史样本展示。未新增跨锁域
+线程引用或改变锁序。
+
 ## r11：SpringBoard / lsd 双根与深页占位（仅主机）
 
 以 r10 的源码和打包流程为基线；本轮源码基底为
