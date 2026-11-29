@@ -435,7 +435,10 @@ enuma_live_sample_trace(uint64_t generation[ENUMA_WAIT_ROOTS])
 				if (pinned && (win->valid & (1u << i))) {
 					const struct enuma_wait_snapshot *f = &win->sample;
 					if (!page.owners) {
-						enuma_wait_format(&f->hop[i], i, i ? 0 : page.slice, rows);
+						if (!i)
+							enuma_ls_chain_format(f, page.slice, rows);
+						else
+							enuma_wait_format(&f->hop[i], i, 0, rows);
 					} else if (f->owner[i].applicable)
 						enuma_owner_format(&f->hop[i], &f->owner[i], i, page.slice,
 						    enuma_wait_label[root][0], (unsigned long long)f->generation, rows);
@@ -458,12 +461,13 @@ enuma_live_sample_trace(uint64_t generation[ENUMA_WAIT_ROOTS])
 			}
 			if (ls && fresh) {
 				const struct enuma_ls_coverage *c = &win->sample.ls;
-				if ((win->valid & 1) && c->hit_tid) {
+				if ((win->valid & 1) && (page.owners ? c->hit_tid != 0 :
+				    enuma_ls_chain_has_hit(&win->sample))) {
 					unsigned long long hit = enuma_diag_ms(c->hit_at);
 					char *note = enuma_live_rows[LIVE_DIAG_ROWS + ENUMA_WAIT_ROWS + 2];
 					unsigned len = (unsigned)strlen(note);
-					snprintf(note + len, LIVE_COLS - len, " | L%llx last-hit=%llu.%03llus tid=%llx historical req=uncorrelated",
-					    (unsigned long long)win->sample.generation, hit / 1000, hit % 1000,
+					snprintf(note + len, LIVE_COLS - len, " | %sL%llx last-hit=%llu.%03llus tid=%llx historical req=uncorrelated",
+					    page.owners ? "" : "s=", (unsigned long long)win->sample.generation, hit / 1000, hit % 1000,
 					    (unsigned long long)c->hit_tid);
 				}
 			}

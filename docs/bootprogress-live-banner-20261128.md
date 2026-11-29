@@ -2,6 +2,30 @@
 
 ## r12：LS 实例内有界 selector 扫描（仅主机）
 
+### deep 必修：LS chain 地址行自带样本标记
+
+初版 `08ee6de9151b64c6659b94381831dda48aa0d99c` 的 LS chain 帧行
+没有代次。逐像素行刷新可以在页眉更新后退出，留下新页眉配旧地址，
+因此初版不能用作修正后的候选。
+
+修正版只在有效 LS chain 命中（冻结 hop 有效、有保存态且 TID 与命中
+记录一致）时生成 `LS0 s=L<gen> PC=… LR=… e=… F…`。六个切片的
+地址行与 `last-hit`/TID 行使用同一个 `s=L<gen>`，并和页眉
+`snap=L<gen>` 核对。失效不出地址行；换窗只使用新窗口快照，不补旧行。
+这不使整屏刷新原子化：实机仍须丢弃撕裂字形、标签不全、页码或标记
+不一致的画面。SB、owner 页及 framebuffer/copy/终止 gate 不变。
+
+修正版主机结果（`self-checked`）：`out/bootprogress-live-wait-lsd-r12-rowtag/`
+与 `out/bootprogress-live-wait-lsd-r12-rowtag-cross/` 的 `boot.img`
+均为 169,951,232 B，SHA-256
+`ab68c5bb44792fa8bf8c4639953a6ce61bb7e8e9589bc25b1b4ca79d72304e7a`。
+跨目录 `cmp` 退出 0，同路径 `--pass2` 返回 `identical: true`。
+四组 ASan/UBSan 测试通过；新增覆盖六切片完整地址与同代标记、
+TID 换代清空、离开和进入新窗口、无有效命中。最终 ABI 31 项 /
+358 槽通过。deep 复审与独立 verifier 待办；无设备操作。
+
+### 初版 r12 实现及历史构建记录
+
 - `SB` 仍取 SpringBoard 首线程和原有 Mach 等待链。`LS` 精确匹配
   进程名 `lsd`（本 donor 的 `/usr/libexec/lsd`，不是路径认证），
   不再默认首线程，不从命中线程新增 IPC 跟随。

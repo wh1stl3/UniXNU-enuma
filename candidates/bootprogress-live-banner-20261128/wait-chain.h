@@ -366,8 +366,8 @@ enuma_wait_revalidate(struct enuma_wait_hop *h, struct enuma_wait_id now,
 }
 
 static inline void
-enuma_wait_format(const struct enuma_wait_hop *h, unsigned n, unsigned frame_slice,
-    char rows[ENUMA_WAIT_ROWS][ENUMA_WAIT_COLS])
+enuma_wait_format_rows(const struct enuma_wait_hop *h, unsigned n, unsigned frame_slice,
+    unsigned long long ls_snap, char rows[ENUMA_WAIT_ROWS][ENUMA_WAIT_COLS])
 {
 	static const char *const status[] = {
 		"no upstream edge", "not found", "identity/state changed", "task busy",
@@ -426,10 +426,41 @@ enuma_wait_format(const struct enuma_wait_hop *h, unsigned n, unsigned frame_sli
 		return;
 	}
 	const uint64_t *f = h->main.frames + 4 * frame_slice;
-	snprintf(rows[3], c, "STK%u PC=%llx LR=%llx FPerr=%u F%u:%llx %llx %llx %llx",
-	    n, (unsigned long long)e->pc, (unsigned long long)e->lr, e->error,
-	    1 + 4 * frame_slice, (unsigned long long)f[0], (unsigned long long)f[1],
-	    (unsigned long long)f[2], (unsigned long long)f[3]);
+	if (ls_snap)
+		snprintf(rows[3], c, "LS0 s=L%llx PC=%llx LR=%llx e=%u F%u:%llx %llx %llx %llx",
+		    ls_snap, (unsigned long long)e->pc, (unsigned long long)e->lr, e->error,
+		    1 + 4 * frame_slice, (unsigned long long)f[0], (unsigned long long)f[1],
+		    (unsigned long long)f[2], (unsigned long long)f[3]);
+	else
+		snprintf(rows[3], c, "STK%u PC=%llx LR=%llx FPerr=%u F%u:%llx %llx %llx %llx",
+		    n, (unsigned long long)e->pc, (unsigned long long)e->lr, e->error,
+		    1 + 4 * frame_slice, (unsigned long long)f[0], (unsigned long long)f[1],
+		    (unsigned long long)f[2], (unsigned long long)f[3]);
+}
+
+static inline void
+enuma_wait_format(const struct enuma_wait_hop *h, unsigned n, unsigned frame_slice,
+    char rows[ENUMA_WAIT_ROWS][ENUMA_WAIT_COLS])
+{
+	enuma_wait_format_rows(h, n, frame_slice, 0, rows);
+}
+
+static inline bool
+enuma_ls_chain_has_hit(const struct enuma_wait_snapshot *s)
+{
+	return s->ls.hit_tid && s->ls.hit_tid == s->hop[0].tid && s->hop[0].status == WAIT_SAMPLED;
+}
+
+static inline void
+enuma_ls_chain_format(const struct enuma_wait_snapshot *s, unsigned slice,
+    char rows[ENUMA_WAIT_ROWS][ENUMA_WAIT_COLS])
+{
+	if (enuma_ls_chain_has_hit(s))
+		enuma_wait_format_rows(&s->hop[0], 0, slice, s->generation, rows);
+	else {
+		enuma_wait_format(&s->hop[0], 0, 0, rows);
+		rows[3][0] = 0;
+	}
 }
 
 static inline void
