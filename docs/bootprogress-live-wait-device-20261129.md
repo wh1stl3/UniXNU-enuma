@@ -1,7 +1,7 @@
 # live banner 等待链 r8 审验与设备记录（2026-11-29）
 
-`self-checked`：最终审验由主控提供；一次 `boot_b` 刷写 exit 0，写后目标
-仍在 fastboot，**未重启**；banner 和等待链未验证，正式阶段不提升。
+`self-checked`：最终审验由主控提供；一次 `boot_b` 刷写及随后另行授权的
+一次重启均 exit 0。等待用户录像，banner 和等待链未验证，正式阶段不提升。
 
 ## 最终审验（主控提供）
 
@@ -23,9 +23,9 @@ SHA-256 `6f803d3be1270df291a8452148cc1baf7b4f35e9a77de66557d78a7d1237e1fe`。
 
 ## 当轮授权与写前门禁
 
-用户授权仅对唯一确认的 enuma 执行一次 `fastboot -s <enuma> flash boot_b`
+当轮用户授权仅对唯一确认的 enuma 执行一次 `fastboot -s <enuma> flash boot_b`
 指定镜像；写前复核设备身份、槽、解锁状态、分区容量及镜像大小和哈希，
-新建独立 claim。禁止重试、刷其他分区或操作 nuwa；**不执行 reboot**。
+新建独立 claim。禁止重试、刷其他分区或操作 nuwa；**该轮不执行 reboot**。
 审验结论在写前以提交 `3779af9e431de3e298a5402c7c6d34c8f22cbb42` 登记。
 
 `2026-11-29 08:16:09–08:16:11 +08:00` 主机只读枚举中 adb 无设备，
@@ -52,8 +52,29 @@ Finished. Total time: 4.635s
 ```
 
 exit 0。`08:17:45 +08:00` 写后仅对目标执行只读 `getvar product`，返回
-`product: enuma`、exit 0；目标当时仍在 fastboot。无其他分区写入、
+`product: enuma`、exit 0；目标当时仍在 fastboot。该轮无其他分区写入、
 重试、临时 boot、reboot 或设备回读；未对 nuwa 发命令。
 
-本次只刷不重启，banner 显示及等待链均未验证；写入返回成功不证明设备侧
-内容回读或运行时行为。等待主控后续指令，不自动重启。
+该轮只刷不重启；写入返回成功不证明设备侧内容回读或运行时行为。之后由
+用户另行授权一次重启。
+
+## 后续单次重启
+
+- 用户另行授权验证 r8：仅对确认的 enuma 一次 reboot，不刷写、不改分区、
+  不重试；出现 panic、崩溃或重启循环即停止并记录。
+- `2026-11-29 10:26:53 +08:00` 主机只读枚举：adb 无设备，fastboot
+  列出目标和此前识别的 nuwa；本轮未向 nuwa 发定向命令。目标定向
+  `product=enuma`、`current-slot=b` 均 exit 0。序列号不入库。
+- 一次 `fastboot -s <enuma> reboot`，从
+  `2026-11-29 10:27:23.5276228` 到 `10:27:23.6277732 +08:00`：
+
+  ```text
+  Rebooting                                          OKAY [  0.000s]
+  Finished. Total time: 0.000s
+  ```
+
+  exit 0；本轮无刷写、切槽、临时 boot、重试或重启后设备命令。未回读
+  设备内容，主机返回码不证明 r8 已启动或运行正常。
+- 已提示主控/用户从启动开始录像至 logo 稳定，关注 banner 是否出现和刷新
+  及 `STK`/wait/peer 行；是否实际录像、屏幕状态与 panic/崩溃/重启循环
+  均待主控提供。本记录作者未观察录像或设备屏幕，banner 和等待链未验证。
