@@ -1,7 +1,7 @@
 # live banner 等待链 r8 审验与设备记录（2026-11-29）
 
-`self-checked`：以下最终审验由主控提供；本记录创建时尚未接设备、刷写或
-创建 claim。用户授权仅一次 `boot_b` 刷写，**不重启**；banner 和等待链未验证。
+`self-checked`：最终审验由主控提供；一次 `boot_b` 刷写 exit 0，写后目标
+仍在 fastboot，**未重启**；banner 和等待链未验证，正式阶段不提升。
 
 ## 最终审验（主控提供）
 
@@ -21,9 +21,39 @@ SHA-256 `6f803d3be1270df291a8452148cc1baf7b4f35e9a77de66557d78a7d1237e1fe`。
   和 `identical` 均为 true；fixture、ABI 358 槽及记录检查 43 区域通过。
   这些结果为主控转述，不是本记录作者复跑。
 
-## 当轮授权与待执行门禁
+## 当轮授权与写前门禁
 
 用户授权仅对唯一确认的 enuma 执行一次 `fastboot -s <enuma> flash boot_b`
 指定镜像；写前复核设备身份、槽、解锁状态、分区容量及镜像大小和哈希，
 新建独立 claim。禁止重试、刷其他分区或操作 nuwa；**不执行 reboot**。
-本记录创建时设备尚未识别，刷写、设备回读及运行时观察均未执行。
+审验结论在写前以提交 `3779af9e431de3e298a5402c7c6d34c8f22cbb42` 登记。
+
+`2026-11-29 08:16:09–08:16:11 +08:00` 主机只读枚举中 adb 无设备，
+fastboot 列出目标和另一台；另一 serial 上一轮已只读确认为 `nuwa`，本次
+未向其发送定向命令。目标定向 `product=enuma`、`current-slot=b`、
+`unlocked=yes`、`partition-size:boot_b=0xC000000` 均 exit 0，临写前
+再次确认 `product=enuma`。序列号不入库。
+
+写前复核镜像为 169,951,232 B，SHA-256 与上节逐字符一致。新 claim
+`.cache/bootprogress-live-wait-r8-boot-b-20261129-df901ae9ebb74224be9795c61fc2645d.claimed`
+于 `2026-11-29 08:17:25.9666841 +08:00` 以 `CreateNew` 排他创建；
+已消耗，禁止访问、删除或重放。既有 claim 未访问。
+
+## 单次刷写与写后状态
+
+一次 `fastboot -s <enuma> flash boot_b
+out/bootprogress-live-wait-20261129-r8/boot.img`，从
+`2026-11-29 08:17:25.9697066` 到 `08:17:30.6300446 +08:00`：
+
+```text
+Sending 'boot_b' (165968 KB)                       OKAY [  4.177s]
+Writing 'boot_b'                                   OKAY [  0.376s]
+Finished. Total time: 4.635s
+```
+
+exit 0。`08:17:45 +08:00` 写后仅对目标执行只读 `getvar product`，返回
+`product: enuma`、exit 0；目标当时仍在 fastboot。无其他分区写入、
+重试、临时 boot、reboot 或设备回读；未对 nuwa 发命令。
+
+本次只刷不重启，banner 显示及等待链均未验证；写入返回成功不证明设备侧
+内容回读或运行时行为。等待主控后续指令，不自动重启。
