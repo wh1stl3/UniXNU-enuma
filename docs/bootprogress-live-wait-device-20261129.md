@@ -1,8 +1,8 @@
 # live banner 等待链 r8 审验与设备记录（2026-11-29）
 
-`self-checked`：最终审验及两张 `vision` 单帧判读由主控提供；一次
-`boot_b` 刷写及随后另行授权的一次重启均 exit 0。第二张单帧显示 banner
-与 logo 同屏；用户口述确认动态刷新，等待链不完整，正式阶段不提升。
+`self-checked`：最终审验、单帧及录像关键帧 `vision` 判读由主控提供；
+一次 `boot_b` 刷写及随后另行授权的一次重启均 exit 0。单帧显示 banner
+与 logo 同屏，关键帧支持动态刷新；等待链不完整，正式阶段不提升。
 
 ## 最终审验（主控提供）
 
@@ -77,8 +77,8 @@ exit 0。`08:17:45 +08:00` 写后仅对目标执行只读 `getvar product`，返
   exit 0；本轮无刷写、切槽、临时 boot、重试或重启后设备命令。未回读
   设备内容，主机返回码不证明 r8 已启动或运行正常。
 - 已提示主控/用户从启动开始录像至 logo 稳定，关注 banner 是否出现和刷新
-  及 `STK`/wait/peer 行；是否实际录像及 panic/崩溃/重启循环仍待主控提供。
-  本记录作者未观察录像或设备屏幕，后续两张单帧判读见下。
+  及 `STK`/wait/peer 行；当时录像和屏幕状态尚待主控提供。本记录作者未
+  观察录像或设备屏幕，后续主控提供的单帧、口述和录像关键帧判读见下。
 
 ## 早期诊断页：vision 单帧判读
 
@@ -133,11 +133,34 @@ SHA-256 `77cd3d6761967bc55f95d35a7fb25f8c2b642e913d66ef6069d246bc1b837ceb`；
 `trap=544`。因此本探针显示的两跳链未能从 SpringBoard 头节点继续，不
 能据此排除实际依赖或定位确切等待对象。
 
-静态核对：`candidates/bootprogress-live-banner-20261128/wait-probe.inc:32–45`
-先检查线程状态与等待 hint，不符合即返回 `PEER_NO_WAIT`，不会执行后续的
-`mach_msg2` 比较；生成的 `sheng-trace.inc:21–25` 将保存的 x16 显示为
-`trap`。该值 `544` 与该探针使用的 `mach_msg2` 编号 `-47` 不同，但在这条
-未通过等待门禁的路径上，不能单凭它认定当前系统调用或等待原因。
+静态核对：r8 固定提交 `6561954bd0043233930d6868409a58c4cfc4e66f` 的
+`candidates/bootprogress-live-banner-20261128/wait-probe.inc:32–45` 先检查
+线程状态与等待 hint，不符合即返回 `PEER_NO_WAIT`，不会执行后续的
+`mach_msg2` 比较；r8 输出中的 `sheng-trace.inc:21–25` 将保存的 x16 显示
+为 `trap`。该值 `544` 与该探针使用的 `mach_msg2` 编号 `-47` 不同，但在
+这条未通过等待门禁的路径上，不能单凭它认定当前系统调用或等待原因。
 
-锁屏、panic 状态及运行中的镜像身份仍未验证；等待录像及后续屏幕观察，
-正式阶段不提升。
+锁屏、panic 状态及运行中的镜像身份仍未验证；后续录像关键帧见下。
+
+## 录像八张关键帧：vision 判读（主控提供）
+
+主控提供 `vision` 对本轮录像八张关键帧的判读；提取目录为本地
+`C:/Users/Administrator/AppData/Local/Temp/opencode/enuma-r8-banner-video-20261129/`。
+本记录作者未独立视觉复读。主控未提供被判读八张的具体文件名和时间戳；
+该目录内还有多张帧图，不能猜定所选帧或其逐帧哈希。录像及帧图不入 Git。
+
+- banner 的 `gen` 从 `86` 变化到 `148`，`CRASH`/EXIT 行随 `msgbuf` 尾部
+  变化；`mobileactivationd p=9b→9c`、`e=14→15`，新增
+  `enuma-exit pid=156 st=5 sig=5`。关键帧之间的变化支持 banner 动态
+  刷新，与先前用户口述一致。
+- 八张关键帧中 `STK0 SpringBoard p5 id=15`、`wait0 state=1 hint=10`、
+  `peer0 not in stable kernel wait trap=544` 未变；`STK1/2` 均为
+  `no upstream edge`。该探针在采样帧中没有获得后续两跳，不能据此排除
+  实际依赖；`trap` 的静态语义与门禁边界见上节。
+- 八张关键帧中 `DISPLAY VALIDATE enter=1 accept=1`、
+  `PREPARE enter=1 false=0` 未变，未见锁屏、桌面或 panic。关键帧取景未
+  见 logo；主控提示取景可能仅覆盖下半屏，不能据此认定 logo 已消失。
+
+判读仅覆盖八张关键帧，不能排除帧间短暂变化、锁屏或 panic，也不能从
+某一帧不变推断整段无变化；不证明服务稳定、完整等待依赖或系统交互。
+等待主控后续指令，正式阶段不提升。
