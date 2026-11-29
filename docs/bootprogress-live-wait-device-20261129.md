@@ -334,6 +334,30 @@ SHA-256 `e4eeaca9f8904a55ccf3e92a64a3bbbb04b6fb21c2186ef4a01607c6a8ff7ca1`。
   exit 0；本轮无刷写、切槽、临时 boot、重试、nuwa 定向命令或重启后
   设备命令。未回读设备内容，主机返回码不证明 r10 已启动或运行正常。
 - 已提示主控/用户录像，重点观察 owner 页 F9–F24、`S/R`、
-  `dst/local/rcv/msgid` 及同页 `snap`/`s=` 一致性；是否实际录像、
-  屏幕状态与 panic/崩溃/重启循环均待主控提供。本记录作者未观察录像或
-  设备屏幕；24 帧配对、调用者和运行时行为未验证，正式阶段不提升。
+  `dst/local/rcv/msgid` 及同页 `snap`/`s=` 一致性；当时录像和屏幕状态
+  尚待主控提供。本记录作者未观察录像或设备屏幕，后续主控提供的离线
+  结果见下。
+
+### r10 SB owner 深栈：主控提供的离线符号化
+
+主控根据所给地址与 slide `1eb9c000` 提供离线符号化结果；本记录作者未
+独立核对录像、运行时 cache UUID 或各页 `snap`/`s=` 配对，也未独立
+复算符号。记录中不将不同页面或时刻的数据自行拼成同一冻结样本。
+
+- 主控给出的 owner 样本：`owner=resolved p5/f tid=42a WAIT same=27
+  slide=1eb9c000`；对应报告的等待字段为 `hint=2 sys=-47 S=0 R=1
+  rcv=00005f03`。这是所给样本的读数；`rcv` 不是对端身份，
+  `owner=resolved` 也不证明其此刻仍持锁。
+- 主控给出的同步 XPC 代理路径为 `__LSCopyServerStore` →
+  `getServerStoreNonBlockingWithCompletionHandler:`，另含
+  `NSXPCDistantObjectSimpleMessageSend1`、`LSContextInitCommon` 和
+  dispatch workloop 帧；所报上层业务调用者为 FrontBoard 的
+  `-[FBApplicationDataStoreRepositoryManager clearExpiredUninstalledApplicationsFromStoreIfNecessary]`。
+- 按主控提供的 r10 录像 EXIT 转述，`mobileactivationd` 持续 SIGTRAP，
+  `corecaptured st=0`；一次性 `PROC census n=118` 中未见 `lsd` 行。
+  本记录作者未独立核录像，未见该行不能证明 `lsd` 不存在或是对端。
+
+以上符号和字段仍受录像、cache UUID 与页间快照配对未独立核验的限制。
+不能仅凭函数名认定对端是 `lsd`；服务名待
+`__LSDServiceGetXPCConnection` 的离线证据确认，不把 `rcv` 或 `msgid`
+当作服务身份。正式阶段不提升。
