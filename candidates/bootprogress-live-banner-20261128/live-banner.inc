@@ -396,10 +396,10 @@ enuma_live_sample_trace(uint64_t generation[ENUMA_WAIT_ROOTS])
 		if (root == ENUMA_LS_ROOT && view->generation) {
 			const struct enuma_ls_coverage *c = &view->ls;
 			snprintf(enuma_live_rows[8 + root], LIVE_COLS,
-			    "LS lsd g=%llx age=%llums @%llu.%03llus %s r=%u %s checked=%u fail=%u trunc=%u%s",
-			    (unsigned long long)view->generation, age, sampled / 1000, sampled % 1000,
-			    status, c->round, enuma_ls_result(c), c->checked, c->failed, c->truncated,
-			    c->partial ? " cap" : "");
+			    "LS lsd g=%llx %s r=%u %s checked=%u fail=%u tr8=%u tr24=%u%s age=%llums @%llu.%03llus",
+			    (unsigned long long)view->generation, status, c->round, enuma_ls_result(c),
+			    c->checked, c->failed, c->truncated, c->truncated24, c->partial ? " cap" : "",
+			    age, sampled / 1000, sampled % 1000);
 		} else if (view->generation) {
 			snprintf(enuma_live_rows[8 + root], LIVE_COLS,
 			    "%s %s first gen=%llu age=%llums sample_up=%llu.%03llus %s cache_slide=%s",
@@ -469,6 +469,17 @@ enuma_live_sample_trace(uint64_t generation[ENUMA_WAIT_ROOTS])
 					snprintf(note + len, LIVE_COLS - len, " | %sL%llx last-hit=%llu.%03llus tid=%llx historical req=uncorrelated",
 					    page.owners ? "" : "s=", (unsigned long long)win->sample.generation, hit / 1000, hit % 1000,
 					    (unsigned long long)c->hit_tid);
+					if (!page.owners) {
+						char frame[12];
+						if (c->hit_frame)
+							snprintf(frame, sizeof(frame), "F%u", c->hit_frame);
+						else
+							snprintf(frame, sizeof(frame), "PC");
+						snprintf(enuma_live_rows[LIVE_DIAG_ROWS + ENUMA_WAIT_ROWS + 3], LIVE_COLS,
+						    "MATCH s=L%llx %s=%llx tid=%llx",
+						    (unsigned long long)win->sample.generation, frame,
+						    (unsigned long long)c->hit_address, (unsigned long long)c->hit_tid);
+					}
 				}
 			}
 		}

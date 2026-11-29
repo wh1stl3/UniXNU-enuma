@@ -1,5 +1,83 @@
 # r2 交接后 live diagnostics 横幅（2026-11-28）
 
+## r13：LS 截断栈的 24 帧匹配（仅主机）
+
+基于 r12 rowtag `2fe6d964fdc43a3ee9b6d024d69da2cc10999f62`；
+本次修改前设备仓 HEAD 为 `0dc5317e9cce1ddf0ca4564e337ac231ecac096b`，
+候选源码与 r12 相同。固定 UniXNU 输入仍为
+`693f5d9cae8a408dd18b39f3f9fdc4228c934241`；构建前后官方 main
+查询均为 `47657585ad2b357de7d544e7bd94057d0cef6c13`，未切换输入。
+复用既有 `UniXNU/UniXNU-sheng@da9fab96aea0b5dcdb3bef730b10397276514dac`
+的 `BootUiTraceCore.h` 回溯器（MIT），未引入新依赖。
+
+- LS 对有效保存态先走原来的 8 个 FP 帧；仅第 8 帧有有效下一 FP、
+  且浅层回溯无错时，在同一个 map/线程引用和同一缓冲区内续读最多
+  16 帧。浅层已命中时仍续读，与 r12 的命中深页行为一致；浅层未命中
+  但截断时也续读。PC 优先，其次按 F1–F24 顺序选首个命中，并保存
+  实际地址、帧号、TID 和时间。
+- `tr8` 是 8 帧后仍有下一 FP 的样本数；`tr24` 是续读 24 帧后仍有
+  下一 FP 的样本数，两者可重叠。`checked` 仍是尝试过的名单项；
+  `fail` 包含保存态不可用、读栈错误或采样失效。名单扫描结束但
+  `fail>0` 或 `tr24>0` 且本轮无命中时显示 `incomplete-no-hit`；
+  仅名单超限时显示 `partial-no-hit`。24 帧链恰好结束、无错误且
+  无目标仍显示 `no-hit`。命中优先显示 `hit`，同时保留失败计数；
+  上述结果都不证明请求是否送达。
+- LS chain 页复用 hop 1 原来的空白行输出
+  `MATCH s=L<gen> PC=<addr> tid=...` 或 `MATCH s=L<gen> F<n>=<addr>
+  tid=...`；其他深页占位不变。地址行、MATCH 行、命中时间/TID 行
+  和页眉须同代，撕裂或不一致即弃。历史命中不证明线程当前状态，
+  冻结样本也不是地址空间原子快照。
+- 名单仍最多 64 个 TID、每次发布最多 4 项；无新增跨锁域线程引用、
+  锁序或采样时序改动。续读仍位于 task/scheduler/ulock 锁外，
+  沿用读栈后的线程、slide 与进程身份复核。新增深层命中可进入原有
+  owner 查询路径；续读可增加该 worker 的缺页和耗时，既有超时显示
+  不是取消用户读操作的时间上限。SB/LS 根、22 行布局、轮换时间、
+  framebuffer、copy 与终止生命周期未改。
+
+主机结果（`self-checked`，无设备操作）：两个全新目录
+`out/bootprogress-live-wait-lsd-r13/` 和
+`out/bootprogress-live-wait-lsd-r13-cross/` 的 pass1 和各自同路径
+pass2 均构建完成，两个 `reproduce.json` 均为 `identical: true`，
+跨目录 `cmp` exit 0。`boot.img` 均为 169,951,232 B，SHA-256
+`b1296b5cd59019dbec3a1cb2fff2278660d51c825b3b2742be12d3fff3fe84ce`。
+四组 ASan/UBSan fixture 包含 F9/F24 唯一命中、恰好 24 帧 no-hit、
+24 后仍截断、F9/F16 续读失败、PC 优先、失效与跨页代次；Legacy ABI
+检查 31 项 / 358 槽。`sys_ulock.o` 及三个 Legacy 显示对象与 r12
+逐字节相同；打包相对 presenter-sync-skip r3 仅变内核成员。
+构建命令组末尾的 `wc` 因管道末行尾随 CR 将第二个文件名误判为不存在，
+该命令组最终 exit 1；之后独立 `stat` 与 SHA-256 均核对了两个文件，
+不将 `wc` 的失败计作构建失败或隐藏该错误。
+
+独立复跑（WSL root，`a`、`z` 须为不存在的新目录；不访问设备）：
+
+```sh
+cd /mnt/d/Code/PortingiOS/enuma/UniXNU-enuma
+p=/home/wh1stl3/.local/bin/python3.11
+b=candidates/bootprogress-live-banner-20261128/build.py
+a=out/bootprogress-live-wait-lsd-r13-verify-a
+z=out/bootprogress-live-wait-lsd-r13-verify-b
+"$p" -B "$b" "$a"
+"$p" -B "$b" "$z"
+"$p" -B "$b" "$a" --pass2
+"$p" -B "$b" "$z" --pass2
+cmp "$a/boot.img" "$z/boot.img"
+sha256sum "$a/boot.img" "$z/boot.img"
+export PATH=/home/wh1stl3/.local/bin:/opt/unixnu-linux/llvm/bin:/usr/bin:/bin
+"$p" -B candidates/bootprogress-20261125/build-enuma-gop-legacy.py \
+  --candidate "$a/prelink.macho" --plan "$a/prelink.json" \
+  --source out/bootprogress-display-source-20261125 \
+  --tree /mnt/d/Code/PortingiOS/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree \
+  --inspect "$a/final-abi.json" \
+  --check-vtable out/bootprogress-full-link-20261125-r6/display/result.json
+cd /mnt/d/Code/PortingiOS/UniXNU
+"$p" -B scripts/porting-record.py check \
+  --device /mnt/d/Code/PortingiOS/enuma/UniXNU-enuma \
+  --base origin/feat/step10-ramblock-probe
+```
+
+待普通 reviewer、deep_reviewer 和独立 verifier 对最终提交及镜像复审；
+既有 r12 审验不延伸至本候选。未接设备、刷写或重启。
+
 ## r12：LS 实例内有界 selector 扫描（仅主机）
 
 ### deep 必修：LS chain 地址行自带样本标记

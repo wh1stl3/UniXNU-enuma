@@ -37,8 +37,8 @@ struct enuma_wait_hop {
 	char name[32];
 };
 struct enuma_ls_coverage {
-	uint64_t hit_at, hit_tid;
-	unsigned round, checked, failed, truncated;
+	uint64_t hit_at, hit_tid, hit_address;
+	unsigned round, checked, failed, truncated, truncated24, hit_frame;
 	bool complete, partial, hit;
 };
 struct enuma_ls_scan {
@@ -204,23 +204,33 @@ enuma_ls_selector_pc(uint64_t pc, uint32_t slide)
 	    (pc >= UINT64_C(0x187cc7048) && pc < UINT64_C(0x187cc7060));
 }
 
+static inline unsigned
+enuma_ls_selector_frame(const struct enuma_wait_hop *h)
+{
+	if (h->status != WAIT_SAMPLED)
+		return UINT32_MAX;
+	if (enuma_ls_selector_pc(h->main.entry.pc, h->cache_slide))
+		return 0; /* PC; FP frames are numbered 1 through 24. */
+	for (unsigned i = 0; i < ENUMA_OWNER_FRAMES; ++i)
+		if (enuma_ls_selector_pc(h->main.frames[i], h->cache_slide))
+			return i + 1;
+	return UINT32_MAX;
+}
+
 static inline bool
 enuma_ls_selector_hit(const struct enuma_wait_hop *h)
 {
-	if (h->status != WAIT_SAMPLED)
-		return false;
-	if (enuma_ls_selector_pc(h->main.entry.pc, h->cache_slide))
-		return true;
-	for (unsigned i = 0; i < BT_FRAMES; ++i)
-		if (enuma_ls_selector_pc(h->main.frames[i], h->cache_slide))
-			return true;
-	return false;
+	return enuma_ls_selector_frame(h) != UINT32_MAX;
 }
 
 struct enuma_ls_reader {
 	bt_reader read;
 	void *context;
 	uint64_t next;
+};
+
+struct enuma_ls_walk_result {
+	bool truncated, truncated24;
 };
 
 static inline int
@@ -233,37 +243,43 @@ enuma_ls_read(void *context, uint64_t addr, void *out, unsigned size)
 	return err;
 }
 
-static inline bool
+static inline struct enuma_ls_walk_result
 enuma_ls_walk(struct enuma_wait_hop *h, bt_reader read, void *context)
 {
 	struct bt_entry *e = &h->main.entry;
 	struct enuma_ls_reader r = {read, context, 0};
+	struct enuma_ls_walk_result result = {0};
+	memset(h->main.frames, 0, ENUMA_OWNER_FRAMES * sizeof(h->main.frames[0]));
 	if (e->error)
-		return false;
+		return result;
 	bt_walk_n(e, enuma_ls_read, &r, h->main.frames, BT_FRAMES);
-	bool truncated = !e->error && r.next != 0;
-	if (truncated && enuma_ls_selector_hit(h)) {
+	result.truncated = !e->error && r.next != 0;
+	if (result.truncated) {
 		struct bt_entry tail = {.fp = r.next};
-		bt_walk_n(&tail, read, context, h->main.frames + BT_FRAMES,
+		bt_walk_n(&tail, enuma_ls_read, &r, h->main.frames + BT_FRAMES,
 		    ENUMA_OWNER_FRAMES - BT_FRAMES);
 		e->error = tail.error;
+		result.truncated24 = !tail.error && r.next != 0;
 	}
-	return truncated;
+	return result;
 }
 
 static inline void
 enuma_ls_account(struct enuma_ls_scan *scan, const struct enuma_wait_hop *h,
-    bool hit, bool truncated, uint64_t at)
+    bool hit, struct enuma_ls_walk_result walk, uint64_t at)
 {
 	struct enuma_ls_coverage *c = &scan->coverage;
 	++c->checked;
 	c->failed += h->status != WAIT_SAMPLED || h->main.entry.error != 0;
-	c->truncated += truncated;
+	c->truncated += h->status == WAIT_SAMPLED && walk.truncated;
+	c->truncated24 += h->status == WAIT_SAMPLED && walk.truncated24;
 	c->complete = c->checked == scan->count;
 	if (hit) {
 		c->hit = true;
 		c->hit_at = at;
 		c->hit_tid = h->tid;
+		c->hit_frame = enuma_ls_selector_frame(h);
+		c->hit_address = c->hit_frame ? h->main.frames[c->hit_frame - 1] : h->main.entry.pc;
 	}
 }
 
@@ -271,6 +287,7 @@ static inline const char *
 enuma_ls_result(const struct enuma_ls_coverage *c)
 {
 	return !c->round ? "no-scan" : c->hit ? "hit" : !c->complete ? "scanning" :
+	    c->failed || c->truncated24 ? "incomplete-no-hit" :
 	    c->partial ? "partial-no-hit" : "no-hit";
 }
 

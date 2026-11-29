@@ -188,7 +188,8 @@ test_ls_chain_scan(void)
 	seed(1, "lsd", 0x60, 39000);
 	struct enuma_wait_snapshot *sample = &wait_channel[1].latest;
 	sample->ls = (struct enuma_ls_coverage){
-	    .round = 2, .checked = 10, .failed = 2, .truncated = 3,
+	    .round = 2, .checked = 10, .failed = 2, .truncated = 3, .truncated24 = 1,
+	    .hit_frame = 24, .hit_address = UINT64_C(0x720000005c),
 	    .complete = true, .hit_at = 38000, .hit_tid = 0xa
 	};
 	sample->hop[0].main.entry.pc = UINT64_C(0x7000000000);
@@ -199,8 +200,9 @@ test_ls_chain_scan(void)
 		fake_elapsed = 148000 + 2000 * i;
 		refresh();
 		assert(strstr(enuma_live_rows[0], "detail=LS/chain") && strstr(enuma_live_rows[0], "snap=L60"));
-		assert(strstr(enuma_live_rows[9], "no-hit checked=10 fail=2 trunc=3"));
+		assert(strstr(enuma_live_rows[9], "incomplete-no-hit checked=10 fail=2 tr8=3 tr24=1"));
 		assert(strstr(enuma_live_rows[16], "s=L60 last-hit=38.000s tid=a historical req=uncorrelated"));
+		assert(!strcmp(enuma_live_rows[17], "MATCH s=L60 F24=720000005c tid=a"));
 		char want[LIVE_COLS];
 		unsigned off = 16 * i;
 		snprintf(want, sizeof(want), "LS0 s=L60 PC=7000000000 LR=7100000000 e=0 F%u:720000%04x 720000%04x 720000%04x 720000%04x",
@@ -212,10 +214,12 @@ test_ls_chain_scan(void)
 	sample->generation++;
 	sample->hop[0].tid++;
 	sample->ls.hit_tid = sample->hop[0].tid;
+	sample->ls.hit_address = sample->hop[0].main.frames[23];
 	refresh();
 	assert(!strcmp(enuma_live_rows[10], "STK0 frozen sample unavailable/changed"));
 	assert(!enuma_live_rows[13][0]);
 	assert(!strstr(enuma_live_rows[16], "last-hit"));
+	assert(!enuma_live_rows[17][0]);
 
 	/* Return to a fresh LS chain window with a different snapshot and TID. */
 	fake_elapsed = 160000;
@@ -227,13 +231,25 @@ test_ls_chain_scan(void)
 	assert(strstr(enuma_live_rows[0], "snap=L70"));
 	assert(strstr(enuma_live_rows[13], "LS0 s=L70") && !strstr(enuma_live_rows[13], "s=L60"));
 	assert(strstr(enuma_live_rows[16], "s=L70 last-hit=38.000s tid=b"));
+	assert(!strcmp(enuma_live_rows[17], "MATCH s=L70 F24=9090 tid=b"));
 
 	/* No valid hit: even a populated hop cannot emit a tagged frame. */
 	fake_elapsed = 228000;
 	sample->generation = 0x71;
 	sample->ls.hit_tid = 0;
 	refresh();
-	assert(!enuma_live_rows[13][0] && !strstr(enuma_live_rows[16], "last-hit"));
+	assert(!enuma_live_rows[13][0] && !strstr(enuma_live_rows[16], "last-hit") &&
+	    !enuma_live_rows[17][0]);
+
+	/* PC is recorded separately from numbered FP return-address frames. */
+	fake_elapsed = 268000;
+	sample->generation = 0x72;
+	sample->ls.hit_tid = sample->hop[0].tid;
+	sample->ls.hit_frame = 0;
+	sample->ls.hit_address = UINT64_C(0x123456789);
+	sample->hop[0].main.entry.pc = sample->ls.hit_address;
+	refresh();
+	assert(!strcmp(enuma_live_rows[17], "MATCH s=L72 PC=123456789 tid=b"));
 }
 
 int

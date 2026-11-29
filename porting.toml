@@ -1108,6 +1108,23 @@ next_action = ["Continue the separately specified host-only live-banner candidat
 evidence = [{ kind = "source", reference = "docs/worktree-backlog-20261128.md", result = "Self-checked per-file content classification and SHA-256; no historical script execution or device access." }]
 
 [[area]]
+id = "enuma-live-wait-lsd-r13"
+status = "planned"
+components = []
+paths = ["candidates/bootprogress-live-banner-20261128/**", "docs/bootprogress-live-banner-20261128.md"]
+inputs = ["R12 rowtag 2fe6d964fdc43a3ee9b6d024d69da2cc10999f62, pre-change device HEAD 0dc5317e9cce1ddf0ca4564e337ac231ecac096b, and pinned UniXNU 693f5d9cae8a408dd18b39f3f9fdc4228c934241.", "Existing UniXNU/UniXNU-sheng da9fab96aea0b5dcdb3bef730b10397276514dac BootUiTraceCore.h FP walker, MIT."]
+configuration = ["Keep SB and LS roots, at most 64 LS TIDs per roster and four attempts per publication. After a valid eight-frame truncation, continue the same bounded FP walk to at most 24; retain first matching PC/frame and address."]
+procedure = ["Build two fresh directories and run pass2 in each; compare images, run Legacy ABI inspection, four host suites and porting-record check. No device operations."]
+findings = ["Distinguish shallow and 24-frame truncation counts; a completed roster with a failed sample or a 24-frame truncation and no hit reports incomplete-no-hit, not complete no-hit.", "A frozen LS chain hit records PC or F1-F24 and address in a tagged row; pair it with the matching generation, TID and historical hit time. A hit is not evidence of a specific request or reply."]
+completion = ["Self-checked host candidate: both pass1 builds and both same-path pass2 builds completed identically; cross-directory cmp exit 0. Four ASan/UBSan suites and Legacy ABI inspection (31 checks, 358 slots) completed. Boot image 169951232 bytes, SHA-256 b1296b5cd59019dbec3a1cb2fff2278660d51c825b3b2742be12d3fff3fe84ce."]
+limits = ["No device access or runtime evidence. FP reads remain non-atomic and may fault or extend worker latency; no new cross-lock-domain thread reference or lock order is intended. Deep-frame matches can invoke the existing owner lookup. Builds and tests are self-checked only; ordinary review, deep review and independent verifier remain pending."]
+next_action = ["Parent to arrange ordinary reviewer, deep_reviewer and independent verifier against the final commit and exact image; do not deploy without new authorization."]
+evidence = [
+  { kind = "source", reference = "docs/bootprogress-live-banner-20261128.md", result = "R13 FP depth, coverage, tagged-hit semantics, resource limits and review boundary documented." },
+  { kind = "host", reference = "docs/bootprogress-live-banner-20261128.md", revision = "0dc5317e9cce1ddf0ca4564e337ac231ecac096b", command = "build.py in out/bootprogress-live-wait-lsd-r13 and out/bootprogress-live-wait-lsd-r13-cross; pass2 in each; cmp; final ABI inspection", result = "Self-checked with this change after the recorded pre-change HEAD: both pass2 manifests identical=true; cross-directory cmp exit 0; boot images 169951232 bytes, SHA-256 b1296b5cd59019dbec3a1cb2fff2278660d51c825b3b2742be12d3fff3fe84ce. Four ASan/UBSan suites and 31 ABI checks/358 slots completed. A trailing-CR wc error was followed by independent stat and hash checks; no device operation." },
+]
+
+[[area]]
 id = "enuma-live-wait-lsd-r12"
 status = "planned"
 components = []

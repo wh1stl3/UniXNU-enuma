@@ -98,7 +98,7 @@ wait_continuation(thread_t thread)
 
 struct enuma_ls_pick {
 	uint64_t tid;
-	bool truncated;
+	struct enuma_ls_walk_result walk;
 };
 
 /* Caller holds the task lock; this returns a borrowed list member. */
@@ -237,7 +237,7 @@ wait_capture_task(struct enuma_wait_hop *h, task_t task, thread_t selected,
 		if (ls) {
 			if (e->peer_code == PEER_OTHER_TRAP)
 				e->peer_code = PEER_LS_SCAN;
-			ls->truncated = enuma_ls_walk(h, read_user, map);
+			ls->walk = enuma_ls_walk(h, read_user, map);
 		}
 		if (owner && (!ls || enuma_ls_selector_hit(h)))
 			wait_capture_owner(owner, h, thread, switches);
@@ -376,7 +376,7 @@ wait_capture_ls(struct enuma_wait_channel *channel, const struct enuma_wait_proc
 		}
 		task_unlock(task);
 		++c->round;
-		c->checked = c->failed = c->truncated = 0;
+		c->checked = c->failed = c->truncated = c->truncated24 = 0;
 		c->hit = false;
 		c->complete = scan->count == 0;
 	}
@@ -389,7 +389,7 @@ wait_capture_ls(struct enuma_wait_channel *channel, const struct enuma_wait_proc
 		if (h->status == WAIT_SAMPLED && h->cache_slide != slide)
 			enuma_wait_changed(h);
 		bool hit = enuma_ls_selector_hit(h);
-		enuma_ls_account(scan, h, hit, pick.truncated, mach_absolute_time());
+		enuma_ls_account(scan, h, hit, pick.walk, mach_absolute_time());
 		if (hit) {
 			channel->ls_hit = *h;
 			channel->ls_owner = *o;
@@ -400,8 +400,10 @@ wait_capture_ls(struct enuma_wait_channel *channel, const struct enuma_wait_proc
 			break; /* publish each hit; continue the roster next tick */
 	}
 out:
-	if (c->hit_tid && !wait_ls_still_listed(task, c->hit_tid))
-		c->hit_tid = c->hit_at = 0;
+	if (c->hit_tid && !wait_ls_still_listed(task, c->hit_tid)) {
+		c->hit_tid = c->hit_at = c->hit_address = 0;
+		c->hit_frame = 0;
+	}
 	if (!wait_identity_current(head, bound) || wait_cache_slide(task) != slide) {
 		enuma_wait_changed(head);
 		memset(&draft->owner[0], 0, sizeof(draft->owner[0]));

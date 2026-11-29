@@ -185,6 +185,28 @@ deep_reader(void *arg, uint64_t addr, void *out, unsigned size)
 	return 0;
 }
 
+struct ls_stack_reader {
+	unsigned reads, depth, hit_frame, fail_at;
+	uint64_t hit_address;
+};
+
+static int
+ls_stack_read(void *arg, uint64_t addr, void *out, unsigned size)
+{
+	struct ls_stack_reader *r = arg;
+	unsigned frame = ++r->reads;
+	assert(size == 16 && addr == 0x3000 + 16 * (uint64_t)(frame - 1));
+	assert(frame <= r->depth);
+	if (frame == r->fail_at)
+		return 1;
+	uint64_t pair[] = {
+		frame < r->depth ? addr + 16 : 0,
+		frame == r->hit_frame ? r->hit_address : 0x4000 + 4 * (uint64_t)(frame - 1)
+	};
+	memcpy(out, pair, size);
+	return 0;
+}
+
 static void
 test_frozen_owner(void)
 {
@@ -267,31 +289,78 @@ test_ls_scan(void)
 	    !enuma_ls_selector_pc(UINT64_C(0x187d7c9c8), 0));
 	assert(!enuma_ls_selector_pc(method, UINT32_MAX) && !enuma_ls_selector_pc(0, slide));
 
+	const struct {
+		unsigned depth, hit_frame, fail_at, reads, error, selected;
+		bool pc_hit, truncated, truncated24;
+		const char *result;
+	} cases[] = {
+		{8, 0, 0, 8, 0, UINT32_MAX, false, false, false, "no-hit"},
+		{24, 9, 0, 24, 0, 9, false, true, false, "hit"},
+		{24, 24, 0, 24, 0, 24, false, true, false, "hit"},
+		{24, 0, 0, 24, 0, UINT32_MAX, false, true, false, "no-hit"},
+		{25, 0, 0, 24, 0, UINT32_MAX, false, true, true, "incomplete-no-hit"},
+		{24, 0, 9, 9, 1, UINT32_MAX, false, true, false, "incomplete-no-hit"},
+		{24, 0, 16, 16, 1, UINT32_MAX, false, true, false, "incomplete-no-hit"},
+		{24, 9, 16, 16, 1, 9, false, true, false, "hit"},
+		{25, 4, 0, 24, 0, 4, false, true, true, "hit"},
+		{24, 9, 0, 24, 0, 0, true, true, false, "hit"},
+	};
+	for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+		struct enuma_wait_hop h = {.status = WAIT_SAMPLED, .cache_slide = slide, .tid = 7};
+		h.main.entry.fp = 0x3000;
+		h.main.entry.pc = cases[i].pc_hit ? adapter + slide : 0x4000;
+		for (unsigned f = 0; f < ENUMA_OWNER_FRAMES; ++f)
+			h.main.frames[f] = method + slide; /* stale data must not match */
+		struct ls_stack_reader r = {
+			.depth = cases[i].depth, .hit_frame = cases[i].hit_frame,
+			.fail_at = cases[i].fail_at, .hit_address = method + slide
+		};
+		struct enuma_ls_walk_result walk = enuma_ls_walk(&h, ls_stack_read, &r);
+		assert(r.reads == cases[i].reads && h.main.entry.error == cases[i].error);
+		assert(walk.truncated == cases[i].truncated &&
+		    walk.truncated24 == cases[i].truncated24);
+		assert(enuma_ls_selector_frame(&h) == cases[i].selected);
+		bool hit = enuma_ls_selector_hit(&h);
+		assert(hit == (cases[i].selected != UINT32_MAX));
+		struct enuma_ls_scan one = {.count = 1, .coverage.round = 1};
+		enuma_ls_account(&one, &h, hit, walk, 12);
+		assert(one.coverage.checked == 1 && one.coverage.complete &&
+		    one.coverage.failed == (cases[i].error != 0) &&
+		    one.coverage.truncated == cases[i].truncated &&
+		    one.coverage.truncated24 == cases[i].truncated24);
+		assert(!strcmp(enuma_ls_result(&one.coverage), cases[i].result));
+		if (hit) {
+			assert(one.coverage.hit_tid == 7 && one.coverage.hit_at == 12 &&
+			    one.coverage.hit_frame == cases[i].selected &&
+			    one.coverage.hit_address == (cases[i].pc_hit ? adapter + slide : method + slide));
+		}
+		if (cases[i].reads <= BT_FRAMES)
+			assert(!h.main.frames[BT_FRAMES]); /* no stale deep match */
+		assert(!h.main.frames[ENUMA_OWNER_FRAMES]);
+	}
+
 	struct enuma_ls_scan scan = {0};
 	enuma_ls_bind(&scan, (struct enuma_wait_id){1, 2}, slide);
 	scan.count = 2;
 	scan.coverage.round = 1;
 	struct enuma_wait_hop h = {.status = WAIT_SAMPLED, .cache_slide = slide, .tid = 7};
-	h.main.entry.fp = 0x3000;
-	h.main.frames[BT_FRAMES] = method + slide; /* outside shallow bound */
-	unsigned reads = 0;
-	assert(enuma_ls_walk(&h, deep_reader, &reads) && reads == BT_FRAMES);
-	assert(!enuma_ls_selector_hit(&h));
-	enuma_ls_account(&scan, &h, false, true, 10);
+	struct enuma_ls_walk_result walk = {.truncated = true};
+	enuma_ls_account(&scan, &h, false, walk, 10);
 	assert(!strcmp(enuma_ls_result(&scan.coverage), "scanning"));
-	h.status = WAIT_NO_REGS;
-	enuma_ls_account(&scan, &h, false, false, 11);
-	assert(!strcmp(enuma_ls_result(&scan.coverage), "no-hit") &&
-	    scan.coverage.checked == 2 && scan.coverage.failed == 1 && scan.coverage.truncated == 1);
+	h.status = WAIT_CHANGED;
+	walk.truncated24 = true;
+	enuma_ls_account(&scan, &h, false, walk, 11);
+	assert(!strcmp(enuma_ls_result(&scan.coverage), "incomplete-no-hit") &&
+	    scan.coverage.checked == 2 && scan.coverage.failed == 1 &&
+	    scan.coverage.truncated == 1 && scan.coverage.truncated24 == 0);
+	scan.coverage.failed = 0;
 	scan.coverage.partial = true;
 	assert(!strcmp(enuma_ls_result(&scan.coverage), "partial-no-hit"));
 	h.status = WAIT_SAMPLED;
 	h.main.entry.pc = adapter + slide;
-	reads = 0;
-	assert(enuma_ls_walk(&h, deep_reader, &reads) && reads == ENUMA_OWNER_FRAMES);
-	assert(h.main.frames[23] == 0x405c && !h.main.frames[24]);
-	enuma_ls_account(&scan, &h, true, true, 12);
-	assert(scan.coverage.hit_tid == 7 && scan.coverage.hit_at == 12);
+	enuma_ls_account(&scan, &h, true, (struct enuma_ls_walk_result){0}, 12);
+	assert(scan.coverage.hit_tid == 7 && scan.coverage.hit_at == 12 &&
+	    scan.coverage.hit_frame == 0 && scan.coverage.hit_address == adapter + slide);
 	enuma_ls_bind(&scan, (struct enuma_wait_id){1, 2}, slide);
 	assert(scan.coverage.hit_tid == 7);
 	enuma_ls_bind(&scan, (struct enuma_wait_id){1, 3}, slide);
