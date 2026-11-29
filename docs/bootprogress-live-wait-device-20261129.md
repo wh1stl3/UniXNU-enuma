@@ -471,3 +471,30 @@ claim。设备运行时及录像尚未观察。
 所给信息不包含逐页 `snap` 或时间戳，不能自行拼接跨页快照；不证明
 SpringBoard 的 XPC 对端、服务稳定或图形交互。本记录轮未接设备或
 重启；正式阶段不提升。
+
+## r12 rowtag 最终审验与写前状态
+
+用户授权对唯一确认的 enuma 单次刷写 `boot_b`，**不重启**，不刷其他
+分区、不重试、不操作 nuwa。审验对象为提交
+`2fe6d964fdc43a3ee9b6d024d69da2cc10999f62` 和修正版镜像
+`out/bootprogress-live-wait-lsd-r12-rowtag/boot.img`，169,951,232 B，
+SHA-256 `ab68c5bb44792fa8bf8c4639953a6ce61bb7e8e9589bc25b1b4ca79d72304e7a`。
+初版镜像已被取代，不在本次授权范围。
+
+### 最终审验（用户提供）
+
+- `deep_reviewer` 会话 `ses_dddca4b8fffeCn2TCH4w8gNqoZ` 对上述提交
+  和镜像给出 **PASS WITH CONDITIONS**：原必修项已闭合，无新增必须
+  修复项；rowtag 修正的生产差异仅为格式化/输出选择。
+- 许可仅限该哈希。拼接深栈时，页眉、地址行 `LS0 s=L<gen>` 和
+  命中 TID/时间行的 `L<gen>` 必须一致，帧号须清晰；撕裂或缺标即弃。
+  命中只说明 PC/FP 返回地址落在目标区间，不证明处理过 SpringBoard
+  的特定请求；`no-hit` 不证明请求未送达。
+- `verifier` 会话 `ses_ddd50b792ffe9IW9o89nAOTokv` **PASS**：
+  四目录 boot 镜像均为上述大小和哈希，pass2 identical，fixture、
+  ABI 358 槽和记录检查 47 区域通过。上述结果为用户提供，登记者未
+  复跑构建或审查。
+
+登记时主机自检指定镜像大小和 SHA-256 匹配，未枚举设备、未创建
+r12 claim、未刷写或重启。写前仍须逐台只读确认唯一 enuma，核对
+槽、解锁、容量和镜像并创建新 claim；写后保持 fastboot，不重启。

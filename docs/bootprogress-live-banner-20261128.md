@@ -22,7 +22,9 @@
 跨目录 `cmp` 退出 0，同路径 `--pass2` 返回 `identical: true`。
 四组 ASan/UBSan 测试通过；新增覆盖六切片完整地址与同代标记、
 TID 换代清空、离开和进入新窗口、无有效命中。最终 ABI 31 项 /
-358 槽通过。deep 复审与独立 verifier 待办；无设备操作。
+358 槽通过。提交候选时 deep 复审与独立 verifier 待办、无设备操作；
+后续用户提供的最终审验和限制见
+[r12 设备记录](bootprogress-live-wait-device-20261129.md#r12-rowtag-最终审验与写前状态)。
 
 ### 初版 r12 实现及历史构建记录
 
