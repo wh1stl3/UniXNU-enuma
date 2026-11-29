@@ -83,6 +83,46 @@ SHA-256 `729e8bd7371fead1350333627ca260ba3d06ee198a6bc83aa1207a14c8a9867d`。
   为用户提供，登记者未复跑构建或审查。
 
 登记时主机自检指定新镜像大小与 SHA-256 匹配，尚未枚举设备、未建
-本候选新 claim、未刷写或重启。写前须逐台只读确认唯一 enuma，核对
-槽、解锁、容量和新镜像并创建独立 claim；刷写成功后才执行一次重启。
-提示用户录像/拍照，关注诊断页第 43 行固定 `MEDIA ...`。
+本候选新 claim、未刷写或重启；最终审验在写前以提交
+`cd658ccc7d084f0876959ea9b2d0cddb6d0cfb0d` 登记。
+
+### 固定 MEDIA 行候选：单次刷写与重启
+
+- `2026-11-30 00:46:01.9957479–00:46:02.1273597 +08:00`
+  fastboot 只读枚举列出两台；逐台 `getvar product` 分别返回目标
+  `enuma`、另一台 `nuwa`，均 exit 0，当时恰好一台 enuma。该轮为
+  fastboot-only，未枚举 adb；除授权的只读型号查询外未向 nuwa 发
+  定向命令。序列号不入库。
+- 目标的 `current-slot=b`、`unlocked=yes`、
+  `partition-size:boot_b=0xC000000` 均 exit 0；写前核对指定新镜像
+  为 169,951,232 B、SHA-256
+  `729e8bd7371fead1350333627ca260ba3d06ee198a6bc83aa1207a14c8a9867d`，
+  不是此前只刷未启动的旧 `4e30004f…d34e29e`。
+- 新 claim
+  `.cache/ufs-media-panel-boot-b-20261130-d7f3a17db43f4c2cba515cbfa4ef4e4b.claimed`
+  于 `2026-11-30 00:46:48.8757030 +08:00` 以 `CreateNew` 排他创建；
+  已消耗，禁止访问、删除或重放。旧 claim 未访问。
+- 一次 `fastboot -s <enuma> flash boot_b
+  out/ufs-media-panel-20261130-second/boot.img`，从
+  `2026-11-30 00:46:48.8805211` 到 `00:46:53.4907170 +08:00`：
+
+  ```text
+  Sending 'boot_b' (165968 KB)                       OKAY [  4.132s]
+  Writing 'boot_b'                                   OKAY [  0.360s]
+  Finished. Total time: 4.579s
+  ```
+
+  exit 0。随后一次 `fastboot -s <enuma> reboot`，从
+  `2026-11-30 00:47:07.1029205` 到 `00:47:07.2145511 +08:00`：
+
+  ```text
+  Rebooting                                          OKAY [  0.000s]
+  Finished. Total time: 0.000s
+  ```
+
+  exit 0；无重试、其他分区刷写、切槽、临时 boot、设备回读或重启后
+  设备命令。主机返回码不证明设备侧镜像内容或探针已正常运行。
+- 已提示用户录像或拍照诊断页第 43 行 `MEDIA ...`。录像、画面及
+  终态尚待用户提供；`denied/poison/timeout` 即停止，持续 `pending/na`、
+  无行或摘要不全按未取得结果。默认准入、`storeBound`、mode 1/2 和
+  正式阶段不变。
