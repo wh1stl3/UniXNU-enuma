@@ -475,7 +475,8 @@ SpringBoard 的 XPC 对端、服务稳定或图形交互。本记录轮未接设
 ## r12 rowtag 最终审验与写前状态
 
 用户授权对唯一确认的 enuma 单次刷写 `boot_b`，**不重启**，不刷其他
-分区、不重试、不操作 nuwa。审验对象为提交
+分区、不重试；逐台识别只读查询型号，不对 nuwa 写入或改变其状态。
+审验对象为提交
 `2fe6d964fdc43a3ee9b6d024d69da2cc10999f62` 和修正版镜像
 `out/bootprogress-live-wait-lsd-r12-rowtag/boot.img`，169,951,232 B，
 SHA-256 `ab68c5bb44792fa8bf8c4639953a6ce61bb7e8e9589bc25b1b4ca79d72304e7a`。
@@ -496,5 +497,36 @@ SHA-256 `ab68c5bb44792fa8bf8c4639953a6ce61bb7e8e9589bc25b1b4ca79d72304e7a`。
   复跑构建或审查。
 
 登记时主机自检指定镜像大小和 SHA-256 匹配，未枚举设备、未创建
-r12 claim、未刷写或重启。写前仍须逐台只读确认唯一 enuma，核对
-槽、解锁、容量和镜像并创建新 claim；写后保持 fastboot，不重启。
+r12 claim、未刷写或重启；最终审验在写前以提交
+`fc083b8199cb48c3b02b68ad18467adb4be6c98a` 登记。
+
+### r12 逐台识别与单次刷写，不重启
+
+- `2026-11-29 20:04:23.3725147–20:04:23.5133678 +08:00`
+  fastboot 只读枚举列出两台；逐台 `getvar product` 分别返回目标
+  `enuma`、另一台 `nuwa`，均 exit 0，当时恰好一台 enuma。该轮为
+  fastboot-only，未枚举 adb；除授权的只读型号查询外未向 nuwa 发
+  定向命令。序列号不入库。
+- 目标的 `current-slot=b`、`unlocked=yes`、
+  `partition-size:boot_b=0xC000000` 均 exit 0；刷写前核对指定镜像
+  为 169,951,232 B、SHA-256
+  `ab68c5bb44792fa8bf8c4639953a6ce61bb7e8e9589bc25b1b4ca79d72304e7a`。
+- 新 claim
+  `.cache/bootprogress-live-wait-lsd-r12-rowtag-boot-b-20261129-da1d72c04b7a4b8a8685e060bc389e0d.claimed`
+  于 `2026-11-29 20:05:23.3216405 +08:00` 以 `CreateNew` 排他创建；
+  已消耗，禁止访问、删除或重放。旧 claim 未访问。
+- 一次 `fastboot -s <enuma> flash boot_b
+  out/bootprogress-live-wait-lsd-r12-rowtag/boot.img`，从
+  `2026-11-29 20:05:23.3263361` 到 `20:05:27.9074413 +08:00`：
+
+  ```text
+  Sending 'boot_b' (165968 KB)                       OKAY [  4.068s]
+  Writing 'boot_b'                                   OKAY [  0.396s]
+  Finished. Total time: 4.553s
+  ```
+
+  exit 0。`20:05:41 +08:00` 写后仅对目标执行只读 `getvar product`，
+  返回 `product: enuma`、exit 0；目标当时仍在 fastboot。
+- 无重试、其他分区刷写、切槽、临时 boot、reboot、continue 或设备
+  回读。用户本轮未授权重启，不自动重启；写入返回成功不证明设备侧
+  镜像内容或 r12 运行时行为，正式阶段不提升。
