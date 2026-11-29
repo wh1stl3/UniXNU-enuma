@@ -1,7 +1,8 @@
 # live banner 等待链 r8 审验与设备记录（2026-11-29）
 
-`self-checked`：最终审验由主控提供；一次 `boot_b` 刷写及随后另行授权的
-一次重启均 exit 0。等待用户录像，banner 和等待链未验证，正式阶段不提升。
+`self-checked`：最终审验及两张 `vision` 单帧判读由主控提供；一次
+`boot_b` 刷写及随后另行授权的一次重启均 exit 0。第二张单帧显示 banner
+与 logo 同屏；用户口述确认动态刷新，等待链不完整，正式阶段不提升。
 
 ## 最终审验（主控提供）
 
@@ -76,5 +77,67 @@ exit 0。`08:17:45 +08:00` 写后仅对目标执行只读 `getvar product`，返
   exit 0；本轮无刷写、切槽、临时 boot、重试或重启后设备命令。未回读
   设备内容，主机返回码不证明 r8 已启动或运行正常。
 - 已提示主控/用户从启动开始录像至 logo 稳定，关注 banner 是否出现和刷新
-  及 `STK`/wait/peer 行；是否实际录像、屏幕状态与 panic/崩溃/重启循环
-  均待主控提供。本记录作者未观察录像或设备屏幕，banner 和等待链未验证。
+  及 `STK`/wait/peer 行；是否实际录像及 panic/崩溃/重启循环仍待主控提供。
+  本记录作者未观察录像或设备屏幕，后续两张单帧判读见下。
+
+## 早期诊断页：vision 单帧判读
+
+主控提供本轮照片 `media/bp_error.jpg` 的 `vision` 判读；这是一张静帧，
+**不是连续录像**，本记录作者未独立复读图像。本次主机对该路径当前文件
+核对大小 2,658,361 B、SHA-256
+`ff7213940c31bc0c01e8f54ed0364ac98e99fc20ab565a4121cbe2dd1a32838f`；
+原图不入 Git。
+
+- 标题 `UniXNU enuma | boot diagnostics`；`boot checkpoint=2`。
+- `BB2 0/0`、`BB6 0/0`；`backboardd/SpringBoard pending`。
+- `DISPLAY registered=1`；`VALIDATE/PREPARE=0`；`USTACK not observed`。
+- `SR: ret=12`；`HID props=1`；`TOUCH reports=0`。
+- 同一画面有蓝/绿条、绿色矩形和截断文字碎片。主控提出疑似上一界面残留、
+  诊断页可能未清整屏；该帧不能区分旧 framebuffer 未清与局部重绘，不能
+  将任一机制作为已证原因，也不能验证 banner 是否出现或刷新。
+
+这些是该帧的状态，不代表整个启动过程或后续服务状态；不证明等待链依赖、
+触摸功能或运行中的镜像身份。后续 banner 单帧见下。
+
+## banner 首帧：vision 单帧判读
+
+主控提供用户对 `media/banner.jpg` 的 `vision` 单帧判读；非连续录像，
+本记录作者未独立复读图像。本次主机对该路径当前文件核对大小 3,193,550 B、
+SHA-256 `77cd3d6761967bc55f95d35a7fb25f8c2b642e913d66ef6069d246bc1b837ceb`；
+原图不入 Git。
+
+- banner 与 Apple logo 同屏；标题为
+  `UniXNU enuma | live diagnostics | wait chain gen=18 age=1066ms`。
+- `BB seq: D1 D2 DD DE`；`DISPLAY VALIDATE enter=1 accept=1 reject=0`；
+  `PREPARE enter=1 false=0`。
+- `CRASH exit=14 crash=9 ovf=0 gen=272 table-drop=0`；
+  `mobileactivationd p=83 r=5 s=5 e=8 x=8 c=8`；
+  `enuma-exit pid=129/130/131 st=5 sig=5`。
+- `STK0 SpringBoard p5 id=15 sampled`；`wait0 state=1 hint=10 tid=f4`；
+  `peer0 p0 id=0 not in a stable kernel wait trap=544`；
+  `STK0 PC=1d8810970 LR=1ea5fc0e0`，另有帧；其他帧地址未由主控提供。
+  `STK1/2 no upstream edge`。
+
+该帧支持 banner 与 logo 曾同屏，单帧本身不能证明动态刷新；后续用户口述
+见下节。两跳上游不可用，等待链只提供候选边，不确立进程间等待依赖。
+`BB seq` 单独不能绑定同一实例或调用，也不能证明 fixup 命中。锁屏、panic
+状态及运行中的镜像身份均未验证。
+
+## 动态刷新与等待链：用户口述
+
+主控转述用户口述：观察期间 banner 的 `gen` 和 `age` 仍在变化，**动态
+刷新已确认（用户口述）**；本记录作者未观察连续录像，刷新频率和所有行
+是否均更新未量测。
+
+用户口述 `STK1`/`STK2` 仍无有效数据；`peer0` 显示不在稳定内核等待、
+`trap=544`。因此本探针显示的两跳链未能从 SpringBoard 头节点继续，不
+能据此排除实际依赖或定位确切等待对象。
+
+静态核对：`candidates/bootprogress-live-banner-20261128/wait-probe.inc:32–45`
+先检查线程状态与等待 hint，不符合即返回 `PEER_NO_WAIT`，不会执行后续的
+`mach_msg2` 比较；生成的 `sheng-trace.inc:21–25` 将保存的 x16 显示为
+`trap`。该值 `544` 与该探针使用的 `mach_msg2` 编号 `-47` 不同，但在这条
+未通过等待门禁的路径上，不能单凭它认定当前系统调用或等待原因。
+
+锁屏、panic 状态及运行中的镜像身份仍未验证；等待录像及后续屏幕观察，
+正式阶段不提升。
