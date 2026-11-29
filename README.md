@@ -1,5 +1,7 @@
 # UniXNU-enuma
 
+**2026-11-29 live 等待链 r9（`self-checked`）**：主控提供审验判定，具体条件与范围待补；未上机，见[设备记录](docs/bootprogress-live-wait-device-20261129.md#r9-审验信息与写前状态)。
+
 **2026-11-29 live 横幅 + 等待链 r8（`self-checked`）**：单次刷写、重启及主控提供的 `vision` 关键帧判读见[设备记录](docs/bootprogress-live-wait-device-20261129.md)；阶段不提升。
 
 **2026-11-28 presenter sync skip r3（`self-checked`）**：单次刷写、重启及更新后的用户口述见[设备记录](docs/bb-kdebug-trace-r3-presenter-skip-device-20261128.md)；等待录像和后续画面，阶段不提升。
