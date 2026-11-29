@@ -20,6 +20,7 @@
 ```
 
 - Anchor SHA-256 覆盖 395 B `VROOTKEY` 公钥编码；镜像 pin 用完整 840 B 的 SHA-256、精确 epoch 和独立 installUUID。`mediaIDHash = SHA256("ENUUFS01" || u32le(n) || identity[n])`；`1 ≤ n ≤ 255` 是此主机证据接口限制，不声称真实 UFS 描述符已取证。Seed hash/卷 UUID 来自 fixture 传入的已测量值；本阶段不解析 DBR/APFS，也不从声明反推这些事实。
+- 后续独立描述符候选改用 `SHA256("ENUUFS01" || manufacturerID[2] || serialDescriptor[0:bLength])`，与本 fixture 的 `u32le(n)` 编码**不兼容**；本文件的黄金数据、编码和 verifier 不变，未接入该候选，不能相互替换。见 `docs/ufs-media-identity-host-20261129.md`。
 - GPT 摘要输入为主 header、主 entry array、备 header、备 entry array，各段前加自身的 `u32le` 有效字节长度。包括 header CRC 原值，不包括填充。按实际 LU 检查 header 互指、独立 table 位置及至少 16 KiB 保留区，确保元数据在 usable 之外，核对两个表及 CRC、分区 GUID、type GUID 与半开区间。拒绝 READ CAPACITY(10) 饱和值；LBA、计数、上限和区间先核对再换算，不把整 store 当成一条 16 位计数 CDB。
 - 根摘要覆盖完整 4096 B SHNGROOT（含自检摘要）；OS/SystemOS 各用完整、经 `vr_open` 接受的 envelope 做 SHA-384，并核对根窗口角色、大小和签署的镜像身份。不读取根镜像文件系统块，也不替代 VerifiedRoot 运行时逐块校验。overlay identity 为 `SHA256("ENUOVLY1" || body[48:64] || body[72:200] || body[368:456])`；不读取或写入 overlay 头。
 - 先验签与 pin，后读两张 GPT 及 SHNGROOT；所有读取位置来自受检容量/GPT，不来自签名声明。以独立观察重编码并逐字节核对。`sign_checked` 先做同一只读检查，再用临时文件签名和复核；失败不返回 envelope、不改变 LU，没有修复入口。旧镜像若同时恢复旧 pin，仍可通过旧声明；不声称跨镜像反回滚。
