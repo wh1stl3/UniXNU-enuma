@@ -26,5 +26,34 @@ SHA-256 `4e30004fec2402e40a214617d2fb397999a15a30614982316f5c76b35d34e29e`。
   为用户提供，登记者未复跑构建或审查。
 
 登记时主机自检指定镜像大小与 SHA-256 匹配；未枚举设备、未建新
-claim、未刷写或重启。写前仍须逐台只读确认唯一 enuma，核对槽、
-解锁、容量和镜像，再新建独立 claim；写后保持 fastboot，不重启。
+claim、未刷写或重启；最终审验在写前以提交
+`cd14a2be327d62b6986bd94b0653ce4a17a98e4e` 登记。
+
+## 单次刷写，不重启
+
+- `2026-11-30 00:15:27.6697136–00:15:27.8078923 +08:00`
+  fastboot 只读枚举仅列目标；定向 `product=enuma`、`current-slot=b`、
+  `unlocked=yes`、`partition-size:boot_b=0xC000000` 均 exit 0。该轮
+  为 fastboot-only，未枚举 adb，也未向 nuwa 发命令；序列号不入库。
+- 写前核对指定镜像为 169,951,232 B，SHA-256
+  `4e30004fec2402e40a214617d2fb397999a15a30614982316f5c76b35d34e29e`。
+  新 claim
+  `.cache/ufs-media-id-probe-boot-b-20261130-9bae3ec374bd4e04a5ff4eb331b31fea.claimed`
+  于 `2026-11-30 00:16:36.2228514 +08:00` 以 `CreateNew` 排他创建；
+  已消耗，禁止访问、删除或重放。旧 claim 未访问。
+- 一次 `fastboot -s <enuma> flash boot_b
+  out/ufs-media-id-probe-20261130-a/boot.img`，从
+  `2026-11-30 00:16:36.2280727` 到 `00:16:40.7958143 +08:00`：
+
+  ```text
+  Sending 'boot_b' (165968 KB)                       OKAY [  4.080s]
+  Writing 'boot_b'                                   OKAY [  0.370s]
+  Finished. Total time: 4.536s
+  ```
+
+  exit 0。`00:16:53 +08:00` 写后仅对目标执行只读 `getvar product`，
+  返回 `product: enuma`、exit 0；目标当时仍在 fastboot。
+- 无重试、其他分区刷写、切槽、临时 boot、reboot、continue 或设备
+  回读。本轮未启动探针、未观察任何 media-id 终态；刷写返回成功不
+  证明设备侧镜像内容、介质身份或跨启动稳定。等待主控指令，不自动
+  重启；默认准入、`storeBound`、mode 1/2 和正式阶段不变。

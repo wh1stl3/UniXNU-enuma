@@ -1,5 +1,7 @@
 # UniXNU-enuma
 
+**2026-11-30 media-id 终止式探针（`self-checked`）**：单次 `boot_b` 刷写、未重启，见[设备记录](docs/ufs-media-id-probe-device-20261130.md)；未采集介质身份。
+
 **2026-11-29 live 等待链 r12 rowtag（`self-checked`）**：单次刷写、重启及用户提供的 `vision` 关键帧判读见[设备记录](docs/bootprogress-live-wait-device-20261129.md#r12-rowtag-最终审验与写前状态)；阶段不提升。
 
 **2026-11-29 live 等待链 r11（`self-checked`）**：单次刷写、重启及用户提供的 `vision` 判读见[设备记录](docs/bootprogress-live-wait-device-20261129.md#r11-审验登记与上机判据)；阶段不提升。
