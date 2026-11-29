@@ -405,7 +405,46 @@ claim。设备运行时及录像尚未观察。
 主机枚举中，adb 无设备，fastboot 列出两个序列号；另一个设备的当前
 型号未确认，因此未证明目标 enuma 唯一，按门禁停止。序列号不入库。
 
-本轮未对任一设备查询 `product`，未创建 r11 claim，未刷写、重启、
-切槽或向 nuwa 发定向命令；上面的镜像哈希是枚举前的主机自检。
-待其他设备断开或身份得到充分确认，再重新执行只读身份及其余写前
-检查；刷写和运行时仍未验证，正式阶段不提升。
+该次枚举未对任一设备查询 `product`，未创建 r11 claim，未刷写、
+重启、切槽或向 nuwa 发定向命令；上面的镜像哈希是枚举前的主机自检。
+后续用户授权逐台只读识别，结果见下。
+
+### r11 逐台识别、单次刷写及重启
+
+- `2026-11-29 18:41:38.4592686–18:41:38.6382700 +08:00`
+  只读枚举：adb 无设备，fastboot 列出两台。按用户本轮授权逐台执行
+  `getvar product`：指定目标返回 `enuma`，另一台返回 `nuwa`，均
+  exit 0，故当时恰好一台 enuma。序列号不入库；除该次只读型号查询外，
+  未向 nuwa 发定向命令。
+- 目标的 `current-slot=b`、`unlocked=yes`、
+  `partition-size:boot_b=0xC000000` 均 exit 0；刷写前再次核对镜像
+  为 169,951,232 B、SHA-256
+  `411119bf8dd10aa3471a2b052cc8b796875f508c57cb24c4c77fd1fa7f6a33f0`。
+- 新 claim
+  `.cache/bootprogress-live-wait-owner-r11-boot-b-20261129-78f978b6648242319ae3c03346163eab.claimed`
+  于 `2026-11-29 18:42:36.6004197 +08:00` 以 `CreateNew` 排他创建；
+  已消耗，禁止访问、删除或重放。旧 claim 未访问。
+- 一次 `fastboot -s <enuma> flash boot_b
+  out/bootprogress-live-wait-owner-r11/boot.img`，从
+  `2026-11-29 18:42:36.6058337` 到 `18:42:41.1470086 +08:00`：
+
+  ```text
+  Sending 'boot_b' (165968 KB)                       OKAY [  4.041s]
+  Writing 'boot_b'                                   OKAY [  0.383s]
+  Finished. Total time: 4.512s
+  ```
+
+  exit 0。随后一次 `fastboot -s <enuma> reboot`，从
+  `2026-11-29 18:42:55.5514029` 到 `18:42:55.6603566 +08:00`：
+
+  ```text
+  Rebooting                                          OKAY [  0.000s]
+  Finished. Total time: 0.000s
+  ```
+
+  exit 0；无重试、其他分区刷写、切槽、临时 boot、设备回读或重启后
+  设备命令。返回码不证明镜像在设备侧的内容或 r11 已正常运行。
+- 已提示用户录像，先确认 `LS` 根是否匹配 `lsd`，再看 lsd 的
+  wait/owner、深页占位和 `BB seq`。录像、设备屏幕及运行时结果尚未
+  观察；未命中 `LS` 不证明 lsd 未启动。遇 panic、崩溃或重启循环
+  停止并记录；正式阶段不提升。

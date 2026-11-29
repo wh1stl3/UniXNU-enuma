@@ -1,6 +1,6 @@
 # UniXNU-enuma
 
-**2026-11-29 live 等待链 r11（`self-checked`）**：审验已登记；写前枚举两台 fastboot 设备后停止，未刷写或重启，见[设备记录](docs/bootprogress-live-wait-device-20261129.md#r11-审验登记与上机判据)。
+**2026-11-29 live 等待链 r11（`self-checked`）**：逐台只读识别后单次 `boot_b` 刷写及重启；等待录像，见[设备记录](docs/bootprogress-live-wait-device-20261129.md#r11-审验登记与上机判据)。
 
 **2026-11-29 live 等待链 r10（`self-checked`）**：单次刷写、重启及主控提供的离线符号化与录像转述见[设备记录](docs/bootprogress-live-wait-device-20261129.md#r10-最终审验与写前状态)；阶段不提升。
 
