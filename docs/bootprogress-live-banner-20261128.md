@@ -2,7 +2,8 @@
 
 ## 2026-11-29：同 donor 等待链候选
 
-本轮用户恢复候选并明确授权复制指定 sheng 原始源码；只做主机候选，不部署。
+当时用户恢复候选并明确授权复制指定 sheng 原始源码；该轮只做主机候选。
+后续审验与设备授权见[设备记录](bootprogress-live-wait-device-20261129.md)。
 包底是 presenter-sync-skip r3；保留两个 backboardd fixup、SYS 179 trace、
 ADT、trustcache 和 scratch seed。默认配方和 series 不变。
 
@@ -96,10 +97,11 @@ callout 复核、task ID 可换代、`stop` 与 copy 在不同 workloop。r5 不
   路径，造成 native/prelink/boot 不同。配方再用 `-oso_prefix <out>/`
   去掉这些路径前缀，并拒绝仍含输出绝对路径的两个 Mach-O。
 
-须由 `deep_reviewer` 复核共享 gate 对象在失败启动、正常终止及 `free`
+当时须由 `deep_reviewer` 复核共享 gate 对象在失败启动、正常终止及 `free`
 的引用与调用域、反向依赖和重入可达性、横幅 VC backing、
 panic 交错、IPC port lock 对 receiver task ID 的保护、ABI、用户缺页
-和两跳竞态。主机 fixture 不建立这些内核运行时契约。
+和两跳竞态。主机 fixture 不建立这些内核运行时契约；后续主控提供的审验
+结论和条件见[设备记录](bootprogress-live-wait-device-20261129.md#最终审验主控提供)。
 
 ### r8 主机结果（`self-checked`）
 
@@ -112,7 +114,7 @@ SHA-256 均为 `6f803d3be1270df291a8452148cc1baf7b4f35e9a77de66557d78a7d1237e1fe
 copy 路径检查通过。最终 prelink 中检查了 late probe 调用 nub factory
 和 `EnumaLiveNub::getWorkLoop` 的实际 getter；ABI inspector exit 0，
 复核 31 项和 358 槽。相对 presenter-sync-skip r3 仍仅更改内核成员。
-无设备操作，未独立复审或复跑。
+当次构建无设备操作，且当时未独立复审或复跑。
 
 ### r5 历史主机结果（`self-checked`，deep FAIL）
 
