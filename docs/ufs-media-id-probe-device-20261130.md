@@ -123,6 +123,22 @@ SHA-256 `729e8bd7371fead1350333627ca260ba3d06ee198a6bc83aa1207a14c8a9867d`。
   exit 0；无重试、其他分区刷写、切槽、临时 boot、设备回读或重启后
   设备命令。主机返回码不证明设备侧镜像内容或探针已正常运行。
 - 已提示用户录像或拍照诊断页第 43 行 `MEDIA ...`。录像、画面及
-  终态尚待用户提供；`denied/poison/timeout` 即停止，持续 `pending/na`、
-  无行或摘要不全按未取得结果。默认准入、`storeBound`、mode 1/2 和
-  正式阶段不变。
+  终态当时尚待用户提供；`denied/poison/timeout` 即停止，持续
+  `pending/na`、无行或摘要不全按未取得结果。后续单帧判读见下。
+
+### 固定 MEDIA 行首样本：用户提供的 vision 单帧判读
+
+用户提供 `vision` 对本地 `enuma/media/media.jpg` 的单帧判读；本记录
+作者未独立视觉复核。用户报告该帧完整可辨、无撕裂：
+
+- `MEDIA complete`，`vid=01ce`、`sn=24`、`spec=0310`；
+  **摘要已本地留存**，不将完整摘要或影像写入 Git。`sn` 是 serial
+  内容字节数，不是原始串号；所提供原图的本地 ACL 已收紧至当前账户
+  和 SYSTEM，图像内容未改变。
+- 这是早期诊断页单帧：`BB2/BB6=0`、`CRASH=0`；该帧未观察到
+  launchd、backboardd、SpringBoard、USTACK、SR 或 HID。这不是对
+  后续画面或进程是否存在的判定。
+
+一次 warm 会话只取得一个样本，未证明跨启动稳定；不因此签发
+ENUSTOR1、设置 `storeBound` 或开启 mode 1/2。本记录轮未接设备或
+重启；默认准入和正式阶段不变。
