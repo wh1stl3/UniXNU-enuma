@@ -6,6 +6,10 @@
   "envelope_sha256": "af5f017c83163992632aec207a284c3699e1730dfa17f4a0431074631c0837bb",
   "overlay_sha256": "f1515bb872e1ce0d5fb11feb78852054c67cf8d5b0d12a8964b9325f93eab862",
   "gpt_sha256": "2be649e77768e40c6bd329266b594dfb2c4d3b46748e06535527895dfbdc00d1",
+  "policy_sha384": {
+    "osPolicySHA384": "bb7a21c61eea8b58fd8e8adcadba2dc2e56661076e495f13fd623e4cc737a818215bd68034a86ed922f83ab6a47cf80c",
+    "systemOsPolicySHA384": "f7eecf526e4827d130afe9187648f24fd36943dd8df8abd92fd54c59c2685807868dcaec285a15a74c0c28188674ea7d"
+  },
   "integers": {
     "version": 1,
     "bodyBytes": 456,

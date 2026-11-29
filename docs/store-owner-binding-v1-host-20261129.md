@@ -38,8 +38,10 @@
 
 ## 黄金向量、复跑及审查
 
-`scripts/tests/enuma_store_v1_golden.json` 固定正文、公开 anchor、签名及各摘要；没有私钥。正文 SHA-256 `0c2c0c5c6d8e10e9d420ed0f0b5c524ea3f6af3ee37a54a3db90289ce6070f88`；完整 envelope SHA-256 `af5f017c83163992632aec207a284c3699e1730dfa17f4a0431074631c0837bb`；双 GPT SHA-256 `2be649e77768e40c6bd329266b594dfb2c4d3b46748e06535527895dfbdc00d1`。测试另用每次生成的临时密钥贯通签名与实际政策验证。
+`scripts/tests/enuma_store_v1_golden.json` 固定正文、公开 anchor、签名及各摘要；没有私钥。正文 SHA-256 `0c2c0c5c6d8e10e9d420ed0f0b5c524ea3f6af3ee37a54a3db90289ce6070f88`；完整 envelope SHA-256 `af5f017c83163992632aec207a284c3699e1730dfa17f4a0431074631c0837bb`；双 GPT SHA-256 `2be649e77768e40c6bd329266b594dfb2c4d3b46748e06535527895dfbdc00d1`。黄金向量另独立记录 OS 与 SystemOS 的预期 SHA-384，分别对照正文固定切片 `[272:320]`、`[320:368]` 和对应解码字段；期望值取自原黄金正文及上述格式定义，不代表对真实设备政策的取证。测试另用每次生成的临时密钥贯通签名与实际政策验证。
 
-`self-checked`：在设备仓，`python3 -B scripts/tests/test_enuma_store_v1.py -v` 编译主机 adapter（`-Wall -Wextra -Werror`）并通过 16 项测试，涵盖正确签名但字段/独立观察不匹配、精确同代 pin、旧镜像模拟重放、主备 GPT 与 LBA/计数/乘加边界、每次 LU 读异常与短读、根策略字节兼容。故障测试断言停止读、不签名、不写、不更改 LU。
+`self-checked`：在设备仓，`python3 -B scripts/tests/test_enuma_store_v1.py -v` 编译主机 adapter（`-Wall -Wextra -Werror`）并通过 17 项测试，涵盖正确签名但字段/独立观察不匹配、精确同代 pin、旧镜像模拟重放、主备 GPT 与 LBA/计数/乘加边界、每次 LU 读异常与短读、根策略字节兼容。故障测试断言停止读、不签名、不写、不更改 LU。反例测试仅在内存中临时交换编解码的两个政策偏移：原正文仍可往返且 overlay 摘要不变，但黄金向量测试在 `osPolicySHA384 decoded` 断言失败；生产文件不变。
+
+`self-checked`：从 `UniXNU` 运行 `python3 -B scripts/porting-record.py check --device ../enuma/UniXNU-enuma --base origin/feat/step10-ramblock-probe`，输出 `enuma: 48 structured areas checked`。该检查比较 base 与已提交 HEAD，最终提交上须重跑。
 
 普通 reviewer 复核固定偏移、摘要语义、所有读取范围、信任来源和拒绝顺序；verifier 重跑上述测试及 `UniXNU` 内的 `python3 scripts/porting-record.py check --device ../enuma/UniXNU-enuma --base origin/feat/step10-ramblock-probe`。后续仍须审查真实介质/seed 取证、实际 XNU adapter 接线、单一 host 快照与写入所有权、撤销/掉电；本轮无 kernel build/link、无设备操作。

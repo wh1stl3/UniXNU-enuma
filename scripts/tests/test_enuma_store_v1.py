@@ -195,9 +195,24 @@ class StoreV1Tests(unittest.TestCase):
         self.assertEqual(p.encode(fields), body)
         for name, expected in gold['integers'].items():
             self.assertEqual(fields[name], expected, name)
+        for name, start, end in (('osPolicySHA384', 272, 320), ('systemOsPolicySHA384', 320, 368)):
+            expected = bytes.fromhex(gold['policy_sha384'][name])
+            self.assertEqual(body[start:end], expected, f'{name} slice')
+            self.assertEqual(fields[name], expected, f'{name} decoded')
         self.assertEqual(fields['anchorSHA256'], p.anchor_digest(anchor))
         self.assertEqual(self.crypto.signature(anchor, body, len(body), sig), 1)
         self.assertEqual(gpt.snapshot(FaultLU(self.disk).read, TOTAL)[2].hex(), gold['gpt_sha256'])
+
+    def test_fixed_vector_rejects_swapped_policy_offsets(self):
+        gold = json.loads(Path(__file__).with_name('enuma_store_v1_golden.json').read_text())
+        body = bytes.fromhex(gold['body'])
+        swapped = {'osPolicySHA384': p.FORMATS['systemOsPolicySHA384'],
+                   'systemOsPolicySHA384': p.FORMATS['osPolicySHA384']}
+        with patch.dict(p.FORMATS, swapped):
+            self.assertEqual(p.encode(p.decode(body)), body)
+            self.assertEqual(p.overlay_digest(body).hex(), gold['overlay_sha256'])
+            with self.assertRaisesRegex(AssertionError, 'osPolicySHA384 decoded'):
+                self.test_fixed_vector()
 
     def test_envelope_failure_no_reads(self):
         variants = [b'', self.envelope[:-1], self.envelope + b'\0',
