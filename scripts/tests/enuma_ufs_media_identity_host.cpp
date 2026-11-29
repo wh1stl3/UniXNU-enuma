@@ -91,6 +91,9 @@ static void hostWrite (unsigned offset, uint32_t value)
 
 #include "../../candidates/shengufs-r64-source-20261129/Source/headers/RootCommands.h"
 #include "../../candidates/ufs-media-identity-20261129/RootMediaIdentity.h"
+#if NATIVE_UFS_MEDIA_IDENTITY_DIAGNOSTIC && !NATIVE_UFS_OBSERVATION_ONLY
+#include "../../candidates/ufs-media-identity-20261129/MediaProbeEntry.h"
+#endif
 
 #if NATIVE_UFS_MEDIA_IDENTITY_DIAGNOSTIC
 static std::vector<uint8_t> shaInput;
@@ -273,6 +276,46 @@ static void testCapacityAndEntry ()
 }
 
 #if !NATIVE_UFS_OBSERVATION_ONLY
+static void testProductionEntry ()
+{
+  using namespace EnumaMediaProbe;
+  const char *valid = "-v native-ufs-root=1 enuma-media-id=1";
+  for (const char *off : {"native-ufs-root=1", "native-ufs-probe=13 enuma-media-id=0"}) {
+    reset ();
+    assert (request (off) == Mode::Off);
+    assert (!terminal (request (off), true, [] { assert (false); }, [] { assert (false); }));
+    assert (!submitted);
+  }
+  for (const char *extra : {"native-ufs-probe=12", "native-ufs-probe=13", "native-ufs-probe=0",
+      "native-ufs-root=1", "native-ufs-observe-reuse=1", "native-ufs-enuma-read=1",
+      "sheng-data-persist=1", "sheng-data-persist=2", "sheng-data-reset=1",
+      "sheng-log=1", "native-ufs-diagnostics=1", "enuma-media-id=0"}) {
+    std::string args = std::string (valid) + " " + extra;
+    assert (request (args.c_str ()) == Mode::Refuse);
+  }
+  assert (request ("enuma-media-id") == Mode::Refuse);
+  assert (request ("enuma-media-id=01 native-ufs-root=1") == Mode::Refuse);
+  assert (request ("enuma-media-id=1 native-ufs-root=2") == Mode::Refuse);
+  assert (request ("enuma-media-id=1 native-ufs-root=1 sheng-data-persist=0") == Mode::Run);
+  reset ();
+  unsigned unavailable = 0;
+  assert (terminal (request (valid), false, [] { assert (false); }, [&] { ++unavailable; }));
+  assert (unavailable == 1 && !submitted);
+  for (unsigned variant = 0; variant < 4; ++variant) {
+    reset (); pair ();
+    if (variant == 1) steps[0].rsp[6] = 0xfc;
+    if (variant >= 2) steps[variant - 2].timeout = true;
+    auto *backing = gHost.virt;
+    assert (terminal (request (valid), true, [&] {
+      UfsMediaIdentity result {};
+      assert ((hostInspectMediaIdentity (fixtureSha256, &result) == kIOReturnSuccess) == (variant == 0));
+    }, [] { assert (false); }));
+    assert (submitted == (variant == 1 || variant == 2 ? 1 : 2));
+    assert (gHost.virt == backing && gHost.poisoned == (variant >= 2));
+    if (variant >= 2) assert (!gHost.ready && doorbell == 1);
+  }
+}
+
 static void testLegacyQuery ()
 {
   for (uint8_t opcode : {uint8_t (3), uint8_t (5)}) {
@@ -308,6 +351,7 @@ int main ()
   testCapacityAndEntry ();
 #if !NATIVE_UFS_OBSERVATION_ONLY
   testLegacyQuery ();
+  testProductionEntry ();
 #endif
   std::puts ("synthetic media identity and transport: OK");
 #else
