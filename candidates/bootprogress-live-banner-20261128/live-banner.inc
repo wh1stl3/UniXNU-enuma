@@ -273,19 +273,15 @@ enuma_diag_elapsed(uint64_t now)
 static void
 panel_sample(struct panel_page *page)
 {
+	const uint64_t sampled_ticks = mach_absolute_time();
+	unsigned long long sampled = enuma_diag_ms(sampled_ticks);
+	unsigned long long elapsed = enuma_diag_elapsed(sampled_ticks);
 	static struct enuma_bp_proc_events proc;
 	struct enuma_open_snapshot legacy = {0};
 	struct enuma_bp_display_sample display;
 	struct enuma_bp_run_report run;
 	bool proc_ok = enuma_bp_proc_snapshot(&proc);
 	memset(page, 0, sizeof(*page));
-	uint64_t ticks = mach_absolute_time();
-	unsigned long long up = enuma_diag_ms(ticks), elapsed = enuma_diag_elapsed(ticks);
-	snprintf(page->main[0].text, PANEL_COLS,
-	    "UniXNU enuma | boot diagnostics | up=%llu.%03llus diag+%llu.%03llus",
-	    up / 1000, up % 1000, elapsed / 1000, elapsed % 1000);
-	page->main[0].fg = PANEL_WHITE;
-	page->main[0].bg = 0x203b58;
 	snprintf(page->main[5].text, PANEL_COLS, "boot checkpoint=%u",
 	    __atomic_load_n(&enuma_bp_stage, __ATOMIC_RELAXED));
 	page->main[5].fg = PANEL_CYAN;
@@ -308,6 +304,12 @@ panel_sample(struct panel_page *page)
 	    __atomic_load_n(&native_touch_hid_reports, __ATOMIC_RELAXED),
 	    enuma_hid_digitizer_sample());
 	page->main[41].fg = PANEL_GREY;
+	unsigned long long up = enuma_diag_ms(mach_absolute_time());
+	snprintf(page->main[0].text, PANEL_COLS,
+	    "UniXNU enuma | boot diagnostics | up=%llu.%03llus sample_up=%llu.%03llus diag+%llu.%03llus",
+	    up / 1000, up % 1000, sampled / 1000, sampled % 1000, elapsed / 1000, elapsed % 1000);
+	page->main[0].fg = PANEL_WHITE;
+	page->main[0].bg = 0x203b58;
 }
 
 static void
@@ -363,17 +365,15 @@ static void
 enuma_live_sample_trace(uint64_t generation[ENUMA_WAIT_ROOTS])
 {
 	static struct enuma_wait_snapshot sample[ENUMA_WAIT_ROOTS];
+	static struct enuma_owner_window frozen;
 	const uint64_t now = mach_absolute_time();
 	unsigned long long up = enuma_diag_ms(now), elapsed = enuma_diag_elapsed(now);
-	const unsigned phase = (unsigned)(elapsed / 3000 % (ENUMA_WAIT_ROOTS * 4));
-	const unsigned active_root = phase % ENUMA_WAIT_ROOTS;
-	const unsigned frame_slice = phase / (2 * ENUMA_WAIT_ROOTS);
-	const bool owners = (phase / ENUMA_WAIT_ROOTS) % 2 == 0;
+	const struct enuma_wait_page page = enuma_wait_page_at(elapsed);
 	const uint64_t stale_ms = ENUMA_WAIT_STALE_SEC * 1000;
-	snprintf(enuma_live_rows[0], LIVE_COLS,
+	int title = snprintf(enuma_live_rows[0], LIVE_COLS,
 	    "UniXNU enuma | up=%llu.%03llus diag+%llu.%03llus | detail=%s/%s F%u-%u",
-	    up / 1000, up % 1000, elapsed / 1000, elapsed % 1000, enuma_wait_label[active_root],
-	    owners ? "owner" : "chain", 1 + 4 * frame_slice, 4 + 4 * frame_slice);
+	    up / 1000, up % 1000, elapsed / 1000, elapsed % 1000, enuma_wait_label[page.root],
+	    page.owners ? "owner" : "chain", 1 + 4 * page.slice, 4 + 4 * page.slice);
 	for (unsigned root = 0; root < ENUMA_WAIT_ROOTS; ++root) {
 		struct enuma_wait_channel *channel = &wait_channel[root];
 		struct enuma_wait_snapshot *view = &sample[root];
@@ -403,16 +403,39 @@ enuma_live_sample_trace(uint64_t generation[ENUMA_WAIT_ROOTS])
 			    "%s %s first gen=0 age=na sample_up=na %s cache_slide=na",
 			    enuma_wait_label[root], enuma_wait_focus[root], status);
 		}
-		if (root == active_root) {
+		if (root == page.root) {
+			if (page.owners) {
+				enuma_owner_freeze(&frozen, page.window, view, fresh);
+				if (title > 0 && title < LIVE_COLS) {
+					char *tail = enuma_live_rows[0] + title;
+					if (frozen.valid) {
+						unsigned long long start = enuma_diag_ms(frozen.sample.started);
+						snprintf(tail, LIVE_COLS - title, " snap=%c%llx@%llu.%03llus",
+						    enuma_wait_label[root][0],
+						    (unsigned long long)frozen.sample.generation,
+						    start / 1000, start % 1000);
+					} else {
+						snprintf(tail, LIVE_COLS - title, " snap=unavailable");
+					}
+				}
+			}
 			for (unsigned i = 0; i < ENUMA_WAIT_HOPS; ++i) {
 				char (*rows)[LIVE_COLS] = &enuma_live_rows[LIVE_DIAG_ROWS + i * ENUMA_WAIT_ROWS];
-				if (fresh && owners && view->owner[i].applicable) {
-					enuma_owner_format(&view->hop[i], &view->owner[i], i, frame_slice, rows);
-				} else if (fresh) {
-					enuma_wait_format(&view->hop[i], i, frame_slice, rows);
+				if (page.owners && (frozen.valid & (1u << i))) {
+					const struct enuma_wait_snapshot *f = &frozen.sample;
+					if (f->owner[i].applicable)
+						enuma_owner_format(&f->hop[i], &f->owner[i], i, page.slice,
+						    enuma_wait_label[root][0], (unsigned long long)f->generation, rows);
+					else if (page.slice < ENUMA_CHAIN_PAGES)
+						enuma_wait_format(&f->hop[i], i, page.slice, rows);
+					else
+						memset(rows, 0, ENUMA_WAIT_ROWS * LIVE_COLS);
+				} else if (fresh && !page.owners) {
+					enuma_wait_format(&view->hop[i], i, page.slice, rows);
 				} else {
 					memset(rows, 0, ENUMA_WAIT_ROWS * LIVE_COLS);
-					snprintf(rows[0], LIVE_COLS, "STK%u %s", i, status);
+					snprintf(rows[0], LIVE_COLS, "STK%u %s", i,
+					    fresh && page.owners ? "frozen sample unavailable/changed" : status);
 					snprintf(rows[1], LIVE_COLS, "wait=- state=unavailable");
 					snprintf(rows[2], LIVE_COLS, "rel=none reason=unavailable");
 				}

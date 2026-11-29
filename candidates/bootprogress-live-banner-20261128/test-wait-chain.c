@@ -137,31 +137,118 @@ test_owner(void)
 	o->applicable = true;
 	o->status = OWNER_RESOLVED;
 	o->thread = (struct enuma_wait_hop){.observed = {5, 42}, .tid = 0xf8,
-	    .status = WAIT_SAMPLED, .sleeping = true, .cache_slide = 0x0d090000};
+	    .status = WAIT_SAMPLED, .sleeping = true, .cache_slide = 0x0d090000,
+	    .hint = kThreadWaitPortReceive};
 	o->thread.main.entry.pc = UINT64_C(0x1d8810970);
+	o->thread.main.entry.trap = (uint64_t)-47;
+	o->thread.main.entry.regs[1] = 3;
+	o->thread.main.entry.regs[3] = UINT64_C(0x1234567889abcdef);
+	o->thread.main.entry.regs[4] = UINT64_C(0x0000005500000000);
+	o->thread.main.entry.regs[5] = UINT64_C(0x00003e0700000000);
 	assert(enuma_wait_publish(&c) && o->same == 1);
 	assert(enuma_wait_publish(&c) && o->same == 2);
 	char rows[ENUMA_WAIT_ROWS][ENUMA_WAIT_COLS];
-	enuma_owner_format(h, o, 0, 0, rows);
-	assert(strstr(rows[1], "op=02 obj=201914878") &&
-	    strstr(rows[2], "owner=resolved src=ull-cache p5/2a tid=f8 WAIT same=2 slide=0d090000") &&
-	    strstr(rows[3], "OWNER0 PC=1d8810970"));
+	enuma_owner_format(h, o, 0, 0, 'S', 2, rows);
+	assert(strstr(rows[0], "op=02 obj=201914878") &&
+	    !strcmp(rows[1], "OWN0 s=S2 hint=2 sys=-47 S=1 R=1 dst=89abcdef local=12345678 rcv=00003e07 msgid=00000055") &&
+	    strstr(rows[2], "owner=resolved s=S2 src=ull-cache p5/2a tid=f8 WAIT same=2 slide=0d090000") &&
+	    strstr(rows[3], "OWNER0 s=S2 PC=1d8810970"));
+	o->thread.main.entry.regs[1] = 2;
+	enuma_owner_format(h, o, 0, 0, 'B', 2, rows);
+	assert(strstr(rows[1], "s=B2") && strstr(rows[1], "S=0 R=1 dst=- local=- rcv=00003e07 msgid=-"));
 	o->thread.status = WAIT_NO_REGS;
 	o->thread.sleeping = false;
 	o->thread.runnable = o->thread.on_core = true;
-	enuma_owner_format(h, o, 0, 0, rows);
+	enuma_owner_format(h, o, 0, 0, 'S', 2, rows);
 	assert(strstr(rows[2], "ONCPU") && strstr(rows[3], "user-stack=unavailable"));
 	o->thread.tid++;
 	assert(enuma_wait_publish(&c) && o->same == 1);
 	o->status = OWNER_CHANGED;
-	enuma_owner_format(h, o, 0, 0, rows);
+	enuma_owner_format(h, o, 0, 0, 'S', 2, rows);
 	assert(strstr(rows[2], "owner=changed") && !rows[3][0]);
 	o->status = OWNER_NON_OWNER;
-	enuma_owner_format(h, o, 0, 0, rows);
+	enuma_owner_format(h, o, 0, 0, 'S', 2, rows);
 	assert(strstr(rows[2], "owner=non-owner") && !rows[3][0]);
 	o->status = OWNER_UNRESOLVABLE;
-	enuma_owner_format(h, o, 0, 0, rows);
+	enuma_owner_format(h, o, 0, 0, 'S', 2, rows);
 	assert(strstr(rows[2], "owner=unresolvable") && !rows[3][0]);
+}
+
+static int
+deep_reader(void *arg, uint64_t addr, void *out, unsigned size)
+{
+	unsigned *reads = arg;
+	assert(size == 16 && addr == 0x3000 + 16 * (uint64_t)*reads);
+	uint64_t pair[] = {addr + 16, 0x4000 + 4 * *reads};
+	++*reads;
+	memcpy(out, pair, size);
+	return 0;
+}
+
+static void
+test_frozen_owner(void)
+{
+	struct enuma_wait_snapshot live = {.generation = 88, .started = 1000};
+	struct enuma_wait_hop *h = &live.hop[0], *owner = &live.owner[0].thread;
+	h->observed = (struct enuma_wait_id){5, 0x15};
+	h->tid = 0xf4;
+	live.owner[0].applicable = true;
+	live.owner[0].status = OWNER_RESOLVED;
+	owner->observed = h->observed;
+	owner->tid = 0x1b6;
+	owner->status = WAIT_SAMPLED;
+	owner->sleeping = true;
+	owner->hint = kThreadWaitPortReceive;
+	owner->cache_slide = 0x0fb14000;
+	owner->main.entry.fp = 0x3000;
+	owner->main.entry.trap = (uint64_t)-47;
+	owner->main.entry.regs[1] = 3;
+	owner->main.entry.regs[5] = UINT64_C(0x100200000000);
+	unsigned reads = 0;
+	bt_walk_n(&owner->main.entry, deep_reader, &reads, owner->main.frames, ENUMA_OWNER_FRAMES);
+	assert(reads == 24 && owner->main.frames[23] == 0x405c && !owner->main.frames[24]);
+	struct enuma_owner_window w = {0};
+	struct enuma_wait_page page = enuma_wait_page_at(0);
+	assert(page.owners && !page.root && !page.slice);
+	enuma_owner_freeze(&w, page.window, &live, true);
+	assert(w.valid == 7 && w.sample.generation == 88);
+	live.generation++;
+	live.started++;
+	owner->main.frames[23] = 0x9999;
+	page = enuma_wait_page_at(10000);
+	assert(page.root == 0 && page.slice == 5 && page.window == w.key);
+	enuma_owner_freeze(&w, page.window, &live, true);
+	assert(w.valid == 7 && w.sample.generation == 88 && w.sample.started == 1000);
+	char rows[ENUMA_WAIT_ROWS][ENUMA_WAIT_COLS];
+	enuma_owner_format(&w.sample.hop[0], &w.sample.owner[0], 0, page.slice,
+	    'S', (unsigned long long)w.sample.generation, rows);
+	assert(strstr(rows[0], "s=S58") && strstr(rows[1], "s=S58") && strstr(rows[1], "rcv=00001002") &&
+	    strstr(rows[2], "s=S58") && strstr(rows[3], "s=S58") && strstr(rows[3], "F21:4050 4054 4058 405c"));
+	owner->main.entry.regs[5] ^= UINT64_C(1) << 32;
+	enuma_owner_freeze(&w, page.window, &live, true);
+	assert(!(w.valid & 1));
+	owner->main.entry.regs[5] ^= UINT64_C(1) << 32;
+	enuma_owner_freeze(&w, page.window, &live, true);
+	assert(!(w.valid & 1)); /* never splice back in */
+	page = enuma_wait_page_at(12000);
+	assert(page.owners && page.root == 1 && !page.slice);
+	assert(!enuma_wait_page_at(24000).owners);
+	page = enuma_wait_page_at(32000);
+	assert(page.owners && page.root == 0 && !page.slice && page.window != w.key);
+	enuma_owner_freeze(&w, page.window, &live, true);
+	assert(w.valid == 7 && w.sample.generation == 89);
+	live.generation++;
+	owner->cache_slide++;
+	assert(!enuma_owner_binding_same(&w.sample, &live, 0));
+	owner->cache_slide--;
+	owner->tid++;
+	assert(!enuma_owner_binding_same(&w.sample, &live, 0));
+	owner->tid--;
+	h->observed.task_id++;
+	enuma_owner_freeze(&w, page.window, &live, true);
+	assert(w.valid == 0); /* root identity invalidates every detail */
+	enuma_owner_freeze(&w, page.window + 1, &live, false);
+	assert(w.valid == 0);
 }
 
 static struct enuma_wait_channel channels[ENUMA_WAIT_ROOTS];
@@ -211,6 +298,7 @@ main(void)
 	test_identity();
 	test_decode();
 	test_owner();
+	test_frozen_owner();
 	test_channels();
 	for (unsigned i = 0; i < ENUMA_WAIT_HOPS; ++i) {
 		struct enuma_wait_hop *h = &snapshot.hop[i];
@@ -233,5 +321,5 @@ main(void)
 		    strstr(rows[2], "unavailable") && !rows[3][0]);
 	}
 	assert(enuma_wait_same(snapshot.hop[0].peer, snapshot.hop[1].observed));
-	puts("wait/owner decode, repeated tuples, frame slices, identity and isolated publication: ok");
+	puts("wait/owner decode, 24 frames, freeze invalidation, identity and isolated publication: ok");
 }

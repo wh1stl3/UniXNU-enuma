@@ -8,7 +8,11 @@
 #include "wait-owner.h"
 
 enum { ENUMA_WAIT_ROOTS = 2, ENUMA_WAIT_HOPS = 3, ENUMA_WAIT_ROWS = 4, ENUMA_WAIT_COLS = 120,
-    ENUMA_WAIT_STALE_SEC = 6 };
+    ENUMA_WAIT_STALE_SEC = 6, ENUMA_OWNER_FRAMES = 24, ENUMA_WAIT_FRAME_COLS = 4,
+    ENUMA_OWNER_PAGES = ENUMA_OWNER_FRAMES / ENUMA_WAIT_FRAME_COLS,
+    ENUMA_CHAIN_PAGES = BT_FRAMES / ENUMA_WAIT_FRAME_COLS };
+_Static_assert(ENUMA_OWNER_FRAMES <= sizeof(((struct bt_main *)0)->frames) / sizeof(uint64_t),
+    "owner frames fit snapshot");
 enum enuma_wait_status {
 	WAIT_NO_EDGE, WAIT_MISSING, WAIT_CHANGED, WAIT_TASK_BUSY,
 	WAIT_THREAD_BUSY, WAIT_NO_REGS, WAIT_SAMPLED, WAIT_CYCLE
@@ -45,6 +49,32 @@ struct enuma_wait_channel {
 	uint64_t generation, active_since;
 	unsigned lock;
 };
+struct enuma_wait_page {
+	uint64_t window;
+	unsigned root, slice;
+	bool owners;
+};
+struct enuma_owner_window {
+	uint64_t key;
+	unsigned valid;
+	struct enuma_wait_snapshot sample;
+};
+
+static inline struct enuma_wait_page
+enuma_wait_page_at(uint64_t elapsed_ms)
+{
+	enum { OWNER_PHASES = ENUMA_WAIT_ROOTS * ENUMA_OWNER_PAGES,
+	    PHASES = OWNER_PHASES + ENUMA_WAIT_ROOTS * ENUMA_CHAIN_PAGES };
+	uint64_t phase = elapsed_ms / 2000;
+	unsigned n = (unsigned)(phase % PHASES);
+	if (n < OWNER_PHASES) {
+		unsigned root = n / ENUMA_OWNER_PAGES;
+		return (struct enuma_wait_page){1 + (phase / PHASES) * ENUMA_WAIT_ROOTS + root,
+			root, n % ENUMA_OWNER_PAGES, true};
+	}
+	n -= OWNER_PHASES;
+	return (struct enuma_wait_page){0, n / ENUMA_CHAIN_PAGES, n % ENUMA_CHAIN_PAGES, false};
+}
 
 static inline bool
 enuma_wait_publish(struct enuma_wait_channel *c)
@@ -128,6 +158,57 @@ static inline int
 enuma_wait_same(struct enuma_wait_id a, struct enuma_wait_id b)
 {
 	return a.pid == b.pid && a.task_id == b.task_id;
+}
+
+static inline bool
+enuma_owner_binding_same(const struct enuma_wait_snapshot *a,
+    const struct enuma_wait_snapshot *b, unsigned i)
+{
+	const struct enuma_wait_hop *x = &a->hop[i], *y = &b->hop[i];
+	const struct enuma_owner_sample *p = &a->owner[i], *q = &b->owner[i];
+	const struct enuma_wait_hop *u = &p->thread, *v = &q->thread;
+	/* Root generation is checked even for a descendant. No frame words
+	 * are borrowed from b: it can only invalidate a frozen hop. */
+	if (!enuma_wait_same(a->hop[0].observed, b->hop[0].observed) ||
+	    a->hop[0].tid != b->hop[0].tid ||
+	    !enuma_wait_same(x->observed, y->observed) || x->tid != y->tid ||
+	    x->status != y->status || x->hint != y->hint || x->state != y->state ||
+	    x->event != y->event || x->cache_slide != y->cache_slide ||
+	    p->applicable != q->applicable || p->status != q->status)
+		return false;
+	if (!p->applicable)
+		return true;
+	if (x->main.entry.trap != y->main.entry.trap ||
+	    x->main.entry.regs[0] != y->main.entry.regs[0] ||
+	    x->main.entry.regs[1] != y->main.entry.regs[1])
+		return false;
+	return p->status != OWNER_RESOLVED ||
+	    (enuma_wait_same(u->observed, v->observed) && u->tid == v->tid &&
+	    u->cache_slide == v->cache_slide && u->status == v->status &&
+	    u->state == v->state && u->hint == v->hint && u->event == v->event &&
+	    u->main.entry.trap == v->main.entry.trap &&
+	    u->main.entry.regs[1] == v->main.entry.regs[1] &&
+	    u->main.entry.regs[3] == v->main.entry.regs[3] &&
+	    u->main.entry.regs[4] == v->main.entry.regs[4] &&
+	    u->main.entry.regs[5] == v->main.entry.regs[5]);
+}
+
+static inline void
+enuma_owner_freeze(struct enuma_owner_window *w, uint64_t key,
+    const struct enuma_wait_snapshot *latest, bool fresh)
+{
+	if (w->key != key) {
+		w->key = key;
+		w->valid = fresh ? (1u << ENUMA_WAIT_HOPS) - 1 : 0;
+		if (fresh)
+			w->sample = *latest;
+	} else if (!fresh) {
+		w->valid = 0;
+	} else if (w->valid && w->sample.generation != latest->generation) {
+		for (unsigned i = 0; i < ENUMA_WAIT_HOPS; ++i)
+			if (!enuma_owner_binding_same(&w->sample, latest, i))
+				w->valid &= ~(1u << i);
+	}
 }
 
 static inline void
@@ -238,35 +319,72 @@ enuma_wait_format(const struct enuma_wait_hop *h, unsigned n, unsigned frame_sli
 }
 
 static inline void
+enuma_owner_wait_line(const struct enuma_wait_hop *t, unsigned hop, char root, unsigned long long snap,
+    char line[ENUMA_WAIT_COLS])
+{
+	const struct bt_entry *e = &t->main.entry;
+	const char *kind = t->sleeping ? enuma_wait_kind(t->hint) : "-";
+	const unsigned c = ENUMA_WAIT_COLS;
+	if (t->status != WAIT_SAMPLED) {
+		snprintf(line, c, "OWN%u s=%c%llx wait=%s hint=%u sys=na", hop, root, snap, kind, t->hint);
+		return;
+	}
+	int64_t trap = (int64_t)e->trap;
+	if (trap != -47 || enuma_wait_peer_class(t->sleeping, t->hint) != PEER_OTHER_TRAP) {
+		snprintf(line, c, "OWN%u s=%c%llx wait=%s hint=%u sys=%lld", hop, root, snap, kind, t->hint, (long long)trap);
+		return;
+	}
+	/* d8b80295 message.h:991–992, mach_msg.c:938–942,971–980,1021.
+	 * These are saved syscall arguments, not translated IPC rights. */
+	unsigned send = (e->regs[1] & 1u) != 0, recv = (e->regs[1] & 2u) != 0;
+	char dst[9] = "-", local[9] = "-", rcv[9] = "-", msgid[9] = "-";
+	if (send) {
+		snprintf(dst, sizeof(dst), "%08x", (unsigned)e->regs[3]);
+		snprintf(local, sizeof(local), "%08x", (unsigned)(e->regs[3] >> 32));
+		snprintf(msgid, sizeof(msgid), "%08x", (unsigned)(e->regs[4] >> 32));
+	}
+	if (recv)
+		snprintf(rcv, sizeof(rcv), "%08x", (unsigned)(e->regs[5] >> 32));
+	snprintf(line, c, "OWN%u s=%c%llx hint=%u sys=-47 S=%u R=%u dst=%s local=%s rcv=%s msgid=%s",
+	    hop, root, snap, t->hint, send, recv, dst, local, rcv, msgid);
+}
+
+static inline void
 enuma_owner_format(const struct enuma_wait_hop *h, const struct enuma_owner_sample *owner,
-    unsigned hop, unsigned frame_slice, char rows[ENUMA_WAIT_ROWS][ENUMA_WAIT_COLS])
+    unsigned hop, unsigned frame_slice, char root, unsigned long long snap,
+    char rows[ENUMA_WAIT_ROWS][ENUMA_WAIT_COLS])
 {
 	static const char *const status[] = {"unresolvable", "resolved", "non-owner", "changed"};
 	const struct enuma_wait_hop *t = &owner->thread;
 	const struct bt_entry *e = &t->main.entry;
 	const unsigned c = ENUMA_WAIT_COLS;
-	enuma_wait_format(h, hop, frame_slice, rows);
-	snprintf(rows[2], c, "owner=%s source=%s", status[owner->status],
+	enuma_wait_format(h, hop, 0, rows);
+	snprintf(rows[2], c, "owner=%s s=%c%llx source=%s", status[owner->status], root, snap,
 	    owner->status == OWNER_NON_OWNER ? "opcode" : "ull-cache");
 	rows[3][0] = 0;
 	if (owner->status != OWNER_RESOLVED)
 		return;
+	snprintf(rows[0], c, "STK%u s=%c%llx %.16s p%d id=%llx tid=%llx ULOCK op=%02x obj=%llx",
+	    hop, root, snap, h->name, h->observed.pid, (unsigned long long)h->observed.task_id,
+	    (unsigned long long)h->tid, (unsigned)h->main.entry.regs[0] & 0xffu,
+	    (unsigned long long)h->main.entry.regs[1]);
+	enuma_owner_wait_line(t, hop, root, snap, rows[1]);
 	char slide[12] = "na";
 	if (t->status == WAIT_SAMPLED && t->cache_slide != UINT32_MAX)
 		snprintf(slide, sizeof(slide), "%08x", t->cache_slide);
 	const char *state = t->status != WAIT_SAMPLED && t->status != WAIT_NO_REGS ? "na" :
 	    t->sleeping ? "WAIT" : t->on_core ? "ONCPU" : t->runnable ? "RUNNABLE" : "OTHER";
 	snprintf(rows[2], c,
-	    "owner=resolved src=ull-cache p%d/%llx tid=%llx %s same=%u slide=%s",
-	    t->observed.pid, (unsigned long long)t->observed.task_id,
+	    "owner=resolved s=%c%llx src=ull-cache p%d/%llx tid=%llx %s same=%u slide=%s",
+	    root, snap, t->observed.pid, (unsigned long long)t->observed.task_id,
 	    (unsigned long long)t->tid, state, owner->same, slide);
 	if (t->status != WAIT_SAMPLED) {
-		snprintf(rows[3], c, "OWNER%u user-stack=unavailable", hop);
+		snprintf(rows[3], c, "OWNER%u s=%c%llx user-stack=unavailable", hop, root, snap);
 		return;
 	}
 	const uint64_t *f = t->main.frames + 4 * frame_slice;
-	snprintf(rows[3], c, "OWNER%u PC=%llx LR=%llx FPerr=%u F%u:%llx %llx %llx %llx", hop,
-	    (unsigned long long)e->pc, (unsigned long long)e->lr, e->error, 1 + 4 * frame_slice,
+	snprintf(rows[3], c, "OWNER%u s=%c%llx PC=%llx LR=%llx e=%u F%u:%llx %llx %llx %llx", hop,
+	    root, snap, (unsigned long long)e->pc, (unsigned long long)e->lr, e->error, 1 + 4 * frame_slice,
 	    (unsigned long long)f[0], (unsigned long long)f[1],
 	    (unsigned long long)f[2], (unsigned long long)f[3]);
 }

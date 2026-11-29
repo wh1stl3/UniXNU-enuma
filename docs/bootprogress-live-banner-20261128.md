@@ -1,5 +1,76 @@
 # r2 交接后 live diagnostics 横幅（2026-11-28）
 
+## r10：同一 owner 快照的深栈与 Mach 入参（仅主机）
+
+本轮只给 r9 观察到的 SpringBoard owner 路径补诊断证据，不把目标 TID
+`1b6`、特定进程名或服务名硬编码。继续使用 r9 的 owner 保活、等待状态
+复核、PID/task 代次与 cached slide 检查；不新增线程引用或 IPC port 跟随。
+
+- `wait-probe.inc` 仅把已经选定的 owner 的 FP walk 上限从 8 提到
+  **24**；普通根及 Mach hop 仍最多 8。用户读在已释放 ulock、task
+  与 scheduler locks 后，使用同一次保存态的 FP、同一引用的 map；
+  原 r9 的二次 waiter/owner 验证继续门控发布。`e` 是 FP walk 错误，
+  零值也不保证完整栈；24 是上限，不是实际深度。
+- `wait-chain.h` / `live-banner.inc` 以 2 秒为页，先连续显示
+  `SB/owner F1–4 … F21–24`（12 秒），再是 BB 的同组，最后是 SB、BB
+  各两页原来的 `chain`（总周期 32 秒）。进入一个 owner 窗口时拷贝
+  一次已发布的新鲜快照，不冻结线程；每次刷新只用新发布快照验证身份、
+  waiter/owner TID、锁与 wait 信息、cached slide 和输出用的 syscall
+  参数。任一失配、过期或 worker timeout 清空该 hop，不在同一个窗口内
+  重新绑定。最新根摘要仍独立推进；页眉 `snap=<根码><hex-gen>@<sample_up>`
+  与 waiter、参数、owner、帧的 `s=<根码><hex-gen>` 一致才能配对
+  （`S`/`B` 避免两根代次同号碰撞）。原行租约可中断
+  刷新；实际帧遇到不匹配的标签，不拼接。
+- owner 的第二行新增 `OWNn s=… hint=… sys=…`。只有已采样的 Mach
+  端口 wait 且 `x16=-47` 才按固定 XNU 解码：
+  `mach_msg.c:938–942,971–980,1021` 的 x1 options `S/R`、
+  x3 的 `dst/local`，x5 高半的 `rcv`，x4 高半的 `msgid`。
+  无 send/receive 对应字段时显示 `-`。这些是**保存的 syscall 入参和
+  进程 IPC 名空间里的端口名**，不是实际接收者、服务身份或 XPC selector；不查
+  port、reply 或 payload。若 F9+ 仍只有通用代理帧，只能停在
+  「同步 XPC，对端未定」，不预设 lsd。
+- 早期诊断页标题新增 `sample_up`，区分本次采集开始和组装标题时的
+  `up`，保留 `diag+`。banner 22 行与 framebuffer、copy、终止均不改。
+
+**待普通 deep 复审**：24 帧边界、缺页后的 owner/exec/slide 复核、
+冻结页面失效和跨页配对、参数 ABI，以及无 ulock/turnstile/sched
+锁中用户回溯。r9 许可和一次性实机边界不变；此候选没有设备授权。
+
+主机结果（`self-checked`）：`out/bootprogress-live-wait-owner-r10-tagged/`
+与 `out/bootprogress-live-wait-owner-r10-tagged-cross/` 的 `boot.img`
+均为 169,951,232 B，SHA-256 为
+`e4eeaca9f8904a55ccf3e92a64a3bbbb04b6fb21c2186ef4a01607c6a8ff7ca1`；
+跨目录 `cmp` 退出 0，主目录 `--pass2` 返回 `identical: true`。
+三组主机测试通过，覆盖 24 帧上限、冻结样本失效、根码与代次标记、
+Mach 参数解码和既有显示 gate/copy。最终 Legacy ABI 检查 31 项、
+358 槽；`sys_ulock.o` 与三个 Legacy 显示 C++ 对象均与 r9 字节一致。
+
+独立复跑（WSL root，使用两个新的输出目录）：
+
+```sh
+cd /mnt/d/Code/PortingiOS/enuma/UniXNU-enuma
+p=/home/wh1stl3/.local/bin/python3.11
+b=candidates/bootprogress-live-banner-20261128/build.py
+a=out/bootprogress-live-wait-owner-r10-verify-a
+z=out/bootprogress-live-wait-owner-r10-verify-b
+"$p" -B "$b" "$a"
+"$p" -B "$b" "$z"
+"$p" -B "$b" "$a" --pass2
+sha256sum "$a/boot.img" "$z/boot.img"
+cmp "$a/boot.img" "$z/boot.img"
+export PATH=/home/wh1stl3/.local/bin:/opt/unixnu-linux/llvm/bin:/usr/bin:/bin
+"$p" -B candidates/bootprogress-20261125/build-enuma-gop-legacy.py \
+  --candidate "$a/prelink.macho" --plan "$a/prelink.json" \
+  --source out/bootprogress-display-source-20261125 \
+  --tree /mnt/d/Code/PortingiOS/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree \
+  --inspect "$a/final-abi.json" \
+  --check-vtable out/bootprogress-full-link-20261125-r6/display/result.json
+cd /mnt/d/Code/PortingiOS/UniXNU
+"$p" -B scripts/porting-record.py check \
+  --device /mnt/d/Code/PortingiOS/enuma/UniXNU-enuma \
+  --base origin/feat/step10-ramblock-probe
+```
+
 ## r9：双根与 ulock owner（仅主机候选）
 
 r8 实机首帧的 `state=1 hint=10 trap=544` 不是 Mach 对端等待：
