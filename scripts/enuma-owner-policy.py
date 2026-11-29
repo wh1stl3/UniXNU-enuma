@@ -42,6 +42,15 @@ def publish_no_replace(staging, target):
         raise OSError(error, os.strerror(error), str(target))
 
 
+def sign_owner_bytes(source, private_key, public_key, signature):
+    subprocess.run(['openssl', 'dgst', '-sha256', '-sign', str(private_key), '-out', str(signature), str(source)], check=True)
+    subprocess.run(['openssl', 'dgst', '-sha256', '-verify', str(public_key), '-signature', str(signature), str(source)], check=True)
+    sig = signature.read_bytes()
+    if len(sig) != 384:
+        raise ValueError('unexpected signature size')
+    return sig
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--image', type=Path, required=True)
@@ -97,11 +106,7 @@ def main():
     (a.output / 'header.bin').write_bytes(header)
     (a.output / 'anchor.bin').write_bytes(anchor)
     signature = a.output / 'signature.bin'
-    subprocess.run(['openssl', 'dgst', '-sha256', '-sign', str(a.private_key), '-out', str(signature), str(a.output / 'header.bin')], check=True)
-    subprocess.run(['openssl', 'dgst', '-sha256', '-verify', str(a.public_key), '-signature', str(signature), str(a.output / 'header.bin')], check=True)
-    sig = signature.read_bytes()
-    if len(sig) != 384:
-        raise ValueError('unexpected signature size')
+    sig = sign_owner_bytes(a.output / 'header.bin', a.private_key, a.public_key, signature)
     policy_hash = hashlib.sha256()
     with (a.output / 'manifest.bin').open('xb') as out:
         for data in (header, sig):
