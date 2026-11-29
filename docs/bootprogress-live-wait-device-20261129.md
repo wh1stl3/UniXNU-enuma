@@ -373,11 +373,16 @@ SHA-256 `e4eeaca9f8904a55ccf3e92a64a3bbbb04b6fb21c2186ef4a01607c6a8ff7ca1`。
 
 ### 用户提供的审验结论
 
+- `deep_reviewer` 会话 `ses_dddca4b8fffeCn2TCH4w8gNqoZ` 对上述
+  r11 提交和镜像的**分流结论**：本提交无需 deep 审查。依据是改动仅
+  涉及第二根由 `backboardd` 换为 `lsd` 与深页占位文本，未改锁、
+  映射、终止、ABI、启动交接或显示生命周期。**这不是 deep PASS，
+  也不是镜像放行**；以下普通 reviewer 审查与 verifier 结果另计。
 - 普通 `reviewer` 会话 `ses_ddd977418ffeFD7hNa0O5zgabB`：
   **PASS WITH CONDITIONS**。根码 `L`、独立 `BB seq` 不变；深页占位
   仅在有效冻结且 owner 不适用时使用普通栈第 0 切片并仅替换该 hop
   第 4 行；framebuffer/copy/终止未改。该结论不是 `deep_reviewer`
-  审查；目前未提供 r11 的 `deep_reviewer` 结论。
+  审查。
 - 运行时未闭合项：enuma 的 `proc_best_name()` 是否实际返回 `lsd`
   缺正证。上机后先看 `LS` 根摘要是否匹配 `lsd`；未命中不能判定
   `lsd` 未启动，也不能证明它是 SpringBoard 的 XPC 对端。再观察
@@ -389,6 +394,6 @@ SHA-256 `e4eeaca9f8904a55ccf3e92a64a3bbbb04b6fb21c2186ef4a01607c6a8ff7ca1`。
   未复跑构建或审查。
 
 登记时本机对指定镜像大小和 SHA-256 自检匹配；未枚举设备、未创建
-r11 claim、未刷写或重启。当前方案 A 的不可逆操作前审查门禁仍待
-`deep_reviewer`；审查补齐后还须只读确认目标、槽、解锁及容量，再
-校验镜像并新建独立 claim。设备运行时及录像尚未观察。
+r11 claim、未刷写或重启。用户随后提供上述 deep 分流结论；
+执行前仍须只读确认目标、槽、解锁及容量，再校验镜像并新建独立
+claim。设备运行时及录像尚未观察。

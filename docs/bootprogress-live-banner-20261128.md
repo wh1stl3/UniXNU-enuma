@@ -32,11 +32,11 @@
 最终 Legacy ABI 检查 31 项、358 槽；`sys_ulock.o` 与三个 Legacy
 显示 C++ 对象的哈希均与 r10 相同。未接设备、未部署。
 
-提交候选时待送 `deep_reviewer`：实际筛选与进程名复核、根码切换、
-深页占位与冻结身份、失效/超时及显示生命周期无变化。后续用户提供的
+提交候选时待送 `deep_reviewer`；后续用户提供的 deep 分流结论是
+本提交无需 deep 审查，**不是 deep PASS 或镜像放行**。分流理由、
 普通 `reviewer` 与独立 `verifier` 结论和条件见
 [r11 设备记录](bootprogress-live-wait-device-20261129.md#r11-审验登记与上机判据)；
-未提供 r11 的 `deep_reviewer` 结论。不得将 r10 的审验套用于 r11。
+不得将 r10 的审验套用于 r11。
 
 独立复跑（WSL root，两个输出目录须不存在）：
 
