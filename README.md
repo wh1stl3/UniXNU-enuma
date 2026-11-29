@@ -1,6 +1,6 @@
 # UniXNU-enuma
 
-**2026-11-29 live 等待链 r9（`self-checked`）**：单次 `boot_b` 刷写及重启见[设备记录](docs/bootprogress-live-wait-device-20261129.md#r9-审验信息与写前状态)；等待录像和 owner 读数，阶段不提升。
+**2026-11-29 live 等待链 r9（`self-checked`）**：单次刷写、重启及主控提供的 `vision` owner 页判读见[设备记录](docs/bootprogress-live-wait-device-20261129.md#r9-审验信息与写前状态)；阶段不提升。
 
 **2026-11-29 live 横幅 + 等待链 r8（`self-checked`）**：单次刷写、重启及主控提供的 `vision` 关键帧判读见[设备记录](docs/bootprogress-live-wait-device-20261129.md)；阶段不提升。
 

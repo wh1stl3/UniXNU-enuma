@@ -233,5 +233,31 @@ SHA-256 `77cd3d6761967bc55f95d35a7fb25f8c2b642e913d66ef6069d246bc1b837ceb`；
   exit 0；无重试、其他分区刷写、切槽、临时 boot、nuwa 定向命令、
   设备回读或重启后设备命令。
 - 已提示用户录像并保留根、代次、年龄、`src=ull-cache` 和 owner 字段；
-  录像及屏幕读数尚待主控提供。命令成功不证明设备侧镜像内容或运行时
+  当时录像及屏幕读数尚待主控提供。命令成功不证明设备侧镜像内容或运行时
   owner 状态；遇 panic 或退役断言停止、不自动重试，正式阶段不提升。
+
+### r9 owner 页：vision 八帧判读（主控提供）
+
+主控提供 `vision` 对本轮录像八张关键帧的判读；提取目录为本地
+`C:/Users/Administrator/AppData/Local/Temp/opencode/enuma-r9-owner-video-20261129/`。
+本记录作者未独立视觉复读。主控给出 `63s`、`75s` 两个样本标签，但未
+提供八张图的具体文件名、其余时间戳或时间基准；目录中有大量帧，不能猜定
+所选图或其逐帧哈希。录像及帧图不入 Git。
+
+- SpringBoard 根：`wait=ULOCK state=WAIT/1 tid=f4 hint=10 sys=544
+  op=02 obj=204398878`。主控标为 `63s` 的样本为
+  `owner=resolved src=ull-cache p5/10 tid=1b6 WAIT same=32`；标为
+  `75s` 的样本为同一显示字段、`same=38`。owner 状态显示 `WAIT`；
+  `OWNER0 PC=1db294b58 LR=1db298224`，另有帧，其他帧地址未提供。
+- backboardd 根：`backboardd p34 id=f7`；
+  `wait=MACH-RECV state=WAIT/1 tid=13b hint=2 sys=-47 ev=0`；
+  `rel=none reason=not-send-recv`，未显示 owner。
+- `STK1/2 no upstream edge`；另有 `cache_slide=0fb14000` 读数，其所属
+  根和采样时间未由主控给出。
+
+八帧来自不同时刻，不能将上述 SB、BB、owner 栈和 slide 拼成同一次采样；
+主控未提供各样本的 `gen`、`age`。`owner=resolved src=ull-cache` 按审查
+条件仅表示该次采样窗口两端同一 XNU 缓存 owner，不证明其此刻或整个区间
+仍持锁；`same` 是相同组合的连续发布次数，不是等待时长。owner 的等待
+类型未显示，BB 未显示 owner 也不证明不存在实际依赖。PC/LR 和帧地址需
+离线符号化，当前不作符号或根因归因；正式阶段不提升。
