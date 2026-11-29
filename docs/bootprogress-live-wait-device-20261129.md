@@ -445,6 +445,29 @@ claim。设备运行时及录像尚未观察。
   exit 0；无重试、其他分区刷写、切槽、临时 boot、设备回读或重启后
   设备命令。返回码不证明镜像在设备侧的内容或 r11 已正常运行。
 - 已提示用户录像，先确认 `LS` 根是否匹配 `lsd`，再看 lsd 的
-  wait/owner、深页占位和 `BB seq`。录像、设备屏幕及运行时结果尚未
-  观察；未命中 `LS` 不证明 lsd 未启动。遇 panic、崩溃或重启循环
-  停止并记录；正式阶段不提升。
+  wait/owner、深页占位和 `BB seq`。当时录像、设备屏幕及运行时结果
+  尚未观察；未命中 `LS` 不证明 lsd 未启动。遇 panic、崩溃或重启
+  循环停止并记录；后续 `vision` 判读见下，正式阶段不提升。
+
+### r11 LS 页：用户提供的 vision 判读
+
+用户提供 `vision` 对 r11 录像的判读；提取目录为本地
+`C:/Users/Administrator/AppData/Local/Temp/opencode/enuma-r11-lsd-video-20261129/`。
+本记录作者未独立视觉复核；用户未提供具体帧文件名或时间戳，录像及
+帧图不入 Git。
+
+- LS 根命中：摘要 `LS lsd`，`STK0 lsd p75 id=122 sampled
+  cache_slide=0ca94000`，根码 `L`；独立 `BB seq: D1 D2 DD DE`
+  不变。这是画面报告，不是对 `proc_best_name()` 调用的直接跟踪。
+- lsd 首线程：`MACH-RECV state=WAIT/1 tid=206 hint=2 sys=-47 ev=0`，
+  `rel=none reason=not-send-recv k=no-stack`；owner 不适用。深页显示
+  `OWNER0/1/2 s=L11 deep-stack=not-applicable`，是占位而非 owner 栈。
+- `DISPLAY VALIDATE/PREPARE=1` 不变；`CRASH` 的 `mobileactivationd`
+  继续，`EXIT` 出现 `xpcproxy`。仅记录所报页面内容，不据此推定
+  `xpcproxy` 的退出原因或频率。
+
+按用户提供的判读，lsd 首线程是接收循环，不是处理 `getServerStore`
+的 worker；不能据此判断 lsd 卡住或 store 不可用。地址未符号化，
+所给信息不包含逐页 `snap` 或时间戳，不能自行拼接跨页快照；不证明
+SpringBoard 的 XPC 对端、服务稳定或图形交互。本记录轮未接设备或
+重启；正式阶段不提升。
