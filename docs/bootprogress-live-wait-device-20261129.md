@@ -287,4 +287,31 @@ SHA-256 `e4eeaca9f8904a55ccf3e92a64a3bbbb04b6fb21c2186ef4a01607c6a8ff7ca1`。
   记录检查 45 区域通过。上述结果均为主控提供，不是本记录作者复跑。
 
 审验登记时仅在主机自检镜像大小及哈希，未查询设备、未建 r10 claim、
-未刷写或重启。刷写前仍须核对目标、槽、解锁状态和容量。
+未刷写或重启；审验结论在写前以提交
+`4a59108bfd65f71944f4a4f295784318e5707464` 登记。
+
+### r10 单次刷写，不重启
+
+- `2026-11-29 17:12:39 +08:00` 只读枚举：adb 无设备，fastboot 仅列
+  目标；定向 `product=enuma`、`current-slot=b`、`unlocked=yes`、
+  `partition-size:boot_b=0xC000000` 均 exit 0。临写前再次确认
+  `product=enuma` 并核对上述镜像大小和 SHA-256。序列号不入库。
+- 新 claim
+  `.cache/bootprogress-live-wait-owner-r10-boot-b-20261129-3d78f04bb17142b9a19a1969436f5e41.claimed`
+  于 `2026-11-29 17:13:34.3888237 +08:00` 以 `CreateNew` 排他创建；
+  已消耗，禁止访问、删除或重放。既有 claim 未访问。
+- 一次 `fastboot -s <enuma> flash boot_b
+  out/bootprogress-live-wait-owner-r10-tagged/boot.img`，从
+  `2026-11-29 17:13:34.3913414` 到 `17:13:38.9569073 +08:00`：
+
+  ```text
+  Sending 'boot_b' (165968 KB)                       OKAY [  4.081s]
+  Writing 'boot_b'                                   OKAY [  0.372s]
+  Finished. Total time: 4.538s
+  ```
+
+  exit 0。`17:13:53 +08:00` 写后仅对目标执行只读 `getvar product`，
+  返回 `product: enuma`、exit 0；目标当时仍在 fastboot。无重试、
+  其他分区刷写、切槽、临时 boot、reboot、nuwa 定向命令或设备回读。
+- 本次只刷不重启；写入返回成功不证明设备侧镜像内容、24 帧配对或
+  运行时行为。等待主控后续指令，不自动重启；正式阶段不提升。
