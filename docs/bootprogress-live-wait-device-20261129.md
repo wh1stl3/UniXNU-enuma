@@ -261,3 +261,30 @@ SHA-256 `77cd3d6761967bc55f95d35a7fb25f8c2b642e913d66ef6069d246bc1b837ceb`；
 仍持锁；`same` 是相同组合的连续发布次数，不是等待时长。owner 的等待
 类型未显示，BB 未显示 owner 也不证明不存在实际依赖。PC/LR 和帧地址需
 离线符号化，当前不作符号或根因归因；正式阶段不提升。
+
+## r10 最终审验与写前状态
+
+用户授权仅对唯一 enuma 的指定镜像执行一次 `boot_b` 刷写，**不重启**，
+不刷其他分区、不重试、不操作 nuwa。审验对象为提交
+`ec53587c38467ed366e18c0123b6a48ed7e8d3de` 和镜像
+`out/bootprogress-live-wait-owner-r10-tagged/boot.img`，169,951,232 B，
+SHA-256 `e4eeaca9f8904a55ccf3e92a64a3bbbb04b6fb21c2186ef4a01607c6a8ff7ca1`。
+
+### 最终审验（主控提供）
+
+- `deep_reviewer` 会话 `ses_dddca4b8fffeCn2TCH4w8gNqoZ` 对上述提交和
+  镜像给出 **PASS WITH CONDITIONS**，无必须修复项。主控报告 24 帧边界、
+  锁外回溯、换代清空、跨页一致性和 `mach_msg2` 参数 ABI 通过；显示
+  生命周期与 r9 逐项哈希一致。
+- 24 帧从同一冻结样本展开，**不是原子地址空间冻结**。拼接 F1–F24 时，
+  页眉 `snap` 与 owner 行 `s=` 必须对应同根、同代、同 hop 和帧号；
+  撕裂或失配不补。`S/R` 不是两阶段完成，`local/rcv` 不是对端，
+  `msgid` 不是服务身份。放行仅限该哈希；遇 panic 或退役断言停止、
+  不重试。
+- `verifier` 会话 `ses_ddd50b792ffe9IW9o89nAOTokv` **PASS**：双目录、
+  主目录和 tagged-cross 四份 boot 均为上述大小及哈希；pass2
+  `identical: true`；24 帧/冻结失效/身份/隔离 fixture、ABI 358 槽及
+  记录检查 45 区域通过。上述结果均为主控提供，不是本记录作者复跑。
+
+审验登记时仅在主机自检镜像大小及哈希，未查询设备、未建 r10 claim、
+未刷写或重启。刷写前仍须核对目标、槽、解锁状态和容量。

@@ -32,9 +32,11 @@
 - 早期诊断页标题新增 `sample_up`，区分本次采集开始和组装标题时的
   `up`，保留 `diag+`。banner 22 行与 framebuffer、copy、终止均不改。
 
-**待普通 deep 复审**：24 帧边界、缺页后的 owner/exec/slide 复核、
+**提交时待 deep 复审**：24 帧边界、缺页后的 owner/exec/slide 复核、
 冻结页面失效和跨页配对、参数 ABI，以及无 ulock/turnstile/sched
-锁中用户回溯。r9 许可和一次性实机边界不变；此候选没有设备授权。
+锁中用户回溯。r9 许可和一次性实机边界不变；当时此候选没有设备授权。
+后续主控提供的最终审验及只刷不重启授权见
+[设备记录](bootprogress-live-wait-device-20261129.md#r10-最终审验与写前状态)。
 
 主机结果（`self-checked`）：`out/bootprogress-live-wait-owner-r10-tagged/`
 与 `out/bootprogress-live-wait-owner-r10-tagged-cross/` 的 `boot.img`
