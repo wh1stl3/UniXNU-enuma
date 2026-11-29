@@ -197,5 +197,41 @@ SHA-256 `77cd3d6761967bc55f95d35a7fb25f8c2b642e913d66ef6069d246bc1b837ceb`；
   ABI 358 槽及记录检查 44 区域通过。上述结果均为主控提供，不是本记录
   作者复跑。
 
-本次审验登记时未查询设备、未建 r9 claim、未刷写或重启；r9 owner 字段
-和运行时状态未验证。设备操作须先核对目标、槽、解锁、容量与镜像。
+该次审验登记时未查询设备、未建 r9 claim、未刷写或重启；审验结论在写前
+以提交 `2f622201007c4c6438eb8e051bf9e181ae51c272` 登记。
+
+### r9 单次刷写与重启
+
+- `2026-11-29 11:07:51 +08:00` 只读枚举：adb 无设备，fastboot 仅列
+  目标；定向 `product=enuma`、`current-slot=b`、`unlocked=yes`、
+  `partition-size:boot_b=0xC000000` 均 exit 0。临写前再次确认
+  `product=enuma` 并核对上述镜像大小和 SHA-256。序列号不入库。
+- 新 claim
+  `.cache/bootprogress-live-wait-owner-r9-boot-b-20261129-c32418e352b341bcae198d5363252f36.claimed`
+  于 `2026-11-29 11:08:41.0098965 +08:00` 以 `CreateNew` 排他创建；
+  已消耗，禁止访问、删除或重放。既有 claim 未访问。
+- 一次 `fastboot -s <enuma> flash boot_b
+  out/bootprogress-live-wait-owner-r9/boot.img`，从
+  `2026-11-29 11:08:41.0122873` 到 `11:08:45.5497464 +08:00`：
+
+  ```text
+  Sending 'boot_b' (165968 KB)                       OKAY [  4.025s]
+  Writing 'boot_b'                                   OKAY [  0.400s]
+  Finished. Total time: 4.510s
+  ```
+
+  exit 0。写后 `11:09:12–11:09:13 +08:00` 只读枚举仍仅列目标，
+  定向 `product=enuma`、exit 0。
+- 提示用户录像后，一次 `fastboot -s <enuma> reboot`，从
+  `2026-11-29 11:09:23.8439311` 到 `11:09:23.9488763 +08:00`：
+
+  ```text
+  Rebooting                                          OKAY [  0.000s]
+  Finished. Total time: 0.000s
+  ```
+
+  exit 0；无重试、其他分区刷写、切槽、临时 boot、nuwa 定向命令、
+  设备回读或重启后设备命令。
+- 已提示用户录像并保留根、代次、年龄、`src=ull-cache` 和 owner 字段；
+  录像及屏幕读数尚待主控提供。命令成功不证明设备侧镜像内容或运行时
+  owner 状态；遇 panic 或退役断言停止、不自动重试，正式阶段不提升。
