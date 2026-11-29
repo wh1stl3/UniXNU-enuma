@@ -361,3 +361,34 @@ SHA-256 `e4eeaca9f8904a55ccf3e92a64a3bbbb04b6fb21c2186ef4a01607c6a8ff7ca1`。
 不能仅凭函数名认定对端是 `lsd`；服务名待
 `__LSDServiceGetXPCConnection` 的离线证据确认，不把 `rcv` 或 `msgid`
 当作服务身份。正式阶段不提升。
+
+## r11 审验登记与上机判据
+
+用户授权对唯一确认的 enuma 使用
+`out/bootprogress-live-wait-owner-r11/boot.img` 单次刷写 `boot_b`，
+成功后单次 reboot；不刷其他分区、不重试、不操作 nuwa。审验对象为
+提交 `3285d89d4347ca86f835800ba94656a14127caf7`、镜像
+169,951,232 B、SHA-256
+`411119bf8dd10aa3471a2b052cc8b796875f508c57cb24c4c77fd1fa7f6a33f0`。
+
+### 用户提供的审验结论
+
+- 普通 `reviewer` 会话 `ses_ddd977418ffeFD7hNa0O5zgabB`：
+  **PASS WITH CONDITIONS**。根码 `L`、独立 `BB seq` 不变；深页占位
+  仅在有效冻结且 owner 不适用时使用普通栈第 0 切片并仅替换该 hop
+  第 4 行；framebuffer/copy/终止未改。该结论不是 `deep_reviewer`
+  审查；目前未提供 r11 的 `deep_reviewer` 结论。
+- 运行时未闭合项：enuma 的 `proc_best_name()` 是否实际返回 `lsd`
+  缺正证。上机后先看 `LS` 根摘要是否匹配 `lsd`；未命中不能判定
+  `lsd` 未启动，也不能证明它是 SpringBoard 的 XPC 对端。再观察
+  lsd 的 wait/owner、深页占位及 `BB seq`；占位不是 owner 深栈，
+  跨页内容需遵守 `snap`/`s=` 配对条件。
+- `verifier` 会话 `ses_ddd50b792ffe9IW9o89nAOTokv`：**PASS**；
+  四目录 boot 镜像均为上述大小与哈希，pass2 identical，r11 新用例、
+  ABI 358 槽及记录检查 46 区域通过。以上审验均为用户提供，登记者
+  未复跑构建或审查。
+
+登记时本机对指定镜像大小和 SHA-256 自检匹配；未枚举设备、未创建
+r11 claim、未刷写或重启。当前方案 A 的不可逆操作前审查门禁仍待
+`deep_reviewer`；审查补齐后还须只读确认目标、槽、解锁及容量，再
+校验镜像并新建独立 claim。设备运行时及录像尚未观察。
