@@ -46,7 +46,7 @@ timeout, value2)`。`opt` 与 `remote` 是 r8 的错误标签，不是 owner
 waitq/turnstile 的反向依赖、事件对象复用及 owner +1 引用、运行线程
 PCB 禁读和 continuation/stack handoff、exec 与 slide 稳定性、双 worker
 缺页隔离。主机测试不能建立这些内核契约；r8 的上机授权不延伸到 r9。
-后续主控提供的审验判定及缺失的具体条件见
+后续主控提供的最终审验判定及条件见
 [设备记录](bootprogress-live-wait-device-20261129.md#r9-审验信息与写前状态)。
 
 ### r9 主机结果（`self-checked`）

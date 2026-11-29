@@ -170,13 +170,32 @@ SHA-256 `77cd3d6761967bc55f95d35a7fb25f8c2b642e913d66ef6069d246bc1b837ceb`；
 用户本轮授权对唯一 enuma 的指定 r9 镜像执行一次 `boot_b` 刷写和随后
 一次重启，不刷其他分区、不重试、不操作 nuwa。主控提供 r9
 `deep_reviewer` **PASS WITH CONDITIONS** 和 `verifier` **PASS** 判定，
-但未提供两者会话、具体 deep 条件，以及这些结论对应的提交和镜像哈希；
-不能据此确认具体条件已满足或将结论扩展到指定字节。
+首次登记时未提供两者会话、具体 deep 条件，以及这些结论对应的提交和
+镜像哈希；此后主控补齐如下细节。
 
-本次仅在主机核对 `out/bootprogress-live-wait-owner-r9/boot.img` 为
+主机核对 `out/bootprogress-live-wait-owner-r9/boot.img` 为
 169,951,232 B，SHA-256
 `d06ab93d9859eb47abed6a33b3c745c768d150bf48980e2223e00937ddc605ef`，
 与用户给定值一致（`self-checked`）。该候选代码提交为
-`4b075bea5f7e351b178428a4d1c49818d178149a`；尚需主控提供针对该提交和
-哈希的审验范围、deep 具体条件及会话。此记录时未查询设备、未建 r9 claim、
-未刷写或重启，r9 owner 字段与运行时状态未验证。
+`4b075bea5f7e351b178428a4d1c49818d178149a`。
+
+### r9 最终审验（主控提供）
+
+- `deep_reviewer` 会话 `ses_dddca4b8fffeCn2TCH4w8gNqoZ` 对上述提交和
+  镜像给出 **PASS WITH CONDITIONS**，无必须修改项。范围包括 ull→sched
+  锁序与等待对象复用、owner 引用寿命、exec/slide/stack handoff、双
+  worker 缺页隔离、`same` 语义，以及 22 行布局和 r8 显示生命周期逐项
+  哈希一致。
+- 条件：放行仅限该哈希的一次诊断，r8 授权不延伸；判读须保留根、代次、
+  年龄与 `src=ull-cache`。`owner=resolved` 只证明采样窗口两端为同一
+  XNU 缓存 owner，不证明此刻仍持锁；`changed`、`unresolvable`、
+  `sample-timeout` 不得当作持锁或无锁证据。遇 panic 或退役断言立即停止，
+  不自动重试。
+- `verifier` 会话 `ses_ddd50b792ffe9IW9o89nAOTokv` **PASS**：两个全新
+  输出目录交叉构建的 boot 逐字节相同，均为上述大小和哈希；pass2
+  `identical: true`；owner/身份/缺页隔离/gate/字体/并发 fixture、
+  ABI 358 槽及记录检查 44 区域通过。上述结果均为主控提供，不是本记录
+  作者复跑。
+
+本次审验登记时未查询设备、未建 r9 claim、未刷写或重启；r9 owner 字段
+和运行时状态未验证。设备操作须先核对目标、槽、解锁、容量与镜像。
