@@ -28,3 +28,38 @@ geometry、七项完整摘要及
 九行只是采集完成，不是离线验证、签发、介质写/flush、`storeBound`
 或 mode 1/2 准入；不证明持久 Data 或正式阶段通过。写前登记时自检
 指定镜像大小与哈希匹配，尚未识别设备、创建本轮 claim、刷写或重启。
+
+## 单次刷写及重启，九行待读
+
+- `2026-11-30 18:31:31.0759998–18:31:31.2317210 +08:00` 的
+  fastboot 只读枚举仅列一台；定向 `product=enuma`、
+  `current-slot=b` 均 exit 0。该轮为 fastboot-only，未枚举 adb、
+  未向 nuwa 发命令；设备序列号不入库。
+- 写前再次自检镜像为 169,951,232 B，SHA-256
+  `77b2bd9af854fc9aab04db8e847da9ba903b2006dbc88e1afc20e2b603930d58`。
+  新 claim `.cache/ufs-store-evidence-boot-b-20261130-attempt1.claimed`
+  于 `18:31:31.6117963 +08:00` 以 `CreateNew` 创建；已消耗，禁止
+  访问、删除或重放。旧 claim 未访问。
+- 一次 `fastboot -s <enuma> flash boot_b
+  out/ufs-store-evidence-20261130-f/boot.img`，从
+  `2026-11-30 18:31:31.6173008` 到 `18:31:36.1856753 +08:00`：
+
+  ```text
+  Sending 'boot_b' (165968 KB)                       OKAY [  4.071s]
+  Writing 'boot_b'                                   OKAY [  0.386s]
+  Finished. Total time: 4.541s
+  ```
+
+  exit 0。随后一次 `fastboot -s <enuma> reboot`，从
+  `18:31:36.1861432` 到 `18:31:36.2161023 +08:00`：
+
+  ```text
+  Rebooting                                          OKAY [  0.000s]
+  Finished. Total time: 0.000s
+  ```
+
+  exit 0。无其他分区刷写、切槽、重试、设备回读或重启后设备命令；
+  未发维护介质写或 flush 命令。主机返回成功不证明设备侧镜像内容、
+  运行命令轨迹或采集成功。
+- 已提示用户连续拍摄同次九行及 terminal 行，按上节失败判据停止、
+  不重试；九行读数和运行画面待提供，不签发准入，正式阶段不提升。

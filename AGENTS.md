@@ -7,6 +7,7 @@
 官方设备索引把 enuma 归档为 `SM8250`（系列名）；本仓与 board.toml 一律写 `SM8250-AC`。
 
 ## 基线
+- 2026-11-30 ENUSTOR1 维护取证单次刷写及重启见 `docs/ufs-store-evidence-device-20261130.md`；同次九行待读（`self-checked`）。
 - 2026-11-30 migration plist 候选重新部署后的用户口述见 `docs/seed-migration-only-device-20261130.md`；照片或录像待提供（`self-checked`）。
 - 2026-11-30 固定 MEDIA 行候选两次 warm 与一次用户确认断电冷启动样本的 `vision` 判读见 `docs/ufs-media-id-probe-device-20261130.md`（`self-checked`）。
 - 2026-11-30 旧版 media-id 探针当轮单次 `boot_b` 刷写、未重启，见 `docs/ufs-media-id-probe-device-20261130.md`（`self-checked`）。
