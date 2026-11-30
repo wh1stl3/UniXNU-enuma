@@ -72,7 +72,7 @@ def probe_target(text):
 ''')
 
 
-def build(out, compare, extend=None):
+def build(out, compare, extend=None, maint=None):
     need(out.parent == DEVICE / "out" and not out.exists(), "fresh device out/ child required")
     media = runpy.run_path(str(PROBE / "build.py"))
     r = runpy.run_path(str(DEVICE / "scripts/rebuild-sheng-ufs-r64.py"))
@@ -121,6 +121,8 @@ def build(out, compare, extend=None):
     banner = (R13 / "live-banner.inc").read_text()
     panel = insert(banner, '#include "boot-panel.h"\n', '#include "media-panel.inc"\n')
     panel = insert(panel, "\tpanel_bb_reports(page);\n", "\tenuma_media_panel_sample(page);\n")
+    if maint is not None:
+        panel = maint["stage_panel"](out, panel)
     (out / "live-banner.inc").write_text(panel)
     for name, before, after in (("NativeUfs.cpp", original, modified), ("live-banner.inc", banner, panel)):
         (out / (name + ".diff")).write_text("".join(difflib.unified_diff(
@@ -166,6 +168,12 @@ def build(out, compare, extend=None):
         "-I", HERE, "-I", R13, "-I", ref_dir, "-I", HERE.parent / "bootprogress-20261125",
         HERE / "test-media-panel.c", "-o", out / "test-media-panel"])
     call("test-media-fixture", [out / "test-media-panel"])
+    if maint is not None:
+        call("compile-test-maint", ["/usr/bin/cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+             "-Wno-unused-function", "-fsanitize=address,undefined", "-fno-pie", "-no-pie",
+             "-I", out, "-I", R13, "-I", ref_dir, "-I", HERE.parent / "bootprogress-20261125",
+             maint["HERE"] / "test-maint-panel.c", "-o", out / "test-maint"])
+        call("test-maint", [out / "test-maint"])
     for name, options in (("disabled", []), ("NativeUfs", ["-D" + media["MARKER"] + "=1"])):
         args = r["compiler_command"](cc, pins, source, out / (name + ".o"), out / (name + ".d"))
         call("compile-" + name, args + options, cc["cwd"])
@@ -196,6 +204,8 @@ def build(out, compare, extend=None):
     for sym in ("_enuma_media_id_state", *("_native_ufs_store_" + n for n in ("mode", "open", "read", "write", "sync", "gpt_check"))):
         owner, = re.findall(r"(?m)^\S+\s+\S+\s+\[\s*(\d+)\]\s+" + sym + r"\s*$", link_map)
         need(owner == ufs_index, "unexpected symbol owner: " + sym)
+    if maint is not None:
+        maint["check_owners"](link_map, ufs_index)
     for file in ("native.macho", "prelink.macho"):
         full = out / file
         need(not call("undefined-" + file, ["llvm-nm", "-u", full]).strip(), "undefined symbols: " + file)
@@ -215,8 +225,9 @@ def build(out, compare, extend=None):
             "evidenceReadEPNS_15EvidenceCaptureENS_12EvidenceReadEyjPh", "hostRead4kEhyjPv",
             "hostScsiDirEhPKhjjjjPj",
         )) if extend is not None else ()
+        maintenance = tuple(find(s) for s in maint["SYMBOLS"]) if maint is not None else ()
         dis = call("calls-" + file, ["llvm-objdump", "-d", "--disassemble-symbols=" +
-            ",".join((root, done, query, refresh, paint, live, *evidence)), full])
+            ",".join((root, done, query, refresh, paint, live, *evidence, *maintenance)), full])
         labels = re.split(r"(?m)^[0-9a-f]+ <([^>]+)>:\n", dis)
         sections = dict(zip(labels[1::2], labels[2::2], strict=True))
         def edges(a, b):
@@ -239,6 +250,8 @@ def build(out, compare, extend=None):
             for sym in (collect, reads):
                 need(not re.search(r"\b(?:bl|b)\b[^\n]*<[^>\n]*(?:hostWrite4k|hostSyncCache|hostStoreOpen|registerService|hostWarmBringUp)", sections[sym]),
                      "maintenance write/publication edge")
+        if maint is not None:
+            maint["check_edges"](root, done, refresh, live, maintenance, sections, edges)
     image = out / "payload.img"
     shutil.copyfile(R13 / "payload.img", image)
     old_toml = p["read_member"](image, "unixnu.toml").decode()
@@ -275,6 +288,8 @@ def build(out, compare, extend=None):
     need(p["snapshot"](sorted(inputs)) == receipt, "r13 link inputs changed")
     names = ("NativeUfs.o", "libShengUfs.a", "video_console.o", "native.macho", "prelink.macho", "payload.img", "boot.img")
     result = dict(hashes={n: digest(out / n) for n in names}, args=args, bytes=size, members=members)
+    if maint is not None:
+        maint["check_baseline"](result)
     if compare is not None:
         need(result == load(compare / "result.json"), "cross-directory pass2 differs")
     (out / "result.json").write_text(json.dumps(result, indent=2) + "\n")

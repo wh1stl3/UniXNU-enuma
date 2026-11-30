@@ -120,5 +120,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("out", type=Path)
     parser.add_argument("--pass2", type=Path)
+    parser.add_argument("--fixed-panel", action="store_true")
     args = parser.parse_args()
-    PANEL["build"](args.out.resolve(), args.pass2, extend)
+    if args.fixed_panel:
+        maint = runpy.run_path(str(HERE / "fixed-panel.py"))
+        PANEL["build"](args.out.resolve(), args.pass2,
+                       lambda source, text: maint["stage_ufs"](source, extend(source, text)), maint)
+    else:
+        PANEL["build"](args.out.resolve(), args.pass2, extend)

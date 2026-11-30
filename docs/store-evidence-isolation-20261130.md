@@ -20,6 +20,18 @@
 
 主机 `compare_normal()` 复用签名、完整 pin 和 V1 逐字节比对，仅接受本次启动内存快照或返回 `MISSING`/`STALE`/`MISMATCH`；即使全匹配也只返回 `MATCH_NO_GRANT`。维护收据不能补齐正常启动证据。另案 deep 需确定正常启动的备 GPT、媒体 ID、实际容量来源（固件交接或独立 host）、排他和 reset/poison/布局变化失效机制；不把查询搬到固件就宣称隔离。
 
+## 固定 MAINT 面板候选
+
+旧镜像 `77b2bd9a…3930d58` 的 [panic 单帧](ufs-store-evidence-device-20261130.md) 未见九行，不证明它们没有输出。`--fixed-panel` 保留原采集和日志，只增加固定行与停留窗口。早期 48 行面板在维护模式借用第 33–42 行：状态、几何、六项完整摘要、Data UUID 状态、终态。MEDIA 仍在第 43 行，提供同次介质摘要；两项 SHA-384 最长 115 列，不切分、不轮换。前 22 行、关闭维护模式时的旧页、live banner、字体和 48×119／12×28 光栅不变。状态分别为 `complete/denied/timeout/poison/na`；从未发布或发布尚未完成显示 `na` 与 `acquisition incomplete; missing fields; no grant`，不读取未发布字段。`MEDIA complete` 与 `MAINT status=complete` 仍独立。
+
+Data UUID 显示 `na (offline from exact seed)`，不是第七项内核摘要。离线签发仍要求同次完整证据。按原九行格式转录时，介质来自 MEDIA 行，`shnroot/os-policy/sysos-policy/seed-packed/seed-logical` 对应 `root/os/systemos/packed/seed`，几何行去掉派生的 `blocks`；Data UUID 从与 `seed-packed` 和 `seed-logical` 同时匹配的 DBR 只读取得。
+
+UFS 终止结果发布后，现有单次 `startRoot()` 诊断分支请求已有 early refresh thread call，然后 `IOSleep(12000)`，结束后按原来 `return false`，不改 root-wait/panic 语义。不增加读写、SYNC、flush 或 reset，不在持有 UFS 命令锁时等待。只有可等待且未 panic 的上下文进入窗口；面板线程尚未初始化或已停时不强画，可等待分支仍留出 12 秒。参数/平台早期拒绝只发布并请求刷新，不阻塞匹配路径。12 秒是调度睡眠请求，不是刷屏确认；面板映射、调度和实机可读窗口待深审与实测。异步请求不直接写 framebuffer，已有每行 admission、panic、handoff 与周期刷新机制保持不变。
+
+`self-checked`：固定行 ASan/UBSan fixture 检查完整摘要最后一个字符的像素、不越 119 列、全部状态、无原始 serial、前 22 行与维护关闭时的整页不变，以及先请求刷新、后 12000 ms 睡眠的顺序。既有四项 live/wait fixture、MEDIA fixture、24 项主机签发测试和 3 种描述符配置通过。link map 验证 MAINT 状态与刷新符号归属；native/prelink 验证刷新仅挂早期面板、等待仅由 `startRoot` 终止分支调用、刷新使用原 thread call、原有 transport 边不变；宏关闭指令/重定位同 r64。
+
+固定行 `out/ufs-store-evidence-fixed-{a,b}/boot.img` 两目录复建 `cmp` 一致：169,951,232 B，SHA-256 `bb55d2960a3e53ab41e63b125b723b5f03ac8d3e156a8b1fd3dbcfb3a33f4038`。相比 `77b2bd9a` 仅 FAT 的 `Payloads/kernel.macho` 内容变化。独立 verifier 按下方复跑命令给两次构建都加 `--fixed-panel`；deep 重点审早期刷新调度、诊断共享状态发布、启动线程的睡眠上下文、handoff/panic 以及失败仍终止不发布 root。
+
 ## 自检与复跑
 
 - 24 项 placement/evidence fixture、3 种媒体配置通过。只改 `media` 行一个有效十六进制字符时签名器零调用；原始记录可由测试密钥签发同一 envelope。只换介质、只改备表并重算 CRC、整组旧代或旧代备表、缺字段均拒绝；正常比较和对照组的合成 root 轨迹相同：`READ(1,1), READ(2,4), READ(256,1)`、只读 root 发布、`READ(257,1)`，最后读取同一页。没有 write/sync/reset/open。
