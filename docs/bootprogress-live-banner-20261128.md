@@ -1,5 +1,7 @@
 # r2 交接后 live diagnostics 横幅（2026-11-28）
 
+LS roster 观测候选 `2926e4e11316a87b57d7ca2f09e4f8682d9e9165` 已由 `f3ac19573e0f657243f5d99b05ef814772aa9a66` 回退：观测轮换复杂度高于收益，改走 seed 补齐。
+
 ## r13：LS 截断栈的 24 帧匹配（仅主机）
 
 基于 r12 rowtag `2fe6d964fdc43a3ee9b6d024d69da2cc10999f62`；
