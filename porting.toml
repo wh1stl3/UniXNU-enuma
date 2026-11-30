@@ -135,6 +135,20 @@ evidence = [{ kind = "source", reference = "docs/usb0-smmu-evidence-20261201.md"
   { kind = "device", reference = "docs/firmware-log-capture.md", command = "fastboot -s <enuma> boot out/enuma/stage3/boot.img (then fastboot continue + pstore read-back)", revision = "bf4eeffdde548ffafa813062bfaac52c01d38d56", result = "Log: 'UNIXNURAMDISK: device tree at 0xA3DFE000, 980302 bytes' and 'UNIXNURAMDISK: initrd block device 0xA3FFF000 size 0xC000000 Success'. ABL wrote initrd into /chosen; ramdisk 0xA3FFF000-0xAFFFF000 sits inside Kernel reservation 0xA0000000/0x10000000 with no overlap vs FD / DXE Heap 2 / ramoops. 192 MiB initrd occupies most of the 256 MiB Kernel reservation -> stage-4 DarwinBoot window / owned_memory_size must be re-derived on device." }, { kind = "device", reference = "docs/firmware-log-capture.md", command = "fastboot -s <enuma> boot out/enuma/stage4-log/boot.img (then fastboot continue + pstore read-back)", revision = "829cf6a491ec2af86dc086410eea46d57b937408", result = "DARWINBOOT: hand-off to the kernel: kernel va 0xFFFFFFF00427C000 pa 0xC007C000, entry pa 0xC321A488 (words 140006F5), args pa 0xC40B0000 window 0x20000000 bytes, video base 0x9C000000 1600x2560 row 6400 32 bpp, CurrentEL 1 SCTLR_EL1 0xC0180D; 'Exiting boot services'. No NO WINDOW / BIG RUN / FREE, so the 512 MiB window was allocated at ~0xC0000000. Does not prove XNU entry / MMU enable (needs entry probe)." }]
 
 [[area]]
+id = "data-ark-feasibility-20261201"
+status = "planned"
+components = ["RamBlock"]
+paths = ["docs/data-ark-feasibility-20261201.md"]
+inputs = ["Pinned enuma donor configuration, scratch Data and MCM observations; nuwa source as read-only reference."]
+configuration = ["No runtime or default configuration change."]
+procedure = ["Inspect versions, VFS and container timing without device access."]
+findings = ["2026-12-01 self-checked source assessment: donor is 21H461/17.7.11; enuma container identity and pre-initproc availability are not established, so no DataArk candidate was built."]
+completion = ["Establish the enuma container identity and safe ordering before an implementation is selected."]
+limits = ["No code, build, device, persistent Data or independent verifier evidence."]
+next_action = ["Specify the enuma hook and ordering for deep review before implementing the diagnostic."]
+evidence = [{ kind = "source", reference = "docs/data-ark-feasibility-20261201.md", result = "Self-checked static investigation only; no runtime, build or device result." }]
+
+[[area]]
 id = "seed-ls-directories-20261201"
 status = "planned"
 components = ["RamBlock"]
