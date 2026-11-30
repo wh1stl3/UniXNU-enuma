@@ -134,6 +134,20 @@ evidence = [{ kind = "source", reference = "docs/window-vs-framebuffer-20261122.
   { kind = "device", reference = "docs/firmware-log-capture.md", command = "fastboot -s <enuma> boot out/enuma/stage3/boot.img (then fastboot continue + pstore read-back)", revision = "bf4eeffdde548ffafa813062bfaac52c01d38d56", result = "Log: 'UNIXNURAMDISK: device tree at 0xA3DFE000, 980302 bytes' and 'UNIXNURAMDISK: initrd block device 0xA3FFF000 size 0xC000000 Success'. ABL wrote initrd into /chosen; ramdisk 0xA3FFF000-0xAFFFF000 sits inside Kernel reservation 0xA0000000/0x10000000 with no overlap vs FD / DXE Heap 2 / ramoops. 192 MiB initrd occupies most of the 256 MiB Kernel reservation -> stage-4 DarwinBoot window / owned_memory_size must be re-derived on device." }, { kind = "device", reference = "docs/firmware-log-capture.md", command = "fastboot -s <enuma> boot out/enuma/stage4-log/boot.img (then fastboot continue + pstore read-back)", revision = "829cf6a491ec2af86dc086410eea46d57b937408", result = "DARWINBOOT: hand-off to the kernel: kernel va 0xFFFFFFF00427C000 pa 0xC007C000, entry pa 0xC321A488 (words 140006F5), args pa 0xC40B0000 window 0x20000000 bytes, video base 0x9C000000 1600x2560 row 6400 32 bpp, CurrentEL 1 SCTLR_EL1 0xC0180D; 'Exiting boot services'. No NO WINDOW / BIG RUN / FREE, so the 512 MiB window was allocated at ~0xC0000000. Does not prove XNU entry / MMU enable (needs entry probe)." }]
 
 [[area]]
+id = "seed-ls-directories-20261201"
+status = "planned"
+components = ["RamBlock"]
+paths = ["candidates/seed-ls-directories-20261201/**", "docs/seed-ls-directories-20261201.md"]
+inputs = ["Pinned r13 r3 scratch Data seed and prior VM inventory helpers."]
+configuration = ["Host-only seed experiment; no default configuration changes."]
+procedure = ["Create and audit two empty directories on a cloned seed, then separately rebuild and compare two boot images."]
+findings = ["VM receipt reports two directories only; host artifact transfer and boot rebuild are incomplete."]
+completion = ["Retrieve and audit the seed, rebuild twice and compare the boot images."]
+limits = ["No runtime, device, persistent Data or independent verifier evidence."]
+next_action = ["Resolve the VM artifact transfer without retrying credentials in this attempt."]
+evidence = [{ kind = "host", reference = "docs/seed-ls-directories-20261201.md", command = "macOS guest root candidates/seed-ls-directories-20261201/guest-edit.py WORK; transfer receipt with scp", revision = "f50391d63a747910c36effc0d9e8eb37b07e9ec2", result = "Self-checked partial VM run: original r3 packed pin and packer pin match, VM receipt reports 394 to 396 entries with two 501:501 0755 directories and expected parent metadata only; packed and logical digests changed. SCP returned exit 5 after report.json, so seed transfer, host readback, two boot builds and cmp did not run. No device access." }]
+
+[[area]]
 id = "storage"
 status = "planned"
 components = ["RamBlock", "ShengUfs", "VirtioMmioBlock", "VerifiedRoot"]
