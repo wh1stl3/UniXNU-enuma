@@ -1,6 +1,6 @@
 # ENUSTOR1：终止式维护候选与正常启动证据分离
 
-`self-checked`，基于冻结 r64 ShengUfs 和 r13 包。只在候选构建启用；默认构建、固件、`storeBound`、mode 1/2、root 发布和普通 root I/O 不改。未接设备、刷写、重启或签发实机政策。
+`self-checked`，基于冻结 r64 ShengUfs 和 r13 包。只在候选构建启用；默认构建、固件、`storeBound`、mode 1/2、root 发布和普通 root I/O 不改。构建时未接设备、刷写、重启或签发实机政策。
 
 ## A. 终止式维护
 
@@ -40,4 +40,20 @@ z=out/ufs-store-evidence-verifier-b
 cmp "$a/boot.img" "$z/boot.img"
 ```
 
-同时复跑 `porting-record`。deep 审核终止范围、实际政策/seed 来源、采样窗口、故障退出与正常路径的命令限制，再决定有无下一步目标端验证。
+同时复跑 `porting-record`。后续审验及设备记录见下和
+`docs/ufs-store-evidence-device-20261130.md`。
+
+## 最终审验（主控提供）
+
+- `deep_reviewer` `ses_dddca4b8fffeCn2TCH4w8gNqoZ` 对提交
+  `86fff6769cbbaf0b400521039e346d9654a55fe4` 与上述镜像给出
+  **PASS WITH CONDITIONS**，仅限该哈希、原维护参数、唯一 enuma
+  和当轮授权；九行完成判据及停止条件见设备记录。
+- `verifier` `ses_ddd50b792ffe9IW9o89nAOTokv` **PASS**：两目录
+  镜像哈希一致，23 项及 3 种媒体配置测试、调用图、宏关闭对照和
+  48 区域记录检查通过；本记录作者未复跑其审验或构建。
+- High 修复提交 `7d6c73d7e934db0d2b71e6fd97f0f02131cb18b6` 的源码
+  差异仅在主机签发路径，但不只 `sign_maintenance()`：还修改
+  `maintenance_body()` 和 `_validate_terminal()`，并更新测试和
+  文档；未修改目标端镜像。本轮自检指定镜像仍为上述大小与哈希；
+  未提供该修复的独立复审结论。
