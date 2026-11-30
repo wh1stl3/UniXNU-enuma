@@ -1,6 +1,6 @@
 # UniXNU-enuma
 
-**2026-11-30 TWRP GPT 采集（`self-checked`）**：四段 GPT 与 MAINT 摘要一致，维护 XNU 已回刷并停在 fastboot；见[设备记录](docs/twrp-gpt-device-20261130.md)，阶段不提升。
+**2026-11-30 TWRP GPT 采集（`self-checked`）**：四段 raw 主机重算与 MAINT 摘要一致；完整 ENUGPTR1 包缺 MEDIA 输入，见[设备记录](docs/twrp-gpt-device-20261130.md#主机独立重算2026-11-30)，阶段不提升。
 
 **2026-11-30 固定 MAINT 面板（`self-checked`）**：用户提供的单帧判读见[设备记录](docs/ufs-store-evidence-device-20261130.md#固定-maint-面板候选最终审验与写前状态)；长摘要待逐字符核对，阶段不提升。
 

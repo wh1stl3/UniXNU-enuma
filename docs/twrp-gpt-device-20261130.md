@@ -217,3 +217,61 @@ fastboot 列两台、唯一 enuma；活动槽 b、槽数 2；a 的
 变为 7，原因未定；未发送 `set_active` 或修改槽成功标志的命令。
 回刷后停在 fastboot，未重启、未刷其他分区、未重试；正式阶段
 及存储准入不变（`self-checked`）。
+
+## 主机独立重算（2026-11-30）
+
+`self-checked`，不调用采集脚本、不接设备。对受限目录
+`.cache/twrp-gpt/maint-gpt-check/` 中的 `report.json` 与原始块重新
+读取；报告两份摘要分别是 TWRP 重算值和预期 MAINT 值，均与另行
+提供的 MAINT 值一致。各 raw 长度和 SHA-256 均与报告相应段一致：
+
+| 文件 | LBA | 长度 |
+| --- | ---: | ---: |
+| `primary-header.bin` | 1 | 4,096 B |
+| `primary-entries.bin` | 2 | 8,192 B |
+| `backup-header.bin` | 61,880,319 | 4,096 B |
+| `backup-entries.bin` | 61,880,315 | 8,192 B |
+
+原始 GPT 含设备唯一磁盘和分区 GUID，报告还含设备标识；raw、
+报告、GUID 和各项完整摘要仅保留受限本地，不入 Git。四段的文件
+摘要在本轮均重算并与报告匹配，Git 仅记录匹配结论和长度。
+
+调用 `scripts/store_placement_v1/gpt.py` 的 `snapshot()`，四段
+通过主备 header CRC 与互指、表区和可用区边界、非零磁盘 GUID、
+两份 entries 逐字节一致及 CRC、分区范围与不重叠、GUID 唯一和
+唯一 `userdata` 校验。按该实现规范重新计算的 GPT 摘要与本次
+MAINT 收据相等。这是 TWRP 所采 LUN 0 的结构与内容对照，不是
+对当前运行中设备的再次读取。
+
+块大小 4,096 B；整盘 61,880,320 块、253,461,790,720 B；
+非空分区 34 个。`userdata` 半开 LBA 区间
+`[2686976, 61880315)`，半开字节区间
+`[11005853696, 253461770240)`，长度 242,455,916,544 B，
+与用户给出的先前 `fastboot getvar all` 值 `0x38737FB000`
+一致。磁盘 GUID 可由下述本地命令输出，不写入 Git。
+
+**ENUGPTR1 未组包，`verify()` 未运行。** 现有 `gpt_bundle.py`
+要求同包介质标识和全部七项收据、以及包外介质标识、SHNGROOT
+原始块、OS/SystemOS policy、packed seed、anchor 和签名验证器。
+采集报告只有 GPT 收据；此前记录虽然列有本地 root/policy/seed
+对照，完整 MEDIA 摘要未随该次字段提供，亦未证明与这次 TWRP
+采集同轮绑定。不能用其他启动的摘要、合成值或假 run tag 补齐。
+因此也未从 ENUGPTR1 包中读取几何；上面的数字直接来自 raw。
+
+边界：未证明 TWRP 采集与 MAINT 同一次启动；未绑定 TWRP 同轮
+`mediaIDHash`；未建立 owner 授权；未证明 store 区间可写。GPT
+自洽和摘要相等均不授予写权限，不签发 ENUSTOR1、不置
+`storeBound`、不开 mode 1/2，不提升阶段。
+
+复跑（收据完整值由核验人从受限报告或当轮授权输入提供，不写
+入 Git；输出含磁盘 GUID，须留在受限环境）：
+
+```sh
+python3 -B scripts/check-enuma-twrp-gpt-offline.py \
+  .cache/twrp-gpt/maint-gpt-check --receipt "$MAINT_GPT_SHA256"
+```
+
+本轮同样以错误收据运行新检查器，确认拒绝；既有 TWRP 模拟测试
+8 项（不含历史 raw 用例）通过。完整 9 项运行在
+`scripts/tests/test_enuma_twrp_gpt.py:67` 失败：历史目录存在但
+`gpt-primary-lba0-1.bin` 不存在；未补造历史输入或声称整套通过。

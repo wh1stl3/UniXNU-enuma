@@ -1086,6 +1086,20 @@ next_action = ["Parent to decide whether conditional SYS 179 observation suffice
 evidence = [{ kind = "source", reference = "docs/bb-kdebug-20261128.md", revision = "fa9204352fb0fa5fd726780c538ed9271dbceb19", result = "Self-checked host investigation: backboardd imports _kdebug_trace; donor API tests commpage enable/typefilter before branching to the SYS 179 stub. SYS 180 stub is separate. No complete candidate or device action; revision is repository HEAD, not uncommitted draft provenance." }]
 
 [[area]]
+id = "enuma-twrp-gpt-offline"
+status = "planned"
+components = []
+paths = ["scripts/check-enuma-twrp-gpt-offline.py", "docs/twrp-gpt-device-20261130.md"]
+inputs = ["Restricted local TWRP GPT capture and independently supplied MAINT GPT receipt."]
+configuration = ["Read-only host validation; no device access or store admission."]
+procedure = ["Run scripts/check-enuma-twrp-gpt-offline.py against the restricted capture and the independently supplied receipt."]
+findings = ["The four captured GPT segments pass the existing snapshot validator and match the MAINT GPT digest; userdata capacity matches the supplied fastboot report. ENUGPTR1 assembly and verify remain blocked by missing full MEDIA receipt and unbound same-capture identity."]
+completion = ["Host snapshot recheck self-checked; independent verifier rerun pending."]
+limits = ["A shared TWRP and MAINT boot, media identity binding, owner authorization and store writeability remain unproved. No stage promotion."]
+next_action = ["Obtain independently verifiable complete package inputs without fabricating or combining receipts."]
+evidence = [{ kind = "host", reference = "docs/twrp-gpt-device-20261130.md", revision = "bb6ba83a6943c490b107e42f8d4506e5a95f1bcb", command = "python3 -B scripts/check-enuma-twrp-gpt-offline.py CAPTURE --receipt MAINT_GPT_SHA256", result = "Self-checked restricted raw and report: four segment hashes match, snapshot validation succeeds and GPT digest matches the supplied MAINT receipt; no device action, package verification or write grant." }]
+
+[[area]]
 id = "enuma-bb-kdebug-trace"
 status = "planned"
 components = []

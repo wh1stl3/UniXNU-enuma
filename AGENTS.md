@@ -7,6 +7,7 @@
 官方设备索引把 enuma 归档为 `SM8250`（系列名）；本仓与 board.toml 一律写 `SM8250-AC`。
 
 ## 基线
+- 2026-11-30 TWRP 四段 GPT 主机重算及 ENUGPTR1 缺项见 `docs/twrp-gpt-device-20261130.md`（`self-checked`）。
 - 2026-11-30 TWRP GPT 与 MAINT 摘要一致，维护 XNU 回刷后停在 fastboot；设备端未回读，见 `docs/twrp-gpt-device-20261130.md`（`self-checked`）。
 - 2026-11-30 固定 MAINT 面板用户提供的单帧判读见 `docs/ufs-store-evidence-device-20261130.md`；长摘要待逐字符核对（`self-checked`）。
 - 2026-11-30 ENUSTOR1 维护取证用户提供的 panic 单帧判读见 `docs/ufs-store-evidence-device-20261130.md`；九行未观察（`self-checked`）。
