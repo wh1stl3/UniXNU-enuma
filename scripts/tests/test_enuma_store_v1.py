@@ -24,6 +24,7 @@ sys.path.insert(0, str(SCRIPTS))
 from store_placement_v1 import gpt, placement as p
 from store_placement_v1 import evidence as e
 from store_placement_v1 import offline_seed
+from store_placement_v1 import gpt_bundle as gb
 from prepare_enuma_root_image import header as root_header
 
 
@@ -174,6 +175,113 @@ class StoreV1Tests(unittest.TestCase):
         self.assertEqual((fields['storeFirst'], fields['storeEnd']), (65016, 65019))
         self.assertEqual(fields['partitionTypeGUID'], TYPE.bytes)
         self.assertEqual(lu.blocks, FaultLU(self.disk).blocks)
+
+    @staticmethod
+    def bundle_fixture(source, last, parts, root, os_policy, systemos_policy, packed, fmt, anchor, crypto, media):
+        logical, extents = fmt.regions(packed)
+        digest = h(b''.join(struct.pack('<I', len(raw)) + raw for _, raw in parts))
+        receipt = dict(media=media, gpt=digest, root=h(root),
+                       os=hashlib.sha384(os_policy).digest(), systemos=hashlib.sha384(systemos_policy).digest(),
+                       packed=h(packed), seed=bytes.fromhex(fmt.logical_hash(logical, extents)))
+        bundle = gb.Bundle(source, b'fixed-run-tag-v1', 0, last, BLOCK, media, len(packed), logical,
+                           parts, receipt)
+        inputs = dict(media_id=media, root_block=root, os_policy=os_policy, systemos_policy=systemos_policy,
+                      packed_seed=packed, packed_format=fmt, anchor=anchor, crypto=crypto)
+        return bundle, inputs
+
+    def historical_gpt_bundle(self):
+        repo = SCRIPTS.parent
+        cache = repo / '.cache/android-ufs-identity-gpt-20261114-201917'
+        ph = (cache / 'gpt-primary-lba0-1.bin').read_bytes()[BLOCK:]
+        pe = (cache / 'gpt-primary-entries-lba2-3.bin').read_bytes()
+        bh = (cache / 'gpt-backup-head-lba61880319.bin').read_bytes()
+        be = (cache / 'gpt-backup-entries-lba61880315-16.bin').read_bytes()
+        with (repo / 'out/userdata-prepare-20261112-b/run-1/userdata/userdata-root.img').open('rb') as stream:
+            root = stream.read(BLOCK)
+        owners = repo / 'out/owner-sign-20261113'
+        packed = (repo / 'out/data-seed-systemgroup-r3-20261127/data.systemgroup-r3.dbr').read_bytes()
+        return self.bundle_fixture(
+            gb.Source.HISTORICAL_FIXTURE, 61880319, ((1, ph[:92]), (2, pe), (61880319, bh[:92]), (61880315, be)),
+            root, (owners / 'os/manifest.bin').read_bytes(), (owners / 'systemos/manifest.bin').read_bytes(),
+            packed, load(BASE / 'drivers/DarwinBoot/Test/packed_ramdisk.py'), (owners / 'os/anchor.bin').read_bytes(),
+            self.crypto, h(b'fixture-only-media-id'))
+
+    def test_gpt_bundle_historical_raw(self):
+        if not (SCRIPTS.parent / '.cache/android-ufs-identity-gpt-20261114-201917').is_dir():
+            self.skipTest('historical capture not in this worktree')
+        bundle, inputs = self.historical_gpt_bundle()
+        raw = gb.encode(bundle)
+        self.assertEqual(len(raw), 17080)
+        self.assertEqual(gb.decode(raw), bundle)
+        verified = gb.verify(raw, **inputs)
+        self.assertEqual(verified.source, gb.Source.HISTORICAL_FIXTURE)
+        self.assertEqual(verified.userdata, (2686976, 61880315))
+        self.assertEqual(verified.gpt_sha256.hex(),
+                         '54eeb8023b9b90692c278d887ea7b45a41a3d31144202a1d224d2a8e99c7926e')
+
+    def test_gpt_bundle_framing_and_evidence_reject(self):
+        lu = FaultLU(self.disk)
+        parts = ((1, lu.read(1, 1)[:92]), (2, lu.read(2, 4)), (TOTAL - 1, lu.read(TOTAL - 1, 1)[:92]),
+                 (TOTAL - 5, lu.read(TOTAL - 5, 4)))
+        bundle, inputs = self.bundle_fixture(
+            gb.Source.MAINTENANCE_REPORTED, TOTAL - 1, parts, bytes(self.root), self.obs.os_policy,
+            self.obs.systemos_policy, struct.pack('<8sIIQQ', b'DBRDISK1', 1, BLOCK, BLOCK, 0),
+            load(BASE / 'drivers/DarwinBoot/Test/packed_ramdisk.py'), self.anchor, self.crypto,
+            p.media_digest(self.obs.manufacturer_id_bytes, self.obs.serial_descriptor))
+        raw = gb.encode(bundle)
+        self.assertEqual(gb.verify(raw, **inputs).userdata, (USER, TOTAL - 5))
+
+        def alter(offset, fmt, value):
+            copy = bytearray(raw)
+            struct.pack_into(fmt, copy, offset, value)
+            return bytes(copy)
+
+        def changed_receipt(key):
+            return gb.encode(replace(bundle, receipt=bundle.receipt | {key: h(b'bad') if key not in
+                                     ('os', 'systemos') else hashlib.sha384(b'bad').digest()}))
+
+        def mirrored_table(offset, fmt, value):
+            table = bytearray(parts[1][1])
+            struct.pack_into(fmt, table, offset, value)
+            headers = [bytearray(parts[index][1]) for index in (0, 2)]
+            for head in headers:
+                struct.pack_into('<I', head, 88, zlib.crc32(table))
+                crc_header(head)
+            changed = tuple((lba, bytes(data)) for (lba, _), data in
+                            zip(parts, (headers[0], table, headers[1], table)))
+            digest = h(b''.join(struct.pack('<I', len(data)) + data for _, data in changed))
+            return gb.encode(replace(bundle, parts=changed, receipt=bundle.receipt | {'gpt': digest}))
+
+        for bad, reason in (
+            (raw[:511], 'size'), (raw[:-1], 'framing'), (raw + b'\0', 'framing'),
+            (alter(124, '<I', 0xffffffff), 'segment extent'),
+            (alter(136, '<I', 512), 'segment extent'),
+            (alter(112 + 16, '<Q', 3), 'primary entries LBA'),
+            (alter(508, '<I', 1), 'reserved'),
+            (alter(36, '<I', 0), 'not complete/no-grant'),
+            (alter(40, '<I', 0), 'not complete/no-grant'),
+            (alter(24, '<I', 512), 'capacity/block size'),
+            (alter(28, '<Q', 0xffffffff), 'capacity/block size'),
+            (alter(20, '<I', 1), 'bundle LU'),
+            (alter(512 + 16, '<I', 0), 'header CRC mismatch'),
+            (alter(512 + 92, '<I', 1), 'entry CRC or copy mismatch'),
+            (gb.encode(replace(bundle, parts=parts[2:] + parts[:2])), 'primary header LBA'),
+            (changed_receipt('gpt'), 'receipt digest mismatch'),
+            (changed_receipt('root'), 'SHNGROOT digest mismatch'),
+            (changed_receipt('os'), 'os envelope digest mismatch'),
+            (changed_receipt('systemos'), 'systemos envelope digest mismatch'),
+            (changed_receipt('packed'), 'packed seed mismatch'),
+            (changed_receipt('seed'), 'logical seed mismatch'),
+            (mirrored_table(128 + 40, '<Q', TOTAL - 1), 'partition outside GPT usable range'),
+            (mirrored_table(56, '<72s', 'userdata'.encode('utf-16le')),
+             'missing or duplicate userdata'),
+        ):
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                gb.verify(bad, **inputs)
+        with self.assertRaisesRegex(ValueError, 'independent media mismatch'):
+            gb.verify(raw, **(inputs | dict(media_id=h(b'other'))))
+        with self.assertRaisesRegex(ValueError, 'media receipt mismatch'):
+            gb.verify(alter(176, '<B', raw[176] ^ 1), **inputs)
 
     def test_existing_owner_root_format_unchanged(self):
         image, output = self.tmp / 'root.bin', self.tmp / 'owner-regression'
