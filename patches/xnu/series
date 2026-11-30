@@ -2,3 +2,4 @@
 # Enuma RAM-root diagnostic only: PID1 numeric summary, not stage-7 acceptance.
 enuma-pid1-observer.patch
 enuma-pmgr-publisher.patch
+enuma-data-ark.patch

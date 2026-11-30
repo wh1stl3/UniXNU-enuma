@@ -1,8 +1,8 @@
 # DataArk feasibility (2026-12-01)
 
-Initial assessment was source and record inspection only. The later isolated
-metadata matcher below is host-tested only; no kernel or boot image build,
-device access or runtime observation.
+Initial assessment was source and record inspection only. The later candidate
+below is host-built and self-checked only; no device access or runtime
+observation.
 
 The pinned donor is iPad7,1 iPadOS 17.7.11 build 21H461
 (`board.toml:52-57`). The proposed plist strings are therefore
@@ -56,13 +56,8 @@ reading, plus writer-concurrency and mount-identity review. The nuwa binary's
 NULL system-container lookup is not proof of the enuma identifier mapping
 (`nuwa-ucrt-container-fix-20261129.md:254-271`).
 
-No enuma boot candidate, switch, pass1/pass2 images or build hashes are
-claimed. A boot-chain/concurrency brief naming the enuma repository,
-branch, file and symbol and a deep review are needed for a justified
-implementation. The six-key template also asserts Activated and migration
-completion without proving either; wrong identity or truncating a live plist
-can corrupt another container or lose activation data. An error-only return
-does not undo partial writes, and scratch RAM state is not persistent.
+The later candidate implements the requested diagnostic, not proof that the
+container exists at this point or that migration can be bypassed.
 
 ## Isolated metadata matching component
 
@@ -77,15 +72,79 @@ metadata bytes and treat -1 as an error, not as a non-match.
 `scripts/tests/test_enuma_data_ark_metadata.py` uses Python `plistlib` fixtures
 and a host-built shared library to exercise exact and nonmatching values,
 extended dictionaries, Unicode keys, malformed/truncated input and duplicate
-identifier keys. This is not a target compile or actual MCM fixture. No
-runtime scan, re-verification, write, log or `XNU_ENUMA_DATA_ARK` switch has
-been implemented.
+identifier keys. These host tests do not use an actual MCM fixture.
 
-The enuma source anchor is the call to `native_owner_data_prepare` in the
-`load_init_program` hunk of read-only
-`UniXNU/patches/xnu/offline-owner-systemos-mount.patch:284-291`, not the
-keystore hook in `bsd_init.c`. Data mount failure currently panics before any
-subsequent hook. A future independent candidate must not change that existing
-failure behavior, must verify the selected Data mount is the scratch RAM
-device, and must log and skip its own failures. Its startup-chain and
-concurrency diff requires `deep_reviewer` review.
+## Candidate based on the LaunchServices seed
+
+`patches/xnu/enuma-data-ark.patch:3-12` adds one
+`XNU_ENUMA_DATA_ARK`-guarded call in `load_init_program`, immediately after
+`native_owner_data_prepare` returns and only if it succeeds. In the generated
+candidate source the call is at `bsd/kern/kern_exec.c:8339-8344`. The guard
+is undefined/off by default; the dedicated build supplies 0 or 1. The existing
+Data mount failure still panics and the hook does not run or log in that
+case: changing this pre-existing failure behavior is outside the brief.
+
+`package/EnumaDataArk.c` requires store mode 0, checks `/private/var` is
+read-write APFS on the device returned by the Data mount, then walks
+`containers/Data/System`. It scans UUID-shaped entries with bounded dirents
+and metadata reads, refuses malformed/inaccessible entries, and writes only
+after exactly one metadata match and a second metadata read. It does not call
+MCM. Missing paths, no matches, multiple matches, and other errors log
+`ENUDATAARK: matched=none|<prefix> write=0|1 result=<errno>` and return;
+`write=1` means attempted, not successful. It does not print a full UUID.
+The code creates new `Library`/`internal` directories at 501:501/0755 and
+creates or rewrites `data_ark.plist` at 501:501/0600, checking attributes.
+An existing file is opened without following links and truncated only after
+the held vnode and mount match the opened vnode.
+
+The source scan is one-shot before userspace. If MCM creates the UUID later,
+this candidate logs no match and does not retry. The matcher only accepts
+supported binary plists of at most 4096 bytes; malformed metadata or more
+than 1024 UUID entries fails closed. No VFS scan/write behavior has been
+exercised in a running kernel.
+
+The baseline is `out/seed-ls-a/boot.img` SHA-256
+`330d4cfc3cc5d143e85be5e328f383500d585cc8fb86c01dde6289192a0b8b58`;
+the user's statement that this is the device's current image was not checked
+on device. It already contains the two `FrontBoard` and `MobileInstallation`
+directories. No additional seed content was added: the user reports the MCM
+container parents already exist but are empty, precreated named SystemGroup
+directories are not a substitute for random MCM UUIDs, and launchd,
+LaunchServices and FrontBoard database contents cannot be invented.
+
+Both output variants retain the same packed seed: 2,302,096 B,
+`3e3778d52cc05355dc72a4f8ea1be8f979e74975eb7dc292d3654bf686caeab5`;
+official `packed_ramdisk.inspect()` reports 2,146,996,224 logical B,
+`396522b82a961c06ae5abc1cf7b9563475c2f3955bf323ce8188b06b0769dd67`.
+The four non-kernel FAT member hashes match the baseline.
+
+```sh
+python3.11 -B candidates/data-ark-20261201/build.py out/data-ark-hook-v3-20261201-off 0
+python3.11 -B candidates/data-ark-20261201/build.py out/data-ark-hook-v3-20261201-a 1
+python3.11 -B candidates/data-ark-20261201/build.py out/data-ark-hook-v3-20261201-b 1
+cmp out/data-ark-hook-v3-20261201-a/boot.img out/data-ark-hook-v3-20261201-b/boot.img
+```
+
+The host builds returned 0 and the final `cmp` returned 0. Off boot SHA-256
+`e36ac3d797617d8cdd6ff34ea89414d120740ff4b01332b18798aa4dbe286ac1`;
+both on boots SHA-256
+`b7d8238e24dcca987752e3d0f0522e0bfd87adaa97c9a763b3cea3f5909a6114`.
+The build checks the final linked `load_init_program` has respectively zero
+and one direct calls and checks both native and prelink for undefined symbols.
+The off image is not byte-identical to the baseline because the kernel was
+rebuilt; complete disabled-path machine-code equivalence was not established.
+An earlier build used a fuzzy patch application at the wrong function; those
+outputs are frozen and must not be deployed. The corrected recipe uses
+`--fuzz=0` and checks the unique source anchor.
+
+Overwriting is non-atomic: truncation, short writes or later errors can leave
+an empty or incomplete plist, and newly created directories may remain.
+The vnode check does not exclude concurrent writers or later renames.
+Incorrect metadata identity could corrupt another container or destroy its
+previous file. `Activated` and migration-completion fields are assertions, not
+proof of activation or migration; 21H461 version-equality behavior is unproven.
+Scratch Data is volatile and does not establish persistence. DataArk failures
+return to startup, but VFS/runtime behavior is unverified.
+
+The candidate has not received required `deep_reviewer` review or independent
+`verifier` reruns and must not be deployed on these self-checks.

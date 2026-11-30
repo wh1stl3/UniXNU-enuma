@@ -1,0 +1,11 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -7389,2 +7389,6 @@ load_init_program(proc_t p)
+-	int data_error = native_owner_data_prepare(p, (user_addr_t)scratch_addr);
+-	if (data_error) panic("offline scratch Data mount failed: %d", data_error);
++	int data_error = native_owner_data_prepare(p, (user_addr_t)scratch_addr);
++#if defined(XNU_ENUMA_DATA_ARK) && XNU_ENUMA_DATA_ARK
++	extern void enuma_data_ark(dev_t);
++	if (!data_error) enuma_data_ark(native_owner_data_device);
++#endif
++	if (data_error) panic("offline scratch Data mount failed: %d", data_error);

@@ -138,15 +138,15 @@ evidence = [{ kind = "source", reference = "docs/usb0-smmu-evidence-20261201.md"
 id = "data-ark-feasibility-20261201"
 status = "planned"
 components = ["RamBlock"]
-paths = ["docs/data-ark-feasibility-20261201.md", "package/EnumaDataArkMetadata.c", "package/EnumaDataArkMetadata.h", "scripts/tests/test_enuma_data_ark_metadata.py"]
+paths = ["docs/data-ark-feasibility-20261201.md", "package/EnumaDataArkMetadata.c", "package/EnumaDataArkMetadata.h", "package/EnumaDataArk.c", "patches/xnu/enuma-data-ark.patch", "candidates/data-ark-20261201/**", "scripts/tests/test_enuma_data_ark_metadata.py"]
 inputs = ["Pinned enuma donor configuration, scratch Data and MCM observations; nuwa source as read-only reference."]
-configuration = ["Standalone host-tested matcher only; no runtime or default configuration change."]
-procedure = ["Inspect versions, VFS and container timing without device access; test the standalone metadata matcher with synthetic binary plists."]
-findings = ["2026-12-01 self-checked source assessment: donor is 21H461/17.7.11; enuma container identity and pre-initproc availability are not established. Standalone metadata matcher and synthetic host tests only; no DataArk boot candidate was built."]
-completion = ["Establish the enuma container identity and safe ordering before an implementation is selected."]
-limits = ["No kernel build, runtime scan or write, device, persistent Data or independent verifier evidence."]
-next_action = ["Specify the enuma hook and ordering for deep review before implementing the diagnostic."]
-evidence = [{ kind = "source", reference = "docs/data-ark-feasibility-20261201.md", result = "Self-checked static investigation and standalone matcher host tests only; no kernel build, runtime or device result." }]
+configuration = ["XNU_ENUMA_DATA_ARK defaults off; enabled only by the isolated candidate build."]
+procedure = ["Host-build off and two on candidates from the pinned LaunchServices seed; compare on boots and seed identities."]
+findings = ["2026-12-01 self-checked candidate: off and on kernels built, on images cmp identical, seed unchanged; container availability, VFS effects and 21H461 migration behavior remain unverified."]
+completion = ["Obtain startup/concurrency deep review and independent final build verification before any deployment decision."]
+limits = ["No device, persistent Data, real MCM fixture or independent reviewer/verifier evidence."]
+next_action = ["Deep-review the hook, vnode identity and concurrency; rerun final builds and tests independently."]
+evidence = [{ kind = "host", reference = "docs/data-ark-feasibility-20261201.md", command = "python3.11 -B candidates/data-ark-20261201/build.py out/data-ark-hook-v3-20261201-off 0; python3.11 -B candidates/data-ark-20261201/build.py out/data-ark-hook-v3-20261201-a 1; python3.11 -B candidates/data-ark-20261201/build.py out/data-ark-hook-v3-20261201-b 1; cmp out/data-ark-hook-v3-20261201-a/boot.img out/data-ark-hook-v3-20261201-b/boot.img; python3.11 -B scripts/tests/test_enuma_data_ark_metadata.py", revision = "a07259f07f648bb8b0c2aebc08ca21cb935d9abc", result = "Self-checked host build and matching fixtures only, with this working tree's candidate changes; no runtime or device result." }]
 
 [[area]]
 id = "seed-ls-directories-20261201"
