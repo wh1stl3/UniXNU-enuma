@@ -6,7 +6,7 @@ import re
 
 from .gpt import BLOCK, lu_blocks, read_exact, require, snapshot as gpt_snapshot
 from .offline_seed import inspect_data_uuid
-from .placement import Observation, observed_body, root_layout, verify
+from .placement import Observation, decode, observed_body, root_layout, sign_checked, verify
 
 
 class Source(Enum):
@@ -62,12 +62,26 @@ class Snapshot:
         return matches[0].data
 
 
-def maintenance_body(snapshot, generation, crypto, anchor, install, epoch, overlay):
+def maintenance_body(snapshot, generation, crypto, anchor, install, epoch, overlay, *,
+                     lines, packed_seed, packed_format, data_volume_uuid=inspect_data_uuid):
     if (snapshot.source != Source.MAINTENANCE or generation is None or snapshot.generation is not generation):
         raise ValueError("not a current maintenance capture")
     if snapshot.observation is None:
         raise MissingRead("maintenance observation incomplete")
-    return observed_body(snapshot.read_cached, snapshot.observation, crypto, anchor, install, epoch, overlay)
+    body = observed_body(snapshot.read_cached, snapshot.observation, crypto, anchor, install, epoch, overlay)
+    media = _validate_terminal(lines, snapshot, crypto, anchor, packed_seed, packed_format, data_volume_uuid)
+    require(media == decode(body)['mediaIDHash'], 'terminal media digest mismatch')
+    return body
+
+
+def sign_maintenance(snapshot, generation, crypto, anchor, install, epoch, overlay, *,
+                     lines, packed_seed, packed_format, private, public, sign_owner_bytes,
+                     data_volume_uuid=inspect_data_uuid):
+    body = maintenance_body(snapshot, generation, crypto, anchor, install, epoch, overlay,
+                            lines=lines, packed_seed=packed_seed, packed_format=packed_format,
+                            data_volume_uuid=data_volume_uuid)
+    return sign_checked(body, install, epoch, anchor, snapshot.read_cached, snapshot.observation,
+                        crypto, private, public, sign_owner_bytes)
 
 
 def compare_normal(snapshot, generation, envelope, pin, anchor, crypto):
@@ -87,17 +101,13 @@ def compare_normal(snapshot, generation, envelope, pin, anchor, crypto):
     return Result.MATCH_NO_GRANT
 
 
-def validate_terminal(lines, capture, generation, crypto, anchor, packed_seed, packed_format,
-                      data_volume_uuid=inspect_data_uuid):
+def _validate_terminal(lines, capture, crypto, anchor, packed_seed, packed_format, data_volume_uuid):
     """Match one local terminal transcript to independent, immutable signer inputs."""
     prefix = 'ENUSTOR1_MAINT '
     rows = [line[len(prefix):] for line in lines if line.startswith(prefix)]
     require(len(rows) == 9 and rows[-1] ==
             'terminal acquisition-complete; offline validation required; no grant',
             'missing, failed or mixed terminal acquisition')
-    require(capture.source is Source.MAINTENANCE and generation is not None and
-            capture.generation is generation and capture.observation is not None,
-            'not a current maintenance capture')
     obs = capture.observation
     match = re.fullmatch(r'geometry lun=0 last=(\d{1,10}) block=4096 seed_bytes=(\d{1,10}) seed_logical=(\d{1,10})',
                          rows[0])

@@ -8,7 +8,9 @@
 
 `StoreEvidence.inc` 从 `/chosen/memory-map/PackedRAMDisk` 量测实际加载的 DBR 字节、逻辑长度及展开后的 seed SHA-256，拒绝第二个 `RAMDisk` 属性，不运行 RamBlock 挂载/attachStore 或内核 APFS 解析。本候选只支持 packed、逻辑大小不超过 2 GiB（V1 kind 1）。`ENUSTOR1_MAINT` 九行固定记录只输出几何和摘要，最后一行是 acquisition-complete，不是校验或授权；失败以 `denied` 标记（身份或进入失败沿用 `ENUMA_MEDIA_ID TERMINAL denied`）。同一 `startRoot()` 栈采集，host 不可用或 poison 时不输出成功；没有跨调用缓存。未改变既有终止探针返回 false 后的 root-wait 行为。
 
-离线 `validate_terminal()` 要求来自同一次完整记录，按原 `gpt.snapshot()` 校验两套原始 GPT、比较规范摘要，并校验完整 SHNGROOT、双策略签名与窗口角色/镜像绑定。目标端不导出 GPT/SHNGROOT 原始数据；签发方必须另有可逐字节匹配的本地原始块副本，否则不能完成离线复核。`offline_seed.inspect_data_uuid()` 按相同 packed 内容展开后，在 macOS 只读、无挂载 attach，按确切 physical store 找唯一 APFS Data 角色卷 UUID；不使用 container UUID 或启动参数。DBR 字节和逻辑摘要均已绑定才执行 APFS 检查。主机 fixture 覆盖 plist 选择，未在 macOS 实跑新 adapter，未签发。转录不是已认证载体，不能把多次日志拼作同次记录。
+`MEDIA complete` 只说明描述符查询成功，不代表维护完成；必须取得同一次的完整九行 `ENUSTOR1_MAINT`，以 `terminal acquisition-complete` 结束。当前探针要求备 GPT entry array 到备 header 至少保留 4 个 4 KiB 块；不支持占用空间更小的紧凑布局，即使该表在其它实现中可接受。
+
+维护签发统一走 `sign_maintenance()`：`maintenance_body()` 要求同次完整记录，按原 `gpt.snapshot()` 校验两套原始 GPT、比较规范摘要，并校验完整 SHNGROOT、双策略签名与窗口角色/镜像绑定；解析的 `media` 必须与待签正文的 `mediaIDHash` 逐字节相等，不匹配时不调用签名器。目标端不导出 GPT/SHNGROOT 原始数据；签发方必须另有可逐字节匹配的本地原始块副本，否则不能完成离线复核。`offline_seed.inspect_data_uuid()` 按相同 packed 内容展开后，在 macOS 只读、无挂载 attach，按确切 physical store 找唯一 APFS Data 角色卷 UUID；不使用 container UUID 或启动参数。DBR 字节和逻辑摘要均已绑定才执行 APFS 检查。主机 fixture 覆盖 plist 选择，未在 macOS 实跑新 adapter，未签发实机政策。转录不是已认证载体，不能把多次日志拼作同次记录。
 
 复用：本仓 `67a5b57` 的 `RootMediaIdentity`/终止入口、`04dc22a` 的 r13 重包和冻结 r64 的 RootLayout/VerifiedRoot 调用；`UniXNU@693f5d9c` 的 `SparseDisk.h`、`packed_ramdisk.py`、`seed-data-grow.py` 中 raw attach/PhysicalStores 匹配（BSD-2-Clause-Patent）。V1 媒体编码和旧格式拒绝见 [V1 记录](store-owner-binding-v1-host-20261129.md)。
 
@@ -20,7 +22,7 @@
 
 ## 自检与复跑
 
-- 23 项 placement/evidence fixture、3 种媒体配置通过。只换介质、只改备表并重算 CRC、整组旧代或旧代备表、缺字段均拒绝；正常比较和对照组的合成 root 轨迹相同：`READ(1,1), READ(2,4), READ(256,1)`、只读 root 发布、`READ(257,1)`，最后读取同一页。没有 write/sync/reset/open。
+- 24 项 placement/evidence fixture、3 种媒体配置通过。只改 `media` 行一个有效十六进制字符时签名器零调用；原始记录可由测试密钥签发同一 envelope。只换介质、只改备表并重算 CRC、整组旧代或旧代备表、缺字段均拒绝；正常比较和对照组的合成 root 轨迹相同：`READ(1,1), READ(2,4), READ(256,1)`、只读 root 发布、`READ(257,1)`，最后读取同一页。没有 write/sync/reset/open。
 - native 和 prelink 反汇编检查：`startRoot` 只有一处原 layout 入口，layout 包装三个读点，每次走原 `hostRead4k()`；root 不直接调用维护收集器、RC10 或额外 READ。两条互斥读取边对应有/无 capture；原普通读数据路径未改。仅终止分支有两次描述符读、RC10 和两次备表读；检查了限制的直接调用边，不是实机命令轨迹。宏关闭的指令/重定位与冻结 r64 相同。
 - `out/ufs-store-evidence-20261130-{d,f}/boot.img` 跨目录复建后 `cmp` 一致；169,951,232 B，SHA-256 `77b2bd9af854fc9aab04db8e847da9ba903b2006dbc88e1afc20e2b603930d58`。相对 r13 FAT 只替换内核和参数成员，seed、ADT 和 trustcache 不变。
 

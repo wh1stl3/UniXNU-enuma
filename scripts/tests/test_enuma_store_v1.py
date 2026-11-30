@@ -13,7 +13,7 @@ import unittest
 import uuid
 import zlib
 from dataclasses import replace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 BASE = SCRIPTS.parents[2] / 'UniXNU'
@@ -199,7 +199,8 @@ class StoreV1Tests(unittest.TestCase):
     def test_maintenance_requires_complete_current_receipt(self):
         generation = object()
         capture = self.evidence_fixture(e.Source.MAINTENANCE, generation, self.obs)
-        build = lambda snap, host: e.maintenance_body(snap, host, self.crypto, self.anchor, INSTALL, 2, OVERLAY)
+        build = lambda snap, host: e.maintenance_body(
+            snap, host, self.crypto, self.anchor, INSTALL, 2, OVERLAY, **self.terminal_inputs())
         self.assertEqual(build(capture, generation), self.body)
         with self.assertRaisesRegex(ValueError, 'not a current maintenance capture'):
             build(capture, object())
@@ -210,11 +211,9 @@ class StoreV1Tests(unittest.TestCase):
         self.assertEqual(e.compare_normal(capture, generation, self.envelope, self.pin,
                                          self.anchor, self.crypto), e.Result.STALE)
 
-    def test_terminal_receipt_binds_offline_inputs(self):
+    def terminal_inputs(self):
         packed_format = load(BASE / 'drivers/DarwinBoot/Test/packed_ramdisk.py')
         packed = struct.pack('<8sIIQQ', b'DBRDISK1', 1, BLOCK, BLOCK, 0)
-        generation = object()
-        snap = self.evidence_fixture(e.Source.MAINTENANCE, generation, self.obs)
         f = p.decode(self.body)
         rows = [f'geometry lun=0 last={TOTAL - 1} block=4096 seed_bytes=32 seed_logical=4096']
         for key, digest in dict(media=f['mediaIDHash'], gpt=f['gptSnapshotSHA256'],
@@ -223,22 +222,47 @@ class StoreV1Tests(unittest.TestCase):
                                 seed=f['seedSHA256']).items():
             rows.append(f'{key}={digest.hex()}')
         rows.append('terminal acquisition-complete; offline validation required; no grant')
-        rows = ['ENUSTOR1_MAINT ' + row for row in rows]
-        def check(lines=rows, snap=snap, host=generation, volume=lambda *_: self.obs.data_uuid):
-            return e.validate_terminal(lines, snap, host, self.crypto, self.anchor,
-                                       packed, packed_format, volume)
-        self.assertEqual(check(), f['mediaIDHash'])
+        return dict(lines=['ENUSTOR1_MAINT ' + row for row in rows], packed_seed=packed,
+                    packed_format=packed_format, data_volume_uuid=lambda *_: self.obs.data_uuid)
+
+    def test_terminal_receipt_binds_offline_inputs(self):
+        generation = object()
+        snap = self.evidence_fixture(e.Source.MAINTENANCE, generation, self.obs)
+        inputs = self.terminal_inputs()
+        rows = inputs['lines']
+        def check(lines=rows, volume=inputs['data_volume_uuid']):
+            return e.maintenance_body(snap, generation, self.crypto, self.anchor, INSTALL, 2, OVERLAY,
+                                      **(inputs | dict(lines=lines, data_volume_uuid=volume)))
+        self.assertEqual(check(), self.body)
         with self.assertRaisesRegex(ValueError, 'volume identity'):
             check(volume=lambda *_: bytes(16))
-        with self.assertRaisesRegex(ValueError, 'not a current'):
-            check(host=object())
         with self.assertRaisesRegex(ValueError, 'failed or mixed'):
             check(rows + rows)
-        for i in (2, 3, 4, 5, 6, 7):
+        for i in range(1, 8):
             bad = list(rows)
             bad[i] = bad[i][:-1] + ('0' if bad[i][-1] != '0' else '1')
             with self.subTest(row=i), self.assertRaises(ValueError):
                 check(bad)
+
+    def test_media_log_one_hex_change_never_reaches_signer(self):
+        generation = object()
+        snap = self.evidence_fixture(e.Source.MAINTENANCE, generation, self.obs)
+        inputs = self.terminal_inputs()
+        signer = Mock(wraps=self.sign)
+
+        def issue(lines):
+            return e.sign_maintenance(snap, generation, self.crypto, self.anchor, INSTALL, 2, OVERLAY,
+                                      private=self.private, public=self.public, sign_owner_bytes=signer,
+                                      **(inputs | dict(lines=lines)))
+
+        rows = inputs['lines']
+        bad = list(rows)
+        bad[1] = bad[1][:-1] + ('0' if bad[1][-1] != '0' else '1')
+        with self.assertRaisesRegex(ValueError, 'terminal media digest mismatch'):
+            issue(bad)
+        signer.assert_not_called()
+        self.assertEqual(issue(rows), self.envelope)
+        signer.assert_called_once()
 
     def test_offline_seed_requires_unique_data_role_from_exact_store(self):
         target = uuid.UUID(bytes=self.obs.data_uuid)
