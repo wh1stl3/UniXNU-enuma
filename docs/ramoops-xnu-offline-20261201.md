@@ -1,14 +1,65 @@
 # XNU ramoops capture: offline investigation
 
-Status: host-only core and source investigation; no integrated writer, kernel
-build, device access or runtime validation. This is not a deployable channel.
+Status: candidate writer; build and runtime status must be taken from the
+candidate's result. No device access or runtime validation.
 
 `package/EnumaRamoopsCore.h` provides a checked window-overlap predicate and
 a single-writer DBGC append algorithm with a one-time wrap marker. Its caller
 must supply serialization, mapping attributes and publication barriers; it is
-not connected to XNU. `package/EnumaRamoopsCoreTests.c` exercises the core on
-host memory. The compile-time switch, sampling, panic hook and builds remain
-unimplemented.
+is compiled into an isolated r65 candidate by `scripts/build-enuma-ramoops.py`.
+`package/EnumaRamoopsCoreTests.c` exercises the core on host memory.
+The writer takes bounded snapshots under `bsd_log_lock(false)` and polls at
+100 ms. A backwards cursor marks a wrap, not proof of lost data; one or more
+full wraps between polls remain undetectable. Buffer replacement resets the
+cursor. The first sample begins at the then-current cursor.
+
+`XNU_ENUMA_BOOTRAMOOPS=1` enables the candidate; the builder's `--enabled 0`
+disables it. `bsdinit_task` starts the worker after BSD initialization.
+It compares boot args `physBase/memSize` against the whole 4 MiB region before
+mapping or reading it, and emits the check and thread status to the console.
+The stock patched panic screen parks before invoking any kernel hook
+(`UniXNU/scripts/xnu-panic-screen.c:279-282`). No panic hook is installed:
+a nonblocking, no-lock panic writer cannot safely share the existing
+single-writer header with a worker on another CPU. Final panic text can be lost.
+
+## Isolated host build, 2026-12-01
+
+`scripts/build-enuma-ramoops.py` replays the r65 recorded link with its r64
+`bsd_init.c` and replaces only that object and the payload kernel. The
+insertion is at `bsdinit_task`, after BSD initialization and before
+`load_init_program`; it includes `package/EnumaRamoops.inc` and compiles the
+call only with `XNU_ENUMA_BOOTRAMOOPS=1`. The check uses
+`PE_state.bootArgs->physBase/memSize` before `ml_io_map`. It does not establish
+that the firmware reservation, boot args or memory attributes remain valid
+at runtime. The worker is the only ring writer in XNU; it neither invokes
+the firmware after handoff nor participates in panic.
+
+The replay strips linker debug records with `-Wl,-S`: the first two builds
+had identical `bsd_init.o` but differed in LINKEDIT path and timestamp
+records. The enabled final pass1 and pass2 `boot.img` files compare equal
+with `cmp` and both have SHA-256
+`09124288038ca638564720cebd427db6213095d6192d6f321ace32567909d06f`;
+the disabled image is
+`8eba9f262e252ff5f1fd2f53b9c20b8c0a4ce9da2be768bd077073b98d720df7`.
+Each image is 169951232 bytes. The enabled kernel contains the worker and
+eight `ENURAMOOPS:` strings; the disabled kernel contains neither. Final
+disassembly shows `bsdinit_task` calling `ml_io_map` and `kernel_thread_start`.
+Both final `boot.img` embedded payloads match their generated payloads.
+These checks are self-checked only. The r65 baseline is a historical
+diagnostic, not the latest device candidate; no ABI requalification, final
+review or device validation is claimed. Do not deploy either image.
+
+From the device repository in WSL root, choosing fresh output directories:
+
+```sh
+/home/wh1stl3/.local/bin/python3.11 -B scripts/build-enuma-ramoops.py \
+  --enabled 0 --output out/ramoops-check-disabled
+/home/wh1stl3/.local/bin/python3.11 -B scripts/build-enuma-ramoops.py \
+  --enabled 1 --output out/ramoops-check-pass1
+/home/wh1stl3/.local/bin/python3.11 -B scripts/build-enuma-ramoops.py \
+  --enabled 1 --output out/ramoops-check-pass2
+cmp out/ramoops-check-pass1/boot.img out/ramoops-check-pass2/boot.img
+```
 
 ## Existing ring and reference
 
