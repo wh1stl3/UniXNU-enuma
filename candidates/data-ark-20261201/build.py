@@ -95,6 +95,15 @@ def build(out, enabled):
             run(args, cc["cwd"], env)
             os.utime(obj, (EPOCH, EPOCH))
             objects.append(obj)
+        probe = (ROOT / "package/EnumaDataArk.c").read_text()
+        forbidden = ("UIO_WRITE", "vn_open_auth", "vnode_open", "vn_create",
+                     "vnode_setsize", "vnode_setattr", "VNOP_FSYNC", "VATTR_SET",
+                     "vn_authorize_mkdir", "vnode_update_identity")
+        if any(name in probe for name in forbidden) or probe.count("vn_rdwr(UIO_READ") != 1:
+            raise SystemExit("read-only source invariant failed")
+        imports = run(["llvm-nm", "-u", objects[0]], out, env)
+        if any("_" + name in imports for name in forbidden):
+            raise SystemExit("read-only object imports a forbidden write interface")
     files = (R13 / "link.filelist").read_text()
     old = str(EXEC / "kern_exec.o")
     if files.count(old) != 1:

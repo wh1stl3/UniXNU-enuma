@@ -4,6 +4,73 @@ Initial assessment was source and record inspection only. The later candidate
 below is host-built and self-checked only; no device access or runtime
 observation.
 
+## Read-only candidate after deep FAIL
+
+The parent reports `deep_reviewer` **FAIL** on the earlier write candidate,
+with two mandatory fixes; the actual two finding texts and reviewer identity
+were not supplied to this implementer. Per the parent's instruction this
+revision removes file creation, truncation, writes, ownership or mode changes,
+and fsync instead of attempting another write path. The earlier write-capable
+`out/data-ark-hook-v3-20261201-*` images are frozen and must not be deployed.
+
+The unchanged hook remains in `load_init_program` after successful
+`native_owner_data_prepare`, before initproc exec, guarded by
+`XNU_ENUMA_DATA_ARK`; disabled and enabled linked kernels were checked for
+zero and one direct calls respectively. The pre-existing Data mount failure
+still panics before this hook; this observation does not change that path.
+
+`package/EnumaDataArk.c` performs only vnode lookup, directory enumeration,
+metadata reads and attribute queries. It checks the mount is APFS on the
+expected Data device and refuses nonzero store mode; it performs no explicit
+file-writing operation. Read-side filesystem effects such as access-time
+updates have not been independently characterized. For each UUID-shaped
+entry, `scan` counts attempted candidates and `parsed` counts successfully
+parsed binary metadata files. After a full scan a single match is re-read
+before it can be reported as unique. The first line is
+`ENUDATAARK: scan=<n> parsed=<n> target=<prefix|none> state=<state> err=<errno>`:
+
+* `empty`: enumeration completed with no UUID-shaped entries.
+* `no-match`: enumeration completed with parsed candidates and no match.
+* `multi`: at least two matches found; counting stops at the second match.
+* `unique`: enumeration completed with one match whose metadata recheck matched.
+* `metadata-bad`: a candidate metadata read or parse, or the unique-match
+  recheck, failed; counts are partial and no unique target is claimed.
+* `scan-error`: mount, directory, allocation, enumeration or limit check failed;
+  counts are partial and `err` identifies the failure.
+
+Only `unique` emits `ENUDATAARK: target exists plist=<yes|no|na>
+size=<bytes|na> err=<errno>`. `no` means a component was absent; `na` means
+existence or attributes could not be established. An existing regular file
+can be `yes size=na` when size retrieval fails. It does not read plist content.
+This pre-userspace snapshot cannot exclude a later-created container. None of
+these observations, including an absence of `Migration failed`, proves
+migration or activation succeeded.
+
+The baseline is unchanged `out/seed-ls-a/boot.img` with packed seed
+`3e3778d52cc05355dc72a4f8ea1be8f979e74975eb7dc292d3654bf686caeab5`
+and logical seed
+`396522b82a961c06ae5abc1cf7b9563475c2f3955bf323ce8188b06b0769dd67`.
+Both enabled builds and the disabled build extracted matching seed hashes;
+the other three non-kernel FAT members also matched the baseline.
+
+```sh
+python3.11 -B candidates/data-ark-20261201/build.py out/data-ark-readonly-20261201-off 0
+python3.11 -B candidates/data-ark-20261201/build.py out/data-ark-readonly-20261201-a 1
+python3.11 -B candidates/data-ark-20261201/build.py out/data-ark-readonly-20261201-b 1
+cmp out/data-ark-readonly-20261201-a/boot.img out/data-ark-readonly-20261201-b/boot.img
+```
+
+Host builds and `cmp` returned 0 (`self-checked`). Disabled boot SHA-256
+`e36ac3d797617d8cdd6ff34ea89414d120740ff4b01332b18798aa4dbe286ac1`;
+both enabled boots SHA-256
+`db31e89cda02fbb23af2b22eda1c9d30e30b37eb3169d7fc69d070c7eaa16533`.
+The enabled build checks source tokens and target-object imports against
+write interfaces; this is not a runtime filesystem test. The changed probe
+requires a new `deep_reviewer` review and independent `verifier` rerun; it has
+not been deployed or tested on device.
+
+## Earlier assessment and superseded write candidate
+
 The pinned donor is iPad7,1 iPadOS 17.7.11 build 21H461
 (`board.toml:52-57`). The proposed plist strings are therefore
 `-BuildVersion` = `21H461` and `-ProductVersion` = `17.7.11`.
@@ -74,7 +141,10 @@ and a host-built shared library to exercise exact and nonmatching values,
 extended dictionaries, Unicode keys, malformed/truncated input and duplicate
 identifier keys. These host tests do not use an actual MCM fixture.
 
-## Candidate based on the LaunchServices seed
+## Superseded write candidate based on the LaunchServices seed
+
+The following records the previous candidate, which the parent reports as
+deep **FAIL**. It is historical only and is not the read-only candidate above.
 
 `patches/xnu/enuma-data-ark.patch:3-12` adds one
 `XNU_ENUMA_DATA_ARK`-guarded call in `load_init_program`, immediately after
