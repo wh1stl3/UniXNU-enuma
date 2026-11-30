@@ -7,7 +7,7 @@
 官方设备索引把 enuma 归档为 `SM8250`（系列名）；本仓与 board.toml 一律写 `SM8250-AC`。
 
 ## 基线
-- 2026-11-30 TWRP 单次临时启动失败，未采集；见 `docs/twrp-gpt-device-20261130.md`（`self-checked`）。
+- 2026-11-30 TWRP 双槽写入前审查待完成，未写入或采集；见 `docs/twrp-gpt-device-20261130.md`（`self-checked`）。
 - 2026-11-30 固定 MAINT 面板用户提供的单帧判读见 `docs/ufs-store-evidence-device-20261130.md`；长摘要待逐字符核对（`self-checked`）。
 - 2026-11-30 ENUSTOR1 维护取证用户提供的 panic 单帧判读见 `docs/ufs-store-evidence-device-20261130.md`；九行未观察（`self-checked`）。
 - 2026-11-30 migration plist 候选重新部署后的用户口述见 `docs/seed-migration-only-device-20261130.md`；照片或录像待提供（`self-checked`）。
