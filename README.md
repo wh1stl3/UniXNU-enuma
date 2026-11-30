@@ -1,6 +1,6 @@
 # UniXNU-enuma
 
-**2026-11-30 固定 MAINT 面板（`self-checked`）**：单次刷写及重启见[设备记录](docs/ufs-store-evidence-device-20261130.md#固定-maint-面板候选最终审验与写前状态)；固定行待读，阶段不提升。
+**2026-11-30 固定 MAINT 面板（`self-checked`）**：用户提供的单帧判读见[设备记录](docs/ufs-store-evidence-device-20261130.md#固定-maint-面板候选最终审验与写前状态)；长摘要待逐字符核对，阶段不提升。
 
 **2026-11-30 ENUSTOR1 维护取证（`self-checked`）**：用户提供的 panic 单帧判读见[设备记录](docs/ufs-store-evidence-device-20261130.md)；九行未观察，阶段不提升。
 

@@ -142,6 +142,26 @@ claim、刷写或重启，正式阶段不提升。
   exit 0。无其他分区刷写、切槽、重试、设备回读或重启后设备命令；
   未发维护介质写或 flush 命令。主机返回成功不证明设备侧镜像内容、
   运行命令轨迹或收据完整。
-- 已提示用户立即连续拍摄同次第 33–43 行；画面与固定行读数待提供，
-  按上节判据停止、不重试。未观察到完整收据，不签发准入，正式阶段
-  不提升。
+- 已提示用户立即连续拍摄同次第 33–43 行；当时画面与固定行读数
+  待提供，后续用户提供的单帧判读见下。
+
+### 用户提供的 vision 单帧判读
+
+用户提供 `vision` 对本地 `enuma/media/MAINT.jpg` 的单帧目读；
+本记录作者未独立视觉复核。用户报告：
+
+- `MAINT status=complete`，`lun=0 last=61880319 blocks=61880320
+  block=4096 seed_bytes=2211984 seed_logical=2146996224`。
+- 显示 `gpt/shnroot/os-policy/sysos-policy/seed-packed/seed-logical`
+  六项摘要，`data-uuid=na (offline from exact seed)`；第 42 行为
+  `MAINT terminal acquisition-complete; offline validation required; no grant`。
+- `MEDIA complete vid=01ce sn=24 spec=0310`；该帧未见
+  `denied/poison/timeout/incomplete`。`sn` 是 serial 内容字节数，
+  不是原始串号。
+
+摘要已本地留存，摘要值和影像不入 Git；长摘要逐字符仍待近拍核对。
+原图 ACL 已收紧至当前账户和 SYSTEM，图像内容未改变。照片与本次
+启动的关联由用户提供，未独立核实；MAINT/MEDIA 非同一原子快照。
+面板报告采集完成不等于离线验证通过，`data-uuid=na` 仍须对同一
+seed 离线核验；长摘要未核对前不能将其作为完整可用收据。本记录轮
+未接设备或重启，不签发 ENUSTOR1、不开 mode 1/2，正式阶段不提升。
