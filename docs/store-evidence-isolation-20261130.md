@@ -30,7 +30,9 @@ UFS 终止结果发布后，现有单次 `startRoot()` 诊断分支请求已有 
 
 `self-checked`：固定行 ASan/UBSan fixture 检查完整摘要最后一个字符的像素、不越 119 列、全部状态、无原始 serial、前 22 行与维护关闭时的整页不变，以及先请求刷新、后 12000 ms 睡眠的顺序。既有四项 live/wait fixture、MEDIA fixture、24 项主机签发测试和 3 种描述符配置通过。link map 验证 MAINT 状态与刷新符号归属；native/prelink 验证刷新仅挂早期面板、等待仅由 `startRoot` 终止分支调用、刷新使用原 thread call、原有 transport 边不变；宏关闭指令/重定位同 r64。
 
-固定行 `out/ufs-store-evidence-fixed-{a,b}/boot.img` 两目录复建 `cmp` 一致：169,951,232 B，SHA-256 `bb55d2960a3e53ab41e63b125b723b5f03ac8d3e156a8b1fd3dbcfb3a33f4038`。相比 `77b2bd9a` 仅 FAT 的 `Payloads/kernel.macho` 内容变化。独立 verifier 按下方复跑命令给两次构建都加 `--fixed-panel`；deep 重点审早期刷新调度、诊断共享状态发布、启动线程的睡眠上下文、handoff/panic 以及失败仍终止不发布 root。
+旧固定行 `bb55d296…33f4038` 深审 FAIL：`panel_sample()` 在 MAINT 写完后无条件写入 TOUCH，覆盖第 42 行终态；孤立 helper fixture 未检测到。修复将 MAINT 挪到整个早期 `panel_sample()` 的末尾，保留模式门禁，MEDIA 仍在第 43 行。新 fixture 编译实际生成的完整 `panel_sample()`，用 stub 提供无关采样输入，执行实际 MAINT、MEDIA、TOUCH 三处写入；旧顺序在第 42 行成功终态断言失败，新顺序下成功、失败和模式关闭三例全部通过。
+
+修正版 `out/ufs-store-evidence-order-{a,b}/boot.img` 跨目录复建 `cmp` 一致：169,951,232 B，SHA-256 `9d87eb92d6942b802c05dd103f7c2c477472de462e184470eb8c5acd9696eaa6`。相对 `bb55d296` 仅 FAT 的 `Payloads/kernel.macho` 内容变化；`NativeUfs.o` 和 `libShengUfs.a` 字节相同，12 秒等待和 transport 不变。独立 verifier 按下方命令给两次构建都加 `--fixed-panel`；deep 用新哈希复审最后写者、完整合成 fixture 和原有刷新、休眠与终止边界。
 
 ## 自检与复跑
 

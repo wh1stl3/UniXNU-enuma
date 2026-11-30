@@ -103,8 +103,13 @@ enuma_maint_request_refresh(void)
         '\t__atomic_store_n(&enuma_maint_call_ready, 1, __ATOMIC_RELEASE);\n')
     renderer.write_text(text)
     panel = replace(panel, '#include "media-panel.inc"\n', '#include "media-panel.inc"\n#include "maint-panel.inc"\n')
-    return replace(panel, '\tenuma_media_panel_sample(page);\n',
-                   '\tenuma_media_panel_sample(page);\n\tenuma_maint_panel_sample(page);\n')
+    panel = replace(panel, '\tpage->main[0].bg = 0x203b58;\n}\n',
+                    '\tpage->main[0].bg = 0x203b58;\n\tenuma_maint_panel_sample(page);\n}\n')
+    start = 'static void\npanel_sample(struct panel_page *page)\n'
+    end = 'static void\nenuma_live_sample(void)\n'
+    need(panel.count(start) == panel.count(end) == 1, "early panel fixture source seam")
+    (out / "test-panel-sample.inc").write_text(panel[panel.index(start):panel.index(end)])
+    return panel
 
 
 def check_owners(link_map, ufs):
@@ -136,3 +141,6 @@ def check_baseline(result):
          result["members"].keys() == previous["members"].keys() and
          {key for key, sha in result["members"].items() if sha != previous["members"][key]} ==
          {"Payloads/kernel.macho"}, "fixed-panel FAT delta from 77b2bd9a")
+    need(result["hashes"]["NativeUfs.o"] ==
+         "92beff7d7a419f18dd9c81a068996ba5764a851aa707e9d0495ea9119a6da496",
+         "MAINT last-writer fix must leave the UFS object byte-identical to bb55d296")

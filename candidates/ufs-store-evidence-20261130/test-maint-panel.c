@@ -17,15 +17,72 @@ PE_parse_boot_argn(const char *key, unsigned *value, size_t size)
 	return requested;
 }
 #include "maint-panel.inc"
+#include "media-panel.inc"
 
 struct enuma_maint_snapshot enuma_maint_state;
+struct enuma_media_snapshot enuma_media_id_state;
 static unsigned steps;
 void enuma_maint_request_refresh(void) { assert(steps++ == 0); }
 static void wait_ms(unsigned ms) { assert(steps++ == 1 && ms == 12000); }
 
+/* External sampler inputs only; the generated panel_sample and all row writers
+ * involved in the MAINT/MEDIA/TOUCH composition are the target source. */
+enum { ENUMA_BP_BACKBOARDD = 1 };
+struct enuma_bp_proc_events { struct { int exec; } slot[1]; };
+struct enuma_open_snapshot { int unused; };
+struct enuma_bp_display_sample { int unused; };
+struct enuma_bp_run_report { int unused; };
+static unsigned enuma_bp_stage, native_touch_hid_reports = 7;
+static struct { int observed, reg, published, matched; char klass[8], id[8]; } enuma_aks_report;
+static unsigned enuma_hid_digitizer_sample(void) { return 11; }
+static uint64_t mach_absolute_time(void) { return 1000; }
+static unsigned long long enuma_diag_ms(uint64_t ticks) { return ticks; }
+static unsigned long long enuma_diag_elapsed(uint64_t ticks) { return ticks; }
+#define enuma_bp_proc_snapshot(proc) ((void)(proc), false)
+#define enuma_legacy_open_read(legacy) ((void)(legacy))
+#define enuma_bp_display_sample(display) ((void)(display))
+#define enuma_bp_run_read(run) ((void)(run), false)
+#define panel_legacy_open(page, legacy, exec) ((void)(page), (void)(legacy), (void)(exec))
+#define panel_run_state(page, run) ((void)(page), (void)(run))
+#define panel_display_events(page, display) ((void)(page), (void)(display))
+#define panel_crash_events(page, proc) ((void)(page), (void)(proc))
+#define panel_once_reports(page) ((void)(page))
+#define panel_bb_reports(page) ((void)(page))
+#include "test-panel-sample.inc"
+
+static void
+check_composition(void)
+{
+	struct panel_page page;
+	struct enuma_maint_result r = {.last = 99};
+	unsigned char digest[32];
+	memset(digest, 0xa5, sizeof(digest));
+	requested = false;
+	panel_sample(&page);
+	assert(strcmp(page.main[41].text, "TOUCH HID reports=7 | digitizer=11") == 0);
+	assert(strcmp(page.main[42].text, "MEDIA na") == 0);
+	requested = true;
+	enuma_media_publish(&enuma_media_id_state, ENUMA_MEDIA_COMPLETE, 0x1234, 24, 0x0310, digest);
+	const char *const media = "MEDIA complete vid=1234 sn=24 spec=0310 sha256="
+	    "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5";
+	enuma_maint_publish(&enuma_maint_state, MAINT_COMPLETE, &r);
+	panel_sample(&page);
+	assert(strcmp(page.main[41].text,
+	    "MAINT terminal acquisition-complete; offline validation required; no grant") == 0);
+	assert(strcmp(page.main[42].text, media) == 0);
+	memset(&enuma_maint_state, 0, sizeof(enuma_maint_state));
+	enuma_maint_publish(&enuma_maint_state, MAINT_DENIED, NULL);
+	panel_sample(&page);
+	assert(strcmp(page.main[41].text, "MAINT acquisition incomplete; missing fields; no grant") == 0);
+	assert(strcmp(page.main[42].text, media) == 0);
+	puts("MAINT full page composition: complete, denied, off: OK");
+}
+
 int
 main(void)
 {
+	check_composition();
+	requested = false;
 	static uint32_t pixels[48 * 28][1600];
 	const struct bp_framebuffer fb = {
 		.base = (volatile unsigned char *)pixels, .mapped = sizeof(pixels),
