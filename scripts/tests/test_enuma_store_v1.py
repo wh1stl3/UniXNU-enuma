@@ -301,6 +301,61 @@ class StoreV1Tests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Data role'):
                 offline_seed.data_uuid(dict(Containers=[dict(container, Volumes=bad)]), 'disk3')
 
+    def test_offline_roleless_exception_requires_exact_pins_and_volume(self):
+        packed_format = load(BASE / 'drivers/DarwinBoot/Test/packed_ramdisk.py')
+        packed = struct.pack('<8sIIQQ', b'DBRDISK1', 1, BLOCK, BLOCK, 0)
+        same_logical = (struct.pack('<8sIIQQ', b'DBRDISK1', 1, BLOCK, BLOCK, 1) +
+                        struct.pack('<QQ', 0, BLOCK) + bytes(BLOCK))
+        logical = h(bytes(BLOCK)).hex()
+        self.assertEqual(packed_format.logical_hash(*packed_format.regions(same_logical)), logical)
+        target = str(offline_seed._R3_UUID)
+        roleless = dict(Name='Data', Roles=[], APFSVolumeUUID=target)
+        foreign = dict(Name='Data', Roles=[], APFSVolumeUUID=str(uuid.UUID(int=99)))
+        explicit = dict(foreign, Roles=['Data'])
+        container = dict(PhysicalStores=[{'DeviceIdentifier': 'disk3'}], Volumes=[roleless])
+        attach = {'system-entities': [{'dev-entry': '/dev/disk3'}]}
+
+        def inspect(*, blob=packed, volumes=None, containers=None, logical_hex=logical, size=BLOCK):
+            listing = dict(Containers=containers if containers is not None else [
+                dict(container, Volumes=volumes if volumes is not None else [roleless])])
+            with (patch.object(offline_seed.sys, 'platform', 'darwin'),
+                  patch.multiple(offline_seed, _R3_PACKED=h(packed).hex(), _R3_LOGICAL=logical, _R3_BYTES=size),
+                  patch.object(packed_format, 'logical_hash', return_value=logical_hex),
+                  patch.object(offline_seed.plistlib, 'loads', side_effect=[attach, listing]),
+                  patch.object(offline_seed.subprocess, 'check_output', return_value=b'plist') as cmd,
+                  patch.object(offline_seed.subprocess, 'run') as detach):
+                try:
+                    return offline_seed.inspect_seed_volume(blob, packed_format)
+                finally:
+                    if cmd.called:
+                        self.assertEqual(cmd.call_args_list[0].args[0][:5],
+                                         ['/usr/bin/hdiutil', 'attach', '-readonly', '-nomount', '-nobrowse'])
+                        detach.assert_called_once_with(['/usr/bin/hdiutil', 'detach', '/dev/disk3'],
+                                                       check=True, capture_output=True)
+
+        result = inspect()
+        self.assertEqual((result.physical_store, result.volume_uuid.hex, result.roles, result.selection),
+                         ('disk3', uuid.UUID(target).hex, (), 'pinned-r3-roleless-uuid'))
+        self.assertEqual(inspect(blob=same_logical, volumes=[explicit]).selection, 'explicit-data-role')
+        for inputs, regex in (
+            (dict(volumes=[foreign]), 'volume UUID'),
+            (dict(volumes=[roleless, dict(roleless, APFSVolumeUUID=target.upper())]), 'volume UUID'),
+            (dict(volumes=[dict(roleless, APFSVolumeUUID=str(uuid.UUID(int=0)))]), 'volume UUID'),
+            (dict(containers=[dict(container, PhysicalStores=[{'DeviceIdentifier': 'disk9'}])]), 'container'),
+            (dict(containers=[container, container]), 'container'),
+            (dict(blob=same_logical), 'Data role'),
+            (dict(logical_hex=h(b'different logical bytes').hex()), 'logical identity'),
+            (dict(size=2*BLOCK), 'logical identity'),
+            (dict(volumes=[roleless, explicit]), 'explicit APFS Data role'),
+        ):
+            with self.subTest(inputs=list(inputs), regex=regex), self.assertRaisesRegex(ValueError, regex):
+                inspect(**inputs)
+        for malformed in (None, '', {}, (), ['System'], ['Data']):
+            with self.subTest(roles=malformed), self.assertRaisesRegex(ValueError, 'Roles|Data role'):
+                inspect(volumes=[dict(roleless, Roles=malformed)])
+        with self.assertRaisesRegex(ValueError, 'Roles'):
+            inspect(volumes=[{k: v for k, v in roleless.items() if k != 'Roles'}])
+
     def test_normal_snapshot_gate_leaves_root_trace_unchanged(self):
         generation = object()
         good = self.evidence_fixture(e.Source.NORMAL, generation, self.obs)

@@ -16,6 +16,14 @@
 
 离线登记与签发分开：`record_maintenance_gpt()` 保留当次收据的 GPT 摘要；历史副本可选、仅作对照，不一致不判收据失败，也不提供签发证据。同次签发输入的原始 GPT 校验保持不变。该轮取值与阻塞见[设备记录](ufs-store-evidence-device-20261130.md#两帧转录与主机原始字节交叉验证)。
 
+### 仅限 enuma r3 的无角色 seed
+
+`offline_seed.py` 从 [r3 封存记录](seed-systemgroup-r3-20261127.md#seed-identity)钉住 packed SHA-256、展开 SHA-256、逻辑长度 2,146,996,224 B 和非零 Data 卷 UUID，不从待验镜像或签发声明取期望值。仅 packed 命中时才检查 r3 的独立逻辑长度与摘要门禁；不匹配即拒绝。其余 seed 仍必须唯一具备显式 Data role。`inspect_seed_volume()` 只读无挂载 attach，以本次实际 physical store 找唯一容器，再遍历该容器全部卷比对 UUID；r3 目标必须唯一、`Roles` 键必须是空 list，任何显式 Data-role 卷都会使 r3 例外拒绝。不以卷名或容器 UUID 识别。返回审计路径 `explicit-data-role` 或 `pinned-r3-roleless-uuid`；`inspect_data_uuid()` 仍只返回 UUID 字节。
+
+真实适配器 `self-checked`：macOS 15.8.3 / Python 3.9.6，未改动 DBR 副本设只读，使用同一份适配器和 `UniXNU@693f5d9c` packer。`hdiutil attach -readonly -nomount -nobrowse` 后实际 physical store `disk6`，`diskutil apfs list -plist` 选出卷 `62F1BC9E-4868-4CFF-BF7E-59AFCD474B4F`、`Roles=[]`、路径 `pinned-r3-roleless-uuid`；`hdiutil detach /dev/disk6` 成功。DBR 前后 SHA-256 均等于 r3 packed pin；展开 raw 在 attach 前、detach 后的 SHA-256 均等于 r3 logical pin。未用合成 plist 代替 VM；VM 未跑普通 Data-role 正例。
+
+复跑：设备仓执行 `python3 -B scripts/tests/test_enuma_store_v1.py -q`（26 项）；在 macOS 用 `offline_seed.inspect_seed_volume(r3_bytes, packed_ramdisk)` 对只读 DBR 副本走完整入口，打印 store、UUID、roles、selection；在真实 attach 前和 detach 后从同一临时 raw 计算 SHA-256，并比较源 DBR 前后 SHA-256。deep 复审 pin 来源、同一 physical store、全部卷 UUID 去重、空角色语义及显式 Data-role 冲突；verifier 独立复跑。只关闭 r3 的离线 role 阻塞，不改签发生效条件或正常启动证据缺口。
+
 ## B. 正常启动与开放阻塞
 
 目标候选只在原三次 root layout 读取完成处旁路采样主 GPT 与 SHNGROOT，在 root validation 阶段从已经过 `vr_open` 的窗口取策略摘要。正常分支的 capture 没有 RC10 数据，且不读备表或介质 ID；正常 RamBlock 唯一选卷也尚未发生。一次性局部采样随 root 准备结束销毁，未增加 write 窗或供下一代 host 重用的状态。`ENUSTOR1_NORMAL incomplete` 标记拒绝；不是目标端签名声明比较已接入。目标端仍缺可信 ENUSTOR1 envelope/pin 输入与同次所选 seed 证据，不造未审的 handoff ABI。
