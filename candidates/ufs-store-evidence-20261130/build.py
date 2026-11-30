@@ -121,9 +121,13 @@ if __name__ == "__main__":
     parser.add_argument("out", type=Path)
     parser.add_argument("--pass2", type=Path)
     parser.add_argument("--fixed-panel", action="store_true")
+    parser.add_argument("--memory-gpt-bundle", action="store_true")
     args = parser.parse_args()
+    if args.memory_gpt_bundle and not args.fixed_panel:
+        parser.error("--memory-gpt-bundle requires --fixed-panel")
     if args.fixed_panel:
-        maint = runpy.run_path(str(HERE / "fixed-panel.py"))
+        source = "memory-bundle.py" if args.memory_gpt_bundle else "fixed-panel.py"
+        maint = runpy.run_path(str(HERE / source))
         PANEL["build"](args.out.resolve(), args.pass2,
                        lambda source, text: maint["stage_ufs"](source, extend(source, text)), maint)
     else:

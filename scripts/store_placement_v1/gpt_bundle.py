@@ -14,6 +14,7 @@ VERSION = 1
 HEADER = 512
 LIMITS = (gpt.BLOCK, 128 * 128, gpt.BLOCK, 128 * 128)
 MAX_BYTES = HEADER + sum(LIMITS)
+SLOT_BYTES = 11 * gpt.BLOCK
 ACQUISITION_COMPLETE = 1
 OFFLINE_NO_GRANT = 1
 _FIXED = struct.Struct('<8sHHIIIIQIIIQQ')
@@ -156,3 +157,18 @@ def verify(blob, *, media_id, root_block, os_policy, systemos_policy, packed_see
     require(size == bundle.seed_logical_bytes and r['seed'] == bytes.fromhex(packed_format.logical_hash(size, extents)),
             'GPT bundle logical seed mismatch')
     return CheckedBundle(bundle.source, bundle.run_tag, userdata, digest)
+
+
+def verify_slot(slot, *, expected_run_tag, expected_length, expected_sha256, **inputs):
+    """Check a simulated/recovered slot with length, tag and digest from outside the slot."""
+    require(type(slot) is bytes and len(slot) == SLOT_BYTES, 'GPT slot read size')
+    require(type(expected_length) is int and HEADER <= expected_length <= MAX_BYTES and
+            struct.unpack_from('<I', slot, 12)[0] == expected_length, 'GPT slot length mismatch')
+    require(type(expected_run_tag) is bytes and len(expected_run_tag) == 16 and any(expected_run_tag)
+            and slot[96:112] == expected_run_tag, 'GPT slot run tag mismatch')
+    require(not any(slot[expected_length:]), 'GPT slot nonzero tail')
+    blob = slot[:expected_length]
+    require(type(expected_sha256) is bytes and expected_sha256 == sha256(blob).digest(),
+            'GPT slot package digest mismatch')
+    require(decode(blob).source is Source.MAINTENANCE_REPORTED, 'GPT slot historical fixture')
+    return verify(blob, **inputs)

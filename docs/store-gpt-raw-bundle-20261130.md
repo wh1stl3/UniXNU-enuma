@@ -33,9 +33,23 @@
 
 本地样包 `out/enu-gpt-raw-v1-historical-fixture.bin`：17,080 B，SHA-256 `2645edd6ca4e60e0a5fe7ebe3bc5c4404c320b1f3ccd3185920a2d0901326a53`，`HISTORICAL_FIXTURE`，未入 Git。由 `StoreV1Tests.historical_gpt_bundle()` 提供原始输入，`encode()` 后 `verify()` 并逐字节回读。其 GPT 哈希是历史值，**不是当前设备认证**；维护来源和 run tag 也只是包内自述。即便篡改来源码，验证结果仍只表示离线一致性，不产生当前会话权能。
 
+## RAM-only 候选与槽预检
+
+`--fixed-panel --memory-gpt-bundle` 在冻结维护候选上接入 `GptMemoryBundle.h`：在原主头、主表、备头、备表读取成功后，scratch 被覆盖之前，把有效字节按顺序复制到同一个 41,472 B 包缓冲，目录成员随复制写定。已有 GPT SHA-256 累加器改用这些已复制字节，其余六项仍来自同一维护收集。主头/主表复制时完整校验尚未结束；失败路径不发布。原有 `startRoot` 的单次诊断 claim 是唯一写者，正常路径 `EvidenceCapture.packet == nullptr`，不复制和封包，不加 UFS 命令。
+
+在所有采集、VerifiedRoot、seed 和 host 检查成功后，使用 XNU `read_random()` 生成 16 B run tag，封存 header、七项摘要，再对逻辑包长做 SHA-256 并 release 发布 `publishedBytes`（初始为零）。封存后不再改这四段字节，不再读盘。`enuma_maint_gpt_packet` 仅在该诊断候选中持有 RAM 副本；只输出 `ENUGPTR1_MEMORY` 的 tag、长度和整包摘要，不输出 raw 或 serial，固定面板未改。这个日志不是已认证通道，也不是内存导出；本轮没有内存读者接线、UFS export、slot I/O 或复位协议。
+
+`gpt_bundle.verify_slot()` 是纯主机预检：拒绝非 45,056 B 槽、外部批准长度与内头不符、外部预期 tag 不符、非零尾填充或整包 SHA-256 不符；只切逻辑包长交 V1 verifier，来源为历史 fixture 时拒绝。预期 tag、长度和摘要必须从槽外同轮证据独立取得；不能从被验槽自己提取为期望值。通过仍只说明包一致，不是 owner 或设备认证。
+
+`self-checked`：28 项主机测试通过，包含 12 个槽负例（短读、旧包/历史包、错轮、撕裂、非零尾填充、长度不符、目录越界/回退、主备调换、头 CRC/收据摘要破坏）；3 种描述符配置通过。实际 C++ 封包器 ASan/UBSan fixture 覆盖缓冲区覆写、缺段、无效 tag、重复封存、普通包和 41,472 B 上限包，两包均与 Python `encode()` 和 SHA-256 逐字节相同。历史原始 GPT 仍仅走离线格式正例。
+
+候选 `out/ufs-store-evidence-memory-{a,b}/boot.img`，169,951,232 B，SHA-256 `d5ef20f5f1f592315806a69964ff10f9a5760359086ad1c541c374ed0311f19d`，两目录 `cmp` 相同。native/prelink 调用边检查维护封包、原有 GPT/RC10/描述符读边、无写或同步边；宏关闭时指令及重定位等于 r64。相对 `9d87eb92` 只有内核 FAT 成员变化，video console 对象字节相同。
+
+Verifier 复跑两套 `scripts/tests/test_enuma_{store_v1,ufs_media_identity}.py` 和 `porting-record`；在 WSL root Python 3.11 下运行两次 `candidates/ufs-store-evidence-20261130/build.py OUT --fixed-panel --memory-gpt-bundle`，第二次加 `--pass2 OUT1`，再 `cmp`。deep 复审四个复制点、长度发布与生命周期、随机 tag 仅用于关联、槽外证据和模拟预检；未验证实机内存、读出口或掉电行为。
+
 ## 维护导出设计（未实现、无可写 LBA）
 
-1. **同轮采集。** 终止式维护分支在已有 GPT 读取点、scratch 被覆盖前，将头/表的实际有效字节和 LBA 拷入限长私有缓冲，使用同一缓冲生成收据，完成后一次封存 run tag、总长度与包 SHA-256。失败、poison、reset 或采集缺段不发布完整记录。正常启动命令序列不变。不搬运厂商 serial。优先使用已验证的非落盘导出通道；当前没有已证实的读出口。
+1. **同轮采集。** 上述候选已接 RAM 封包；优先使用已验证的非落盘导出通道，当前没有已证实的读出口。若后续实现写出口，单独证明超时/poison 时不得继续提交，且必须排空或隔离在途 DMA、保持 backing 直到控制器不再访问；reset 后旧 run 失效，不能沿用旧槽或重发写请求。
 2. **如需落盘，独立批准。** 候选仅设计一个专用 **11 个 4 KiB 块**的 export 槽 `[E,E+11)`，绝对 LUN 0 LBA。相对槽偏移 0 为包首字节；`totalBytes` 后补零至 45,056 B。`E` **未分配**。owner 必须独立批准介质、当次 GPT/容量、确切区间与用途；证明该槽完全位于明确保留的范围，与 GPT/其它分区、SHNGROOT 所有载荷与 guard、store/overlay 元数据和数据、以及其它日志区均不相交。历史 LBA、`MAINT complete` 和本格式均不能给出地址或授权。export 权限与 store 严格分离，不能借用未放行的 log/store 写接口；实际写入须另获用户当轮授权。还需单独深审写入、持久化顺序和断电恢复：不能假定最后写 header 或一次回读就有原子/耐久保证。用独立渠道取得的本轮 run tag、`totalBytes`、包 SHA-256 拒绝旧槽、撕裂、部分或跨轮拼接；这仍不是设备认证。
 3. **TWRP 拉取仅为设计。** 将来在确认唯一 enuma、当前底层块设备确为批准 LUN 0、逻辑块大小及范围实核、读路不经过 DM 别名且隔离其他写者之后，可用下列模板读取**已批准绝对 LBA**，不在设备创建文件。模板不得用历史 LBA 填值；字节偏移为 `E × 4096`。
 

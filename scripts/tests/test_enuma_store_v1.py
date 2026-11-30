@@ -283,6 +283,61 @@ class StoreV1Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'media receipt mismatch'):
             gb.verify(alter(176, '<B', raw[176] ^ 1), **inputs)
 
+        def slot_check(packet, *, tag=bundle.run_tag, want_size=None, want_hash=None, slot=None):
+            size = len(packet) if want_size is None else want_size
+            digest = h(packet) if want_hash is None else want_hash
+            data = packet.ljust(gb.SLOT_BYTES, b'\0') if slot is None else slot
+            return gb.verify_slot(data, expected_run_tag=tag, expected_length=size,
+                                  expected_sha256=digest, **inputs)
+
+        self.assertEqual(slot_check(raw).userdata, (USER, TOTAL - 5))
+        historic = gb.encode(replace(bundle, source=gb.Source.HISTORICAL_FIXTURE))
+        self.assertEqual(gb.verify(historic, **inputs).source, gb.Source.HISTORICAL_FIXTURE)
+        stale = gb.encode(replace(bundle, run_tag=b'older-run-tag-v1'))
+        with self.assertRaisesRegex(ValueError, 'historical fixture'):
+            slot_check(historic)
+        with self.assertRaisesRegex(ValueError, 'run tag mismatch'):
+            slot_check(stale)
+        with self.assertRaisesRegex(ValueError, 'run tag mismatch'):
+            slot_check(raw, tag=b'wrong-run-tag-v1')
+        with self.assertRaisesRegex(ValueError, 'slot read size'):
+            slot_check(raw, slot=raw.ljust(gb.SLOT_BYTES - 1, b'\0'))
+        with self.assertRaisesRegex(ValueError, 'length mismatch'):
+            slot_check(raw, want_size=len(raw) + 1)
+        with self.assertRaisesRegex(ValueError, 'nonzero tail'):
+            slot_check(raw, slot=raw.ljust(gb.SLOT_BYTES - 1, b'\0') + b'\1')
+        with self.assertRaisesRegex(ValueError, 'package digest mismatch'):
+            slot_check(alter(8192, '<B', raw[8192] ^ 1), want_hash=h(raw))
+        for bad, reason in (
+            (alter(124, '<I', 0xffffffff), 'segment extent'),
+            (alter(136, '<I', 512), 'segment extent'),
+            (gb.encode(replace(bundle, parts=parts[2:] + parts[:2])), 'primary header LBA'),
+            (alter(512 + 16, '<I', 0), 'header CRC mismatch'),
+            (changed_receipt('gpt'), 'receipt digest mismatch'),
+        ):
+            with self.subTest(slot=reason), self.assertRaisesRegex(ValueError, reason):
+                slot_check(bad)
+
+        fixture = SCRIPTS.parent / 'candidates/ufs-store-evidence-20261130/test-gpt-memory.cpp'
+        exe = self.tmp / 'test-gpt-memory'
+        subprocess.run(['c++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
+                        '-fno-pie', '-no-pie', str(fixture), '-lcrypto', '-o', str(exe)], check=True)
+        maximum_parts = list(parts)
+        for index in (0, 2):
+            lba, head = maximum_parts[index]
+            head = bytearray(head.ljust(BLOCK, b'\0'))
+            struct.pack_into('<I', head, 12, BLOCK)
+            crc_header(head)
+            maximum_parts[index] = (lba, bytes(head))
+        max_digest = h(b''.join(struct.pack('<I', len(part)) + part for _, part in maximum_parts))
+        maximum = gb.encode(replace(bundle, parts=tuple(maximum_parts),
+                                    receipt=bundle.receipt | {'gpt': max_digest}))
+        self.assertEqual(len(maximum), gb.MAX_BYTES)
+        for wire in (raw, maximum):
+            emitted = subprocess.check_output([exe], input=wire)
+            self.assertEqual(emitted, wire + h(wire))
+            self.assertEqual(slot_check(emitted[:-32], want_hash=emitted[-32:]).userdata, (USER, TOTAL - 5))
+
     def test_existing_owner_root_format_unchanged(self):
         image, output = self.tmp / 'root.bin', self.tmp / 'owner-regression'
         image.write_bytes(bytes([1]) * BLOCK)
