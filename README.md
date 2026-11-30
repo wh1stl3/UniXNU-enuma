@@ -1,6 +1,6 @@
 # UniXNU-enuma
 
-**2026-11-30 migration plist 候选（`self-checked`）**：写前只读枚举未发现目标，未创建 claim 或刷写；见[设备记录](docs/seed-migration-only-device-20261130.md)，阶段不提升。
+**2026-11-30 migration plist 候选（`self-checked`）**：重新授权后单次刷写 `boot_b`、未重启；见[设备记录](docs/seed-migration-only-device-20261130.md)，阶段不提升。
 
 **2026-11-30 固定 MEDIA 行候选（`self-checked`）**：用户提供两次 warm 与一次断电冷启动样本的 `vision` 判读见[设备记录](docs/ufs-media-id-probe-device-20261130.md#固定-media-行候选最终审验与写前状态)；阶段不提升。
 

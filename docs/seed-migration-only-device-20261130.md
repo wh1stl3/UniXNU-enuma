@@ -29,8 +29,37 @@ claim、刷写或重启。以后是否启动须另行授权；本轮不能证明
 `2026-11-30 14:24:49.7077276–14:24:49.9137159 +08:00` 执行一次
 `fastboot -s <requested-enuma> devices`，exit 0、设备列表为空。
 未发现目标，因而停止；未查询任何设备的 product、槽位或其他变量，
-未枚举 adb，当前设备连接状态及 product 未知。未向 nuwa 发命令。
+未枚举 adb，当时设备连接状态及 product 未知。未向 nuwa 发命令。
 
-本轮未创建 claim、未发 flash、未刷其他分区、未重启、未重试；因此
+该次未创建 claim、未发 flash、未刷其他分区、未重启、未重试；因此
 没有 flash 输出或返回码，不能声称已部署该候选。后续设备操作须另行
 确认目标和授权；正式阶段不提升。
+
+## 重新授权后的单次刷写，不重启
+
+- 用户确认 enuma 已进入 fastboot，并重新授权仅刷 `boot_b` 一次，
+  不重启、不刷其他分区、不重试。`2026-11-30
+  14:35:19.9074083–14:35:20.0346543 +08:00` 只读枚举仅列一台；
+  定向 `product=enuma`、exit 0，确认目标唯一。未向 nuwa 发命令，
+  未枚举 adb；设备序列号不入库。
+- 写前自检镜像为 169,951,232 B，SHA-256
+  `bd86c7608ff7a564403afc65f39fecb49d486d2fe5c019f40369ca0d81352200`。
+  新 claim `.cache/seed-migration-only-boot-b-20261130-attempt2.claimed`
+  于 `14:35:20.3596284 +08:00` 以 `CreateNew` 创建；已消耗，禁止
+  访问、删除或重放。旧 claim 未访问。
+- 一次 `fastboot -s <enuma> flash boot_b
+  out/seed-migration-only-20261130-pass2/boot.img`，从
+  `2026-11-30 14:35:20.3651535` 到 `14:35:24.9829251 +08:00`：
+
+  ```text
+  Sending 'boot_b' (165968 KB)                       OKAY [  4.115s]
+  Writing 'boot_b'                                   OKAY [  0.384s]
+  Finished. Total time: 4.586s
+  ```
+
+  exit 0。`14:35:24.9831732–14:35:25.0223022 +08:00` 写后仅对目标
+  做一次只读 `getvar product`，返回 `product: enuma`、exit 0；
+  目标当时仍在 fastboot。
+- 无重启、其他分区刷写、切槽、临时 boot、continue、重试或设备
+  回读。主机返回成功不证明设备侧镜像内容或候选运行；迁移、进度条
+  和持久 Data 均未验证，正式阶段不提升。后续启动须另行授权。

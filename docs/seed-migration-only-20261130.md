@@ -1,6 +1,6 @@
 # r13 单变量：从 scratch Data seed 删除 migration plist
 
-**主机候选，self-checked，未部署。** 基线是 `f50391d63a747910c36effc0d9e8eb37b07e9ec2` 的 r13/rowtag 产物 `out/bootprogress-live-wait-lsd-r13/`，原 boot SHA-256 `b1296b5cd59019dbec3a1cb2fff2278660d51c825b3b2742be12d3fff3fe84ce`。直接重打包冻结产物，不链接当前工作树的代码；保留 presenter skip、原诊断页、等待链和 `boot-progress=2`。未引入 ENUSTOR1、media-id、provider、store、reset 或 nuwa 资产。
+**主机候选，self-checked；设备写入情况见设备记录。** 基线是 `f50391d63a747910c36effc0d9e8eb37b07e9ec2` 的 r13/rowtag 产物 `out/bootprogress-live-wait-lsd-r13/`，原 boot SHA-256 `b1296b5cd59019dbec3a1cb2fff2278660d51c825b3b2742be12d3fff3fe84ce`。直接重打包冻结产物，不链接当前工作树的代码；保留 presenter skip、原诊断页、等待链和 `boot-progress=2`。未引入 ENUSTOR1、media-id、provider、store、reset 或 nuwa 资产。
 
 ## macOS VM 与 APFS 复核
 
@@ -36,7 +36,7 @@ cd ../../UniXNU
 "$p" -B scripts/porting-record.py check --device ../enuma/UniXNU-enuma --base origin/feat/step10-ramblock-probe
 ```
 
-仅主机 `self-checked`，未接设备、刷写或重启；未验证迁移执行、进度条或持久 Data。
+构建时仅主机 `self-checked`，未接设备、刷写或重启；未验证迁移执行、进度条或持久 Data。
 
 ## 最终审验
 
