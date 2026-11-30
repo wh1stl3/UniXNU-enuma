@@ -1,6 +1,6 @@
 # UniXNU-enuma
 
-**2026-11-30 固定 MEDIA 行候选（`self-checked`）**：单次刷写、首样本及后续单次重启见[设备记录](docs/ufs-media-id-probe-device-20261130.md#固定-media-行候选最终审验与写前状态)；第二样本待提供，阶段不提升。
+**2026-11-30 固定 MEDIA 行候选（`self-checked`）**：两次 warm 样本的用户提供 `vision` 判读见[设备记录](docs/ufs-media-id-probe-device-20261130.md#固定-media-行候选最终审验与写前状态)；冷启动未采样，阶段不提升。
 
 **2026-11-30 旧版 media-id 探针（`self-checked`）**：当轮单次 `boot_b` 刷写、未重启，见[设备记录](docs/ufs-media-id-probe-device-20261130.md)；未采集介质身份。
 
