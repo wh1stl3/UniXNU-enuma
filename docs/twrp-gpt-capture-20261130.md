@@ -44,3 +44,99 @@ CONDITIONS**，限一次获授权的 TWRP 只读采集；`--authorized-twrp`
 **PASS**：9 项采集测试、28 项主机测试及 48 区域记录检查。结果
 由主控提供，本记录作者未复跑；本轮识别与停止见
 `docs/twrp-gpt-device-20261130.md`。
+
+## 刷槽候选清单（仅供审查，禁止本轮执行）
+
+用户停止 EGO1，要求参考 nuwa 的刷槽方案。实机 `getvar all` 未列
+`recovery` 分区；本板候选是刷 `boot` 中的 TWRP ramdisk，而非
+照搬 nuwa 的 `flash recovery_a`。当前 a 槽 `unbootable=yes`、
+两个 b 分区 fetch 均失败，无法精确回滚；两个候选均未放行，
+须先经 `deep_reviewer` 审查并另获当轮设备写入授权。
+
+写前须重新枚举并唯一识别 enuma、确认目标与活动槽、解锁及容量；
+重新校验以下文件的大小和 SHA-256。临时镜像 134,217,728 B、
+SHA-256 `69a4dd4379c1834fb51524cf2cf0587a3ba93aa1ca1771dd5903dfc2b82ff0e0`；
+原厂 `boot_a` 快照 201,326,592 B、
+SHA-256 `759eaf09f35771bbdffa8b727dd17dce8a5eb2c608836a4c9d761c199a9a0ecb`；
+XNU 候选 169,951,232 B、
+SHA-256 `9d87eb92d6942b802c05dd103f7c2c477472de462e184470eb8c5acd9696eaa6`。
+`boot_a/b` 各 201,326,592 B；不修改 `vendor_boot_a/b`，其各为
+100,663,296 B。镜像匹配只证明主机文件，不证明设备槽当前内容。
+
+以下 `$S` 是重新确认的唯一 enuma 序列号，`$TWRP` 是
+`D:\Download\ChromeDownload\boot_enuma.img`。执行前须用 `CreateNew`
+原子创建本方案独占的新 claim；claim 已存在即停止，不删除或重放。
+各行只有前一步明确成功且设备身份仍匹配后才能进入下一行。
+
+```powershell
+$TWRP = "D:\Download\ChromeDownload\boot_enuma.img"
+$STOCK_A = "C:\Users\Administrator\Documents\PortingBackup-20261106\legacy-enuma-backups\android-root\20261021T124813939334Z\boot_a.img"
+$XNU = "D:\Code\PortingiOS\enuma\UniXNU-enuma\out\ufs-store-evidence-order-b\boot.img"
+fastboot -s $S devices
+fastboot -s $S getvar product
+fastboot -s $S getvar all
+Get-Item -LiteralPath $TWRP, $STOCK_A, $XNU | Select-Object FullName, Length
+Get-FileHash -LiteralPath $TWRP, $STOCK_A, $XNU -Algorithm SHA256
+```
+
+如枚举多台，须逐台定向查询型号并确认只有一台 enuma。`$STOCK_A`
+和 `$XNU` 的路径见下方恢复清单；槽 a 的不可启动状态在审查中
+解决前，不得把后续命令当作可执行方案。
+
+### A：候选槽 a
+
+```powershell
+$C = [System.IO.File]::Open("D:\Code\PortingiOS\enuma\UniXNU-enuma\.cache\twrp-gpt-slot-a-20261130.claimed", [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None); $C.Dispose()
+fastboot -s $S flash boot_a $TWRP
+fastboot -s $S set_active a
+fastboot -s $S reboot
+```
+
+当前 a 槽 `unbootable=yes`；`set_active a` 对该状态及重试计数的
+实际影响未证，不能仅凭该命令假定 a 可启动。方案覆盖 a 的现有
+boot，保留 vendor_boot_a，不证明其当前内容仍为原厂。经另行授权，
+若仍在 recovery，先执行以下 adb 命令；确认 fastboot 目标及 b 槽
+可启动后，再执行其余命令。若已在 fastboot，跳过 adb 命令：
+
+```powershell
+adb -s $R reboot bootloader
+fastboot -s $S set_active b
+fastboot -s $S reboot
+```
+
+`$R` 为重新识别的 recovery 模式 enuma 序列号；切换模式后重新
+枚举并确认 fastboot 目标，再使用 `$S`。
+
+如另授权恢复 a 的历史原厂镜像，可在上述 `set_active b` 后、
+重启前执行一次 `fastboot -s $S flash boot_a $STOCK_A`；`$STOCK_A`
+是 `C:\Users\Administrator\Documents\PortingBackup-20261106\legacy-enuma-backups\android-root\20261021T124813939334Z\boot_a.img`。
+历史原厂镜像不是已验证的当前 a 槽备份，也不恢复原槽元数据。
+
+### B：候选槽 b
+
+```powershell
+$C = [System.IO.File]::Open("D:\Code\PortingiOS\enuma\UniXNU-enuma\.cache\twrp-gpt-slot-b-20261130.claimed", [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None); $C.Dispose()
+fastboot -s $S flash boot_b $TWRP
+fastboot -s $S reboot
+```
+
+方案不主动切槽，覆盖当前 b 的 boot，保留 vendor_boot_b。经另行
+授权，若仍在 recovery，先执行以下 adb 命令；确认 fastboot 目标后
+再执行其余命令。若已在 fastboot，跳过 adb 命令：
+
+```powershell
+adb -s $R reboot bootloader
+fastboot -s $S flash boot_b $XNU
+fastboot -s $S reboot
+```
+
+`$XNU` 是 `D:\Code\PortingiOS\enuma\UniXNU-enuma\out\ufs-store-evidence-order-b\boot.img`。
+它是上次报告刷入的候选、不是全分区回读，不保证精确恢复或成功启动。
+
+任一写入、切槽或重启失败、中断或断电时停止，不自动重试、
+回刷、切槽或重启；保留输出和 claim，重新识别设备并另行决定。
+成功重启后须重新识别唯一 enuma，确认 adb `recovery`、root UID、
+TWRP 版本、型号、boot ID，再执行一次本文的 GPT 脚本；该脚本
+只采集 userdata 所在 LUN 的四段，不是 nuwa 六个 LU 的 24 次读取。
+11-18 槽 a 的成功记录是 `fastboot boot`，不是刷槽启动；现在
+a 槽状态、vendor_boot、AVB 及启动行为未证，不能声称该配置已复现。

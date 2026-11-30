@@ -75,3 +75,37 @@ root、自动挂载或 boot ID 检查；设备当前状态未确认。
 未启动采集脚本。无 flash 输出或退出码、TWRP 识别或 GPT 结果；
 不声明任一槽位当前内容已回读。正式阶段及存储准入不变
 （`self-checked`）。
+
+## 实机分区查询与 fetch（2026-11-30）
+
+用户决定停止 EGO1 光学路线，转向参考 nuwa 的刷槽后 TWRP 只读
+采集；本轮仅查询，不刷写、不切槽、不重启。`21:44:31 +08:00`
+fastboot 枚举一台，定向查询 `product=enuma`，`devices`、
+`getvar product` 和 `getvar all` 均 exit 0。
+
+本次 bootloader 报告的分区列表中没有 `recovery`、`recovery_a`、
+`recovery_b`；有 `rescue`，但没有证据表明它等同 recovery。
+`boot_a/b` 各 201,326,592 B，`vendor_boot_a/b` 各 100,663,296 B，
+`dtbo_a/b` 各 33,554,432 B，`vbmeta_a/b` 各 131,072 B。
+这不是六个 LU 的 GPT raw 或 GPT CRC 校验。
+
+本次报告 `current-slot=b`、`slot-count=2`、`unlocked=yes`、
+`secure=yes`、`is-userspace=no`、`battery-voltage=4402`；
+`slot-successful:a/b=no`、`slot-unbootable:a=yes`、
+`slot-unbootable:b=no`、`slot-retry-count:a=7`、
+`slot-retry-count:b=6`。槽 a 标记为不可启动，不能将其当作已
+确认可启动；切槽对这些状态的效果也未验证。
+
+新建 `out/fastboot-fetch-20261130-r1/`，ACL 限当前账户与 SYSTEM。
+`21:45:42 +08:00` 一次 `fetch boot_b`、`21:46:05 +08:00`
+一次 `fetch vendor_boot_b` 均 exit 1，客户端均报
+`Unable to get max-fetch-size. Device does not support fetch command.`；
+各产生 0 B 文件，未作备份使用，未重复读取。没有当前两分区的
+全长回读，因此无法精确回滚；历史原厂备份和既有 XNU 候选均
+不能证明当前分区逐字节内容。
+
+11-18 日志记录 TWRP 自动将 `/data`、`/sdcard` 和 `/metadata`
+以 rw 挂载，没有 `/persist` 写入证据。用户已确认 enuma Android
+数据可弃并接受该类未证的启动副作用；`/persist` 红线不变。
+本轮未创建写入 claim、刷写、切槽、重启或运行 GPT 采集；
+原始输出中的 token、序列号和 GPT 摘要不入库（`self-checked`）。
