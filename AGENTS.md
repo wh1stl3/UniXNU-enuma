@@ -7,7 +7,7 @@
 官方设备索引把 enuma 归档为 `SM8250`（系列名）；本仓与 board.toml 一律写 `SM8250-AC`。
 
 ## 基线
-- 2026-11-30 固定 MEDIA 行候选两次 warm 样本的用户提供 `vision` 判读见 `docs/ufs-media-id-probe-device-20261130.md`；冷启动未采样（`self-checked`）。
+- 2026-11-30 固定 MEDIA 行候选两次 warm 与一次用户确认断电冷启动样本的 `vision` 判读见 `docs/ufs-media-id-probe-device-20261130.md`（`self-checked`）。
 - 2026-11-30 旧版 media-id 探针当轮单次 `boot_b` 刷写、未重启，见 `docs/ufs-media-id-probe-device-20261130.md`（`self-checked`）。
 - 2026-11-29 live 等待链 r12 rowtag 单次刷写、重启及用户提供的 `vision` 关键帧判读见 `docs/bootprogress-live-wait-device-20261129.md`（`self-checked`）。
 - 2026-11-29 live 等待链 r11 单次刷写、重启及用户提供的 `vision` 判读见 `docs/bootprogress-live-wait-device-20261129.md`（`self-checked`）。
