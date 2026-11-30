@@ -1170,6 +1170,23 @@ next_action = ["Continue the separately specified host-only live-banner candidat
 evidence = [{ kind = "source", reference = "docs/worktree-backlog-20261128.md", result = "Self-checked per-file content classification and SHA-256; no historical script execution or device access." }]
 
 [[area]]
+id = "enuma-live-wait-lsd-roster"
+status = "planned"
+components = []
+paths = ["candidates/bootprogress-live-banner-20261128/**", "docs/bootprogress-live-banner-20261128.md"]
+inputs = ["R13 candidate source f50391d63a747910c36effc0d9e8eb37b07e9ec2, device repository pre-change HEAD 2c27cb0c62383f6775977b7f7d45dcf6bdad1527, pinned UniXNU 693f5d9cae8a408dd18b39f3f9fdc4228c934241.", "Existing UniXNU/UniXNU-sheng da9fab96aea0b5dcdb3bef730b10397276514dac BootUiTraceCore.h FP walker, MIT."]
+configuration = ["LS per-TID bounded snapshot and three-thread pages replace selector filtering; at most 64 roster entries, four attempts per worker cycle, 24 user FP reads per attempted thread, and 16384 bytes per published snapshot. Other page formats and packaged non-kernel inputs remain unchanged."]
+procedure = ["Build two fresh directories and run pass2 in each; compare images, inspect Legacy ABI, run host fixtures and porting-record check. No device operations."]
+findings = ["The LS sample generation is its scan round; earlier rounds, missing samples, and samples older than six seconds are marked stale. Process or slide changes invalidate the table. The 64-entry roster takes 22 pages at three entries each, with a 40-second page cycle if the roster remains stable.", "Publication copy size is bounded, not its wall-clock lock hold time; the shared snapshot type increases SB copy size too. User stack reads may fault and affect I/O timing, so unchanged normal startup timing is not established."]
+completion = ["Host-only candidate self-checked: two pass1 and two pass2 builds agree; cmp exit 0; four ASan/UBSan fixtures and Legacy ABI 31 checks/358 slots completed. Boot image 169951232 bytes SHA-256 5d62158307ed0f3b21b27187601e5c2bbad15f0acd4c8fc22ca50208b523d45a."]
+limits = ["No device access or runtime claim. A snapshot is not an atomic user stack and a frozen sample is historical. Absolute publication lock duration and lack of startup timing impact are unproven. Deep review and independent verifier remain pending."]
+next_action = ["Parent to arrange deep_reviewer and independent verifier for the final commit and image; do not deploy without separate authorization."]
+evidence = [
+  { kind = "source", reference = "docs/bootprogress-live-banner-20261128.md", result = "Self-checked per-thread fields, page schedule, resource bounds, stale and changed states, and interpretation limits." },
+  { kind = "host", reference = "docs/bootprogress-live-banner-20261128.md", revision = "2c27cb0c62383f6775977b7f7d45dcf6bdad1527", command = "build.py out/bootprogress-live-wait-lsd-roster-20261130-i and -j; pass2 in each; cmp; Legacy ABI inspection", result = "Self-checked on source changes after the pre-change device HEAD: both pass2 manifests identical=true, cross-directory cmp exit 0, boot image SHA-256 5d62158307ed0f3b21b27187601e5c2bbad15f0acd4c8fc22ca50208b523d45a. No device operation." },
+]
+
+[[area]]
 id = "enuma-live-wait-lsd-r13"
 status = "planned"
 components = []

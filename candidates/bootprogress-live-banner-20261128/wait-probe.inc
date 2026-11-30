@@ -116,25 +116,6 @@ wait_ls_thread(task_t task, uint64_t tid)
 	return THREAD_NULL;
 }
 
-static bool
-wait_ls_still_listed(task_t task, uint64_t tid)
-{
-	bool live = false;
-	if (!task_lock_try(task))
-		return false;
-	thread_t thread = task->active ? wait_ls_thread(task, tid) : THREAD_NULL;
-	if (thread) {
-		bool irq = ml_set_interrupts_enabled(false);
-		if (simple_lock_try(&thread->sched_lock, &thread_lck_grp)) {
-			live = !(thread->state & (TH_TERMINATE | TH_TERMINATE2));
-			thread_unlock(thread);
-		}
-		ml_set_interrupts_enabled(irq);
-	}
-	task_unlock(task);
-	return live;
-}
-
 static void wait_capture_task(struct enuma_wait_hop *, task_t, thread_t,
     struct enuma_owner_sample *, struct enuma_ls_pick *);
 
@@ -213,6 +194,7 @@ wait_capture_task(struct enuma_wait_hop *h, task_t task, thread_t selected,
 		h->on_core = h->runnable && machine_thread_on_core(thread);
 		h->event = (uint64_t)thread->wait_event;
 		switches = thread->c_switch;
+		h->switches = switches;
 		h->kstatus = bt_kernel_stack(thread, h->kernel);
 		if (h->kstatus == KSTACK_NO_STACK)
 			h->continuation = wait_continuation(thread);
@@ -358,12 +340,14 @@ wait_capture_ls(struct enuma_wait_channel *channel, const struct enuma_wait_proc
 	uint32_t slide = wait_cache_slide(task);
 	enuma_ls_bind(scan, head->observed, slide);
 	head->status = WAIT_NO_MATCH;
-	if (slide == UINT32_MAX)
-		return;
+	head->cache_slide = slide;
 	struct enuma_ls_coverage *c = &scan->coverage;
 	if (!c->round || c->complete) {
-		if (!task_lock_try(task))
+		if (!task_lock_try(task)) {
+			++c->busy;
 			goto out;
+		}
+		unsigned old_count = scan->count;
 		scan->count = 0;
 		c->partial = false;
 		thread_t thread;
@@ -375,6 +359,7 @@ wait_capture_ls(struct enuma_wait_channel *channel, const struct enuma_wait_proc
 			scan->tids[scan->count++] = thread->thread_id;
 		}
 		task_unlock(task);
+		enuma_ls_roster(scan, old_count);
 		++c->round;
 		c->checked = c->failed = c->truncated = c->truncated24 = 0;
 		c->hit = false;
@@ -382,28 +367,17 @@ wait_capture_ls(struct enuma_wait_channel *channel, const struct enuma_wait_proc
 	}
 	for (unsigned n = 0; n < ENUMA_LS_BATCH && !c->complete; ++n) {
 		struct enuma_wait_hop *h = &draft->hop[1]; /* scratch, never published */
-		struct enuma_owner_sample *o = &draft->owner[1];
 		*h = *head;
 		struct enuma_ls_pick pick = {.tid = scan->tids[c->checked]};
-		wait_capture_task(h, task, THREAD_NULL, o, &pick);
-		if (h->status == WAIT_SAMPLED && h->cache_slide != slide)
+		wait_capture_task(h, task, THREAD_NULL, NULL, &pick);
+		if ((h->status == WAIT_SAMPLED || h->status == WAIT_NO_REGS) && h->cache_slide != slide)
 			enuma_wait_changed(h);
-		bool hit = enuma_ls_selector_hit(h);
-		enuma_ls_account(scan, h, hit, pick.walk, mach_absolute_time());
-		if (hit) {
-			channel->ls_hit = *h;
-			channel->ls_owner = *o;
-		}
+		uint64_t at = mach_absolute_time();
+		enuma_ls_save(scan, c->checked, h, at);
+		enuma_ls_account(scan, h, false, pick.walk, at);
 		memset(h, 0, sizeof(*h));
-		memset(o, 0, sizeof(*o));
-		if (hit)
-			break; /* publish each hit; continue the roster next tick */
 	}
 out:
-	if (c->hit_tid && !wait_ls_still_listed(task, c->hit_tid)) {
-		c->hit_tid = c->hit_at = c->hit_address = 0;
-		c->hit_frame = 0;
-	}
 	if (!wait_identity_current(head, bound) || wait_cache_slide(task) != slide) {
 		enuma_wait_changed(head);
 		memset(&draft->owner[0], 0, sizeof(draft->owner[0]));
@@ -412,14 +386,9 @@ out:
 		memset(&channel->ls_owner, 0, sizeof(channel->ls_owner));
 		return;
 	}
-	if (c->hit_tid) {
-		*head = channel->ls_hit;
-		draft->owner[0] = channel->ls_owner;
-	} else {
-		memset(&channel->ls_hit, 0, sizeof(channel->ls_hit));
-		memset(&channel->ls_owner, 0, sizeof(channel->ls_owner));
-	}
 	draft->ls = *c;
+	draft->ls_count = scan->count;
+	memcpy(draft->ls_samples, scan->samples, sizeof(draft->ls_samples));
 }
 
 static void

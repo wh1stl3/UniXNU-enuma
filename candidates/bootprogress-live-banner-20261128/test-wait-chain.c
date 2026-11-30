@@ -417,6 +417,57 @@ test_channels(void)
 	assert(enuma_wait_read(&channels[1], &view) && view.generation == 8 && view.started == 28);
 }
 
+static void
+test_roster_samples(void)
+{
+	static struct enuma_ls_scan scan;
+	static struct enuma_wait_snapshot snap;
+	struct enuma_wait_hop h = {.status = WAIT_SAMPLED, .switches = 17,
+	    .sleeping = true, .hint = kThreadWaitPortReceive};
+	h.main.entry.pc = 0x1234;
+	h.main.entry.fp = 0x5678;
+	enuma_ls_bind(&scan, (struct enuma_wait_id){7, 9}, 0);
+	scan.count = ENUMA_LS_ROSTER;
+	scan.coverage.round = 1;
+	for (unsigned i = 0; i < scan.count; ++i) {
+		scan.tids[i] = i + 1;
+		enuma_ls_save(&scan, i, &h, 100 + i);
+	}
+	for (unsigned i = 0; i < scan.count; ++i)
+		scan.tids[i] = ENUMA_LS_ROSTER - i;
+	enuma_ls_roster(&scan, ENUMA_LS_ROSTER);
+	assert(!scan.coverage.discarded);
+	assert(scan.samples[0].tid == 64 && scan.samples[0].at == 163);
+	assert(scan.samples[63].tid == 1 && scan.samples[63].at == 100);
+	scan.count = 63;
+	scan.tids[0] = 100;
+	enuma_ls_roster(&scan, ENUMA_LS_ROSTER);
+	assert(scan.coverage.discarded == 2 && scan.samples[0].tid == 100 &&
+	    !scan.samples[0].round);
+	scan.coverage.round = 2;
+	h.status = WAIT_NO_REGS;
+	h.runnable = h.on_core = true;
+	h.sleeping = false;
+	enuma_ls_save(&scan, 0, &h, 200);
+	assert(scan.samples[0].round == 2 && scan.samples[0].switches == 17 &&
+	    scan.samples[0].sample_up == 2 && !scan.samples[0].pc && scan.samples[0].on_core);
+	snap.ls_count = scan.count;
+	memcpy(snap.ls_samples, scan.samples, sizeof(snap.ls_samples));
+	assert(enuma_ls_stale(&snap, 2) == 62);
+	enuma_ls_bind(&scan, (struct enuma_wait_id){7, 10}, 0);
+	assert(!scan.count && !scan.samples[0].tid && !scan.coverage.round && scan.coverage.changed);
+	assert(ENUMA_LS_BATCH == 4 && ENUMA_LS_ROSTER == 64 &&
+	    ENUMA_LS_PAGE_ITEMS == 3 && sizeof(snap) <= 16384);
+	struct enuma_ls_sample worst = {.tid = UINT64_MAX, .sample_up = UINT32_MAX,
+	    .status = WAIT_SAMPLED, .pc = UINT64_MAX, .fp = UINT64_MAX, .error = UINT32_MAX};
+	worst.frames[0] = UINT64_MAX;
+	worst.frames[1] = UINT64_MAX;
+	char rows[ENUMA_WAIT_ROWS][ENUMA_WAIT_COLS] = {{0}};
+	enuma_ls_sample_rows(&worst, UINT32_MAX, UINT64_MAX, 0, false, rows);
+	assert(strstr(rows[3], "+ e=ffffffff"));
+	printf("snapshot bytes=%zu (limit 16384)\n", sizeof(snap));
+}
+
 int
 main(void)
 {
@@ -427,6 +478,7 @@ main(void)
 	test_owner();
 	test_frozen_owner();
 	test_ls_scan();
+	test_roster_samples();
 	test_channels();
 	for (unsigned i = 0; i < ENUMA_WAIT_HOPS; ++i) {
 		struct enuma_wait_hop *h = &snapshot.hop[i];

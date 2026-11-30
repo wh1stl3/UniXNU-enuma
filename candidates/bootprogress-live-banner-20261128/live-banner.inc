@@ -396,10 +396,10 @@ enuma_live_sample_trace(uint64_t generation[ENUMA_WAIT_ROOTS])
 		if (root == ENUMA_LS_ROOT && view->generation) {
 			const struct enuma_ls_coverage *c = &view->ls;
 			snprintf(enuma_live_rows[8 + root], LIVE_COLS,
-			    "LS lsd g=%llx %s r=%u %s checked=%u fail=%u tr8=%u tr24=%u%s age=%llums @%llu.%03llus",
-			    (unsigned long long)view->generation, status, c->round, enuma_ls_result(c),
-			    c->checked, c->failed, c->truncated, c->truncated24, c->partial ? " cap" : "",
-			    age, sampled / 1000, sampled % 1000);
+			    "L g=%llx %s c%u h%u r%u n%u/%u f%u a%u b%u d%u z%u",
+			    (unsigned long long)view->generation, status, c->partial,
+			    c->changed || head->status == WAIT_CHANGED, c->round, c->checked, view->ls_count,
+			    c->failed, c->truncated, c->truncated24, c->discarded, c->busy);
 		} else if (view->generation) {
 			snprintf(enuma_live_rows[8 + root], LIVE_COLS,
 			    "%s %s first gen=%llu age=%llums sample_up=%llu.%03llus %s cache_slide=%s",
@@ -410,6 +410,51 @@ enuma_live_sample_trace(uint64_t generation[ENUMA_WAIT_ROOTS])
 			snprintf(enuma_live_rows[8 + root], LIVE_COLS,
 			    "%s %s first gen=0 age=na sample_up=na %s cache_slide=na",
 			    enuma_wait_label[root], enuma_wait_focus[root], status);
+		}
+		if (root == ENUMA_LS_ROOT && root == page.root) {
+			if (ls_chain.key != page.window) {
+				ls_chain.key = page.window;
+				ls_chain.valid = fresh;
+				if (fresh)
+					ls_chain.sample = *view;
+			} else if (!fresh || !enuma_wait_same(ls_chain.sample.hop[0].observed, head->observed) ||
+			    ls_chain.sample.hop[0].cache_slide != head->cache_slide) {
+				ls_chain.valid = 0;
+			}
+			memset(&enuma_live_rows[LIVE_DIAG_ROWS], 0,
+			    ENUMA_WAIT_HOPS * ENUMA_WAIT_ROWS * LIVE_COLS);
+			if (ls_chain.valid) {
+				const struct enuma_wait_snapshot *f = &ls_chain.sample;
+				unsigned pages = (f->ls_count + ENUMA_LS_PAGE_ITEMS - 1) / ENUMA_LS_PAGE_ITEMS;
+				if (!pages)
+					pages = 1;
+				unsigned index = (unsigned)(((page.window - 2) / ENUMA_WAIT_ROOTS) % pages);
+				unsigned stale = 0;
+				for (unsigned i = 0; i < f->ls_count; ++i) {
+					const struct enuma_ls_sample *s = &f->ls_samples[i];
+					bool expired = !s->at || now < s->at || enuma_diag_ms(now - s->at) > stale_ms;
+					stale += expired || !s->sample_up || s->sample_up != view->ls.round;
+				}
+				snprintf(enuma_live_rows[0], LIVE_COLS,
+				    "LS page=%u/%u N=%u stale=%u p%d id=%llx snap=L%llx round=%u",
+				    index + 1, pages, f->ls_count, stale,
+				    f->hop[0].observed.pid, (unsigned long long)f->hop[0].observed.task_id,
+				    (unsigned long long)f->generation, view->ls.round);
+				for (unsigned i = 0; i < ENUMA_LS_PAGE_ITEMS; ++i) {
+					unsigned slot = index * ENUMA_LS_PAGE_ITEMS + i;
+					if (slot >= f->ls_count)
+						break;
+					const struct enuma_ls_sample *s = &f->ls_samples[slot];
+					bool expired = !s->at || now < s->at || enuma_diag_ms(now - s->at) > stale_ms;
+					enuma_ls_sample_rows(s, view->ls.round, (unsigned long long)f->generation,
+					    enuma_diag_ms(s->at), expired,
+					    &enuma_live_rows[LIVE_DIAG_ROWS + i * ENUMA_WAIT_ROWS]);
+				}
+			} else {
+				snprintf(enuma_live_rows[0], LIVE_COLS, "LS snapshot=unavailable %s", status);
+				snprintf(enuma_live_rows[LIVE_DIAG_ROWS], LIVE_COLS, "LS stale/changed/timeout");
+			}
+			continue;
 		}
 		if (root == page.root) {
 			const bool ls = root == ENUMA_LS_ROOT;

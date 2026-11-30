@@ -11,7 +11,9 @@ enum { ENUMA_WAIT_ROOTS = 2, ENUMA_WAIT_HOPS = 3, ENUMA_WAIT_ROWS = 4, ENUMA_WAI
     ENUMA_WAIT_STALE_SEC = 6, ENUMA_OWNER_FRAMES = 24, ENUMA_WAIT_FRAME_COLS = 4,
     ENUMA_OWNER_PAGES = ENUMA_OWNER_FRAMES / ENUMA_WAIT_FRAME_COLS,
     ENUMA_CHAIN_PAGES = BT_FRAMES / ENUMA_WAIT_FRAME_COLS,
-    ENUMA_LS_ROOT = 1, ENUMA_LS_ROSTER = 64, ENUMA_LS_BATCH = 4 };
+    ENUMA_LS_ROOT = 1, ENUMA_LS_ROSTER = 64, ENUMA_LS_BATCH = 4,
+    ENUMA_LS_PAGE_ITEMS = 3, ENUMA_LS_USER_FRAMES = 2,
+    ENUMA_LS_KERNEL_FRAMES = 3 };
 _Static_assert(ENUMA_OWNER_FRAMES <= sizeof(((struct bt_main *)0)->frames) / sizeof(uint64_t),
     "owner frames fit snapshot");
 enum enuma_wait_status {
@@ -32,14 +34,21 @@ struct enuma_wait_hop {
 	struct enuma_wait_id expected, observed, peer;
 	uint64_t tid, event, kernel[12], continuation;
 	uint32_t cache_slide;
-	unsigned status, state, hint, kstatus;
+	unsigned status, state, hint, kstatus, switches;
 	bool sleeping, runnable, on_core;
 	char name[32];
 };
 struct enuma_ls_coverage {
 	uint64_t hit_at, hit_tid, hit_address;
-	unsigned round, checked, failed, truncated, truncated24, hit_frame;
-	bool complete, partial, hit;
+	unsigned round, checked, failed, truncated, truncated24, hit_frame, discarded, busy;
+	bool complete, partial, hit, changed;
+};
+struct enuma_ls_sample {
+	uint64_t tid, at, pc, lr, fp, frames[ENUMA_LS_USER_FRAMES];
+	uint64_t kernel[ENUMA_LS_KERNEL_FRAMES], continuation;
+	int64_t syscall;
+	unsigned sample_up, round, status, state, hint, switches, kstatus, error;
+	bool sleeping, runnable, on_core;
 };
 struct enuma_ls_scan {
 	struct enuma_wait_id id;
@@ -47,10 +56,14 @@ struct enuma_ls_scan {
 	unsigned count;
 	uint64_t tids[ENUMA_LS_ROSTER];
 	struct enuma_ls_coverage coverage;
+	struct enuma_ls_sample samples[ENUMA_LS_ROSTER];
+	struct enuma_ls_sample previous[ENUMA_LS_ROSTER];
 };
 struct enuma_wait_snapshot {
 	uint64_t generation, started;
 	struct enuma_ls_coverage ls;
+	struct enuma_ls_sample ls_samples[ENUMA_LS_ROSTER];
+	unsigned ls_count;
 	struct enuma_wait_hop hop[ENUMA_WAIT_HOPS];
 	struct enuma_owner_sample {
 		struct enuma_wait_hop thread;
@@ -58,6 +71,7 @@ struct enuma_wait_snapshot {
 		bool applicable;
 	} owner[ENUMA_WAIT_HOPS];
 };
+_Static_assert(sizeof(struct enuma_wait_snapshot) <= 16384, "bounded publication copy");
 struct enuma_wait_channel {
 	struct enuma_wait_snapshot draft, latest;
 	struct enuma_ls_scan ls;
@@ -187,10 +201,104 @@ static inline void
 enuma_ls_bind(struct enuma_ls_scan *scan, struct enuma_wait_id id, uint32_t slide)
 {
 	if (!enuma_wait_same(scan->id, id) || scan->slide != slide) {
+		bool changed = scan->id.task_id != 0;
 		memset(scan, 0, sizeof(*scan));
 		scan->id = id;
 		scan->slide = slide;
+		scan->coverage.changed = changed;
 	}
+}
+
+static inline void
+enuma_ls_roster(struct enuma_ls_scan *scan, unsigned old_count)
+{
+	memcpy(scan->previous, scan->samples, sizeof(scan->samples));
+	memset(scan->samples, 0, sizeof(scan->samples));
+	unsigned kept = 0;
+	for (unsigned i = 0; i < scan->count; ++i) {
+		scan->samples[i].tid = scan->tids[i];
+		for (unsigned j = 0; j < old_count; ++j) {
+			if (scan->previous[j].tid == scan->tids[i]) {
+				scan->samples[i] = scan->previous[j];
+				++kept;
+				break;
+			}
+		}
+	}
+	scan->coverage.discarded += old_count - kept;
+}
+
+static inline void
+enuma_ls_save(struct enuma_ls_scan *scan, unsigned slot, const struct enuma_wait_hop *h,
+    uint64_t at)
+{
+	struct enuma_ls_sample *s = &scan->samples[slot];
+	uint64_t tid = scan->tids[slot];
+	memset(s, 0, sizeof(*s));
+	s->tid = tid;
+	s->at = at;
+	s->sample_up = scan->coverage.round;
+	s->round = scan->coverage.round;
+	s->status = h->status;
+	s->state = h->state;
+	s->hint = h->hint;
+	s->switches = h->switches;
+	s->kstatus = h->kstatus;
+	s->sleeping = h->sleeping;
+	s->runnable = h->runnable;
+	s->on_core = h->on_core;
+	memcpy(s->kernel, h->kernel, sizeof(s->kernel));
+	s->continuation = h->continuation;
+	if (h->status == WAIT_SAMPLED) {
+		s->syscall = (int64_t)h->main.entry.trap;
+		s->pc = h->main.entry.pc;
+		s->lr = h->main.entry.lr;
+		s->fp = h->main.entry.fp;
+		s->error = h->main.entry.error;
+		memcpy(s->frames, h->main.frames, sizeof(s->frames));
+	}
+}
+
+static inline unsigned
+enuma_ls_stale(const struct enuma_wait_snapshot *s, unsigned current_round)
+{
+	unsigned stale = 0;
+	for (unsigned i = 0; i < s->ls_count; ++i)
+		stale += !s->ls_samples[i].sample_up || s->ls_samples[i].sample_up != current_round;
+	return stale;
+}
+
+static inline void
+enuma_ls_sample_rows(const struct enuma_ls_sample *s, unsigned current_round,
+    unsigned long long generation, unsigned long long sample_ms, bool expired,
+    char rows[ENUMA_WAIT_ROWS][ENUMA_WAIT_COLS])
+{
+	const char *state = s->status != WAIT_SAMPLED && s->status != WAIT_NO_REGS ? "NA" :
+	    s->sleeping ? "WAIT" : s->on_core ? "ONCPU" : s->runnable ? "RUNNABLE" : "OTHER";
+	const char *age = expired || !s->sample_up || s->sample_up != current_round ? "STALE" : "CURRENT";
+	snprintf(rows[0], ENUMA_WAIT_COLS, "L g=%llx s=%x t=%llx %s %s status=%u up=%llu.%03llus",
+	    generation, s->sample_up, (unsigned long long)s->tid, age, state, s->status, sample_ms / 1000, sample_ms % 1000);
+	if (s->status == WAIT_SAMPLED)
+		snprintf(rows[1], ENUMA_WAIT_COLS, "L g=%llx s=%x t=%llx hint=%u/%s sys=%lld cs=%u",
+		    generation, s->sample_up, (unsigned long long)s->tid, s->hint, enuma_wait_kind(s->hint),
+		    (long long)s->syscall, s->switches);
+	else if (s->status == WAIT_NO_REGS)
+		snprintf(rows[1], ENUMA_WAIT_COLS, "L g=%llx s=%x t=%llx hint=%u/%s sys=na cs=%u",
+		    generation, s->sample_up, (unsigned long long)s->tid, s->hint, enuma_wait_kind(s->hint), s->switches);
+	else
+		snprintf(rows[1], ENUMA_WAIT_COLS, "L g=%llx s=%x t=%llx hint=na sys=na cs=na",
+		    generation, s->sample_up, (unsigned long long)s->tid);
+	snprintf(rows[2], ENUMA_WAIT_COLS, "L g=%llx s=%x t=%llx k=%u cont=%llx K0=%llx%s",
+	    generation, s->sample_up, (unsigned long long)s->tid, s->kstatus, (unsigned long long)s->continuation,
+	    (unsigned long long)s->kernel[0], s->kernel[1] ? "+" : "");
+	if (s->status == WAIT_SAMPLED)
+		snprintf(rows[3], ENUMA_WAIT_COLS, "L g=%llx s=%x t=%llx P=%llx B=%llx F=%llx%s e=%x",
+		    generation, s->sample_up, (unsigned long long)s->tid, (unsigned long long)s->pc,
+		    (unsigned long long)s->fp, (unsigned long long)s->frames[0],
+		    s->frames[1] ? "+" : "", s->error);
+	else
+		snprintf(rows[3], ENUMA_WAIT_COLS, "L g=%llx s=%x t=%llx user=unavailable",
+		    generation, s->sample_up, (unsigned long long)s->tid);
 }
 
 static inline bool
@@ -352,6 +460,7 @@ enuma_wait_changed(struct enuma_wait_hop *h)
 	h->continuation = 0;
 	h->cache_slide = UINT32_MAX;
 	h->state = h->hint = 0;
+	h->switches = 0;
 	h->kstatus = KSTACK_NA;
 	h->sleeping = h->runnable = h->on_core = false;
 	h->peer = (struct enuma_wait_id){0};
