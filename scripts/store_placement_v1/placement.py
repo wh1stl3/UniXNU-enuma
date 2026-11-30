@@ -68,7 +68,8 @@ def overlay_digest(body):
 @dataclass(frozen=True)
 class Observation:
     """Host fixture facts: frozen, same LU snapshot; no runtime evidence producer."""
-    media_identity: bytes
+    manufacturer_id_bytes: bytes
+    serial_descriptor: bytes
     lun: int
     logical_block_bytes: int
     last_lba: int
@@ -119,6 +120,15 @@ def anchor_digest(anchor):
     require(isinstance(anchor, bytes) and len(anchor) == 395 and anchor[:8] == b'VROOTKEY' and
             anchor[8] & 128 and anchor[391] & 1 and anchor[392:] == b'\x01\x00\x01', 'owner anchor')
     return sha256(anchor).digest()
+
+
+def media_digest(manufacturer_id_bytes, serial_descriptor):
+    # RootMediaIdentity.h accepts the UFS response; this boundary checks its byte shape.
+    require(isinstance(manufacturer_id_bytes, bytes) and len(manufacturer_id_bytes) == 2 and
+            isinstance(serial_descriptor, bytes) and 4 <= len(serial_descriptor) <= 254 and
+            len(serial_descriptor) % 2 == 0 and serial_descriptor[0] == len(serial_descriptor) and
+            serial_descriptor[1] == 5, 'media descriptor encoding')
+    return sha256(b'ENUUFS01' + manufacturer_id_bytes + serial_descriptor).digest()
 
 
 def root_layout(raw, partition_blocks):
@@ -176,8 +186,8 @@ def store_window(part_first, part_end, total, image_bytes, reserve, seed_bytes):
 
 
 def observed_body(read, obs, crypto, anchor, install_uuid, epoch, overlay_uuid):
-    require(obs.lun == 0 and isinstance(obs.media_identity, bytes) and 0 < len(obs.media_identity) <= 255,
-            'missing/unsupported medium identity')
+    require(obs.lun == 0, 'unsupported medium LU')
+    media_id = media_digest(obs.manufacturer_id_bytes, obs.serial_descriptor)
     require(isinstance(obs.seed_sha256, bytes) and len(obs.seed_sha256) == 32 and
             type(obs.seed_bytes) is int and BLOCK <= obs.seed_bytes <= MAX_U64 and
             obs.seed_bytes % BLOCK == 0 and obs.seed_kind == (1 if obs.seed_bytes <= 1 << 31 else 2),
@@ -199,7 +209,7 @@ def observed_body(read, obs, crypto, anchor, install_uuid, epoch, overlay_uuid):
     return encode(dict(
         magic=MAGIC, version=1, bodyBytes=BODY, anchorSHA256=key_hash,
         installUUID=install_uuid, policyEpoch=epoch, overlayUUID=overlay_uuid,
-        mediaIDHash=sha256(b'ENUUFS01' + struct.pack('<I', len(obs.media_identity)) + obs.media_identity).digest(),
+        mediaIDHash=media_id,
         lun=obs.lun, logicalBlockBytes=obs.logical_block_bytes, lunBlockCount=total, diskGUID=disk,
         partitionTypeGUID=user['type_guid'], partitionGUID=user['guid'], partFirst=user['start'],
         partEnd=user['end'], gptSnapshotSHA256=gpt_digest, rootManifestSHA256=sha256(raw).digest(),
@@ -218,6 +228,8 @@ def verify(envelope, pin, anchor, read, obs, crypto):
     require(crypto.signature(anchor, body, BODY, signature) == 1, 'placement signature')
     require(fields['installUUID'] == pin.install_uuid and fields['policyEpoch'] == pin.epoch and
             sha256(envelope).digest() == pin.envelope_sha256, 'placement pin (install/epoch/envelope)')
+    require(fields['mediaIDHash'] == media_digest(obs.manufacturer_id_bytes, obs.serial_descriptor),
+            'placement observation mismatch: media identity')
     require(body == observed_body(read, obs, crypto, anchor, pin.install_uuid, pin.epoch, fields['overlayUUID']),
             'placement observation mismatch')
 

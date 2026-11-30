@@ -72,7 +72,7 @@ def probe_target(text):
 ''')
 
 
-def build(out, compare):
+def build(out, compare, extend=None):
     need(out.parent == DEVICE / "out" and not out.exists(), "fresh device out/ child required")
     media = runpy.run_path(str(PROBE / "build.py"))
     r = runpy.run_path(str(DEVICE / "scripts/rebuild-sheng-ufs-r64.py"))
@@ -111,6 +111,8 @@ def build(out, compare):
     path = source / "native/NativeUfs.cpp"
     original = path.read_text()
     modified = probe_source(media["stage"](original))
+    if extend is not None:
+        modified = extend(source, modified)
     path.write_text(modified)
     for name in ("video_console.c", "renderer.inc"):
         shutil.copyfile(R13 / name, out / name)
@@ -206,8 +208,15 @@ def build(out, compare):
         done = find("enumaMediaIdentityTerminalEv")
         query = find("hostReadIdentityDescriptorEhhPhmPj")
         refresh, paint, live = map(find, (" _enuma_bp_refresh", " _enuma_media_panel_sample", " _enuma_live_refresh"))
+        evidence = tuple(find(s) for s in (
+            "enumaStoreEvidenceERKNS_16UfsMediaIdentityE",
+            "collectStoreEvidenceERNS_15EvidenceCaptureERNS_10RootLayoutEPhRA2_A48_hRNS_12EvidenceSeedE",
+            "findRootLayoutEPNS_10RootLayoutEPPKcPNS_15EvidenceCaptureE",
+            "evidenceReadEPNS_15EvidenceCaptureENS_12EvidenceReadEyjPh", "hostRead4kEhyjPv",
+            "hostScsiDirEhPKhjjjjPj",
+        )) if extend is not None else ()
         dis = call("calls-" + file, ["llvm-objdump", "-d", "--disassemble-symbols=" +
-            ",".join((root, done, query, refresh, paint, live)), full])
+            ",".join((root, done, query, refresh, paint, live, *evidence)), full])
         labels = re.split(r"(?m)^[0-9a-f]+ <([^>]+)>:\n", dis)
         sections = dict(zip(labels[1::2], labels[2::2], strict=True))
         def edges(a, b):
@@ -216,6 +225,20 @@ def build(out, compare):
         need(edges(refresh, paint) == 1 and edges(live, paint) == 0, "MEDIA line escaped early sampler")
         need(not re.search(r"\b(?:bl|b)\b[^\n]*<[^>\n]*(?:hostWrite4k|hostSyncCache|findRootLayout|hostStoreOpen|hostQueryRead|hostWarmBringUp)", sections[done]),
              "terminal transport escaped")
+        if evidence:
+            collect, reads, layout, capture, read4k, scsi = evidence
+            need(edges(done, collect) == 1 and edges(collect, reads) == 1 and
+                 edges(root, collect) == edges(root, reads) == 0, "maintenance branch isolation")
+            # The null-capture branch tail-calls the same reader; each branch reads once.
+            need(edges(root, layout) == edges(reads, layout) == 1 and edges(capture, read4k) == 2 and
+                 edges(layout, capture) == 3 and edges(layout, read4k) == 0 and
+                 edges(root, read4k) == edges(root, scsi) == edges(capture, scsi) == 0,
+                 "normal root UFS command edges")
+            need(edges(reads, scsi) == 1 and edges(reads, read4k) == 2,
+                 "maintenance capacity and backup GPT command edges")
+            for sym in (collect, reads):
+                need(not re.search(r"\b(?:bl|b)\b[^\n]*<[^>\n]*(?:hostWrite4k|hostSyncCache|hostStoreOpen|registerService|hostWarmBringUp)", sections[sym]),
+                     "maintenance write/publication edge")
     image = out / "payload.img"
     shutil.copyfile(R13 / "payload.img", image)
     old_toml = p["read_member"](image, "unixnu.toml").decode()

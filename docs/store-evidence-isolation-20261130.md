@@ -1,0 +1,41 @@
+# ENUSTOR1：终止式维护候选与正常启动证据分离
+
+`self-checked`，基于冻结 r64 ShengUfs 和 r13 包。只在候选构建启用；默认构建、固件、`storeBound`、mode 1/2、root 发布和普通 root I/O 不改。未接设备、刷写、重启或签发实机政策。
+
+## A. 终止式维护
+
+`enuma-media-id=1` 仍经原参数门禁、`startRoot()` 单次 claim 和 `hostBringUp()`；原 READ DESCRIPTOR 成功后，从同一个 host、同一调用取得 LUN 0 RC10、主 GPT header/entries、完整 SHNGROOT 块、容量末址上的备 GPT header 及备 entries。RC10 饱和、非 4K、不符实际容量的范围、备表校验/一致性失败均停止；没有提交重试、写、SYNC、reset 或 root/Data 发布。维护代码调用原 `findRootLayout()`（读范围以 RC10 约束）及临时、未 attach 的 `NativeUfsBlock::configure()`；在原 `vr_open()` 接受后，按 OS/SystemOS 角色对接受的 envelope 取 SHA-384，释放临时对象。
+
+`StoreEvidence.inc` 从 `/chosen/memory-map/PackedRAMDisk` 量测实际加载的 DBR 字节、逻辑长度及展开后的 seed SHA-256，拒绝第二个 `RAMDisk` 属性，不运行 RamBlock 挂载/attachStore 或内核 APFS 解析。本候选只支持 packed、逻辑大小不超过 2 GiB（V1 kind 1）。`ENUSTOR1_MAINT` 九行固定记录只输出几何和摘要，最后一行是 acquisition-complete，不是校验或授权；失败以 `denied` 标记（身份或进入失败沿用 `ENUMA_MEDIA_ID TERMINAL denied`）。同一 `startRoot()` 栈采集，host 不可用或 poison 时不输出成功；没有跨调用缓存。未改变既有终止探针返回 false 后的 root-wait 行为。
+
+离线 `validate_terminal()` 要求来自同一次完整记录，按原 `gpt.snapshot()` 校验两套原始 GPT、比较规范摘要，并校验完整 SHNGROOT、双策略签名与窗口角色/镜像绑定。目标端不导出 GPT/SHNGROOT 原始数据；签发方必须另有可逐字节匹配的本地原始块副本，否则不能完成离线复核。`offline_seed.inspect_data_uuid()` 按相同 packed 内容展开后，在 macOS 只读、无挂载 attach，按确切 physical store 找唯一 APFS Data 角色卷 UUID；不使用 container UUID 或启动参数。DBR 字节和逻辑摘要均已绑定才执行 APFS 检查。主机 fixture 覆盖 plist 选择，未在 macOS 实跑新 adapter，未签发。转录不是已认证载体，不能把多次日志拼作同次记录。
+
+复用：本仓 `67a5b57` 的 `RootMediaIdentity`/终止入口、`04dc22a` 的 r13 重包和冻结 r64 的 RootLayout/VerifiedRoot 调用；`UniXNU@693f5d9c` 的 `SparseDisk.h`、`packed_ramdisk.py`、`seed-data-grow.py` 中 raw attach/PhysicalStores 匹配（BSD-2-Clause-Patent）。V1 媒体编码和旧格式拒绝见 [V1 记录](store-owner-binding-v1-host-20261129.md)。
+
+## B. 正常启动与开放阻塞
+
+目标候选只在原三次 root layout 读取完成处旁路采样主 GPT 与 SHNGROOT，在 root validation 阶段从已经过 `vr_open` 的窗口取策略摘要。正常分支的 capture 没有 RC10 数据，且不读备表或介质 ID；正常 RamBlock 唯一选卷也尚未发生。一次性局部采样随 root 准备结束销毁，未增加 write 窗或供下一代 host 重用的状态。`ENUSTOR1_NORMAL incomplete` 标记拒绝；不是目标端签名声明比较已接入。目标端仍缺可信 ENUSTOR1 envelope/pin 输入与同次所选 seed 证据，不造未审的 handoff ABI。
+
+主机 `compare_normal()` 复用签名、完整 pin 和 V1 逐字节比对，仅接受本次启动内存快照或返回 `MISSING`/`STALE`/`MISMATCH`；即使全匹配也只返回 `MATCH_NO_GRANT`。维护收据不能补齐正常启动证据。另案 deep 需确定正常启动的备 GPT、媒体 ID、实际容量来源（固件交接或独立 host）、排他和 reset/poison/布局变化失效机制；不把查询搬到固件就宣称隔离。
+
+## 自检与复跑
+
+- 23 项 placement/evidence fixture、3 种媒体配置通过。只换介质、只改备表并重算 CRC、整组旧代或旧代备表、缺字段均拒绝；正常比较和对照组的合成 root 轨迹相同：`READ(1,1), READ(2,4), READ(256,1)`、只读 root 发布、`READ(257,1)`，最后读取同一页。没有 write/sync/reset/open。
+- native 和 prelink 反汇编检查：`startRoot` 只有一处原 layout 入口，layout 包装三个读点，每次走原 `hostRead4k()`；root 不直接调用维护收集器、RC10 或额外 READ。两条互斥读取边对应有/无 capture；原普通读数据路径未改。仅终止分支有两次描述符读、RC10 和两次备表读；检查了限制的直接调用边，不是实机命令轨迹。宏关闭的指令/重定位与冻结 r64 相同。
+- `out/ufs-store-evidence-20261130-{d,f}/boot.img` 跨目录复建后 `cmp` 一致；169,951,232 B，SHA-256 `77b2bd9af854fc9aab04db8e847da9ba903b2006dbc88e1afc20e2b603930d58`。相对 r13 FAT 只替换内核和参数成员，seed、ADT 和 trustcache 不变。
+
+设备仓运行测试及重包（独立 verifier 使用两个新目录）：
+
+```sh
+python3 -B scripts/tests/test_enuma_store_v1.py -q
+python3 -B scripts/tests/test_enuma_ufs_media_identity.py -q
+p=/home/wh1stl3/.local/bin/python3.11
+b=candidates/ufs-store-evidence-20261130/build.py
+a=out/ufs-store-evidence-verifier-a
+z=out/ufs-store-evidence-verifier-b
+"$p" -B "$b" "$a"
+"$p" -B "$b" "$z" --pass2 "$a"
+cmp "$a/boot.img" "$z/boot.img"
+```
+
+同时复跑 `porting-record`。deep 审核终止范围、实际政策/seed 来源、采样窗口、故障退出与正常路径的命令限制，再决定有无下一步目标端验证。

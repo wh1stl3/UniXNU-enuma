@@ -22,6 +22,8 @@ VR_PIN = '974f043d0c71ba2e60331483a41c6c6d35274ee3'
 VR = BASE / 'kits/VerifiedRoot'
 sys.path.insert(0, str(SCRIPTS))
 from store_placement_v1 import gpt, placement as p
+from store_placement_v1 import evidence as e
+from store_placement_v1 import offline_seed
 from prepare_enuma_root_image import header as root_header
 
 
@@ -135,7 +137,8 @@ class StoreV1Tests(unittest.TestCase):
             entries.append(dict(name=name, offset=i * BLOCK, bytes=BLOCK, sha256=h(window).hex()))
             policies.append((directory / 'manifest.bin').read_bytes())
         cls.root = root_header(entries, 3 * BLOCK)
-        cls.obs = p.Observation(b'synthetic-ufs-A', 0, BLOCK, TOTAL - 1, 512,
+        cls.obs = p.Observation(bytes.fromhex('0123'), bytes.fromhex('0a054f60000000580020'),
+                                0, BLOCK, TOTAL - 1, 512,
                                 *policies, 1, h(b'\0' * BLOCK), BLOCK, uuid.UUID(int=12).bytes)
         cls.disk = fixture(cls.root)
         read = FaultLU(cls.disk).read
@@ -184,6 +187,121 @@ class StoreV1Tests(unittest.TestCase):
         self.assertEqual((output / 'manifest.bin').read_bytes(), self.obs.os_policy)
         self.assertEqual((output / 'anchor.bin').read_bytes(), self.anchor)
 
+    def evidence_fixture(self, source, generation, observations, backup=True, disk=None):
+        disk = self.disk if disk is None else disk
+        ranges = [(1, 1), (2, 4), (USER, 1)]
+        if backup:
+            ranges += [(TOTAL - 1, 1), (TOTAL - 5, 4)]
+        records = tuple(e.CapturedRead(generation, lba, count, b''.join(bytes(disk[i])
+                           for i in range(lba, lba + count))) for lba, count in ranges)
+        return e.Snapshot(source, generation, observations, records)
+
+    def test_maintenance_requires_complete_current_receipt(self):
+        generation = object()
+        capture = self.evidence_fixture(e.Source.MAINTENANCE, generation, self.obs)
+        build = lambda snap, host: e.maintenance_body(snap, host, self.crypto, self.anchor, INSTALL, 2, OVERLAY)
+        self.assertEqual(build(capture, generation), self.body)
+        with self.assertRaisesRegex(ValueError, 'not a current maintenance capture'):
+            build(capture, object())
+        for bad in (replace(capture, observation=None),
+                    self.evidence_fixture(e.Source.MAINTENANCE, generation, self.obs, backup=False)):
+            with self.assertRaises(e.MissingRead):
+                build(bad, generation)
+        self.assertEqual(e.compare_normal(capture, generation, self.envelope, self.pin,
+                                         self.anchor, self.crypto), e.Result.STALE)
+
+    def test_terminal_receipt_binds_offline_inputs(self):
+        packed_format = load(BASE / 'drivers/DarwinBoot/Test/packed_ramdisk.py')
+        packed = struct.pack('<8sIIQQ', b'DBRDISK1', 1, BLOCK, BLOCK, 0)
+        generation = object()
+        snap = self.evidence_fixture(e.Source.MAINTENANCE, generation, self.obs)
+        f = p.decode(self.body)
+        rows = [f'geometry lun=0 last={TOTAL - 1} block=4096 seed_bytes=32 seed_logical=4096']
+        for key, digest in dict(media=f['mediaIDHash'], gpt=f['gptSnapshotSHA256'],
+                                root=f['rootManifestSHA256'], os=f['osPolicySHA384'],
+                                systemos=f['systemOsPolicySHA384'], packed=h(packed),
+                                seed=f['seedSHA256']).items():
+            rows.append(f'{key}={digest.hex()}')
+        rows.append('terminal acquisition-complete; offline validation required; no grant')
+        rows = ['ENUSTOR1_MAINT ' + row for row in rows]
+        def check(lines=rows, snap=snap, host=generation, volume=lambda *_: self.obs.data_uuid):
+            return e.validate_terminal(lines, snap, host, self.crypto, self.anchor,
+                                       packed, packed_format, volume)
+        self.assertEqual(check(), f['mediaIDHash'])
+        with self.assertRaisesRegex(ValueError, 'volume identity'):
+            check(volume=lambda *_: bytes(16))
+        with self.assertRaisesRegex(ValueError, 'not a current'):
+            check(host=object())
+        with self.assertRaisesRegex(ValueError, 'failed or mixed'):
+            check(rows + rows)
+        for i in (2, 3, 4, 5, 6, 7):
+            bad = list(rows)
+            bad[i] = bad[i][:-1] + ('0' if bad[i][-1] != '0' else '1')
+            with self.subTest(row=i), self.assertRaises(ValueError):
+                check(bad)
+
+    def test_offline_seed_requires_unique_data_role_from_exact_store(self):
+        target = uuid.UUID(bytes=self.obs.data_uuid)
+        data = dict(Roles=['Data'], APFSVolumeUUID=str(target))
+        volumes = [dict(Roles=['System'], APFSVolumeUUID=str(uuid.UUID(int=99))), data]
+        container = dict(APFSContainerUUID=str(uuid.UUID(int=98)),
+                         PhysicalStores=[{'DeviceIdentifier': 'disk3'}], Volumes=volumes)
+        listing = dict(Containers=[container])
+        self.assertEqual(offline_seed.data_uuid(listing, 'disk3'), target.bytes)
+        with self.assertRaisesRegex(ValueError, 'container'):
+            offline_seed.data_uuid(listing, 'disk4')
+        for bad in ([volumes[0]], [data, data]):
+            with self.assertRaisesRegex(ValueError, 'Data role'):
+                offline_seed.data_uuid(dict(Containers=[dict(container, Volumes=bad)]), 'disk3')
+
+    def test_normal_snapshot_gate_leaves_root_trace_unchanged(self):
+        generation = object()
+        good = self.evidence_fixture(e.Source.NORMAL, generation, self.obs)
+        no_backup = self.evidence_fixture(e.Source.NORMAL, generation, self.obs, backup=False)
+        other_medium = replace(good, observation=replace(self.obs, manufacturer_id_bytes=b'\x23\x01'))
+        stale = replace(good, generation=object())
+        stale_backup = replace(good, reads=(*good.reads[:-1], replace(good.reads[-1], generation=object())))
+        disk = dict(self.disk)
+        back_lba = TOTAL - 5
+        entry_block = bytearray(disk[back_lba])
+        entry_block[128 + 48] ^= 1
+        disk[back_lba] = entry_block
+        back_header = bytearray(disk[TOTAL - 1])
+        table = b''.join(disk[i] for i in range(back_lba, TOTAL - 1))
+        struct.pack_into('<I', back_header, 88, zlib.crc32(table))
+        crc_header(back_header)
+        disk[TOTAL - 1] = back_header
+        other_backup = self.evidence_fixture(e.Source.NORMAL, generation, self.obs, disk=disk)
+
+        def boot(snapshot):
+            lu = FaultLU({**self.disk, USER + 1: bytes([1]) * BLOCK})
+            lu.read(1, 1)
+            lu.read(2, 4)
+            lu.read(USER, 1)
+            # The model's root publication is independent of Data comparison.
+            states = ['readonly-root-published']
+            result = None
+            if snapshot is not None:
+                result = e.compare_normal(snapshot, generation, self.envelope, self.pin,
+                                          self.anchor, self.crypto)
+            root_page = lu.read(USER + 1, 1)
+            return result, (lu.calls, states, root_page)
+
+        _, baseline = boot(None)
+        for label, snapshot, expected in (
+            ('no backup', no_backup, e.Result.MISSING),
+            ('no media/capacity/seed receipt', replace(good, observation=None), e.Result.MISSING),
+            ('different media only', other_medium, e.Result.MISMATCH),
+            ('different backup only', other_backup, e.Result.MISMATCH),
+            ('different host generation', stale, e.Result.STALE),
+            ('stale backup from another host', stale_backup, e.Result.STALE),
+            ('matches, still no grant', good, e.Result.MATCH_NO_GRANT),
+        ):
+            with self.subTest(label=label):
+                result, trace = boot(snapshot)
+                self.assertEqual(result, expected)
+                self.assertEqual(trace, baseline)
+
     def test_fixed_vector(self):
         gold = json.loads(Path(__file__).with_name('enuma_store_v1_golden.json').read_text())
         body, anchor, sig = (bytes.fromhex(gold[key]) for key in ('body', 'anchor', 'signature'))
@@ -195,6 +313,12 @@ class StoreV1Tests(unittest.TestCase):
         self.assertEqual(p.encode(fields), body)
         for name, expected in gold['integers'].items():
             self.assertEqual(fields[name], expected, name)
+        media = gold['media']
+        expected = bytes.fromhex(media['sha256'])
+        self.assertEqual(body[88:120], expected)
+        self.assertEqual(fields['mediaIDHash'], expected)
+        self.assertEqual(p.media_digest(bytes.fromhex(media['manufacturer_id']),
+                                        bytes.fromhex(media['serial_descriptor'])), expected)
         for name, start, end in (('osPolicySHA384', 272, 320), ('systemOsPolicySHA384', 320, 368)):
             expected = bytes.fromhex(gold['policy_sha384'][name])
             self.assertEqual(body[start:end], expected, f'{name} slice')
@@ -225,6 +349,27 @@ class StoreV1Tests(unittest.TestCase):
                 self.assertEqual(lu.calls, [])
         with self.assertRaisesRegex(ValueError, 'anchor'):
             self.verify(anchor=self.anchor[:-1] + b'\x03')
+
+    def test_legacy_media_digest_rejected_before_reads(self):
+        # Sign the old framing with the current test key and pin the complete envelope.
+        raw = self.obs.manufacturer_id_bytes + self.obs.serial_descriptor
+        old = h(b'ENUUFS01' + struct.pack('<I', len(raw)) + raw)
+        legacy = self.signed(p.encode(p.decode(self.body) | {'mediaIDHash': old}))
+        lu = FaultLU(self.disk)
+        with self.assertRaisesRegex(ValueError, 'observation mismatch: media identity'):
+            self.verify(envelope=legacy, pin=self.pin_for(legacy), backend=lu)
+        self.assertEqual(lu.calls, [])
+
+    def test_media_descriptor_validated_before_reads(self):
+        for vendor, serial in (
+            (b'\x01', self.obs.serial_descriptor), (b'\x01\x23', b''),
+            (b'\x01\x23', bytes.fromhex('04040041')), (b'\x01\x23', bytes.fromhex('06050041')),
+            (b'\x01\x23', bytes.fromhex('0505004100')), (b'\x01\x23', b'\x00\x05' + bytes(254)),
+        ):
+            lu = FaultLU(self.disk)
+            with self.subTest(vendor=vendor, serial=serial), self.assertRaisesRegex(ValueError, 'media descriptor encoding'):
+                self.verify(backend=lu, obs=replace(self.obs, manufacturer_id_bytes=vendor, serial_descriptor=serial))
+            self.assertEqual(lu.calls, [])
 
     def test_signed_observation_mismatch(self):
         original = p.decode(self.body)
@@ -291,7 +436,7 @@ class StoreV1Tests(unittest.TestCase):
             (replace(self.obs, last_lba=gpt.MAX_LBA), 'capacity/block'),
             (replace(self.obs, logical_block_bytes=512), 'capacity/block'),
             (replace(self.obs, reserve_blocks=0), 'observation mismatch'),
-            (replace(self.obs, media_identity=b'synthetic-ufs-B'), 'observation mismatch'),
+            (replace(self.obs, manufacturer_id_bytes=bytes.fromhex('2301')), 'observation mismatch'),
             (replace(self.obs, seed_sha256=h(b'different seed')), 'observation mismatch'),
             (replace(self.obs, seed_bytes=2 * BLOCK, seed_sha256=h(bytes(2 * BLOCK))), 'observation mismatch'),
         ):

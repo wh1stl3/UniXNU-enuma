@@ -19,8 +19,8 @@
 432 seedLogicalBytes      440 dataVolumeUUID         456 signature
 ```
 
-- Anchor SHA-256 覆盖 395 B `VROOTKEY` 公钥编码；镜像 pin 用完整 840 B 的 SHA-256、精确 epoch 和独立 installUUID。`mediaIDHash = SHA256("ENUUFS01" || u32le(n) || identity[n])`；`1 ≤ n ≤ 255` 是此主机证据接口限制，不声称真实 UFS 描述符已取证。Seed hash/卷 UUID 来自 fixture 传入的已测量值；本阶段不解析 DBR/APFS，也不从声明反推这些事实。
-- 后续独立描述符候选改用 `SHA256("ENUUFS01" || manufacturerID[2] || serialDescriptor[0:bLength])`，与本 fixture 的 `u32le(n)` 编码**不兼容**；本文件的黄金数据、编码和 verifier 不变，未接入该候选，不能相互替换。见 `docs/ufs-media-identity-host-20261129.md`。
+- Anchor SHA-256 覆盖 395 B `VROOTKEY` 公钥编码；镜像 pin 用完整 840 B 的 SHA-256、精确 epoch 和独立 installUUID。V1 介质摘要使用 `SHA256("ENUUFS01" || deviceDescriptor[0x18:0x1a] || serialDescriptor[0:bLength])`，沿用本仓 `ee3ae53:candidates/ufs-media-identity-20261129/RootMediaIdentity.h:94–121`（BSD-2-Clause-Patent）。VID 是两个原始字节，不转整数/主机字节序；String 包含原始长度和类型，保留 NUL、非 ASCII 与尾空格。主机接口检查长度、类型和字节形状，描述符协议、占位拒绝和同次 host 来源仍由取证端负责。Seed hash/卷 UUID 仍来自 fixture；本阶段不解析 DBR/APFS。
+- 原 `u32le(n) || identity` 仅为此前的未部署合成编码，不保留兼容分支。即使旧摘要使用当前 key 正确签名，且设置了匹配的完整 envelope pin，也在 GPT I/O 前拒绝。三次媒体探针样本证明的是独立终止式探针，不能替代正常启动中的同次证据；未把真实串号或摘要加入向量。
 - GPT 摘要输入为主 header、主 entry array、备 header、备 entry array，各段前加自身的 `u32le` 有效字节长度。包括 header CRC 原值，不包括填充。按实际 LU 检查 header 互指、独立 table 位置及至少 16 KiB 保留区，确保元数据在 usable 之外，核对两个表及 CRC、分区 GUID、type GUID 与半开区间。拒绝 READ CAPACITY(10) 饱和值；LBA、计数、上限和区间先核对再换算，不把整 store 当成一条 16 位计数 CDB。
 - 根摘要覆盖完整 4096 B SHNGROOT（含自检摘要）；OS/SystemOS 各用完整、经 `vr_open` 接受的 envelope 做 SHA-384，并核对根窗口角色、大小和签署的镜像身份。不读取根镜像文件系统块，也不替代 VerifiedRoot 运行时逐块校验。overlay identity 为 `SHA256("ENUOVLY1" || body[48:64] || body[72:200] || body[368:456])`；不读取或写入 overlay 头。
 - 先验签与 pin，后读两张 GPT 及 SHNGROOT；所有读取位置来自受检容量/GPT，不来自签名声明。以独立观察重编码并逐字节核对。`sign_checked` 先做同一只读检查，再用临时文件签名和复核；失败不返回 envelope、不改变 LU，没有修复入口。旧镜像若同时恢复旧 pin，仍可通过旧声明；不声称跨镜像反回滚。
@@ -39,9 +39,11 @@
 
 ## 黄金向量、复跑及审查
 
-`scripts/tests/enuma_store_v1_golden.json` 固定正文、公开 anchor、签名及各摘要；没有私钥。正文 SHA-256 `0c2c0c5c6d8e10e9d420ed0f0b5c524ea3f6af3ee37a54a3db90289ce6070f88`；完整 envelope SHA-256 `af5f017c83163992632aec207a284c3699e1730dfa17f4a0431074631c0837bb`；双 GPT SHA-256 `2be649e77768e40c6bd329266b594dfb2c4d3b46748e06535527895dfbdc00d1`。黄金向量另独立记录 OS 与 SystemOS 的预期 SHA-384，分别对照正文固定切片 `[272:320]`、`[320:368]` 和对应解码字段；期望值取自原黄金正文及上述格式定义，不代表对真实设备政策的取证。测试另用每次生成的临时密钥贯通签名与实际政策验证。
+`scripts/tests/enuma_store_v1_golden.json` 固定正文、公开 anchor、签名及各摘要；没有私钥。正文 SHA-256 `42cdd66dfa548a11ccbfc7f77da85a2c484435a1006651ea43fa3b35cee88332`；完整 envelope SHA-256 `c7ca12e5d708431246ad3ac06b27aca4c982312a8f90042540b990309e6bb6b5`；双 GPT SHA-256 `2be649e77768e40c6bd329266b594dfb2c4d3b46748e06535527895dfbdc00d1`。介质 `[88:120]` 用描述符 fixture 的独立预期摘要；OS 与 SystemOS 的 SHA-384 从各自合成 policy envelope 取得，核对固定切片 `[272:320]`、`[320:368]` 及解码角色。
 
-`self-checked`：在设备仓，`python3 -B scripts/tests/test_enuma_store_v1.py -v` 编译主机 adapter（`-Wall -Wextra -Werror`）并通过 17 项测试，涵盖正确签名但字段/独立观察不匹配、精确同代 pin、旧镜像模拟重放、主备 GPT 与 LBA/计数/乘加边界、每次 LU 读异常与短读、根策略字节兼容。故障测试断言停止读、不签名、不写、不更改 LU。反例测试仅在内存中临时交换编解码的两个政策偏移：原正文仍可往返且 overlay 摘要不变，但黄金向量测试在 `osPolicySHA384 decoded` 断言失败；生产文件不变。
+`self-checked`：`python3 -B scripts/tests/test_enuma_store_v1.py -v` 编译主机 adapter（`-Wall -Wextra -Werror`），19 项通过，含旧编码与坏描述符在零 LU 读取时拒绝、角色偏移交换使黄金向量失败、主备 GPT 与 seed 故障。`python3 -B scripts/tests/test_enuma_ufs_media_identity.py -v` 的 3 种配置通过。均不证明运行时 mode 0/1 的命令轨迹。
+
+第 2 步接线阻塞：冻结 r64 `Source/headers/RootCommands.h:89–94` 的 `hostSubmit()` 对 timeout/fatal 隔离 backing 并将共享 host 置为 `ready=false`。`Source/native/NativeUfs.cpp:2243–2247` 的合法根窗口也通过同一 `hostRead4k()`，后者在 `RootCommands.h:246` 拒绝不可用 host。即使不撤下 IOMedia，正常根读取也会失败。须先由 deep 批准可证的隔离/恢复边界，再接正常启动取证；不得通过清 poison 或假装正常挂载放行。本轮未接 provider、未构建 `boot.img`。
 
 `self-checked`：从 `UniXNU` 运行 `python3 -B scripts/porting-record.py check --device ../enuma/UniXNU-enuma --base origin/feat/step10-ramblock-probe`，输出 `enuma: 48 structured areas checked`。该检查比较 base 与已提交 HEAD，最终提交上须重跑。
 
