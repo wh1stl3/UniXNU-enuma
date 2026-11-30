@@ -244,6 +244,29 @@ class StoreV1Tests(unittest.TestCase):
             with self.subTest(row=i), self.assertRaises(ValueError):
                 check(bad)
 
+    def test_historical_gpt_is_comparison_only(self):
+        generation = object()
+        snapshot = self.evidence_fixture(e.Source.MAINTENANCE, generation, self.obs)
+        inputs = self.terminal_inputs()
+        rows = inputs['lines']
+        _, _, historical = gpt.snapshot(snapshot.read_cached, TOTAL)
+        self.assertEqual(e.record_maintenance_gpt(historical.hex(), historical_digest=historical),
+                         (historical, True))
+        reported = h(b'different reported GPT')
+        self.assertEqual(e.record_maintenance_gpt(reported.hex()), (reported, None))
+        changed = list(rows)
+        changed[2] = 'ENUSTOR1_MAINT gpt=' + reported.hex()
+        self.assertEqual(e.record_maintenance_gpt(reported.hex(), historical_digest=historical),
+                         (reported, False))
+        with self.assertRaisesRegex(ValueError, 'terminal GPT digest format'):
+            e.record_maintenance_gpt(reported.hex()[:-1], historical_digest=historical)
+        signer = Mock()
+        with self.assertRaisesRegex(ValueError, 'terminal GPT/SHNGROOT mismatch'):
+            e.sign_maintenance(snapshot, generation, self.crypto, self.anchor, INSTALL, 2, OVERLAY,
+                               private=self.private, public=self.public, sign_owner_bytes=signer,
+                               **(inputs | dict(lines=changed)))
+        signer.assert_not_called()
+
     def test_media_log_one_hex_change_never_reaches_signer(self):
         generation = object()
         snap = self.evidence_fixture(e.Source.MAINTENANCE, generation, self.obs)

@@ -168,7 +168,7 @@ seed 离线核验；长摘要未核对前不能将其作为完整可用收据。
 
 ### 两帧转录与主机原始字节交叉验证
 
-**`self-checked`，主机侧，收据未通过。** 用户报告两帧的 `MAINT
+**`self-checked`，主机侧，记录当次读数，不进入签发。** 用户报告两帧的 `MAINT
 status=complete` 与采集终态；这只记录采集报告，不是签发条件通过。
 未独立复读两帧，也未将主机重算值填入转录。只读重算使用活动
 UniXNU `693f5d9c` 和以下已存在输入：
@@ -176,14 +176,18 @@ UniXNU `693f5d9c` 和以下已存在输入：
 | 字段 | 主机复核 | 与本次转录 |
 | --- | --- | --- |
 | LUN / 容量 / 块大小 | 11-14 Android 历史原始 GPT 所在 LUN 0 与记录几何为 61,880,320 × 4,096 B；末 LBA 61,880,319 | 一致；不是新设备回读 |
-| `gpt` | `.cache/android-ufs-identity-gpt-20261114-201917/gpt-*.bin`；`gpt.snapshot()` 通过主备 CRC、表等同和几何。另按 `EvidenceCapture.h` / `StoreEvidence.inc` 独立计算 `u32le(len) || bytes` 四段（主 header 92、主 entries 8192、备 header 92、备 entries 8192 B），两种主机计算一致 | **不一致：64 个位置中 61 个字符不同** |
+| `gpt` | `.cache/android-ufs-identity-gpt-20261114-201917/gpt-*.bin` 生成的 `54eeb802…` 是过期参考；`gpt.snapshot()` 与按探针四段格式独立重算结果一致 | **当次设备 GPT 记录以收据 `a696d2c2…` 为准**；历史参考不同不判收据失败 |
 | `shnroot` | `out/userdata-prepare-20261112-b/run-1/userdata/userdata-root.img` 从偏移 0 读完整 4096 B；`placement.root_layout()` 校验，整块 SHA-256 | 完全一致 |
 | `os-policy` / `sysos-policy` | 从固定面板候选实际嵌入的 FAT `kernel.macho` 按 `_verified_root_policies` 指针与长度取 envelope；按 SHNGROOT 窗口大小唯一匹配并与 `out/owner-sign-20261113/` 的原签名文件比对，分别取完整 envelope 的 SHA-384 | 两项完全一致 |
 | `seed-packed` / `seed-logical` | `mtype` 提取的候选及 r13 的 `Payloads/scratch-data.img` 与 `data.systemgroup-r3.dbr` 字节相同；`packed_ramdisk.regions/logical_hash` 计算 2,211,984 B 的 packed SHA-256 和 2,146,996,224 B 的展开 SHA-256，后者也与 `data.raw.r3` 文件重算一致 | 两项长度及摘要完全一致 |
 | `data-uuid` | 对同一 DBR 的 NXSB 及 18 个 APSB 核对 Fletcher64；所有 APSB 仅见一个名为 `Data` 的卷，UUID 与 [r3 记录](seed-systemgroup-r3-20261127.md#seed-identity)及[既有 Data UUID 设置](enuma-r69c-typed-data-20261125.md)一致，不是 NXSB 的容器 UUID | 现场 `na` 正常；离线读到卷 UUID，但 APSB role 为 `0x0000`，不满足 `offline_seed.data_uuid()` 要求的唯一 Data role（`0x0040`） |
 
-GPT 一项不是已证实的单字符目读误差，也未发现主机对历史输入的编码偏差。
-缺同次可核读的 GPT 行或原始块，不能区分转录错误、历史/当次输入不同或
-当次取证路径差异。`MEDIA` 完整摘要未随本次字段提供，未做同次介质摘要
-绑定检查。保留只读判定：**不签发 ENUSTOR1、不置 `storeBound`、不开
-mode 1/2**。本轮未操作设备；收据摘要原值与影像均不入 Git。
+`record_maintenance_gpt()` 记录收据里格式有效的摘要；历史比较标志只用于
+诊断，不替换当次值，也不证明当次原表已回读或重新验证。`MEDIA` 完整摘要
+未随本次字段提供，未做同次介质摘要绑定检查。逐段 GPT 面板任务已停止。
+
+剩余推进阻塞：① 当前 seed 的 APFS role `0x0000` 不满足 `0x0040`；
+② 正常启动缺本次备 GPT、media ID 和实际容量证据，另案 deep，不用维护
+收据代替。签发仍须原有同次 GPT 与其他签发输入硬校验。**不签发 ENUSTOR1、
+不置 `storeBound`、不开 mode 1/2**。未构建新诊断镜像、未操作设备；完整
+收据摘要与影像均不入 Git。

@@ -14,6 +14,8 @@
 
 复用：本仓 `67a5b57` 的 `RootMediaIdentity`/终止入口、`04dc22a` 的 r13 重包和冻结 r64 的 RootLayout/VerifiedRoot 调用；`UniXNU@693f5d9c` 的 `SparseDisk.h`、`packed_ramdisk.py`、`seed-data-grow.py` 中 raw attach/PhysicalStores 匹配（BSD-2-Clause-Patent）。V1 媒体编码和旧格式拒绝见 [V1 记录](store-owner-binding-v1-host-20261129.md)。
 
+离线登记与签发分开：`record_maintenance_gpt()` 保留当次收据的 GPT 摘要；历史副本可选、仅作对照，不一致不判收据失败，也不提供签发证据。同次签发输入的原始 GPT 校验保持不变。该轮取值与阻塞见[设备记录](ufs-store-evidence-device-20261130.md#两帧转录与主机原始字节交叉验证)。
+
 ## B. 正常启动与开放阻塞
 
 目标候选只在原三次 root layout 读取完成处旁路采样主 GPT 与 SHNGROOT，在 root validation 阶段从已经过 `vr_open` 的窗口取策略摘要。正常分支的 capture 没有 RC10 数据，且不读备表或介质 ID；正常 RamBlock 唯一选卷也尚未发生。一次性局部采样随 root 准备结束销毁，未增加 write 窗或供下一代 host 重用的状态。`ENUSTOR1_NORMAL incomplete` 标记拒绝；不是目标端签名声明比较已接入。目标端仍缺可信 ENUSTOR1 envelope/pin 输入与同次所选 seed 证据，不造未审的 handoff ABI。

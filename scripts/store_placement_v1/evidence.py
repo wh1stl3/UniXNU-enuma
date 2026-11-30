@@ -101,6 +101,13 @@ def compare_normal(snapshot, generation, envelope, pin, anchor, crypto):
     return Result.MATCH_NO_GRANT
 
 
+def record_maintenance_gpt(reported_gpt, *, historical_digest=None):
+    """Record a transcribed GPT field; historical equality is not a validation gate."""
+    require(re.fullmatch(r'[0-9a-f]{64}', reported_gpt) is not None, 'terminal GPT digest format')
+    reported = bytes.fromhex(reported_gpt)
+    return reported, None if historical_digest is None else reported == historical_digest
+
+
 def _validate_terminal(lines, capture, crypto, anchor, packed_seed, packed_format, data_volume_uuid):
     """Match one local terminal transcript to independent, immutable signer inputs."""
     prefix = 'ENUSTOR1_MAINT '
@@ -121,6 +128,7 @@ def _validate_terminal(lines, capture, crypto, anchor, packed_seed, packed_forma
         require(re.fullmatch(name + r'=[0-9a-f]{' + str(size * 2) + '}', row) is not None,
                 'terminal digest format')
         digests[name] = bytes.fromhex(row.split('=', 1)[1])
+
 
     total = lu_blocks(obs.last_lba, obs.logical_block_bytes)
     _, user, gpt_digest = gpt_snapshot(capture.read_cached, total)
