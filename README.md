@@ -1,6 +1,6 @@
 # UniXNU-enuma
 
-**2026-11-30 TWRP GPT 只读准备（`self-checked`）**：停止 EGO1；实机分区查询及 fetch 失败见[设备记录](docs/twrp-gpt-device-20261130.md)，未刷写或采集，阶段不提升。
+**2026-11-30 TWRP GPT 采集（`self-checked`）**：`boot_b` 已刷、单次重启后主机等待异常；未采集、未回刷，见[设备记录](docs/twrp-gpt-device-20261130.md)，阶段不提升。
 
 **2026-11-30 固定 MAINT 面板（`self-checked`）**：用户提供的单帧判读见[设备记录](docs/ufs-store-evidence-device-20261130.md#固定-maint-面板候选最终审验与写前状态)；长摘要待逐字符核对，阶段不提升。
 
