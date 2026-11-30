@@ -1,55 +1,5 @@
 # r2 交接后 live diagnostics 横幅（2026-11-28）
 
-## LS 全线程快照候选（2026-11-30，仅主机）
-
-相对 r13 的候选源码 `f50391d63a747910c36effc0d9e8eb37b07e9ec2`，只将 LS 的 selector 命中选择改为逐线程有界快照，并替换 LS owner/chain 显示；SB 和其他页格式不改。复用既有 `UniXNU/UniXNU-sheng@da9fab96aea0b5dcdb3bef730b10397276514dac` 回溯器（MIT）。固定 UniXNU 输入 `693f5d9cae8a408dd18b39f3f9fdc4228c934241`；构建后官方 main HEAD 为 `47657585ad2b357de7d544e7bd94057d0cef6c13`，没有更换输入。
-
-### 字段、分页与失效
-
-- roster 最多 64 个 TID，各保留最后一次尝试，包括失败结果；重排按 TID 保留，同名单内不因分页丢弃。新一轮的 `sample_up` 数值与扫描轮次相同；`s` 是该样本的采样代次，`up` 是该次采样 uptime，二者不是同一字段。进程/slide 换代清空表，`h1` 标明换代；同实例新轮次时旧槽保留但标 `STALE`。采样超过 6 秒、时间倒退、尚未采样也标 `STALE`；若采样 worker 超时、全局快照超时或冻结期间实例/slide 改变，则本窗口不可用。
-- 画面每页三线程、每线程四行，页头 `page=x/y N=总线程 stale=过期或换代样本数 p=PID id=task_uniqueid snap=L发布代 round=当前轮`。页码随既有 40 秒周期递增，LS 的 owner/chain 窗口共享同一冻结页；64 线程需要 22 页，固定名单下完整展示需 880 秒，名单变化时页序和覆盖时间可能变化。对退出的槽重新建名单时 `d` 累计丢弃数；实例换代表整体清空以 `h` 标记而非计入 `d`。
-- 每行带 `g=冻结发布代 s=采样代 t=TID`，只配对三者一致的行并核对页头实例；屏幕逐行刷新并非原子，撕裂或标签不全即弃。首行 `CURRENT/STALE`、`WAIT/RUNNABLE/ONCPU/OTHER/NA`、采样状态和 `up`；第二行 wait hint（数值/名称）、syscall 和 `cs` 上下文切换数，不可用显示 `na`；第三行 `k`、`cont`、`K0`；第四行 `P` 为用户 PC、`B` 为用户 FP、`F` 为首个用户返回地址、`e` 为回溯错误。`F` 或 `K0` 后的 `+` 表示有后续帧未展示；并非完整链。无保存态不读取运行中线程 PCB，syscall 和用户地址显示不可用。
-- 第 9 行摘要 `L g=… 状态 c… h… r… n已尝试/名单数 f… a… b… d… z…`：`c` roster 超 64；`h` 进程/slide 换代；`f` 保存态不可用、状态复核失败或回溯错误次数（因此运行中线程也会计入）；`a/b` 为 8/24 帧仍有后续帧次数；`d` 上述丢弃槽数；`z` 名单 task-lock 忙次数。缺失、锁忙和失败均不代表无 handler。
-
-### 预算、验证和限制
-
-- 每 2 秒工作周期最多尝试 4 TID；每个 TID 最多沿原回溯器读取 24 个用户 FP 帧（每帧 16 字节），内核栈采集最多 12 项，槽内保留用户帧 2 项与内核帧 3 项，屏上各显示第一项。新名单重排最多 64×64 次 TID 比较；无新增跨锁域线程引用或有意改变锁序，线程状态和上下文切换数仍在短 scheduler 锁内读取并在用户读后复核。新读取可能缺页，影响采样线程及 I/O 时序。
-- 发布及读取使用原 try-lock，单次快照编译期上限 16,384 字节，主机 fixture 实测结构大小 13,016 字节；包括 SB 的同类型快照复制量也增大。**这只限制锁内复制量，不保证绝对持锁时间，也不能证明不影响正常启动时序**。worker 的用户读可阻塞，既有超时标记不取消读操作；尚无实机影响证据，需 deep 审查。
-- `out/bootprogress-live-wait-lsd-roster-20261130-i/boot.img` 与 `...-j/boot.img` 均为 169,951,232 B，SHA-256 `5d62158307ed0f3b21b27187601e5c2bbad15f0acd4c8fc22ca50208b523d45a`；两目录各自 pass2 的 `identical=true`、跨目录 `cmp` exit 0。四组 ASan/UBSan fixture、Legacy ABI 31 项/358 槽、与 r13 的 `sys_ulock.o` 和三个显示对象逐字节比较均为 `self-checked`。包成员比较记录表明非内核成员与 r13 相同，seed、ADT 和启动参数未改；无新增 UFS 命令或设备操作。
-- 快照仅是采样时刻，不保证冻结期间线程仍存在或持续处于该状态；用户虚拟栈并非原子快照。deep_reviewer 应检查锁与线程引用、内存与复制预算、采样状态复核、用户读的副作用，以及代次/溢出/截断语义；verifier 需复跑最终源码构建与测试。未授权部署。
-
-复跑命令（WSL root，两个输出目录须为新目录）：
-
-```sh
-cd /mnt/d/Code/PortingiOS/enuma/UniXNU-enuma
-p=/home/wh1stl3/.local/bin/python3.11
-b=candidates/bootprogress-live-banner-20261128/build.py
-a=out/bootprogress-live-wait-lsd-roster-verifier-a
-z=out/bootprogress-live-wait-lsd-roster-verifier-b
-"$p" -B "$b" "$a"
-"$p" -B "$b" "$z"
-"$p" -B "$b" "$a" --pass2
-"$p" -B "$b" "$z" --pass2
-cmp "$a/boot.img" "$z/boot.img"
-sha256sum "$a/boot.img" "$z/boot.img"
-export PATH=/home/wh1stl3/.local/bin:/opt/unixnu-linux/llvm/bin:/usr/bin:/bin
-"$p" -B candidates/bootprogress-20261125/build-enuma-gop-legacy.py \
-  --candidate "$a/prelink.macho" --plan "$a/prelink.json" \
-  --source out/bootprogress-display-source-20261125 \
-  --tree /mnt/d/Code/PortingiOS/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree \
-  --inspect "$a/final-abi.json" --check-vtable out/bootprogress-full-link-20261125-r6/display/result.json
-cd /mnt/d/Code/PortingiOS/UniXNU
-"$p" -B scripts/porting-record.py check \
-  --device /mnt/d/Code/PortingiOS/enuma/UniXNU-enuma --base origin/feat/step10-ramblock-probe
-```
-
-### 判读边界
-
-- 多轮所有已采样线程均为 idle receive 且无接收证据，只说明采样时刻未见活动 handler，不等于请求未送达。
-- 同一线程持续 RUNNABLE 而上下文切换计数不推进，指向调度问题；须按实例、TID 和采样时间关联。
-- 持续文件系统等待或具体锁链指向服务端 I/O 或锁；服务端同步 XPC 或队列依赖提供 IPC 语义线索。
-- 线程缺失、采样失败、截断或实例换代时判为不确定，不能将 no-hit 当成请求未送达。
-
 ## r13：LS 截断栈的 24 帧匹配（仅主机）
 
 基于 r12 rowtag `2fe6d964fdc43a3ee9b6d024d69da2cc10999f62`；

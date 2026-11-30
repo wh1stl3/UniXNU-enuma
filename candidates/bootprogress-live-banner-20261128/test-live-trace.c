@@ -6,6 +6,9 @@
 #include <string.h>
 #include "wait-chain.h"
 
+/* The build extracts the actual root arrays, proc filter and page function.
+ * Only the clock and proc name are host stand-ins; formatting and freeze use
+ * the same wait-chain implementation as the candidate. */
 enum { LIVE_DIAG_ROWS = 10, LIVE_ROWS = 22, LIVE_COLS = 120 };
 typedef const char *proc_t;
 typedef void *task_t;
@@ -39,6 +42,8 @@ seed(unsigned root, const char *name, uint64_t generation, uint64_t started)
 	h->main.entry.pc = 0x4000;
 	h->main.entry.trap = (uint64_t)-47;
 	h->main.entry.peer_code = PEER_OTHER_TRAP;
+	for (unsigned i = 0; i < BT_FRAMES; ++i)
+		h->main.frames[i] = 0x5000 + 4 * i;
 	snprintf(h->name, sizeof(h->name), "%s", name);
 }
 
@@ -46,7 +51,6 @@ static void
 refresh(void)
 {
 	uint64_t generation[ENUMA_WAIT_ROOTS] = {0};
-	memset(enuma_live_rows, 0, sizeof(enuma_live_rows));
 	enuma_live_sample_trace(generation);
 	for (unsigned root = 0; root < ENUMA_WAIT_ROOTS; ++root)
 		assert(generation[root] == wait_channel[root].latest.generation);
@@ -63,98 +67,198 @@ test_roots(void)
 	assert(wait_selected("lsd", &pick));
 	assert(!wait_selected("backboardd", &pick));
 	assert(!wait_selected("lsdaemon", &pick));
+	assert(!wait_selected("LSD", &pick));
+	struct enuma_wait_hop h = {0};
+	struct enuma_wait_id observed = {7, 0x42};
+	assert(enuma_wait_bind(&h, observed, enuma_wait_focus[1], "lsd"));
+	assert(!enuma_wait_bind(&h, observed, enuma_wait_focus[1], "backboardd"));
+	assert(h.status == WAIT_CHANGED);
 	pick.name = enuma_wait_focus[0];
 	assert(wait_selected("SpringBoard", &pick));
+	assert(!wait_selected("lsd", &pick));
 }
 
 static void
-test_springboard(void)
+test_non_applicable(void)
+{
+	fake_now = 10000;
+	seed(1, "lsd", 0x58, 9000);
+	struct enuma_wait_snapshot *sample = &wait_channel[1].latest;
+	for (unsigned slice = 0; slice < ENUMA_OWNER_PAGES; ++slice) {
+		fake_elapsed = 12000 + slice * 2000;
+		refresh();
+		assert(strstr(enuma_live_rows[0], "detail=LS/owner"));
+		assert(strstr(enuma_live_rows[0], "snap=L58@9.000s"));
+		assert(strstr(enuma_live_rows[9], "LS lsd g=58"));
+		for (unsigned i = 0; i < ENUMA_WAIT_HOPS; ++i) {
+			char expected[ENUMA_WAIT_ROWS][ENUMA_WAIT_COLS] = {{0}};
+			char (*rows)[LIVE_COLS] = &enuma_live_rows[LIVE_DIAG_ROWS + i * ENUMA_WAIT_ROWS];
+			enuma_wait_format(&sample->hop[i], i, slice < ENUMA_CHAIN_PAGES ? slice : 0,
+			    expected);
+			if (slice >= ENUMA_CHAIN_PAGES)
+				snprintf(expected[3], sizeof(expected[3]),
+				    "OWNER%u s=L58 deep-stack=not-applicable", i);
+			for (unsigned r = 0; r < ENUMA_WAIT_ROWS; ++r)
+				assert(!strcmp(rows[r], expected[r]));
+		}
+	}
+
+	/* A different root identity invalidates, rather than reusing, every hop. */
+	sample->generation++;
+	sample->hop[0].observed.task_id++;
+	fake_elapsed = 22000;
+	refresh();
+	assert(strstr(enuma_live_rows[0], "snap=unavailable"));
+	assert(!strcmp(enuma_live_rows[10], "STK0 frozen sample unavailable/changed"));
+	assert(!strcmp(enuma_live_rows[11], "wait=- state=unavailable"));
+	assert(!strcmp(enuma_live_rows[12], "rel=none reason=unavailable"));
+	assert(!enuma_live_rows[13][0]);
+}
+
+static void
+test_resolved_and_timeout(void)
+{
+	fake_now = 20000;
+	seed(1, "lsd", 0x59, 19000);
+	struct enuma_wait_snapshot *sample = &wait_channel[1].latest;
+	struct enuma_owner_sample *owner = &sample->owner[0];
+	owner->applicable = true;
+	owner->status = OWNER_RESOLVED;
+	owner->same = 3;
+	owner->thread = (struct enuma_wait_hop){
+	    .status = WAIT_SAMPLED, .observed = {7, 0x42}, .tid = 0xb,
+	    .sleeping = true, .state = 1, .hint = kThreadWaitPortReceive,
+	    .cache_slide = 0x12340000
+	};
+	owner->thread.main.entry.pc = 0x6000;
+	owner->thread.main.entry.trap = (uint64_t)-47;
+	for (unsigned i = 0; i < ENUMA_OWNER_FRAMES; ++i)
+		owner->thread.main.frames[i] = 0x7000 + 4 * i;
+	fake_elapsed = 56000; /* next LS owner window, F9-F12 */
+	refresh();
+	char expected[ENUMA_WAIT_ROWS][ENUMA_WAIT_COLS] = {{0}};
+	enuma_owner_format(&sample->hop[0], owner, 0, 2, 'L', 0x59, expected);
+	for (unsigned r = 0; r < ENUMA_WAIT_ROWS; ++r)
+		assert(!strcmp(enuma_live_rows[10 + r], expected[r]));
+	assert(strstr(enuma_live_rows[0], "snap=L59@19.000s"));
+	assert(strstr(enuma_live_rows[13], "OWNER0 s=L59") &&
+	    strstr(enuma_live_rows[13], "F9:7020 7024 7028 702c"));
+	assert(!strstr(enuma_live_rows[13], "not-applicable"));
+
+	/* Timeout drops the already-frozen resolved sample without rebinding. */
+	wait_channel[1].active_since = 1000;
+	refresh();
+	assert(strstr(enuma_live_rows[9], "sample-timeout"));
+	assert(strstr(enuma_live_rows[0], "snap=unavailable"));
+	assert(!strcmp(enuma_live_rows[10], "STK0 sample-timeout"));
+	assert(!strcmp(enuma_live_rows[11], "wait=- state=unavailable"));
+	assert(!strcmp(enuma_live_rows[12], "rel=none reason=unavailable"));
+	assert(!enuma_live_rows[13][0]);
+	wait_channel[1].active_since = 0;
+	refresh();
+	assert(!strcmp(enuma_live_rows[10], "STK0 frozen sample unavailable/changed"));
+	assert(!enuma_live_rows[13][0]);
+
+	/* A stale sample also cannot supply a deep-page placeholder or stack. */
+	fake_now = 26001;
+	fake_elapsed = 96000;
+	refresh();
+	assert(strstr(enuma_live_rows[9], "stale"));
+	assert(!strcmp(enuma_live_rows[10], "STK0 stale"));
+	assert(!enuma_live_rows[13][0]);
+}
+
+static void
+test_springboard_tag(void)
 {
 	fake_now = 30000;
-	fake_elapsed = 124000;
+	fake_elapsed = 124000; /* SB owner F9-F12 */
 	seed(0, "SpringBoard", 0x31, 29000);
 	refresh();
 	assert(strstr(enuma_live_rows[0], "detail=SB/owner"));
 	assert(strstr(enuma_live_rows[0], "snap=S31@29.000s"));
 	assert(!strcmp(enuma_live_rows[13], "OWNER0 s=S31 deep-stack=not-applicable"));
-	struct enuma_wait_snapshot *s = &wait_channel[0].latest;
-	s->generation++;
-	s->hop[0].observed.task_id++;
-	refresh();
-	assert(strstr(enuma_live_rows[0], "snap=unavailable"));
-	assert(!strcmp(enuma_live_rows[10], "STK0 frozen sample unavailable/changed"));
-	wait_channel[0].active_since = 1000;
-	refresh();
-	assert(strstr(enuma_live_rows[8], "sample-timeout"));
 }
 
 static void
-test_ls_pages(void)
+test_ls_chain_scan(void)
 {
 	fake_now = 40000;
+	fake_elapsed = 148000; /* LS chain F1–F4 */
 	seed(1, "lsd", 0x60, 39000);
-	struct enuma_wait_snapshot *s = &wait_channel[1].latest;
-	s->ls.round = 2;
-	s->ls.checked = 64;
-	s->ls.failed = 1;
-	s->ls.truncated = 3;
-	s->ls.truncated24 = 1;
-	s->ls.partial = true;
-	s->ls_count = ENUMA_LS_ROSTER;
-	for (unsigned i = 0; i < s->ls_count; ++i) {
-		s->ls_samples[i] = (struct enuma_ls_sample){
-		    .tid = i + 1, .at = 38000 + i, .sample_up = 2, .round = 2,
-		    .status = WAIT_SAMPLED, .sleeping = true, .hint = kThreadWaitPortReceive,
-		    .pc = 0x4000 + i, .fp = 0x5000 + i, .switches = 10 + i, .syscall = -47
-		};
-	}
-	s->ls_samples[1].round = 1;
-	s->ls_samples[1].sample_up = 1;
-	for (unsigned page = 0; page < 22; ++page) {
-		fake_elapsed = 12000 + page * 40000;
+	struct enuma_wait_snapshot *sample = &wait_channel[1].latest;
+	sample->ls = (struct enuma_ls_coverage){
+	    .round = 2, .checked = 10, .failed = 2, .truncated = 3, .truncated24 = 1,
+	    .hit_frame = 24, .hit_address = UINT64_C(0x720000005c),
+	    .complete = true, .hit_at = 38000, .hit_tid = 0xa
+	};
+	sample->hop[0].main.entry.pc = UINT64_C(0x7000000000);
+	sample->hop[0].main.entry.lr = UINT64_C(0x7100000000);
+	for (unsigned i = 0; i < ENUMA_OWNER_FRAMES; ++i)
+		sample->hop[0].main.frames[i] = UINT64_C(0x7200000000) + 4 * i;
+	for (unsigned i = 0; i < ENUMA_OWNER_PAGES; ++i) {
+		fake_elapsed = 148000 + 2000 * i;
 		refresh();
-		char want[80];
-		snprintf(want, sizeof(want), "LS page=%u/22 N=64 stale=1 p7 id=42 snap=L60 round=2", page + 1);
-		assert(strstr(enuma_live_rows[0], want));
-		assert(strstr(enuma_live_rows[9], "c1 h0 r2 n64/64 f1 a3 b1 d0 z0"));
-		for (unsigned i = 0; i < ENUMA_LS_PAGE_ITEMS && page * 3 + i < 64; ++i) {
-			unsigned tid = page * 3 + i + 1;
-			snprintf(want, sizeof(want), "L g=60 s=%x t=%x", tid == 2 ? 1 : 2, tid);
-			for (unsigned row = 0; row < ENUMA_WAIT_ROWS; ++row)
-				assert(strstr(enuma_live_rows[10 + i * 4 + row], want));
-			assert(strstr(enuma_live_rows[10 + i * 4], tid == 2 ? "STALE" : "CURRENT"));
-		}
+		assert(strstr(enuma_live_rows[0], "detail=LS/chain") && strstr(enuma_live_rows[0], "snap=L60"));
+		assert(strstr(enuma_live_rows[9], "incomplete-no-hit checked=10 fail=2 tr8=3 tr24=1"));
+		assert(strstr(enuma_live_rows[16], "s=L60 last-hit=38.000s tid=a historical req=uncorrelated"));
+		assert(!strcmp(enuma_live_rows[17], "MATCH s=L60 F24=720000005c tid=a"));
+		char want[LIVE_COLS];
+		unsigned off = 16 * i;
+		snprintf(want, sizeof(want), "LS0 s=L60 PC=7000000000 LR=7100000000 e=0 F%u:720000%04x 720000%04x 720000%04x 720000%04x",
+		    1 + 4 * i, off, off + 4, off + 8, off + 12);
+		assert(!strcmp(enuma_live_rows[13], want));
+		++sample->generation;
+		sample->hop[0].main.frames[23] = 0x9090;
 	}
-	assert(!enuma_live_rows[14][0] && !enuma_live_rows[18][0]);
-	fake_elapsed = 12000 + 22 * 40000;
+	sample->generation++;
+	sample->hop[0].tid++;
+	sample->ls.hit_tid = sample->hop[0].tid;
+	sample->ls.hit_address = sample->hop[0].main.frames[23];
 	refresh();
-	assert(strstr(enuma_live_rows[0], "page=1/22"));
-	assert(strstr(enuma_live_rows[10], "t=1 CURRENT WAIT"));
-	assert(strstr(enuma_live_rows[11], "sys=-47 cs=10"));
-	assert(strstr(enuma_live_rows[13], "P=4000 B=5000"));
-	fake_now = 45001;
-	s->started = 44000;
+	assert(!strcmp(enuma_live_rows[10], "STK0 frozen sample unavailable/changed"));
+	assert(!enuma_live_rows[13][0]);
+	assert(!strstr(enuma_live_rows[16], "last-hit"));
+	assert(!enuma_live_rows[17][0]);
+
+	/* Return to a fresh LS chain window with a different snapshot and TID. */
+	fake_elapsed = 160000;
 	refresh();
-	assert(strstr(enuma_live_rows[0], "stale=64"));
-	assert(strstr(enuma_live_rows[10], "STALE"));
-	fake_now = 40000;
-	s->started = 39000;
-	s->generation++;
-	s->ls.round++;
+	assert(!strstr(enuma_live_rows[13], "s=L60"));
+	fake_elapsed = 188000;
+	sample->generation = 0x70;
 	refresh();
-	assert(strstr(enuma_live_rows[0], "stale=64"));
-	assert(strstr(enuma_live_rows[10], "STALE"));
-	s->hop[0].observed.task_id++;
+	assert(strstr(enuma_live_rows[0], "snap=L70"));
+	assert(strstr(enuma_live_rows[13], "LS0 s=L70") && !strstr(enuma_live_rows[13], "s=L60"));
+	assert(strstr(enuma_live_rows[16], "s=L70 last-hit=38.000s tid=b"));
+	assert(!strcmp(enuma_live_rows[17], "MATCH s=L70 F24=9090 tid=b"));
+
+	/* No valid hit: even a populated hop cannot emit a tagged frame. */
+	fake_elapsed = 228000;
+	sample->generation = 0x71;
+	sample->ls.hit_tid = 0;
 	refresh();
-	assert(strstr(enuma_live_rows[0], "snapshot=unavailable"));
-	assert(!strstr(enuma_live_rows[13], "P="));
+	assert(!enuma_live_rows[13][0] && !strstr(enuma_live_rows[16], "last-hit") &&
+	    !enuma_live_rows[17][0]);
+
+	/* PC is recorded separately from numbered FP return-address frames. */
+	fake_elapsed = 268000;
+	sample->generation = 0x72;
+	sample->ls.hit_tid = sample->hop[0].tid;
+	sample->ls.hit_frame = 0;
+	sample->ls.hit_address = UINT64_C(0x123456789);
+	sample->hop[0].main.entry.pc = sample->ls.hit_address;
+	refresh();
+	assert(!strcmp(enuma_live_rows[17], "MATCH s=L72 PC=123456789 tid=b"));
 }
 
 int
 main(void)
 {
 	test_roots();
-	test_springboard();
-	test_ls_pages();
-	puts("live trace roots, SB freeze and LS roster pages: ok");
+	test_non_applicable();
+	test_resolved_and_timeout();
+	test_springboard_tag();
+	test_ls_chain_scan();
+	puts("live trace root selection, deep pages, resolved, invalid, timeout and stale: ok");
 }
