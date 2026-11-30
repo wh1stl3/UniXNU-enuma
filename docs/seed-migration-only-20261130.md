@@ -37,3 +37,20 @@ cd ../../UniXNU
 ```
 
 仅主机 `self-checked`，未接设备、刷写或重启；未验证迁移执行、进度条或持久 Data。
+
+## 最终审验
+
+主控提供的审验对象为提交 `7c911d1a48e40f6fad693c56d2d9c6ec216c7129`
+及上述候选镜像：
+
+- `reviewer` `ses_dd4e92ba3ffeG9KUZAoctATgvq` **PASS**：FAT 唯一
+  内容变化为 `Payloads/scratch-data.img`；seed 394 → 393 仅删除
+  `com.apple.migration.plist`，`.fseventsd` 和 Data UUID 不变，fsck
+  通过；未混入持久 Data、ENUSTOR1、reset 或 media probe。
+- `verifier` `ses_ddd50b792ffe9IW9o89nAOTokv` **PASS**：两目录
+  `boot.img` 均为上述大小和哈希，只有 seed 成员变化，记录检查
+  48 区域；APFS 编辑本体为 VM 一次性记录，未独立重跑。
+
+以上为主控提供的普通 reviewer 与 verifier 结论，登记者未复跑审查、
+构建或 APFS 编辑；未提供 deep_reviewer 结论。写前授权及设备动作见
+`docs/seed-migration-only-device-20261130.md`。

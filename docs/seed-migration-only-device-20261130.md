@@ -1,0 +1,25 @@
+# enuma migration plist 候选：审验与设备记录
+
+## 写前审验与授权
+
+用户本轮授权对唯一确认的 enuma 单次刷写 `boot_b`，不重启、不刷
+其他分区、不重试、不操作 nuwa。审验对象为提交
+`7c911d1a48e40f6fad693c56d2d9c6ec216c7129` 与
+`out/seed-migration-only-20261130-pass2/boot.img`，169,951,232 B，
+SHA-256 `bd86c7608ff7a564403afc65f39fecb49d486d2fe5c019f40369ca0d81352200`。
+此前 `boot_b` 的固定 MEDIA 行候选为 `729e8bd7…8a9867d`，设备侧
+内容未回读；不能把它当作本次候选。
+
+主控提供的最终审验：普通 `reviewer`
+`ses_dd4e92ba3ffeG9KUZAoctATgvq` **PASS**，FAT 唯一内容变化为
+`Payloads/scratch-data.img`；seed 394 → 393 仅删 migration plist，
+`.fseventsd` 和 Data UUID 不变，fsck 通过，未混入持久 Data、
+ENUSTOR1、reset 或 media probe。`verifier`
+`ses_ddd50b792ffe9IW9o89nAOTokv` **PASS**，两目录镜像大小和哈希
+一致、仅 seed 成员变化、记录检查 48 区域；APFS 编辑本体为 VM
+一次性记录，未独立重跑。未提供 deep_reviewer 结论，不将普通审查
+记作 deep 审查；细节见 `docs/seed-migration-only-20261130.md`。
+
+写前登记时自检指定镜像大小与哈希匹配，尚未识别设备、创建本轮
+claim、刷写或重启。以后是否启动须另行授权；本轮不能证明迁移、
+显示进度或持久 Data 成功，正式阶段不提升。
