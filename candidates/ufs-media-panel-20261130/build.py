@@ -261,7 +261,7 @@ def build(out, compare, extend=None, maint=None):
          tokens.count("native-ufs-root=1") == 1 and
          not any(t.startswith(("native-ufs-probe", "enuma-media-id", "sheng-data-persist")) for t in tokens),
          "r13 package arguments")
-    args = old_args + " enuma-media-id=1"
+    args = old_args + " enuma-media-id=1" + (maint.get("EXTRA_ARGS", "") if maint else "")
     (out / "unixnu.toml").write_text(old_toml.replace(old_args, args))
     shutil.copyfile(out / "prelink.macho", out / "kernel.macho")
     for file, member in (("kernel.macho", "Payloads/kernel.macho"), ("unixnu.toml", "unixnu.toml")):
