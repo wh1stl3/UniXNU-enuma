@@ -84,3 +84,39 @@ claim、刷写或重启。以后是否启动须另行授权；本轮不能证明
 - 已提示用户录像或拍照：Apple logo 下是否出现进度条、banner 或
   等待链是否继续、是否进入锁屏或桌面，或出现 `MACH Reboot`。
   画面与运行结果待用户提供；正式阶段不提升。
+
+## 重新部署及单次重启，画面待提供
+
+- 用户重新授权单次刷写 `boot_b` 并重启一次，不刷其他分区、不
+  重试。`2026-11-30 18:03:18.0241252–18:03:18.4150602 +08:00`
+  只读枚举 fastboot 两台、adb 零台；逐台 `getvar product` 返回
+  唯一目标 `enuma` 与另一台 `nuwa`，均 exit 0。nuwa 仅接收该只读
+  型号查询，未接收其他命令；目标已在 fastboot，未执行 adb 切换。
+  写前目标 `current-slot=b`、exit 0；设备序列号不入库。
+- 写前自检镜像为 169,951,232 B，SHA-256
+  `bd86c7608ff7a564403afc65f39fecb49d486d2fe5c019f40369ca0d81352200`。
+  新 claim `.cache/seed-migration-only-boot-b-20261130-attempt3.claimed`
+  于 `18:04:59.0488685 +08:00` 以 `CreateNew` 创建；已消耗，禁止
+  访问、删除或重放。旧 claim 未访问；审验来源见本记录写前审验。
+- 一次 `fastboot -s <enuma> flash boot_b
+  out/seed-migration-only-20261130-pass2/boot.img`，从
+  `2026-11-30 18:04:59.0558534` 到 `18:05:03.5556264 +08:00`：
+
+  ```text
+  Sending 'boot_b' (165968 KB)                       OKAY [  4.026s]
+  Writing 'boot_b'                                   OKAY [  0.361s]
+  Finished. Total time: 4.468s
+  ```
+
+  exit 0。随后一次 `fastboot -s <enuma> reboot`，从
+  `18:05:03.5567157` 到 `18:05:03.5887032 +08:00`：
+
+  ```text
+  Rebooting                                          OKAY [  0.000s]
+  Finished. Total time: 0.000s
+  ```
+
+  exit 0。无其他分区刷写、切槽、重试、设备回读或重启后设备命令；
+  主机返回成功不证明设备侧镜像内容或候选实际运行。
+- 已提示用户录像或拍照，观察进度条、banner/等待链、锁屏或桌面
+  以及 `MACH Reboot`；画面与运行结果待提供，正式阶段不提升。
