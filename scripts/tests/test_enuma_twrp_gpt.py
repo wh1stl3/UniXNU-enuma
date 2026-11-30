@@ -4,7 +4,8 @@ import re
 import tempfile
 import unittest
 
-from test_enuma_store_v1 import BLOCK, SCRIPTS, TOTAL, USER, FaultLU, fixture
+from test_enuma_store_v1 import (BLOCK, HISTORICAL_GPT_FILES, SCRIPTS, TOTAL, USER,
+                                 FaultLU, fixture, missing_historical_gpt_files)
 import enuma_twrp_gpt as twrp
 
 
@@ -61,8 +62,9 @@ class TwrpTests(unittest.TestCase):
 
     def test_historical_fixture_matches_only_historical_receipt(self):
         cache = SCRIPTS.parent / ".cache/android-ufs-identity-gpt-20261114-201917"
-        if not cache.is_dir():
-            self.skipTest("historical raw not present")
+        missing = missing_historical_gpt_files(cache)
+        if missing:
+            self.skipTest("historical GPT raw missing: " + ", ".join(missing))
         self.rows = self.rows_for(61880320, 2686976, 61880315)
         blocks = {(1, 1): (cache / "gpt-primary-lba0-1.bin").read_bytes()[BLOCK:],
                   (2, 2): (cache / "gpt-primary-entries-lba2-3.bin").read_bytes(),
@@ -72,6 +74,14 @@ class TwrpTests(unittest.TestCase):
         expected = "54eeb8023b9b90692c278d887ea7b45a41a3d31144202a1d224d2a8e99c7926e"
         self.assertTrue(self.run_capture(expected)["receipt_match"])
         self.assertNotEqual(expected, twrp.RECEIPT)
+
+    def test_historical_fixture_availability(self):
+        self.assertEqual(missing_historical_gpt_files(self.out / "absent"), HISTORICAL_GPT_FILES)
+        self.assertEqual(missing_historical_gpt_files(self.out), HISTORICAL_GPT_FILES)
+        for name in HISTORICAL_GPT_FILES:
+            (self.out / name).write_bytes(b"")
+            self.assertNotIn(name, missing_historical_gpt_files(self.out))
+        self.assertEqual(missing_historical_gpt_files(self.out), ())
 
     def test_ambiguous_or_offline_devices_do_not_read(self):
         for listing in (b"target recovery\nduplicate recovery\n", b"target recovery\nunknown offline\n"):

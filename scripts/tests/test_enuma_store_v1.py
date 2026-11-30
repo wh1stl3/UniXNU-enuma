@@ -41,6 +41,14 @@ USER = 256
 INSTALL = uuid.UUID(int=10).bytes
 OVERLAY = uuid.UUID(int=11).bytes
 TYPE = uuid.UUID('0fc63daf-8483-4772-8e79-3d69d8477de4')
+HISTORICAL_GPT_FILES = (
+    'gpt-primary-lba0-1.bin', 'gpt-primary-entries-lba2-3.bin',
+    'gpt-backup-head-lba61880319.bin', 'gpt-backup-entries-lba61880315-16.bin',
+)
+
+
+def missing_historical_gpt_files(directory):
+    return tuple(name for name in HISTORICAL_GPT_FILES if not (directory / name).is_file())
 
 
 def h(data):
@@ -207,8 +215,10 @@ class StoreV1Tests(unittest.TestCase):
             self.crypto, h(b'fixture-only-media-id'))
 
     def test_gpt_bundle_historical_raw(self):
-        if not (SCRIPTS.parent / '.cache/android-ufs-identity-gpt-20261114-201917').is_dir():
-            self.skipTest('historical capture not in this worktree')
+        cache = SCRIPTS.parent / '.cache/android-ufs-identity-gpt-20261114-201917'
+        missing = missing_historical_gpt_files(cache)
+        if missing:
+            self.skipTest('historical GPT raw missing: ' + ', '.join(missing))
         bundle, inputs = self.historical_gpt_bundle()
         raw = gb.encode(bundle)
         self.assertEqual(len(raw), 17080)

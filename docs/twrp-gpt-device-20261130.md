@@ -275,3 +275,23 @@ python3 -B scripts/check-enuma-twrp-gpt-offline.py \
 8 项（不含历史 raw 用例）通过。完整 9 项运行在
 `scripts/tests/test_enuma_twrp_gpt.py:67` 失败：历史目录存在但
 `gpt-primary-lba0-1.bin` 不存在；未补造历史输入或声称整套通过。
+
+### 历史 fixture 缺失处理
+
+历史测试始终指向 `.cache/android-ufs-identity-gpt-20261114-201917/`；
+本地目录仅余 `record.md` 和 `gpt-inspect.ps1`，四个 raw 均缺失。
+11 月 23 日的清理清单将该目录标为保留，现有记录未说明 raw 的
+移除时间或执行者；上轮提交未修改该测试或历史路径。
+历史 raw 含磁盘和分区 GUID，不纳入 Git，也不能用新一轮 GPT 或
+合成内容冒充旧快照。
+
+TWRP 与 store 两套历史 raw 测试现在逐一检查四个文件；任何一个
+缺失时明确 skip 并列出缺项，四个存在时仍执行原有验证，损坏
+不会作为缺失跳过。另有合成测试覆盖目录不存在、空目录、部分及
+全部文件存在的检查。跳过只表示历史正例未运行，不改变 GPT
+验证规则或设备证据。
+
+`self-checked`（WSL Python 3.11）：`test_enuma_twrp_gpt.py -q`
+10 项、1 skip；`test_enuma_store_v1.py -q` 28 项、1 skip；
+`test_enuma_ufs_media_identity.py -q` 3 项、无 skip，三项命令均
+exit 0。两个 skip 均为历史 raw 正例；未接设备。
