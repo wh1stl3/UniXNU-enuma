@@ -52,6 +52,13 @@ fsck 输出；尚未在主机计算 DBR 哈希或运行 packer readback。
 `build.py` 准备复用 r13 的单成员替换流程，但尚未运行；
 pass1/pass2、`cmp`、FAT 成员比较及 `boot.img` 哈希均缺。
 
+后续传输尝试：小文件 `scp` 的 `before.json` 连续 20 秒均为 0 字节，
+且 `scp` 仍在运行；按授权终止。单连接 tar 流在 40 秒后超时并终止；
+逐文件 SSH `cat` 传回 `report.json` 689 B，但 `before.json` 在 30 秒
+后超时，按要求停止，没有重试。DBR 未传回、主机哈希和构建仍未运行。
+主机侧 `packed_ramdisk.inspect()` 可解析 DBR 并计算 logical 摘要，
+不需 macOS 或传输展开镜像；该候选实际文件尚未在主机执行此检查。
+
 ## 实验判据
 
 若将来经另行授权运行后等待消失，只能支持路径缺失是相关因素，不能单凭
