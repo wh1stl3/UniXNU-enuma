@@ -109,3 +109,39 @@ SHA-256 `9d87eb92d6942b802c05dd103f7c2c477472de462e184470eb8c5acd9696eaa6`。
 
 写前登记时自检指定镜像大小与哈希匹配；尚未识别设备、创建本轮
 claim、刷写或重启，正式阶段不提升。
+
+## 固定 MAINT 面板：单次刷写与重启
+
+- `2026-11-30 19:01:03.7890868–19:01:03.9314737 +08:00` 的
+  fastboot 只读枚举仅列一台；定向 `product=enuma`、
+  `current-slot=b` 均 exit 0。该轮为 fastboot-only，未枚举 adb、
+  未向 nuwa 发命令；设备序列号不入库。
+- 写前再次自检镜像为 169,951,232 B，SHA-256
+  `9d87eb92d6942b802c05dd103f7c2c477472de462e184470eb8c5acd9696eaa6`。
+  新 claim `.cache/ufs-store-maint-panel-boot-b-20261130-attempt1.claimed`
+  于 `19:01:04.3153537 +08:00` 以 `CreateNew` 创建；已消耗，禁止
+  访问、删除或重放。旧 claim 未访问。
+- 一次 `fastboot -s <enuma> flash boot_b
+  out/ufs-store-evidence-order-b/boot.img`，从
+  `2026-11-30 19:01:04.3217383` 到 `19:01:08.8365428 +08:00`：
+
+  ```text
+  Sending 'boot_b' (165968 KB)                       OKAY [  4.030s]
+  Writing 'boot_b'                                   OKAY [  0.371s]
+  Finished. Total time: 4.487s
+  ```
+
+  exit 0。随后一次 `fastboot -s <enuma> reboot`，从
+  `19:01:08.8373136` 到 `19:01:08.8685849 +08:00`：
+
+  ```text
+  Rebooting                                          OKAY [  0.000s]
+  Finished. Total time: 0.000s
+  ```
+
+  exit 0。无其他分区刷写、切槽、重试、设备回读或重启后设备命令；
+  未发维护介质写或 flush 命令。主机返回成功不证明设备侧镜像内容、
+  运行命令轨迹或收据完整。
+- 已提示用户立即连续拍摄同次第 33–43 行；画面与固定行读数待提供，
+  按上节判据停止、不重试。未观察到完整收据，不签发准入，正式阶段
+  不提升。
