@@ -45,13 +45,15 @@ CONDITIONS**，限一次获授权的 TWRP 只读采集；`--authorized-twrp`
 由主控提供，本记录作者未复跑；本轮识别与停止见
 `docs/twrp-gpt-device-20261130.md`。
 
-## 刷槽候选清单（仅供审查，禁止本轮执行）
+## 刷槽候选清单（历史方案，仅供审查）
 
 用户停止 EGO1，要求参考 nuwa 的刷槽方案。实机 `getvar all` 未列
 `recovery` 分区；本板候选是刷 `boot` 中的 TWRP ramdisk，而非
 照搬 nuwa 的 `flash recovery_a`。当前 a 槽 `unbootable=yes`、
-两个 b 分区 fetch 均失败，无法精确回滚；两个候选均未放行，
-须先经 `deep_reviewer` 审查并另获当轮设备写入授权。
+两个 b 分区 fetch 均失败，无法精确回滚；当时两个候选均未放行。
+用户随后提供候选 B 的 `deep_reviewer` 审查结论并当轮授权，实际
+操作见 `docs/twrp-gpt-device-20261130.md`；该次授权不可重放。
+后续设备写入仍须适用审查及当轮授权，候选 A 未获放行。
 
 写前须重新枚举并唯一识别 enuma、确认目标与活动槽、解锁及容量；
 重新校验以下文件的大小和 SHA-256。临时镜像 134,217,728 B、

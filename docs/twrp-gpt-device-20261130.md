@@ -158,3 +158,62 @@ Finished. Total time: 5.476s
 没有采集退出码或结果，也没有恢复写入结果；重启后设备模式、
 最终槽状态和当前 boot 内容未回读。仅有 `boot_b` 一次写入被
 主机报告成功，未写其他分区、未切槽（`self-checked`）。
+
+## 继续只读采集及回刷维护 XNU（2026-11-30）
+
+用户授权不再启动设备，先只读确认状态；若为 root TWRP，采集
+结束后一次返回 bootloader、回刷维护 XNU，停在 fastboot。
+本轮延续上节用户提供的 `deep_reviewer` **PASS WITH CONDITIONS**；
+未访问或重放已消耗 claim。
+
+`22:08:34.4875330–22:08:34.6098380 +08:00` 的 `adb devices -l`
+exit 0，列一台 `recovery`；`22:08:34.6283687–22:08:34.6574761`
+的 fastboot 枚举 exit 0，列表为空。`22:09:29.2464285–22:09:29.7294594`
+逐项只读查询均 exit 0：唯一 enuma，`ro.build.version.release=15`、
+TWRP `3.7.1_12-15.0`、TWRP 型号 enuma、硬件 qcom、shell UID 0；
+cmdline 报告 `androidboot.slot_suffix=_b`。
+
+`22:10:06.6052747–22:10:06.9144902` 几何前置检查 exit 0：
+boot ID `806922a1-0cb6-4014-a6f1-8c8523ccf48b`，userdata 解析为
+`/dev/block/sda34`、父盘 `/dev/block/sda`，父设备为
+`1d84000.ufshc` 的 SCSI LUN 0，逻辑块 4096 B。
+
+`22:11:07.9406383–22:11:13.3857761` 唯一一次
+`python3 -B scripts/enuma_twrp_gpt.py maint-gpt-check --authorized-twrp`
+exit 0，输出 `MAINT receipt MATCH (digest only)`。脚本核验主备
+GPT 结构、CRC、互指、数组一致及 userdata 与 sysfs 对齐，
+前后 boot ID 和几何一致。四段为主头 LBA 1（4096 B）、备头
+LBA 61880319（4096 B）、主表 LBA 2（8192 B）、备表 LBA
+61880315（8192 B）；总容量 253,461,790,720 B，userdata 的
+半开 LBA 区间为 `[2686976, 61880315)`。
+
+报告和四段 raw 留在 ignored `.cache/twrp-gpt/maint-gpt-check/`，
+ACL 限当前账户与 SYSTEM；报告中保留两份摘要值和设备标识，均不
+入库。匹配只关闭本次 GPT 内容对照子门禁，不证明两次启动是
+同一原子捕获、设备身份绑定、ENUSTOR1 签发、`storeBound` 或 mode。
+
+`22:11:31.6868191–22:11:32.1640996` 一次
+`adb -s <enuma-recovery> reboot bootloader` exit 0，无输出。
+`22:12:16.0182612–22:12:16.1293131` fastboot 枚举 exit 0，
+列两台；随后逐台只读查询型号，唯一 enuma，查询均 exit 0。
+回刷前 `current-slot=b`、`slot-unbootable:b=no`、
+`slot-retry-count:b=6`，查询 exit 0；维护 XNU 镜像大小和 SHA-256
+重新匹配授权值。
+
+`22:12:56.1909275–22:13:00.8002642` 一次
+`fastboot -s <enuma> flash boot_b <maintenance-XNU>`，exit 0：
+
+```text
+Sending 'boot_b' (165968 KB)                       OKAY [  4.033s]
+Writing 'boot_b'                                   OKAY [  0.375s]
+Finished. Total time: 4.500s
+```
+
+未回读 `boot_b`，不能声称设备侧逐字节一致或启动成功。
+`22:13:34.4889069–22:13:35.0102324` 只读复查均 exit 0：
+fastboot 列两台、唯一 enuma；活动槽 b、槽数 2；a 的
+`successful=no`、`unbootable=yes`、retry 7，b 的
+`successful=no`、`unbootable=no`、retry 7。b 的 retry 从回刷前 6
+变为 7，原因未定；未发送 `set_active` 或修改槽成功标志的命令。
+回刷后停在 fastboot，未重启、未刷其他分区、未重试；正式阶段
+及存储准入不变（`self-checked`）。
