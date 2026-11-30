@@ -34,3 +34,13 @@ adb -s "$SERIAL" exec-out "dd if=$DISK bs=4096 skip=$BACKUP_TABLE count=$BACKUP_
 ## 主机复跑
 
 `python3 -B scripts/tests/test_enuma_twrp_gpt.py -v`、`python3 -B scripts/tests/test_enuma_store_v1.py -q`。`self-checked`：9 项新测试和 28 项现有测试通过；历史 11-14 raw 在模拟 adb 读取中重算得到 `54eeb802…`，不是 `a696d2c2…`。另测多台/未识别、非 root 或 TWRP、DM/错误 LU、错误块大小/节点号、短读、坏备头/备表、GPT 与 sysfs 不符及采集期间 boot ID 变化。未运行真实 adb；TWRP 属性、命令实现与实际拓扑仍待独立审查和授权后的观察。
+
+## 审验与设备记录
+
+主控提供 `deep_reviewer` `ses_dddca4b8fffeCn2TCH4w8gNqoZ` 对
+提交 `3a6236b45ac8dfd1714a5e7e3686eb30abc2149b` 的 **PASS WITH
+CONDITIONS**，限一次获授权的 TWRP 只读采集；`--authorized-twrp`
+不授权启动或刷写。`verifier` `ses_ddd50b792ffe9IW9o89nAOTokv`
+**PASS**：9 项采集测试、28 项主机测试及 48 区域记录检查。结果
+由主控提供，本记录作者未复跑；本轮识别与停止见
+`docs/twrp-gpt-device-20261130.md`。
