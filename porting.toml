@@ -138,15 +138,15 @@ evidence = [{ kind = "source", reference = "docs/usb0-smmu-evidence-20261201.md"
 id = "data-ark-feasibility-20261201"
 status = "planned"
 components = ["RamBlock"]
-paths = ["docs/data-ark-feasibility-20261201.md"]
+paths = ["docs/data-ark-feasibility-20261201.md", "package/EnumaDataArkMetadata.c", "package/EnumaDataArkMetadata.h", "scripts/tests/test_enuma_data_ark_metadata.py"]
 inputs = ["Pinned enuma donor configuration, scratch Data and MCM observations; nuwa source as read-only reference."]
-configuration = ["No runtime or default configuration change."]
-procedure = ["Inspect versions, VFS and container timing without device access."]
-findings = ["2026-12-01 self-checked source assessment: donor is 21H461/17.7.11; enuma container identity and pre-initproc availability are not established, so no DataArk candidate was built."]
+configuration = ["Standalone host-tested matcher only; no runtime or default configuration change."]
+procedure = ["Inspect versions, VFS and container timing without device access; test the standalone metadata matcher with synthetic binary plists."]
+findings = ["2026-12-01 self-checked source assessment: donor is 21H461/17.7.11; enuma container identity and pre-initproc availability are not established. Standalone metadata matcher and synthetic host tests only; no DataArk boot candidate was built."]
 completion = ["Establish the enuma container identity and safe ordering before an implementation is selected."]
-limits = ["No code, build, device, persistent Data or independent verifier evidence."]
+limits = ["No kernel build, runtime scan or write, device, persistent Data or independent verifier evidence."]
 next_action = ["Specify the enuma hook and ordering for deep review before implementing the diagnostic."]
-evidence = [{ kind = "source", reference = "docs/data-ark-feasibility-20261201.md", result = "Self-checked static investigation only; no runtime, build or device result." }]
+evidence = [{ kind = "source", reference = "docs/data-ark-feasibility-20261201.md", result = "Self-checked static investigation and standalone matcher host tests only; no kernel build, runtime or device result." }]
 
 [[area]]
 id = "seed-ls-directories-20261201"

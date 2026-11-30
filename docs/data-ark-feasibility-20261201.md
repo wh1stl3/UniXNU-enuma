@@ -1,7 +1,8 @@
 # DataArk feasibility (2026-12-01)
 
-`self-checked` source and record inspection only; no device access, build,
-code change or runtime observation.
+Initial assessment was source and record inspection only. The later isolated
+metadata matcher below is host-tested only; no kernel or boot image build,
+device access or runtime observation.
 
 The pinned donor is iPad7,1 iPadOS 17.7.11 build 21H461
 (`board.toml:52-57`). The proposed plist strings are therefore
@@ -55,10 +56,36 @@ reading, plus writer-concurrency and mount-identity review. The nuwa binary's
 NULL system-container lookup is not proof of the enuma identifier mapping
 (`nuwa-ucrt-container-fix-20261129.md:254-271`).
 
-Consequently no enuma candidate, switch, pass1/pass2 images or build hashes
-are claimed. A boot-chain/concurrency brief naming the enuma repository,
+No enuma boot candidate, switch, pass1/pass2 images or build hashes are
+claimed. A boot-chain/concurrency brief naming the enuma repository,
 branch, file and symbol and a deep review are needed for a justified
 implementation. The six-key template also asserts Activated and migration
 completion without proving either; wrong identity or truncating a live plist
 can corrupt another container or lose activation data. An error-only return
 does not undo partial writes, and scratch RAM state is not persistent.
+
+## Isolated metadata matching component
+
+`package/EnumaDataArkMetadata.c` and `.h` provide a standalone binary-plist
+identifier matcher. A dictionary with exactly one string
+`MCMMetadataIdentifier` equal to `com.apple.mobileactivationd` returns 1;
+a different string returns 0; malformed input, missing/duplicate key or a
+non-string identifier returns -1. It has no VFS, mount, concurrency or startup
+calls and is not linked to a kernel. A bounded caller must provide the complete
+metadata bytes and treat -1 as an error, not as a non-match.
+
+`scripts/tests/test_enuma_data_ark_metadata.py` uses Python `plistlib` fixtures
+and a host-built shared library to exercise exact and nonmatching values,
+extended dictionaries, Unicode keys, malformed/truncated input and duplicate
+identifier keys. This is not a target compile or actual MCM fixture. No
+runtime scan, re-verification, write, log or `XNU_ENUMA_DATA_ARK` switch has
+been implemented.
+
+The enuma source anchor is the call to `native_owner_data_prepare` in the
+`load_init_program` hunk of read-only
+`UniXNU/patches/xnu/offline-owner-systemos-mount.patch:284-291`, not the
+keystore hook in `bsd_init.c`. Data mount failure currently panics before any
+subsequent hook. A future independent candidate must not change that existing
+failure behavior, must verify the selected Data mount is the scratch RAM
+device, and must log and skip its own failures. Its startup-chain and
+concurrency diff requires `deep_reviewer` review.
