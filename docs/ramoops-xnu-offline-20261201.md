@@ -1,7 +1,14 @@
 # XNU ramoops capture: offline investigation
 
-Status: self-checked source investigation; no writer, build, device access or
-runtime validation. This is not a deployable capture channel.
+Status: host-only core and source investigation; no integrated writer, kernel
+build, device access or runtime validation. This is not a deployable channel.
+
+`package/EnumaRamoopsCore.h` provides a checked window-overlap predicate and
+a single-writer DBGC append algorithm with a one-time wrap marker. Its caller
+must supply serialization, mapping attributes and publication barriers; it is
+not connected to XNU. `package/EnumaRamoopsCoreTests.c` exercises the core on
+host memory. The compile-time switch, sampling, panic hook and builds remain
+unimplemented.
 
 ## Existing ring and reference
 
@@ -99,7 +106,12 @@ adb -s <enuma-serial> exec-out cat /sys/fs/pstore/console-ramoops-0 > console-ra
 
 Recovery pstore configuration, mounting, permissions and retained contents
 are not established by the Android readback. An empty directory does not
-prove the writer failed. Do not assume `/dev/mem` is present or permits reads
-of reserved RAM; no raw physical-memory `dd` command is established here.
-Recovery startup and its own firmware/kernel may alter the buffer. Existing
-Android firmware-only readback is documented in `docs/firmware-log-capture.md`.
+prove the writer failed. If pstore is not mounted or its ramoops backend is
+absent, this DRAM is not readable through `dd` on a block partition. A raw
+read would require a recovery kernel or module that exposes this physical
+range for reading, or `/dev/mem` that exists and permits reads of the range;
+neither is established here. `/proc/kcore` uses kernel virtual mappings and
+cannot be assumed to provide a direct physical offset. If no suitable
+interface exists, the log cannot currently be read back. Recovery startup
+and its own firmware/kernel may alter the buffer. Existing Android
+firmware-only readback is documented in `docs/firmware-log-capture.md`.
