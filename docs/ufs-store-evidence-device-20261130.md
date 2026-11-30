@@ -81,3 +81,31 @@ geometry、七项完整摘要及
 单张照片不能判定九行从未输出：它们可能已滚出或被 panic 覆盖；
 维护取证是否执行未定。照片与本次启动的关联由用户提供，未独立
 核实。本记录轮未接设备或重启，不签发准入，正式阶段不提升。
+
+## 固定 MAINT 面板候选最终审验与写前状态
+
+用户授权对唯一确认的 enuma 单次刷写 `boot_b`、单次重启采集；
+不刷其他分区、不重试、不对 nuwa 写入或改变其状态，不开启介质
+写或 flush。审验对象为提交 `ed960f3b7d55109a4984a15475272ef42610cf2c`
+与 `out/ufs-store-evidence-order-b/boot.img`，169,951,232 B，
+SHA-256 `9d87eb92d6942b802c05dd103f7c2c477472de462e184470eb8c5acd9696eaa6`。
+它不是上述旧终止式取证镜像。
+
+主控提供 `deep_reviewer` `ses_dddca4b8fffeCn2TCH4w8gNqoZ`
+**PASS WITH CONDITIONS**，仅限该哈希、原参数、唯一 enuma 和当轮
+授权；`verifier` `ses_ddd50b792ffe9IW9o89nAOTokv` **PASS**：
+两目录镜像同哈希，固定行完整合成 fixture、24 项及 3 种媒体配置
+测试、调用边和 48 区域记录检查通过；UFS 单元与上一固定面板候选
+字节相同。以上审验为主控提供，本记录作者未复跑审查或构建。
+
+采信须同次启动取得完整稳定画面：第 33–42 行含
+`MAINT status=complete`、几何、六项完整摘要和第 42 行
+`acquisition-complete … no grant`，第 43 行含完整 MEDIA 摘要；
+`Data UUID=na` 须对同一 seed 离线核验。MAINT/MEDIA 不是同一原子
+快照，12 秒是等待请求而非画完确认。`denied/poison/timeout/panic`
+或意外根窗口即停；缺行、截断或只有 MEDIA 记为未取得完整收据，
+不重试。完整摘要与影像只留本地受限证据，不入 Git，不拼接不同
+启动记录；画面完整不等于离线验证、签发或存储准入。
+
+写前登记时自检指定镜像大小与哈希匹配；尚未识别设备、创建本轮
+claim、刷写或重启，正式阶段不提升。

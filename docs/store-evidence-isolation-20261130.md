@@ -34,6 +34,19 @@ UFS 终止结果发布后，现有单次 `startRoot()` 诊断分支请求已有 
 
 修正版 `out/ufs-store-evidence-order-{a,b}/boot.img` 跨目录复建 `cmp` 一致：169,951,232 B，SHA-256 `9d87eb92d6942b802c05dd103f7c2c477472de462e184470eb8c5acd9696eaa6`。相对 `bb55d296` 仅 FAT 的 `Payloads/kernel.macho` 内容变化；`NativeUfs.o` 和 `libShengUfs.a` 字节相同，12 秒等待和 transport 不变。独立 verifier 按下方命令给两次构建都加 `--fixed-panel`；deep 用新哈希复审最后写者、完整合成 fixture 和原有刷新、休眠与终止边界。
 
+### 固定面板最终审验（主控提供）
+
+`deep_reviewer` `ses_dddca4b8fffeCn2TCH4w8gNqoZ` 对提交
+`ed960f3b7d55109a4984a15475272ef42610cf2c` 和上述镜像给出
+**PASS WITH CONDITIONS**，仅限该哈希、原参数、唯一 enuma 及当轮
+授权。采信范围、停止条件、`Data UUID=na` 离线核验及非原子快照
+边界见 `docs/ufs-store-evidence-device-20261130.md`。
+
+`verifier` `ses_ddd50b792ffe9IW9o89nAOTokv` **PASS**：两目录镜像
+哈希一致，固定行完整合成 fixture、24 项及 3 种媒体配置测试、
+调用边和 48 区域记录检查通过；UFS 单元与上一固定面板候选
+字节相同。本记录作者未复跑其审验或构建。
+
 ## 自检与复跑
 
 - 24 项 placement/evidence fixture、3 种媒体配置通过。只改 `media` 行一个有效十六进制字符时签名器零调用；原始记录可由测试密钥签发同一 envelope。只换介质、只改备表并重算 CRC、整组旧代或旧代备表、缺字段均拒绝；正常比较和对照组的合成 root 轨迹相同：`READ(1,1), READ(2,4), READ(256,1)`、只读 root 发布、`READ(257,1)`，最后读取同一页。没有 write/sync/reset/open。
