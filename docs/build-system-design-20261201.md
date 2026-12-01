@@ -8,6 +8,31 @@
 
 用户提供的现状是 `out/` 348 GiB、`.cache/` 1.24 GiB，全量约 2 小时 23 分、旧增量约 30–40 秒；本设计不保证实现后达到任何耗时或节省量。尤其需要新鲜熵的 ADT 及其下游默认每次重建，不能以缓存命中率换取安全属性。
 
+## 官方 release 阶段与产物节点的映射
+
+### 两种粒度
+
+- **官方 `unixnu release` 是阶段粒度**：`deps → preflight → patches → build → pack → verify`，按流水线顺序一次跑完，阶段内部不可分割，也不能作为缓存单元；改一个宏就要全跑 `build`。
+- **本设计是产物粒度**：按依赖图分节点，每个节点有独立输入、输出和 action key，可以精确复用。
+
+### 映射表
+
+| 官方阶段 | 对应产物节点 | 说明 |
+| --- | --- | --- |
+| `deps` | （无独立节点） | 折叠为工具注册和输入 sha256 校验，不单独成节点。 |
+| `preflight` | （无独立节点） | 折叠为各节点开头的输入校验；固件 preflight 归 `firmware`。 |
+| `patches` | `definition` 的输入 | 有序补丁列表及其内容摘要进入 action key，不单独成节点。 |
+| `build` | `definition` | 一次调用同时产出 `native.macho` 与 `prelink.macho`；官方工具不拆，本设计**不拆**。 |
+| `pack` | `payload` + `bootimg` | 拆成两个节点：前者产出 `payload.img` 与 FAT 成员（ADT 在此内部生成），后者产出 `boot.img` 与 header。 |
+| `verify` | 各节点内检查 + `compare.py` | 不做独立节点；每节点失败即停，跨产物一致性由比较器判定。 |
+
+### 约束
+
+1. **不得为凑节点图而拆官方动作**：官方工具内部合并的动作，如 kernel+prelink、payload 内生成 ADT，保持为一个节点。
+2. **缓存只按产物节点**，不按官方阶段；阶段名仅用于与官方文档对照和向外部解释。
+3. 若未来官方工具支持拆开，才新增 `prelink`、`adt` 等节点，并同步更新本文与 `build-system-spec-portable-20261201.md`。
+4. 接入方在方案中须同时给出「官方阶段 → 节点」的映射，缺失映射视为未完成接入。
+
 ## Soong 与 Ninja 概念对照
 
 | 机制 | Soong / Ninja 的做法 | enuma 等价物或不采用 |
