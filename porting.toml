@@ -159,6 +159,20 @@ evidence = [
 ]
 
 [[area]]
+id = "seed-empty-stores-20261201"
+status = "planned"
+components = ["RamBlock"]
+paths = ["candidates/seed-empty-stores-20261201/**", "docs/seed-empty-stores-20261201.md", "docs/ls-empty-store-analysis-20261201.md"]
+inputs = ["Pinned r13 scratch Data seed and host-only empty-file experiment."]
+configuration = ["Host-only seed experiment; no default configuration changes."]
+procedure = ["Inspect the candidate and analyze the LaunchServices empty-store premise offline."]
+findings = ["The candidate adds two empty files; LaunchServices store format and runtime effects are not established by its host build."]
+completion = ["Candidate ownership and paths recorded; offline analysis documented separately."]
+limits = ["No runtime, device, persistent Data or independent verifier evidence."]
+next_action = ["Assess the offline branch evidence before considering any further experiment; device actions require separate authorization."]
+evidence = [{ kind = "host", reference = "docs/seed-empty-stores-20261201.md", revision = "a2bf8fa5e3721eed6da452ffec225e26846c6915", command = "Inspect documented candidate and seed inventory", result = "Historical host-only empty-file experiment; no runtime or device result." }, { kind = "host", reference = "docs/ls-empty-store-analysis-20261201.md", revision = "40aef2ba72d70fb6d715583aa0f48cf5879602aa", command = "Read dyld cache mapping and local symbols; disassemble CoreServices arm64 bytes using Python capstone", result = "Self-checked offline: unseeded nonnil database schedules recovery and invokes success completion; nil database forwards its supplied error. No seed file recipe, device execution or runtime behavior established; revision is prior repository HEAD." }]
+
+[[area]]
 id = "seed-ls-directories-20261201"
 status = "planned"
 components = ["RamBlock"]
