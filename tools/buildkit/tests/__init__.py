@@ -1,1 +1,0 @@
-"""Shared-layer constraint tests."""

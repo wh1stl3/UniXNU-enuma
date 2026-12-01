@@ -1,5 +1,7 @@
 # buildkit 与 nuwa 接入问答（2026-12-01）
 
+buildkit 已迁移至独立仓，本文为迁移前记录。
+
 状态：`self-checked`，静态核对；未构建、未接设备，未独立复核。设备仓核对基线 `585f6700b34d3ab66daa008911a124421970003a`，共享实现引入于 `43a0ebf8`；固定 UniXNU 检出 HEAD 为 `693f5d9cae8a408dd18b39f3f9fdc4228c934241`，该检出有既有子模块工作树改动。
 
 以下 buildkit 和三份设计文档均实际读取。nuwa 自有脚本不在本机型工作范围内，本次未直接核读；问题中关于单脚本、CHMH、固定 ADT、head/tail 断言及字节稳定的描述均作为待 nuwa 项目验证的前提，不当作已经证明的事实。本仓历史交叉记录 `docs/root-uuid-alignment.md:179-180,186-188` 只支持 nuwa 曾有自有 ADT packer 和 CHMH digest 链，不能证明当前脚本或可复现性。
