@@ -1,5 +1,7 @@
 # UniXNU-enuma
 
+**2026-12-01 Data store 跨断电单次观察（`self-checked`）**：两帧转录及证据边界见[设备记录](docs/enuma-data-store-20261201.md#跨断电-overlay-恢复单次观察)；阶段不提升。
+
 **2026-12-01 DataArk 单帧（`self-checked`）**：用户转录及边界见[设备记录](docs/data-ark-feasibility-20261201.md#用户提供的单帧转录2026-12-01)；阶段不提升。
 
 **2026-11-30 TWRP GPT 采集（`self-checked`）**：四段 raw 主机重算与 MAINT 摘要一致；完整 ENUGPTR1 包缺 MEDIA 输入，见[设备记录](docs/twrp-gpt-device-20261130.md#主机独立重算2026-11-30)，阶段不提升。

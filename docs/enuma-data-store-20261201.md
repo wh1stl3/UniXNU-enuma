@@ -117,6 +117,18 @@ cd ../../UniXNU
 构建中的 live-banner fixture、358 槽和 native/prelink 零未定义符号检查通过。
 最终整合待 deep review 和独立 verifier；未接设备、未刷写，未验证面板实显或持久 Data。
 
+## 跨断电 overlay 恢复单次观察
+
+`self-checked`，两帧均为用户转录的单帧照片，无录像，未独立核读：
+
+- 首装 reset：`DS mode=2 bound=1 ovl=reset wr=ok rsn=NONE gen=1 pg=0/41081 rd=na`
+- 真断电冷启（无 reset）：`DS mode=2 bound=1 ovl=resumed wr=ok rsn=NONE gen=1 pg=41089/41143 rd=ok`
+- 两帧相同：`LSW reg=0 inst=0 seed=0 other=2 total=2 ild=no ildw=na`
+
+冷启代数相同，打开时已有 41089 页（不少于首装帧的 41081 页），且 `rd=ok`。
+这是跨断电 overlay 恢复单次观察，包含至少一个旧 overlay 数据页读成功；未证明 APFS
+挂载、内容正确或界面可交互，不提升阶段。
+
 ## 历史基线：r64（已替代）
 
 状态：`self-checked`，仅主机；主控报告生产改动深度复审 PASS WITH CONDITIONS。
