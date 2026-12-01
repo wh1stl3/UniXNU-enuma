@@ -7,12 +7,13 @@
 不再从 r64 链接或打包。r64 仍是该面板基线本来就用的 **ShengUfs 组件输入**。
 开启 `--enable` 才传 `XNU_ENUMA_DATA_STORE=1`，在这个归档的源副本上重放既有锁修复和
 `storeBound` 初始化补丁。`live.py` 只替换 live-banner 链接命令中的 ShengUfs/RamBlock
-归档参数，并在 live-banner 的 FAT 打包步骤追加 `sheng-data-persist=2`；不叠用旧 r64 的
+归档参数，并在 live-banner 的 FAT 打包步骤追加 `sheng-data-persist=2`；`--enable --reset`
+再追加 `sheng-data-reset=1`，单独 `--reset` 拒绝且不创建输出。不叠用旧 r64 的
 链接、配置或整包。两边没有重叠的源 hunk。RamBlock 复用此基线的
 `UniXNU/RamBlock@4be2d7eb05ef5a98126c91e0302c149140c0e3e1` 及既有本地派生源
 （BSD-2-Clause-Patent），只替换 `NativeRamBlock.o`，其 `original-bindings.o` 字节不变。
-ADT、trustcache、scratch seed、trace/fixup 参数及 shim 不变；只改内核与 `unixnu.toml`，
-不追加 `sheng-data-reset`。
+ADT、trustcache、scratch seed、trace/fixup 参数及 shim 不变；只改内核与 `unixnu.toml`。
+构建从最终 `boot.img` 提取 `boot-unixnu.toml` 并核查 `xnu` 项实含预期 store/reset 参数。
 
 `live.py` 在暂存的 `live-banner.inc` 的 `panel_sample()` 写 `main[43]`，
 在 `enuma_live_sample()` 写固定栏 `live_rows[10]`，分页区从 `LIVE_DIAG_ROWS=11` 开始。
@@ -21,7 +22,8 @@ DS 不依赖滚动日志或 LS 页选择；基线保留 LS/LSW，不含独立 Da
 
 ```
 DS pending
-DS mode=2 bound=1 ovl=kept wr=na rsn=NONE
+DS mode=2 bound=1 ovl=reset wr=ok rsn=NONE gen=1 pg=0/17 rd=na
+DS mode=2 bound=1 ovl=resumed wr=na rsn=NONE gen=1 pg=17/17 rd=ok
 ```
 
 - `mode`：首次进入 root 路径或 RamBlock store attach 后，取 `native_ufs_store_mode()`；
@@ -37,43 +39,82 @@ DS mode=2 bound=1 ovl=kept wr=na rsn=NONE
 - `rsn`：当前观测到的拒绝类别。`CRC` 含主 GPT header CRC/revision 合并分支；
   `CAPACITY` 是已有 `size` 窗口拒绝，不代表实测 LUN 容量；`RANGE` 是 GPT/窗口范围，
   `GEOMETRY` 是 GPT 格式/布局或绑定拒绝。另有 `NOT_READY`、`OFF`、`OWNER`、
-  `MANIFEST`、`UNSUPPORTED`（大 seed 的 mode 1）、`HEADER`、`IO` 和 `NONE`。
+  `MANIFEST`、`UNSUPPORTED`（大 seed 的 mode 1）和 `NONE`。`ALLOC` 是 attach 的 bitmap/stage
+  或只读恢复的页分配失败；`FMT` 是 header 损坏或 bitmap 越界位等非 I/O 格式拒绝；
+  `IO` 是下层 store 读、写、同步返回失败（含传输前拒绝，不表示已提交硬件命令）。
   这条基线没有独立 GUID 或 `NXSB_UNIMPLEMENTED` 准入分支，不伪造对应原因码；
   RamBlock 的前后 GPT 复核仍只是原有诊断，不变成新门禁。
 
-关闭版整包与 live-banner 对照一致；重编的关闭版 ShengUfs 对象/归档及面板对象
-也分别与基线一致。开启 pass1/pass2 在不同目录构建，结果清单相同，
-两版镜像均为 169,951,232 B：
+- `gen` 是 `SHNGDATA` header 的 32 位 generation。`pg=<打开时>/<当前>` 是 bitmap 的置位
+  页数，不是写请求数。打开时计数在后续 Data I/O 前固定；当前计数只在完整成功的
+  mode 2 Data 写请求后更新，不会将失败请求修改的内存 bitmap 当作持久证据。
+  `rd=ok` 表示本次启动首次 Data 写入之前，曾完成一个至少读取了一个 overlay 页的 Data 读请求。
 
-| 构建 | `boot.img` SHA-256 |
-| --- | --- |
-| 关闭 | `de489be86efa6e8e385a07d33c1ea8198efd6e40f492651058fba0051d69936e` |
-| 开启 pass1 / pass2 | `d8d51d50ca19a0b3e7ed27e02f81b75230bb24f8d0c8da6753c9b499dfff19e8` |
+### 首装与冷启动验收
 
-复跑（WSL root，三个全新 `out/` 子目录）：
+`NativeRamBlock.cpp:79-82` 的 `discardRequested()` 用 32 位值解析 `sheng-data-reset`
+并接受 1/2；候选使用 1，不请求 Setup。实际编译的是 `live.py` 固定哈希的 RamBlock 派生源；
+该副本 `:101-111` 在 store 开窗成功并分配后，才把 reset 和 mode 1 的只读标志交给
+`PersistOverlay.h:82-108`。空白/外来、不匹配或损坏的 overlay 在无 reset 时不写；
+mode 2 显式 reset 也可以丢弃有效旧 overlay，顺序为清零 bitmap → sync → 写带 seed、代数与 CRC
+的 `SHNGDATA` header → sync → `Fresh`。重建不具备事务原子性，尤其旧 header 可能还在；
+**reset 候选每次引导都会重置，只允许用于另获授权且明确可丢弃的首装窗口**。
+
+1. 首装用 `--enable --reset`。记录 `mode=2 bound=1 ovl=reset wr=ok rsn=NONE`、
+   `gen=G pg=0/N` 且 `N>0`。`wr=ok` 也可能仅是 reset 的首个 bitmap 写；必须有
+   `N>0` 才算启动期间真实 Data 写入了页与位图。没有正计数时不宣称已留下标记。
+2. 真正断电后只用 `--enable` 镜像，记录 `mode=2 bound=1 ovl=resumed rsn=NONE`、
+   同一 `gen=G` 与 `pg=M/...` 且 `M>=N`。首装面板取样后可能还有 Data 写入，所以
+   `M` 不强制等于 `N`；冷启的新写入不会增加打开时的 `M`。`kept`、`bad`、代数不匹配或
+   `M<N` 不通过。再观察 `rd=ok` 才有旧 overlay 数据页读成功的证据；没有它只确认 header/bitmap 恢复。
+
+不新增 VFS marker 或主动探写；该判据确认同 seed 的 header/bitmap 跨断电恢复和至少一页
+底层读成功，不做 payload 内容逐字节核对，也不证明特定文件、APFS 挂载或用户态里程碑。
+
+### 主机构建
+
+关闭版 `boot.img`、`native.macho`、`video_console.o` 对 live-banner 基线 `cmp` 一致；
+关闭版 ShengUfs 对象/归档与 r64 输入 `cmp` 一致。两种开启版各自 pass1/pass2 的
+`boot.img` 和 `result.json` 均 `cmp` 一致；两种开启版的 prelink 相同，FAT 项仅配置有差别。
+记录位于 `out/enuma-data-store-first-install-20261201-{off,on1,on2,reset1,reset2}/`。
+
+| 构建 | `boot.img` 大小（B） | SHA-256 |
+| --- | ---: | --- |
+| 关闭 | 169,951,232 | `de489be86efa6e8e385a07d33c1ea8198efd6e40f492651058fba0051d69936e` |
+| 开启，无 reset，pass1 / pass2 | 169,951,232 | `f29fa49c65f112c549c97c00272dfa87e0261a72d1d4cdb476fef05d387009ac` |
+| 开启，带 reset，pass1 / pass2 | 169,951,232 | `07087d303166d3572e9f56ec478be8642898b97b2a095d458a6009513ccca466` |
+
+复跑（WSL root，五个全新 `out/` 子目录）：
 
 ```sh
 set -e
 p=/home/wh1stl3/.local/bin/python3.11
 b=candidates/enuma-data-store-20261201/build.py
-o=out/verify-data-store-live
+o=out/verify-data-store-first-install
 "$p" -B scripts/tests/test_enuma_data_store.py -v
 "$p" -B "$b" "$o-off"
 "$p" -B "$b" "$o-on1" --enable
 "$p" -B "$b" "$o-on2" --enable --pass2 "$o-on1"
+"$p" -B "$b" "$o-reset1" --enable --reset
+"$p" -B "$b" "$o-reset2" --enable --reset --pass2 "$o-reset1"
 cmp "$o-off/boot.img" out/bootprogress-lsw-exact-20261201-c/boot.img
 cmp "$o-off/video_console.o" out/bootprogress-lsw-exact-20261201-c/video_console.o
+cmp "$o-off/native.macho" out/bootprogress-lsw-exact-20261201-c/native.macho
 cmp "$o-off/NativeUfs.o" out/ufs-sm8250-ustack-20261124-r64/objects/NativeUfs.o
 cmp "$o-off/libShengUfs.a" out/ufs-sm8250-ustack-20261124-r64/objects/libShengUfs.a
 cmp "$o-on1/boot.img" "$o-on2/boot.img"
-sha256sum "$o-off/boot.img" "$o-on1/boot.img" "$o-on2/boot.img"
+cmp "$o-on1/result.json" "$o-on2/result.json"
+cmp "$o-reset1/boot.img" "$o-reset2/boot.img"
+cmp "$o-reset1/result.json" "$o-reset2/result.json"
+cmp "$o-on1/prelink.macho" "$o-reset1/prelink.macho"
+sha256sum "$o"-{off,on1,on2,reset1,reset2}/boot.img
 cd ../../UniXNU
 "$p" -B scripts/porting-record.py check --device ../enuma/UniXNU-enuma --base origin/feat/step10-ramblock-probe
 ```
 
-四项既有 host 测试及构建中的 live-banner fixture、DS 报告 ASan/UBSan fixture、
-358 槽编译检查和 native/prelink 无未定义符号自检通过。首轮 DS host fixture 曾误用目标
-工具链 `PATH`，使汇编收到 `--64`；改用 live-banner 既有宿主环境后重建通过。
+全量 5 个 host 测试通过。ASan/UBSan 组合 fixture 连续运行实际 DS 填行与 live trace
+页格式化，断言零基 `[10]` 的 DS 不被覆盖，`[11]` 与 `[22]` 仍属于等待链；
+构建中的 live-banner fixture、358 槽和 native/prelink 零未定义符号检查通过。
 最终整合待 deep review 和独立 verifier；未接设备、未刷写，未验证面板实显或持久 Data。
 
 ## 历史基线：r64（已替代）
@@ -132,14 +173,7 @@ boot-args 追加 `sheng-data-persist=2`，关闭时不追加；`storeMode` 解�
 开启两轮的 `result.json` 内容比对一致，`cmp` 两份 `boot.img` exit 0。
 关闭版 `NativeUfs.o` 和 `libShengUfs.a` 对 r64 分别 `cmp` exit 0；整包不声称与 r64 一致。
 
-| 产物 | 关闭版 SHA-256 | 开启 pass1 / pass2 SHA-256（两轮相同） |
-| --- | --- | --- |
-| `NativeUfs.o` | `c7acc3659d54138c6eb2a2fec3f421b165fc2909a612ade0bbebee4ae7f4ee32` | `9c226b4d019bf5187aecb6b3c375508d5ef7553b84078a8987a3db0303cd15ac` |
-| `libShengUfs.a` | `cef82e0a3093f5e5dd563b328cc140c5a66847183a2ca3c90d1b22282a098b89` | `a87dbbcfbe9cf100047a9c6a533c428c3192221374e2fe1b6d3d6318c9fe41c8` |
-| `native.macho` | `917eb63af7d4be250038649ba5a79d4f9c2ed7d5f9aa5f66a2f16464c8e4152b` | `ca230e37a01bc7706e1921b284640d39bdf83bcde7bb5777211a2b1cead59f0f` |
-| `prelink.macho` | `153b41a9cb854c1c3cdb5dc6a3c9954a968069378cdae57f60892f6754eff144` | `f72121ccb1c6730a2e6d6abd61736761301909906bf4d7399918c9723d4c86b7` |
-| `payload.img` | `82a908c43337b985be1f9efa5b0913fcd22fbd6fc75344c62bd5a9837950aaa7` | `ea61157cfd9e0839b4107406347cb88db9dccd86db37116b3a2b67778d9b6f28` |
-| `boot.img` | `888ca978a4aa7f5a9d8213247b8388d6299c670fcefa585d7a784e10f55f88db` | `b2a4ec3489a02960a63605efe7f89b9b910d0d3b67a84f10ba30992a7db163eb` |
+此处是已替代的 r64 历史验证，不是当前产物。当前哈希只见「主机构建」。
 
 `scripts/tests/test_enuma_data_store.py -v` 4 项通过：参数接线、两档 GPT/layout
 合成测试、窗口公式，以及在 ASan/UBSan 下编译运行派生源码的 transport fixture。
@@ -160,7 +194,7 @@ MMIO 读写、doorbell 写和提交计数零增量。分配/释放计数从 A �
 本轮在 `out/enuma-data-quarantine-fixture-20261201-{off,on1,on2}` 重建关闭版一次、开启版两次；
 两次开启版 `boot.img` `cmp` 退出 0，关闭版对象/归档仍与冻结 r64 相同。
 三个结果各自与 `out/enuma-data-lock-20261201-{off,on1,on2}` 的派生源、`result.json` 和 `boot.img`
-逐字节相同，上表各产物哈希均未变。两份派生源的 SHA-256 在三个构建中都相同：
+逐字节相同。两份派生源的 SHA-256 在三个历史构建中都相同：
 
 - `Source/native/NativeUfs.cpp`：`23a054bc366cd3a1825d003983a3fc5ebe22292fe9b58ed9f584fb1d3cf5f36e`
 - `Source/headers/RootCommands.h`：`c9a5ffb38802679db0184bc8211ccad6b16e5fce97b705cb4de3897df74f0b8a`

@@ -2,12 +2,14 @@
 import pathlib
 import runpy
 import subprocess
+import sys
 import tempfile
 import unittest
 
 DEVICE = pathlib.Path(__file__).resolve().parents[2]
 FROZEN = DEVICE / "candidates/shengufs-r64-source-20261129/Source"
-BUILD = runpy.run_path(str(DEVICE / "candidates/enuma-data-store-20261201/build.py"))
+CANDIDATE = DEVICE / "candidates/enuma-data-store-20261201"
+BUILD = runpy.run_path(str(CANDIDATE / "build.py"))
 
 
 class DataStoreCandidate(unittest.TestCase):
@@ -17,8 +19,36 @@ class DataStoreCandidate(unittest.TestCase):
         self.assertEqual(BUILD["stage_args"](data, False), data)
         self.assertEqual(BUILD["stage_args"](data, True),
                          data.replace(b'native-ufs-root=1"', b'native-ufs-root=1 sheng-data-persist=2"'))
+        self.assertEqual(BUILD["stage_args"](data, True, True),
+                         data.replace(b'native-ufs-root=1"',
+                                      b'native-ufs-root=1 sheng-data-persist=2 sheng-data-reset=1"'))
         with self.assertRaises(ValueError):
             BUILD["stage_args"](data.replace(b'native-ufs-root=1', b'sheng-data-persist=1'), True)
+        with self.assertRaises(ValueError):
+            BUILD["stage_args"](data.replace(b'native-ufs-root=1', b'sheng-data-reset=2'), True)
+        with self.assertRaisesRegex(ValueError, "--reset requires --enable"):
+            BUILD["stage_args"](data, False, True)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pathlib.Path(tmp) / "absent"
+            result = subprocess.run([sys.executable, "-B", CANDIDATE / "build.py", out, "--reset"],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("--reset requires --enable", result.stderr)
+            self.assertFalse(out.exists())
+
+    def test_report_and_live_trace(self):
+        tools = runpy.run_path(str(CANDIDATE / "live.py"))
+        live = tools["load_live"]()
+        baseline = tools["LIVE"]
+        with tempfile.TemporaryDirectory(prefix="enuma-data-report-") as tmp:
+            live.OUT = pathlib.Path(tmp)
+            runpy.run_path(str(baseline / "trace-stage.py"))["stage"](
+                DEVICE, live.OUT, live.need, live.one)
+            banner = tools["stage_panel"]((baseline / "live-banner.inc").read_text(), live.one)
+            raster = tools["stage_raster"]((baseline / "live-raster.h").read_text(), live.one)
+            command = tools["report_test_command"](live, banner, raster)
+            subprocess.run(command, check=True)
+            subprocess.run([live.OUT / "test-store-report"], check=True)
 
     def test_layout_and_initializer(self):
         source = BUILD["stage"]((FROZEN / "native/NativeUfs.cpp").read_text())

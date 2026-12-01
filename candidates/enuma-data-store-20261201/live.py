@@ -7,6 +7,7 @@ from pathlib import Path
 import runpy
 import shutil
 import tempfile
+import tomllib
 
 HERE = Path(__file__).resolve().parent
 DEVICE = HERE.parents[1]
@@ -36,6 +37,8 @@ def stage_ufs(text, one):
 #include "store-report.h"
 extern "C" {
 uint32_t enuma_ds_report = DS_NOT_READY << DS_REASON;
+uint64_t enuma_ds_open_pages;
+uint32_t enuma_ds_present;
 }
 
 static unsigned dsOpenReason (const char *reason)
@@ -99,27 +102,99 @@ def stage_ram(text, one):
                "    if (!mode) enuma_ds_reason(DS_OFF);\n"
                "    if (isBig && mode == 1) {\n"
                "      enuma_ds_reason(DS_UNSUPPORTED);\n")
-    text = one(text, "        native_data_persist_header = static_cast<uint32_t>(overlay.header);\n",
-               """        native_data_persist_header = static_cast<uint32_t>(overlay.header);
-        if (result == persist::Open::Fresh) enuma_ds_overlay(DS_RESET, DS_CLEAR);
-        else if (result == persist::Open::Resumed) enuma_ds_overlay(DS_RESUMED, DS_CLEAR);
-        else if (result == persist::Open::Failed) enuma_ds_overlay(DS_BAD, DS_IO);
-        else if (overlay.header == 2) enuma_ds_overlay(DS_BAD, DS_HEADER);
-        else if (result == persist::Open::Kept) enuma_ds_overlay(DS_KEPT, DS_CLEAR);
-        else enuma_ds_overlay(DS_NONE, DS_CLEAR);
+    text = one(text, """  struct StoreOps {
+    bool read(uint64_t b, uint32_t n, void *d) { __atomic_fetch_add(&native_data_persist_loaded, n, __ATOMIC_RELAXED); return native_ufs_store_read(b, n, d); }
+    bool write(uint64_t b, uint32_t n, const void *s) { return native_ufs_store_write(b, n, s); }
+    bool sync() { return native_ufs_store_sync(); }
+  };
+""", """  struct StoreOps {
+    bool failed = false, readOK = false;
+    bool track(bool ok) { failed |= !ok; return ok; }
+    bool read(uint64_t b, uint32_t n, void *d) {
+      __atomic_fetch_add(&native_data_persist_loaded, n, __ATOMIC_RELAXED);
+      const bool ok = track(native_ufs_store_read(b, n, d));
+      readOK |= ok;
+      return ok;
+    }
+    bool write(uint64_t b, uint32_t n, const void *s) { return track(native_ufs_store_write(b, n, s)); }
+    bool sync() { return track(native_ufs_store_sync()); }
+  };
 """)
+    text = one(text, "            NativeRamBlock *self;\n",
+               "            NativeRamBlock *self;\n            unsigned failure = DS_FMT;\n")
+    text = one(text, "                if (!fresh) return false;\n",
+               "                if (!fresh) { failure = DS_ALLOC; return false; }\n")
+    text = one(text, "            // A partly restored disk", """            enuma_ds_overlay(DS_BAD, ops.failed ? DS_IO : load.failure);
+            // A partly restored disk""")
+    text = one(text, "        native_data_persist_gpt_after = native_ufs_store_gpt_check();\n",
+               """        if (overlay.active && result == persist::Open::Fresh)
+          enuma_ds_open(DS_RESET, overlay.generation, overlay.present);
+        else if (overlay.active && result == persist::Open::Resumed)
+          enuma_ds_open(DS_RESUMED, overlay.generation, overlay.present);
+        else if (result == persist::Open::Failed)
+          enuma_ds_overlay(DS_BAD, !overlayBits || !stage ? DS_ALLOC : ops.failed ? DS_IO : DS_FMT);
+        else if (overlay.header == 2) enuma_ds_overlay(DS_BAD, DS_FMT);
+        else if (result == persist::Open::Kept) enuma_ds_overlay(DS_KEPT, DS_CLEAR);
+        native_data_persist_gpt_after = native_ufs_store_gpt_check();
+""")
+    text = one(text, "      if(storeError){\n", """      if(storeError){
+        enuma_ds_reason(DS_IO);
+""")
+    text = one(text, "      if(write && actual){", """      if (write && actual == bytes && !storeError) enuma_ds_pages(overlay.present);
+      if (!write && actual == bytes && store.readOK && !directFailed && !native_data_persist_writes)
+        enuma_ds_set(1u << DS_READ, 1u << DS_READ);
+      if(write && actual){""")
     return text
 
 
+def stage_panel(text, one):
+    text = one(text, '#include "live-raster.h"\n',
+               '#include "live-raster.h"\n#define ENUMA_DS_RENDER 1\n#include "store-report.h"\n')
+    text = one(text, "\tpanel_bb_reports(page);\n",
+               "\tpanel_bb_reports(page);\n"
+               "\tenuma_ds_row(page->main[43].text, PANEL_COLS);\n"
+               "\tpage->main[43].fg = PANEL_WHITE;\n")
+    return one(text, "\tenuma_live_log_lines();\n",
+               "\tenuma_live_log_lines();\n"
+               "\tenuma_ds_row(enuma_live_rows[10], LIVE_COLS);\n")
+
+
+def stage_raster(text, one):
+    return one(text, "LIVE_DIAG_ROWS = 10", "LIVE_DIAG_ROWS = 11")
+
+
+def load_live():
+    spec = importlib.util.spec_from_file_location("live_banner_baseline", LIVE / "build.py")
+    live = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(live)
+    return live
+
+
+def report_test_command(live, banner, raster):
+    out = live.OUT
+    live.stage_trace_test()
+    scaffold = (LIVE / "test-live-trace.c").read_text().split("static void\ntest_roots", 1)[0]
+    dimensions, = (line for line in raster.splitlines() if line.startswith("enum { LIVE_DIAG_ROWS"))
+    scaffold = live.one(scaffold, "enum { LIVE_DIAG_ROWS = 10, LIVE_ROWS = 22, LIVE_COLS = 120 };",
+                        dimensions)
+    ds_call = banner.split("\tenuma_live_log_lines();\n", 1)[1].splitlines()[0]
+    (out / "test-store-live.inc").write_text(scaffold + "static void fill_ds(void)\n{\n" + ds_call + "\n}\n")
+    return ["/usr/bin/cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+            "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-pie", "-no-pie",
+            "-I", out, "-I", live.XNU_HEADERS, "-I", LIVE, HERE / "test-report.c",
+            "-o", out / "test-store-report"]
+
+
 class Overlay:
-    def __init__(self, live, transforms):
+    def __init__(self, live, transforms, reset):
         self.live = live
         self.transforms = transforms
+        self.reset = reset
         self.out = live.OUT
         self.r = runpy.run_path(str(DEVICE / "scripts/rebuild-sheng-ufs-r64.py"))
 
     def config(self, data):
-        return self.transforms.stage_args(data, True)
+        return self.transforms.stage_args(data, True, self.reset)
 
     def compile_ufs(self, base, env, enabled):
         r, out = self.r, self.out
@@ -178,38 +253,35 @@ class Overlay:
         os.utime(ram_archive, (live.EPOCH, live.EPOCH))
 
         banner = out / "live-banner.inc"
-        text = live.one(banner.read_text(), '#include "live-raster.h"\n',
-                        '#include "live-raster.h"\n#define ENUMA_DS_RENDER 1\n#include "store-report.h"\n')
-        text = live.one(text, "\tpanel_bb_reports(page);\n",
-                        "\tpanel_bb_reports(page);\n"
-                        "\tenuma_ds_row(page->main[43].text, PANEL_COLS);\n"
-                        "\tpage->main[43].fg = PANEL_WHITE;\n")
-        text = live.one(text, "\tenuma_live_log_lines();\n",
-                        "\tenuma_live_log_lines();\n"
-                        "\tenuma_ds_row(enuma_live_rows[10], LIVE_COLS);\n")
-        banner.write_text(text)
+        banner_text = stage_panel(banner.read_text(), live.one)
+        banner.write_text(banner_text)
         raster = out / "live-raster.h"
-        raster.write_text(live.one(raster.read_text(), "LIVE_DIAG_ROWS = 10", "LIVE_DIAG_ROWS = 11"))
-        test = out / "test-store-report"
+        raster_text = stage_raster(raster.read_text(), live.one)
+        raster.write_text(raster_text)
         host_env = {**os.environ, "PATH": "/usr/bin:/bin", "ASAN_OPTIONS": "detect_leaks=0"}
-        base.run("compile-test-store-report", ["/usr/bin/cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
-                 "-fsanitize=address,undefined", "-fno-pie", "-no-pie", HERE / "test-report.c", "-o", test], env=host_env)
-        base.run("test-store-report", [test], env=host_env)
+        base.run("compile-test-store-report", report_test_command(live, banner_text, raster_text), env=host_env)
+        base.run("test-store-report", [out / "test-store-report"], env=host_env)
         return FLAGS, ((UFS / archive.name, archive), (RAM, ram_archive))
 
 
-def build_live(out, enabled, first, transforms):
-    spec = importlib.util.spec_from_file_location("live_banner_baseline", LIVE / "build.py")
-    live = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(live)
+def build_live(out, enabled, reset, first, transforms):
+    live = load_live()
     live.need(out.parent == DEVICE / "out" and not out.exists(), "fresh device out/ child required")
     live.need(first is None or enabled, "pass2 requires --enable and a fresh output")
     live.OUT, live.PASS2 = out, False
     out.mkdir()
     (out / "tmp").mkdir()
     live.EXTRACT = Path(tempfile.mkdtemp(prefix="extract-", dir=out / "tmp"))
-    overlay = Overlay(live, transforms)
+    overlay = Overlay(live, transforms, reset)
     result = live.build(overlay if enabled else None)
+    config = tomllib.loads((live.EXTRACT / "boot-unixnu.toml").read_text())
+    entry, = (item for item in config["entry"] if item["id"] == "xnu")
+    args = [token for token in entry["args"].split()
+            if token.split("=", 1)[0] in {"sheng-data-persist", "sheng-data-reset"}]
+    expected = ["sheng-data-persist=2"] if enabled else []
+    if reset:
+        expected.append("sheng-data-reset=1")
+    live.need(args == expected, "unexpected embedded Data store boot arguments")
     if not enabled:
         base = live.helper()
         base.records.update(load(out / "commands.json"))
@@ -221,7 +293,8 @@ def build_live(out, enabled, first, transforms):
              "payload.img", "boot.img"]
     if enabled:
         names += ["NativeRamBlock.o", "libRamBlock.a"]
-    result = dict(enabled=enabled, manifest=result, hashes={name: live.sha(out / name) for name in names})
+    result = dict(enabled=enabled, reset=reset, store_args=args, manifest=result,
+                  hashes={name: live.sha(out / name) for name in names})
     if first:
         live.need(result == load(first / "result.json"), "pass2 differs")
     (out / "result.json").write_text(json.dumps(result, indent=2) + "\n")

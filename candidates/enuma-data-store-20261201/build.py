@@ -267,20 +267,22 @@ static bool windowTransfer (StoreWindow window, uint64_t rel, uint32_t blocks, v
     return edits.render()
 
 
-def stage_args(data, enabled):
+def stage_args(data, enabled, reset=False):
+    need(not reset or enabled, "--reset requires --enable")
     old = tomllib.loads(data.decode())
     entry, = (item for item in old["entry"] if item["id"] == "xnu")
     args = entry["args"]
-    need(not any(token.startswith("sheng-data-persist=") for token in args.split()),
-         "baseline already specifies store mode")
+    need(not any(token.split("=", 1)[0] in {"sheng-data-persist", "sheng-data-reset"}
+                 for token in args.split()), "baseline already specifies store mode or reset")
     if not enabled:
         return data
     needle = b'args = "' + args.encode() + b'"\n'
     need(data.count(needle) == 1, "baseline boot argument seam differs")
-    result = data.replace(needle, needle[:-2] + b' sheng-data-persist=2"\n', 1)
+    extra = " sheng-data-persist=2" + (" sheng-data-reset=1" if reset else "")
+    result = data.replace(needle, needle[:-2] + extra.encode() + b'"\n', 1)
     parsed = tomllib.loads(result.decode())
     updated, = (item for item in parsed["entry"] if item["id"] == "xnu")
-    entry["args"] = args + " sheng-data-persist=2"
+    entry["args"] = args + extra
     need(updated["args"] == entry["args"] and parsed == old, "unexpected boot argument change")
     return result
 
@@ -291,7 +293,10 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("out", type=Path)
     p.add_argument("--enable", action="store_true")
+    p.add_argument("--reset", action="store_true", help="reinitialize the overlay on every boot of this image")
     p.add_argument("--pass2", type=Path)
     args = p.parse_args()
-    build_live(args.out.resolve(), args.enable, args.pass2,
+    if args.reset and not args.enable:
+        p.error("--reset requires --enable")
+    build_live(args.out.resolve(), args.enable, args.reset, args.pass2,
                SimpleNamespace(stage=stage, stage_commands=stage_commands, stage_args=stage_args))
