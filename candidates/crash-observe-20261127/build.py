@@ -237,9 +237,15 @@ def generate_sources(out):
 def compile_objects(out, env):
     dc_cmds = json.loads((DC / "commands.json").read_text())
     r5_cmds = json.loads((R5 / "commands.json").read_text())
+    stale_quote = str(DEV / "out/bootprogress-display-chain-20261126-src"
+                      / "candidates/bootprogress-legacy-open-20261126")
 
     # kern_exec.o: display-chain r2 command, source/output/out-dir substitution.
     argv = substitute_argv(dc_cmds["compile-kern_exec.o"]["argv"], DC, out)
+    need(argv.count(stale_quote) == 1, "kern_exec stale include missing or duplicated")
+    i = argv.index(stale_quote)
+    need(i > 0 and argv[i - 1] == "-iquote", "kern_exec stale include is not -iquote")
+    del argv[i - 1:i + 1]
     need(str(out / "kern_exec.c") in argv, "kern_exec source not in argv")
     run("compile-kern_exec.o", argv, cwd=dc_cmds["compile-kern_exec.o"]["cwd"], env=env)
 
@@ -250,6 +256,10 @@ def compile_objects(out, env):
 
     # video_console.o: display-chain r2 command.
     argv = substitute_argv(dc_cmds["compile-video_console.o"]["argv"], DC, out)
+    need(argv.count(stale_quote) == 1, "video stale include missing or duplicated")
+    i = argv.index(stale_quote)
+    need(i > 0 and argv[i - 1] == "-iquote", "video stale include is not -iquote")
+    del argv[i - 1:i + 1]
     need(str(out / "video_console.c") in argv, "video source not in argv")
     run("compile-video_console.o", argv, cwd=dc_cmds["compile-video_console.o"]["cwd"], env=env)
 
