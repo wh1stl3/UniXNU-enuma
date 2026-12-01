@@ -189,12 +189,14 @@ ark_open(vnode_t parent, const char *name, mount_t mp, vfs_context_t ctx,
 }
 
 static int
-ark_rename(vnode_t parent, const char *temp_name, vnode_t expected, mount_t mp, vfs_context_t ctx)
+ark_rename(vnode_t parent, const char *temp_name, vnode_t expected, mount_t mp,
+    vfs_context_t ctx, int *attempted)
 {
     struct ark_rename_data { struct nameidata from, to; };
     struct ark_rename_data *data = kalloc_type(struct ark_rename_data, Z_WAITOK);
     vnode_t fdvp = NULLVP, fvp = NULLVP, tdvp = NULLVP, tvp = NULLVP;
     int error;
+    *attempted = 0;
     NDINIT(&data->from, DELETE, OP_UNLINK, WANTPARENT | NOFOLLOW | USEDVP | NOCROSSMOUNT,
         UIO_SYSSPACE, CAST_USER_ADDR_T(temp_name), ctx);
     data->from.ni_dvp = parent;
@@ -227,6 +229,7 @@ ark_rename(vnode_t parent, const char *temp_name, vnode_t expected, mount_t mp, 
     }
     const char *old_name = fvp->v_name;
     vnode_t old_parent = fvp->v_parent;
+    *attempted = 1;
     error = vn_rename(fdvp, &fvp, &data->from.ni_cnd, NULL,
         tdvp, &tvp, &data->to.ni_cnd, NULL, 0, ctx);
     if (!error && fvp &&
@@ -274,13 +277,14 @@ ark_read_file(vnode_t parent, mount_t mp, vfs_context_t ctx, char *buf, size_t *
     return error;
 }
 
-static const char *
-ark_write(vnode_t target, mount_t mp, vfs_context_t ctx)
+static void
+ark_write(vnode_t target, mount_t mp, vfs_context_t ctx,
+    struct enuma_data_ark_report *result)
 {
     vnode_t library = NULLVP, internal = NULLVP, temp = NULLVP;
     int mode = FWRITE | O_NOFOLLOW | O_CREAT | O_EXCL;
-    int resid = 0, rename_error = 0;
-    const char *write = "fail", *readback = "unknown";
+    int resid = 0, rename_error = 0, rename_attempted = 0;
+    const char *write = "fail", *rename = "na", *readback = "na";
     char temp_name[64];
     char *data = NULL;
     size_t old_length = 0, new_length = 0;
@@ -303,27 +307,29 @@ ark_write(vnode_t target, mount_t mp, vfs_context_t ctx)
     int close_error = vn_close(temp, mode, ctx);
     if (!error) error = close_error;
     if (error) goto out;
-    rename_error = ark_rename(internal, temp_name, temp, mp, ctx);
+    rename_error = ark_rename(internal, temp_name, temp, mp, ctx, &rename_attempted);
+    rename = !rename_attempted ? "na" : rename_error ? "err" : "0";
+    readback = "unknown";
     if (!ark_read_file(internal, mp, ctx, data + ARK_PLIST_LIMIT, &new_length)) {
         const char *current = data + ARK_PLIST_LIMIT;
         if (new_length == sizeof(ark_xml) - 1 && !memcmp(current, ark_xml, new_length))
             readback = "new";
         else if (old_valid && old_length == new_length && !memcmp(current, data, new_length))
             readback = "old";
-        else
-            readback = "different";
     }
-    if (!strcmp(readback, "new")) {
-        write = "ok";
+    if (rename_attempted && !strcmp(readback, "new")) {
+        write = rename_error ? "partial" : "ok";
     }
 out:
-    printf("ARK write=%s err=%d rename=%d readback=%s\n",
-        write, error, rename_error, readback);
+    printf("ARK rn=%s rename_err=%d rd=%s write=%s err=%d\n",
+        rename, rename_error, readback, write, error);
+    result->rename = rename;
+    result->readback = readback;
+    result->write = write;
     if (temp) vnode_put(temp);
     if (data) kfree_data(data, 2 * ARK_PLIST_LIMIT);
     if (internal) vnode_put(internal);
     if (library) vnode_put(library);
-    return write;
 }
 
 static int
@@ -417,9 +423,12 @@ enuma_data_ark_scan(dev_t expected, uint64_t end, struct enuma_data_ark_report *
     uio_t uio = NULL;
     unsigned scanned = 0, parsed = 0, matches = 0;
     const char *state = "scan-error";
-    const char *present = "na", *write = "pending";
+    const char *present = "na";
     int error = 0, eof = 0, match, stop = 0;
 
+    result->rename = "na";
+    result->readback = "na";
+    result->write = "na";
     if (native_ufs_store_mode() != 0) { error = EPERM; goto done; }
     error = vnode_lookup("/private/var", VNODE_LOOKUP_NOFOLLOW, &root, ctx);
     if (error) goto done;
@@ -499,26 +508,24 @@ enuma_data_ark_scan(dev_t expected, uint64_t end, struct enuma_data_ark_report *
 done:
     if (mach_absolute_time() >= end) {
         state = "timeout";
-        write = "na";
         stop = 1;
     } else if (!strcmp(state, "unique")) {
         present = ark_plist_observe(target, mp, ctx);
         if (mach_absolute_time() >= end) {
             state = "timeout";
-            write = "na";
         } else {
-            write = ark_write(target, mp, ctx);
+            ark_write(target, mp, ctx, result);
         }
         stop = 1;
     }
-    if (!strcmp(state, "multi")) { write = "na"; stop = 1; }
-    printf("ENUDATAARK: scan=%u parsed=%u target=%s state=%s err=%d write=%s\n",
-        scanned, parsed, !strcmp(state, "unique") ? prefix : "none", state, error, write);
+    if (!strcmp(state, "multi")) stop = 1;
+    printf("ENUDATAARK: scan=%u parsed=%u target=%s state=%s err=%d rn=%s rd=%s write=%s\n",
+        scanned, parsed, !strcmp(state, "unique") ? prefix : "none", state, error,
+        result->rename, result->readback, result->write);
     result->scanned = scanned;
     result->parsed = parsed;
     result->state = state;
     result->plist = present;
-    result->write = write;
     strlcpy(result->target,
         !strcmp(state, "unique") ? prefix : "none", sizeof(result->target));
     if (uio) uio_free(uio);
@@ -541,7 +548,8 @@ enuma_data_ark_worker(void *argument, wait_result_t wait_result)
     clock_interval_to_absolutetime_interval(ARK_TIMEOUT_SEC, NSEC_PER_SEC, &interval);
     uint64_t end = start + interval;
     struct enuma_data_ark_report result = {
-        .state = "scan-error", .plist = "na", .write = "pending", .target = "none"
+        .state = "scan-error", .plist = "na", .rename = "na", .readback = "na",
+        .write = "na", .target = "none"
     };
     for (;;) {
         int stop = 0;
@@ -550,7 +558,7 @@ enuma_data_ark_worker(void *argument, wait_result_t wait_result)
         uint64_t now = mach_absolute_time(), elapsed = 0;
         absolutetime_to_nanoseconds(now - start, &elapsed);
         result.waited = (unsigned)(elapsed / NSEC_PER_SEC);
-        if (!stop && now >= end) { result.state = "timeout"; result.write = "na"; stop = 1; }
+        if (!stop && now >= end) { result.state = "timeout"; stop = 1; }
         enuma_data_ark_publish(&enuma_data_ark_report, &result);
         if (stop) break;
         uint64_t next;
@@ -575,7 +583,8 @@ enuma_data_ark(dev_t expected)
         thread_deallocate(thread);
     } else {
         struct enuma_data_ark_report result = {
-            .state = "scan-error", .plist = "na", .write = "na", .target = "none"
+            .state = "scan-error", .plist = "na", .rename = "na", .readback = "na",
+            .write = "na", .target = "none"
         };
         enuma_data_ark_publish(&enuma_data_ark_report, &result);
         printf("ARK thread-start failed=%d\n", kr);

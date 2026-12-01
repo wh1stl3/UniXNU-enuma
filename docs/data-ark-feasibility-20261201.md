@@ -4,7 +4,51 @@ Initial assessment was source and record inspection only. The later candidate
 below is host-built and self-checked only; no device access or runtime
 observation.
 
-## Temp-rename candidate without unlink
+## Separate rename and readback status
+
+The fixed row now displays
+`ARK wait=<s> scan=<n> parsed=<n> state=<state> tgt=<prefix|none> plist=<yes|no|na> rn=<0|err|na> rd=<new|old|unknown|na> write=<ok|partial|fail|na>`.
+`rn=0` or `rn=err` records the actual `vn_rename` return; failures in
+lookup or authorization before that call use `rn=na`. `rd=new` matches the
+requested bytes; otherwise `rd=old` matches a readable pre-operation snapshot.
+Unreadable data or data matching neither is `rd=unknown`. Before readback,
+`rd=na`. The log reports both fields and the numeric error separately.
+
+Only `rn=0 rd=new` gives `write=ok`; `rn=err rd=new` gives
+`write=partial`. The latter can mean the filesystem rename completed but
+post-rename attribute processing failed; it can also mean the original target
+already had the requested bytes. Other attempted outcomes are `write=fail`;
+without an attempt the field is `na`. Neither `ok` nor `partial` proves the
+daemon adopted the file, activation succeeded, or migration succeeded.
+No rename retry, backup or cleanup is added; temporary leftovers remain.
+
+`scripts/tests/test_enuma_data_ark_writer.py` compiles the actual `ark_write`
+body with a mocked VFS and exercises nine outcome scenarios, including both
+ways to reach `rn=err rd=new`, concurrent replacement after successful
+rename, pre-rename failure, fsync failure, and `O_EXCL` collision with
+unchanged original and no retry. The panel test stresses snapshot publication.
+These host mocks do not validate kernel VFS/APFS behavior.
+
+```sh
+python3.11 -B candidates/data-ark-20261201/build.py out/data-ark-rn-rd-20261201-off 0
+python3.11 -B candidates/data-ark-20261201/build.py out/data-ark-rn-rd-20261201-a 1
+python3.11 -B candidates/data-ark-20261201/build.py out/data-ark-rn-rd-20261201-b 1
+cmp out/data-ark-rn-rd-20261201-a/boot.img out/data-ark-rn-rd-20261201-b/boot.img
+python3.11 -B scripts/tests/test_enuma_data_ark_writer.py
+python3.11 -B scripts/tests/test_enuma_data_ark_metadata.py
+```
+
+All builds and `cmp`, nine mocked writer scenarios, the panel stress test and
+five metadata tests returned 0 (`self-checked`). Off boot SHA-256
+`e36ac3d797617d8cdd6ff34ea89414d120740ff4b01332b18798aa4dbe286ac1`;
+both on boots SHA-256
+`964380973675030c83fb588711347da93458a78711e36f81dfffceb7f0de8bf2`.
+The seed pins are unchanged. No device VFS operation was performed.
+Boot-UUID initialization and the existing rename namei/compound-VFS
+contract still require deep review, and the final builds and tests require
+independent verifier reruns before deployment.
+
+## Historical temp-rename candidate without unlink
 
 The previous uncommitted experiment checked a temporary name's vnode and
 then unlinked by name, allowing a concurrent replacement to be removed.
