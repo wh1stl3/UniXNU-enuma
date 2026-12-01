@@ -32,13 +32,14 @@ class PipelineTests(unittest.TestCase):
             for name in OUTPUTS
         }
 
-    def pipeline(self):
+    def pipeline(self, order=None):
         return Pipeline(workdir=self.root, tools=self.tools, outputs=OUTPUTS, adt="adt",
-                        toolchain={"name": "fake", "version": "1", "sha256": "0" * 64})
+                        toolchain={"name": "fake", "version": "1", "sha256": "0" * 64},
+                        order=order)
 
-    def run_pipeline(self, output="out/run", cache="off"):
+    def run_pipeline(self, output="out/run", cache="off", order=None):
         return main(["--target", "test", "--out", output, "--cache", cache],
-                    {"test": self.pipeline()})
+                    {"test": self.pipeline(order)})
 
     def test_end_to_end(self):
         self.assertEqual(self.run_pipeline(cache="on"), 0)
@@ -51,8 +52,43 @@ class PipelineTests(unittest.TestCase):
                          {path for paths in OUTPUTS.values() for path in paths})
         adt = next(item for item in manifest["outputs"] if item["path"] == "adt")
         self.assertEqual(adt["sha256"], hashlib.sha256((output / "adt").read_bytes()).hexdigest())
-        self.assertEqual((output / "fake-tools.log").read_text().splitlines(), list(OUTPUTS))
+        self.assertEqual((output / "fake-tools.log").read_text().splitlines(),
+                         ["prepare", "definition", "payload", "firmware", "bootimg"])
         self.assertFalse((self.root / "out/build-cache").exists())
+
+    def test_declared_order_and_manifest(self):
+        order = ["prepare", "definition", "firmware", "payload", "bootimg"]
+        self.assertEqual(self.run_pipeline(order=order), 0)
+        output = self.root / "out/run"
+        manifest = json.loads((output / "manifest.json").read_text())
+        self.assertEqual((output / "fake-tools.log").read_text().splitlines(), order)
+        self.assertEqual([item["path"] for item in manifest["outputs"]],
+                         [path for name in order for path in OUTPUTS[name]])
+        for item in manifest["outputs"]:
+            data = (output / item["path"]).read_bytes()
+            self.assertEqual((item["bytes"], item["sha256"]),
+                             (len(data), hashlib.sha256(data).hexdigest()))
+        self.assertEqual(manifest["nondeterministic"], ["adt.random-seed"])
+
+    def test_order_changes_action_key_without_enabling_cache(self):
+        other = self.pipeline(["prepare", "definition", "firmware", "payload", "bootimg"])
+        default = self.pipeline()
+        fields = {"node": "definition", "target": "test", "recipe_version": "1"}
+        self.assertNotEqual(default.action_key(**fields), other.action_key(**fields))
+        self.assertIsNone(default.key({}, None))
+        self.assertIsNone(other.key({}, None))
+
+    def test_invalid_order_fails_before_execution(self):
+        orders = [
+            ["prepare", "definition", "payload", "bootimg", "firmware"],
+            ["prepare", "payload", "definition", "firmware", "bootimg"],
+            ["prepare", "definition", "firmware", "payload", "payload"],
+            ["prepare", "definition", "firmware", "bootimg"],
+        ]
+        for order in orders:
+            with self.subTest(order=order):
+                self.assertEqual(self.run_pipeline(order=order), 5)
+                self.assertFalse((self.root / "out/run").exists())
 
     def test_missing_registration(self):
         del self.tools["payload"]

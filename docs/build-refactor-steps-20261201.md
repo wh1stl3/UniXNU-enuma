@@ -217,26 +217,27 @@ python3 -B scripts/build/build.py --target restore-baseline --out "$REPO/out/sha
 影子记录为该次交付目录 `cache-shadow.jsonl`，UTF-8，每行一个 JSON，固定键顺序：
 
 ```json
-{"schema":1,"run":"restore-a","node":"kernel","action_sha256":"<64小写hex>","eligible":true,"lookup":"hit","executed":true,"output_sha256":"<64小写hex>","reason":"verified"}
+{"schema":1,"run":"restore-a","node":"definition","action_sha256":"<64小写hex>","eligible":true,"lookup":"hit","executed":true,"output_sha256":"<64小写hex>","reason":"verified"}
 ```
 
-`lookup` 为 `hit|miss|ineligible|error`；`eligible=false` 必须为 `ineligible`，`executed` 始终为 `true`；`reason` 为 `verified|not_found|unclosed_inputs|randomness|secret|corrupt|key_conflict`。随机 ADT、payload、boot 默认 `ineligible/randomness`，不完整闭包为 `ineligible/unclosed_inputs`，机密动作为 `ineligible/secret`；损坏或冲突报 `error` 并停止，不伪装 miss。只读共享 `out/build-cache/` 的既有 action/blob 校验预测，不产生可复用条目；无记录则合格节点均 miss，测试用临时合成缓存证明 hit。每节点命中率分母仅 `eligible=true` 且 `lookup` 是 hit/miss，影子命中不代表实际复用；不记录私钥、随机明文或敏感路径。
+`lookup` 为 `hit|miss|ineligible|error`；`eligible=false` 必须为 `ineligible`，`executed` 始终为 `true`；`reason` 为 `verified|not_found|unclosed_inputs|randomness|secret|corrupt|key_conflict`。包含随机 ADT 的 `payload` 和下游 `bootimg` 默认 `ineligible/randomness`，不完整闭包为 `ineligible/unclosed_inputs`，机密动作为 `ineligible/secret`；损坏或冲突报 `error` 并停止，不伪装 miss。只读共享 `out/build-cache/` 的既有 action/blob 校验预测，不产生可复用条目；无记录则合格节点均 miss，测试用临时合成缓存证明 hit。每节点命中率分母仅 `eligible=true` 且 `lookup` 是 hit/miss，影子命中不代表实际复用；不记录私钥、随机明文或敏感路径。
 
 ## 步骤 6：单一节点真实缓存
 
 **前置：** 步骤 5 通过，节点输入闭包、隔离及复用安全均已证明；否则记录 `deferred`，保持 `cache off`，可继续步骤 7–9。**耗时：** 1–3 天。**文件：** 设备侧缓存实现、`scripts/tests/test_build_cache.py`、`porting.toml`。**命令：** 下方 cold/hit、测试、G 和 C。**预期输出：** 两次交付及共享 `out/build-cache/` 的 blob、action 与命中证据。**判据：** 命中节点逐字节一致、确实跳过，其余检查照常。**回退：** 禁用该节点缓存并回退提交，保留证据。
 
-只选一个已证明输入闭包、隔离及安全复用的确定性节点，例如经实测合格的 `prelink`；若无法证明则本步 deferred，不为达进度降门槛。改设备侧缓存实现及测试；本地内容 blob 和 action manifest 独立，命中后校验 key、各输出 hash/大小/类型；损坏或缺失即报错，不静默回退。不得缓存私钥参与动作或新鲜随机 ADT、其 payload 和 boot 下游。
+只选一个已证明输入闭包、隔离及安全复用的确定性节点，例如经实测合格的 `definition`（整体包含 kernel 与 prelink）；若无法证明则本步 deferred，不为达进度降门槛。改设备侧缓存实现及测试；本地内容 blob 和 action manifest 独立，命中后校验 key、各输出 hash/大小/类型；损坏或缺失即报错，不静默回退。不得缓存私钥参与动作或包含新鲜随机 ADT 的 `payload` 和下游 `bootimg`。
 
 ```sh
 python3 -B -m unittest discover -s scripts/tests -p 'test_build_cache.py'
 python3 -B scripts/build/build.py --target restore-baseline --out "$REPO/out/cold-$RUN" --cache on
 python3 -B scripts/build/build.py --target restore-baseline --out "$REPO/out/hit-$RUN" --cache on
+cmp "$REPO/out/cold-$RUN/intermediates/<native-path>" "$REPO/out/hit-$RUN/intermediates/<native-path>"
 cmp "$REPO/out/cold-$RUN/intermediates/<prelink-path>" "$REPO/out/hit-$RUN/intermediates/<prelink-path>"
 # cold、hit 各对 gold 执行 C；执行 G 和其他目标 C。
 ```
 
-这些 `--cache on` 参数为拟实现接口。测试内容同 mtime 变化、宏/补丁/工具变化、污染或缺 blob、失败中断与同 key 冲突；验证命中节点实际跳过、其他节点和最终 verify 照常运行，ADT 新鲜、payload/boot 重新生成。**行为变化**：仅用已验证缓存替代此节点执行；不是纯搬家。**通过**：缓存命中 prelink 与无缓存同输入的 prelink 必须逐字节一致，cold/hit 最终产物分别满足金标准；任何错误命中或不完整 key 为失败。**回退**：禁用该节点缓存并按统一规则回退提交，保留缓存证据。**工作量**：1–3 天。
+这些 `--cache on` 参数为拟实现接口。测试内容同 mtime 变化、宏/补丁/工具变化、污染或缺 blob、失败中断与同 key 冲突；验证命中节点实际跳过、其他节点和最终 verify 照常运行，ADT 新鲜、payload/boot 重新生成。**行为变化**：仅用已验证缓存替代此节点执行；不是纯搬家。**通过**：缓存命中 `definition` 的全部输出与无缓存同输入输出必须逐字节一致，cold/hit 最终产物分别满足金标准；任何错误命中或不完整 key 为失败。**回退**：禁用该节点缓存并按统一规则回退提交，保留缓存证据。**工作量**：1–3 天。
 
 并发测试使用每项独立新建的隔离测试缓存而非生产缓存，使用同步屏障确保两个进程实际争用：同键同内容均退出 0、仅发布一个完整 action 且对象可核验；同键不同内容一个成功、另一个退出 4 并保留双方输出、日志与摘要；发布前中断后查找不得命中、不得出现完整 action。另起两个进程竞争同名全新交付目录，断言恰好一个创建成功，另一个非零且不得覆盖赢家文件；保留两进程退出码及完整证据。
 

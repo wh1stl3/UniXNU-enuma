@@ -53,20 +53,17 @@
 ## 4. 节点契约
 
 所有节点共同要求：输入先验 pin 和身份，输出经检查后才交下游；键含第 5 节公共字段。
-以下仅列目标实际使用的边；任何失败都阻止依赖节点和成功 manifest。
+以下仅列目标实际使用的边；任何失败都阻止依赖节点和成功 manifest。产物节点仅为 `prepare`、`definition`、`payload`、`bootimg`、`firmware`；`kernel`、`prelink`、`adt` 是概念子步骤，不可注册为节点、不单独缓存。
 
 | 节点 | 输入类型 | 必须输出 | 键的节点特有部分 | 失败与缓存 |
 | --- | --- | --- | --- | --- |
-| `kernel` | 固定源码及头闭包、配置、组件、patch、宏、工具 | native kernel、链接/符号检查 | 源码与生成器、patch 顺序、配置、宏、链接参数及实际依赖身份 | 补丁/编译/链接/调用点失败即停；闭包和确定性证明后可缓存。 |
-| `prelink` | kernel 输出、固定 kernelcache、工具及 prelink 参数 | prelink 镜像、组成和符号报告 | kernel 实际摘要、kernelcache 摘要、roots、地址及全部参数 | 身份/预链接/符号检查失败即停；满足共同资格可缓存。 |
-| `adt` | DTS 及递归 include、目标 OS 身份、boot-args、root matching、生成器、熵 | ADT、属性与身份检查 | DTS/配置/生成器及精确参数 | 身份或生成失败即停；新鲜随机 ADT 禁止缓存，确定性且无秘密时可缓存。 |
-| `payload` | prelink、ADT、trust、可选 seed、菜单及打包参数 | payload、完整成员清单 | 实际上游摘要、各成员路径/摘要、容量和格式参数 | 成员/身份/容量失败即停；含随机或秘密污染时禁止缓存，否则可缓存。 |
+| `prepare` | 目标所需 seed、回执与身份、trust/policy、公钥、addon 及验证工具 | 已验证的目标所需输入及回执 | 实际输入摘要、UUID、生成参数、公开身份及工具 | 缺失或身份不符即停，不自动新建；随机或秘密参与时禁止缓存。 |
+| `definition` | 固定源码及头闭包、配置、组件、patch、宏、工具、固定 kernelcache 和 prelink 参数 | native kernel、prelink 镜像、组成及链接/符号检查 | 源码与生成器、patch 顺序、配置、宏、链接参数、kernelcache 摘要及完整 prelink 参数 | 补丁、编译、链接、预链接或检查失败即停；闭包和确定性证明后整体可缓存。 |
+| `payload` | `definition` 输出、trust、可选 seed、DTS 及递归 include、OS 身份、boot-args、root matching、ADT 生成器与熵、菜单及打包参数 | ADT、属性与身份检查、payload、完整成员清单 | 实际上游摘要、DTS/配置/生成器参数、各成员路径/摘要、容量和格式参数 | 生成、成员、身份或容量失败即停；含随机或秘密污染时整个节点禁止缓存。 |
 | `bootimg` | payload、固件 FD、固件 DTB、shim、header 和工具 | boot 镜像、header/预算报告 | 实际输入摘要、格式/布局/压缩参数 | 打包/header/分区预算失败即停；随机或秘密污染时禁止缓存，否则可缓存。 |
-| `seed` | 固定外部 seed、回执、编码/逻辑摘要及 UUID，或明确生成配方 | 已验证 seed 及身份/生成回执 | 编码和逻辑摘要、UUID、生成参数与工具 | 缺失或身份不符即停，不得自动新建；仅确定性、非敏感输入输出可缓存。 |
 | `firmware` | 固定固件源码/submodule、OEM 输入、patch、目标配置及工具 | FD；仅实际生成时包含 DTB；验证报告 | 源码和 OEM 摘要、patch 顺序、defines、目标及工具 | preflight/构建/FD 或 DTB 检查失败即停；非敏感且确定时可缓存。 |
-| `trust_policy` | 固定 trust、OS 身份、policy、公钥及验证工具；签名时另有私钥 | 已验证 trust/policy、公开身份和校验报告 | 公开输入摘要、OS 与公钥身份、验证参数 | 身份/签名失败即停；私钥参与的动作一律不缓存，纯公开确定性验证可缓存。 |
 
-- `kernel` 仅在实际使用时依赖 seed UUID 或 policy；`payload`、`bootimg` 同理只消费显式输入。
+- `definition` 仅在实际使用时依赖 seed UUID 或 policy；`payload`、`bootimg` 同理只消费显式输入。
 - 若节点处理设备标识或产生包含该标识的内容，该动作及其污染下游禁止缓存。
 - 上述可缓存均以完整闭包、受控环境、可重复性和敏感内容许可已证明为前提。
 - 不可拆分的合并动作取所有成员输入与输出的并集；任一成员不可缓存则整体不可缓存。
@@ -83,6 +80,7 @@
 - 配方语义、序列化或依赖闭包规则变化必须提升相应版本，从而使旧键失效。
 - 记录所有仓的 revision、脏树实际内容摘要、submodule、配置、宏及所有影响输出的环境。
 - 记录有序 argv、补丁/series、配置片段、archive 及上游实际输出的路径、类型、长度、内容 SHA-256。
+- 在 `config.pipeline_order` 记录声明的有序产物节点序列，顺序变化使 action key 变化；`kernel`/`prelink` 和 `adt` 分别计入 `definition` 和 `payload` 的整体键。
 - 记录工具可执行文件、解释器、运行时、SDK 和相关动态依赖的版本及内容摘要。
 - 记录 locale、时区、时间基准、工作目录映射及影响结果的并发/工具参数；不得以 mtime 代替内容。
 - 文件输入包括逻辑路径、类型、长度、内容摘要和规范化权限模式 `mode & 0777`。
@@ -108,7 +106,7 @@
   "macros": {"FEATURE":"0"},
   "patches": [{"path":"patches/01.patch","sha256":"<64-lowercase-hex>"}],
   "outputs": [{"path":"boot.img","sha256":"<64-lowercase-hex>","bytes":456}],
-  "nondeterministic": [{"path":"adt:/chosen/random-seed","kind":"random","length":32,"comparison":"exact-field","propagates":["payload.img","boot.img"]}],
+  "nondeterministic": [{"path":"adt:/chosen/random-seed","node":"payload","kind":"random","length":32,"comparison":"exact-field","propagates":["payload.img","boot.img"]}],
   "repositories": [{"name":"core","commit":"<full-commit>","dirty":false}],
   "environment": {"locale":"C","timezone":"UTC","epoch":"<declared-value>"},
   "inspection": {"boot_header":{},"fat_members":[]},
@@ -122,7 +120,7 @@
 - `tools` 列出每项实际工具及版本和摘要；运行时、SDK 与动态依赖按同样结构列出。
 - `macros` 是实际宏值 map；`patches` 数组按应用顺序记录路径和摘要。
 - `outputs` 每项含本轮相对路径、原始 SHA-256 和字节数；必须覆盖交付文件及独立节点产物。
-- `nondeterministic` 每项标注精确结构位置、类别、长度、比较规则和实际传播输出；不得记录随机明文。
+- `nondeterministic` 每项标注产物节点、精确结构位置、类别、长度、比较规则和实际传播输出；不得记录随机明文。
 - `repositories` 记录全部源码 revision、脏状态及脏内容摘要；`environment` 包含所有影响输出的受控值。
 - `checks` 必须记录实际适用的 header、完整成员、身份、链接调用点及预算结果和报告位置。
 - `inspection` 记录 boot header 全字段及递归 FAT 成员的路径、类型、大小和逐成员摘要；检查器机器校验必填字段、文件实际大小和摘要、嵌入与独立输出绑定及适用的调用数。
