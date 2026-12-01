@@ -1,6 +1,6 @@
 # enuma 构建重构逐步实施与验证（2026-12-01）
 
-状态：执行计划，`self-checked`；本轮未实施、未构建、未接设备。本文细化 `docs/build-refactor-plan-20261201.md` 与 `docs/build-system-design-20261201.md`，不改变其闭包、安全或设备授权门禁。下面的步骤编号只表示构建重构，不是设备 bring-up 阶段。
+状态：唯一权威执行计划，`self-checked`；本轮未实施、未构建、未接设备。概念依据为 [构建系统设计](build-system-design-20261201.md)，旧方案仅保留[历史指针](build-refactor-plan-20261201.md)。下面的步骤编号只表示构建重构，不是设备 bring-up 阶段。
 
 ## 总原则
 
@@ -11,32 +11,33 @@
 5. 步骤开始及长构建后检查上游 HEAD，记录实际 pin，不自动切换；记录工作树状态、工具及影响输出的环境。所有新构建目录必须事先确认不存在，不覆盖任何既有产物。
 6. 触及启动链、驱动初始化、DMA/IOMMU、锁或并发的**实质代码行为变化**需另有明确 brief 和 `deep_reviewer`；文本搬迁也须核对完整 diff 和调用点，不能凭“重构”排除风险。构建或比较成功不授权部署。
 
-**产物布局决定**：交付目录为 `out/<target>-<时间戳>/`，每次新建、不覆盖；如需指针，在 `out/<target>/latest.json` 记录本次目录名。缓存使用 `out/build-cache/objects/sha256/<digest>` 和 `out/build-cache/actions/<action-key>/manifest.json`，跨 target 共享。历史放在 `out/_archive/`，只读、不参与构建、不被配方引用。交付目录不复制中间件文件，只以 `intermediates.json` 记录各节点输出的哈希，便于按 target 追溯。不采用 Soong 式每个 target 独立 out 树且中间件在树内的形态，因为跨 target 的共同节点会白算一遍。
+**产物布局决定**：交付目录为 `out/<target>-<时间戳>/`，每次新建、不覆盖；如需指针，在 `out/<target>/latest.json` 记录本次目录名。缓存使用 `out/build-cache/objects/sha256/<digest>` 和 `out/build-cache/actions/<action-key>/manifest.json`，跨 target 共享。已有历史产物保持原位，只读、不参与已迁移目标构建；`out/_archive/` 是未来另行授权时的归档位置，本计划不移动任何文件。交付目录不复制中间件文件，只以 `intermediates.json` 记录各节点输出的哈希；构建中间件置于本次独立工作目录，不能引用历史输出。不采用每个 target 独立缓存的形态。
 
 ### 统一判据与回退
 
 - **字节一致**：目标输出 boot、payload、ADT、prelink 原始大小及 SHA-256 均相同，boot header 和完整 FAT 路径/类型/大小/逐成员 SHA-256 相同；相关符号、实际链接调用点、trust、policy、boot-args、根匹配和预算检查相同。
-- **有条件语义一致**：原始哈希不同，但只存在下方事先声明的可定位随机 seed 或无安全影响的时间戳差异，逐一给出来源、位置、原始摘要、精确归一化方法和差异如何传播到容器的证据；其余全部字节、身份及调用点一致。保留原始输出、原始 hash 和完整报告；无法证明传播闭合即失败。固定 seed 的 UUID 不得归一化。
+- **有条件语义一致**：原始哈希不同，但只存在下方白名单允许的可定位随机 seed；时间戳仅在规则经审查扩展后可允许。逐一给出来源、位置、原始摘要、精确归一化方法和差异如何传播到容器的证据；其余全部字节、身份及调用点一致。保留原始输出、原始 hash 和完整报告；无法证明传播闭合即失败。固定 seed 的 UUID 不得归一化。
 - **失败**：构建、比较、检查任一非零，或无完整差异证据；保留日志和产物，停止进入下一步。未提交的变更由实施者在确认无他人改动后定点撤销；已提交步骤使用 `git revert <该步提交>`，检查状态和 diff，不用 reset/clean，不动产物。回退后重跑受影响目标与同一比较，不能只凭 revert 成功声称恢复。
-- 本文未来命令中 `$REPO` 为 WSL 下本设备仓绝对路径，`$CORE` 为固定 `UniXNU` 检出，`$RUN` 为 `out/` 下**本次不存在的唯一目录名**。每次先检查目录不存在；命令里带 `<...>` 的内容必须按步骤 0 的实际清单填写，绝不是可直接运行的字面参数。Apple 派生文件仅留本机 `out/`。
+- 以下未来命令均在 WSL 设备仓根目录执行：`REPO=/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma`，`CORE=/mnt/d/Code/PortingiOS/UniXNU`；示例中 `python3` 和 `python3.11` 均以 `/home/wh1stl3/.local/bin/python3.11` 执行，先确认解释器和目录。`$RUN` 是符合 `<target>-<时间戳>` 的本次唯一名称，命令中前缀作为 target 的一部分、时间戳仍必须在末尾；每个输出、报告和日志均先确认不存在，不覆盖。命令中 `<...>` 按实际清单填写，不是字面参数。`set -euo pipefail`；失败保留现场并停止。Apple 派生文件仅留本机 `out/`。
+- 允许本机 `out/` 中明确指定、验 hash 的外部原始或派生输入；历史 boot、payload、prelink、对象、生成头和链接清单不是外部输入。金标准旧包只供比较。缺少隔离挂载或可审计访问记录时不能宣称输入闭包已验证。
+- 基座 pin `693f5d9cae8a408dd18b39f3f9fdc4228c934241`；每步开始及长构建后运行 `git -C "$CORE" rev-parse HEAD`、`git -C "$CORE" status --short`、`git -C "$CORE" ls-remote origin HEAD` 并保存输出及退出码；本地 HEAD 必须等于 pin，远端只记录、不自动更新。网络失败停下报告，不换源或重复下载。
 
 ## 步骤 0：建立金标准（不写代码）
+
+**前置：** 固定基座、WSL、真实输入、权限与不覆盖输出的条件均可用。**耗时：** 约 0.5–1.5 天，完整构建与缺口另计。**文件：** 拟新增 `docs/build-refactor-gold-20261201.md`（脱敏索引），本机各次交付目录和报告；不改代码。**命令：** 下方现有接口。**预期输出：** 四个新目录、日志、哈希与完整检查报告；不足之处记录为缺口。**判据：** 下方通过条件；比较器未实现时，允许进入步骤 1 补齐，但不得进入步骤 2。**回退：** 不删除产物，保留日志并停止。
 
 **选择并冻结三条路径。** `restore-baseline` 目前只是未来目标名，不是现有脚本：先用当前 `board.toml` 的 restore 配置和 `scripts/package.sh` 作为候选，记录完整实际选项、输入身份及产生的实际路径；它包含 `native-ufs-observe-reuse=1` 和 r64 archive，不能冒称纯净新入口。第二条选 `candidates/ufs-media-panel-20261130/build.py` 的既有 native UFS 诊断候选；第三条选 `candidates/data-ark-20261201/build.py` 的 on=1，off=0 另存对照以便后续检验开关。任一当前命令缺依赖、无法在不覆盖旧产物下构建，记录首个错误并停止该目标，不用历史成品假装新金标准。
 
 在确认 WSL 环境、输入、运行权限和空目录后，参考以下**现有接口**各运行一次；`package.sh` 的 `--out` 布局以固定版本实际结果确认，并以官方 verify 成功为前提。它可能执行的 deps/preflight 带网络或工作树副作用，先核对所有脚本、输入及写入位置；只在固定依赖已满足时使用 `--no-deps`，不能因此跳过其他检查：
 
 ```sh
-# 工作目录：设备仓根；下面四个 out 名均为新目录，先逐个 test。
-set -e
-test ! -e out/refactor-gold-restore &&
-test ! -e out/refactor-gold-ufs &&
-test ! -e out/refactor-gold-ark-on &&
-test ! -e out/refactor-gold-ark-off
-scripts/package.sh --no-deps --os ipados-17.7.11-21H461 --out "$REPO/out/refactor-gold-restore"
-python3.11 -B candidates/ufs-media-panel-20261130/build.py "$REPO/out/refactor-gold-ufs"
-python3.11 -B candidates/data-ark-20261201/build.py "$REPO/out/refactor-gold-ark-on" 1
-python3.11 -B candidates/data-ark-20261201/build.py "$REPO/out/refactor-gold-ark-off" 0
+# TS 是实际 UTC 时间戳；每个路径必须不存在。
+set -euo pipefail
+for target in refactor-gold-restore refactor-gold-ufs refactor-gold-ark-on refactor-gold-ark-off; do test ! -e "$REPO/out/$target-$TS"; done
+scripts/package.sh --no-deps --os ipados-17.7.11-21H461 --out "$REPO/out/refactor-gold-restore-$TS"
+python3.11 -B candidates/ufs-media-panel-20261130/build.py "$REPO/out/refactor-gold-ufs-$TS"
+python3.11 -B candidates/data-ark-20261201/build.py "$REPO/out/refactor-gold-ark-on-$TS" 1
+python3.11 -B candidates/data-ark-20261201/build.py "$REPO/out/refactor-gold-ark-off-$TS" 0
 python3.11 -B scripts/tests/test_enuma_data_ark_writer.py
 python3.11 -B scripts/tests/test_enuma_data_ark_metadata.py
 ```
@@ -49,7 +50,7 @@ python3.11 -B scripts/tests/test_enuma_data_ark_metadata.py
 
 取证应复用固定基座 Android boot 解析及现有 `scripts/build-enuma-r22-memory-window.py` 的 `fat_tree`/`read_member`，先检查其接口、递归覆盖与边界，再用 `sha256sum`/`stat` 和 `mtools` 交叉核验；header 不能只用文件前若干字节的散列替代字段解析。步骤 0 不新增比较代码：如果现有工具无法完整提取/解析，记录缺口，先完成下面步骤 1 的比较器，再**只用已保存的步骤 0 产物**补齐金标准，未补齐前不得声称金标准完成或进入迁移。金标准各目标若只构建一次，不能据此断言可复现；有非确定差异时，额外用不同的新目录重复一次并记录原因。
 
-**金标准保存 schema**：每个目标在对应 `out/refactor-gold-{restore,ufs,ark-on,ark-off}/gold.json` 保存 UTF-8 JSON；完整本机日志为同目录 `build.log`，只读原件及其他证据路径记录在该 JSON。`docs/build-refactor-gold-20261201.md` 是经脱敏、可提交的汇总和该 schema 版本说明；JSON 和日志留在本机 `out/`，先确认输出目录和日志写入方式不会干扰构建。每份 JSON 均包含以下必填字段，数组保留实际顺序，SHA-256 均为 64 位小写十六进制：
+**金标准保存 schema**：每个目标在对应 `out/refactor-gold-<目标>-<时间戳>/gold.json` 保存 UTF-8 JSON；完整本机日志为同目录 `build.log`，只读原件及其他证据路径记录在该 JSON。`docs/build-refactor-gold-20261201.md` 是经脱敏、可提交的汇总和该 schema 版本说明；JSON 和日志留在本机 `out/`，先确认输出目录和日志写入方式不会干扰构建。每份 JSON 均包含以下必填字段，数组保留实际顺序，SHA-256 均为 64 位小写十六进制：
 
 ```json
 {
@@ -74,9 +75,19 @@ python3.11 -B scripts/tests/test_enuma_data_ark_metadata.py
 
 示例中的零和文字均为占位；目录成员的 `size`/`sha256` 为 `null`，文件成员必须填写。`boot_header.fields` 保存实际版本的全部字段，`components` 保存名称、偏移、长度及摘要；各嵌套身份对象须含实际路径/值及摘要，绝不含随机种子明文。`link` 须能表达 DataArk on/off 调用点数、生成头、祖先源码和许可；不存在的字段记 `null` 并说明原因，不用空对象掩盖未采集。命令或解析失败不能写成成功 JSON；先保留错误日志并依停止条件处置。
 
+金标准脱敏索引为上述 Markdown 中内嵌的 UTF-8 JSON，使用实测值：
+
+```json
+{"schema_version":1,"captured_utc":"YYYY-MM-DDTHH:MM:SSZ","base_commit":"693f5d9cae8a408dd18b39f3f9fdc4228c934241","device_commit":"<40小写hex>","targets":{"<目标及变体>":{"command":["<脱敏argv>"],"exit_code":0,"boot_sha256":"<64小写hex>","boot_bytes":1,"inspection_sha256":"<64小写hex>","result_sha256":"<64小写hex或null>","comparison_role":"historical-reference-only"}}}
+```
+
+至少列 restore、UFS、DataArk on 和 off；仅不存在 `result.json` 时 `result_sha256` 为 null。敏感路径留本机原始日志，每项另记录 cwd、耗时、输入与仓库 pin、工具环境、源码与 patch hash；完整检查报告留本机。重复 DataArk on 时用新时间戳目录记录 on-a/on-b 原始 hash 和 `cmp` 或严格比较结果，不预断字节相同。源码清点表逐项记录 `target`、`base_commit`、`source_path`、`source_sha256`、`transform`、`destination`、`license`、`status`、`owner`，状态 `tracked|needs-brief|blocked`；覆盖 DataArk EXEC/R13、面板生成依赖、MEDIA/r64、Data store 和 seed 生成链，不假设读取路径即是唯一源码。高风险链只读盘点，迁移另需明确 brief。
+
 **通过**：四次构建及相关测试成功，各字段与全部成员记录齐全，gold 原件保留只读对照；`porting-record` 适用检查成功。**失败/回退**：缺输入、无完整清单或失败即停，保留记录，不改代码或覆盖旧树。**工作量**：约 0.5–1.5 天，完整构建耗时和缺口另计。
 
 ## 步骤 1：先建比较基础设施
+
+**前置：** 步骤 0 已保存原始 gold，缺解析字段可在本步补齐。**耗时：** 0.5–1.5 天。**文件：** `scripts/build/compare_boot.py`、`scripts/tests/test_compare_boot.py`、`docs/build-refactor-gold-20261201.md`、`porting.toml`。**命令：** 下方测试与自比、差异测试。**预期输出：** 测试通过及只写一次的结构化报告。**判据：** 下方覆盖和金标准完整条件。**回退：** 按统一规则回退本步，保留 gold。
 
 新增 `scripts/build/compare_boot.py` 和 `scripts/tests/test_compare_boot.py`；不触及构建入口或产物。具体规格见下节。保留步骤 0 产物只读，补全 gold 文档并用独立测试样本检查解析器；比较器不得将不支持的格式或未解释差异当成功。提交该工具和 gold 清单前先跑：
 
@@ -87,7 +98,7 @@ python3 -B scripts/build/compare_boot.py --baseline "$GOLD_BOOT" --candidate "$G
 python3 -B scripts/build/compare_boot.py --baseline "$GOLD_BOOT" --candidate "$CHANGED_BOOT" --report "$DIFF_REPORT"
 ```
 
-对三个 gold 分别自比；`$CHANGED_BOOT` 为测试夹具中已知成员内容被改变的镜像，自比必须 exit 0、变更必须非零且报告准确。完整构建与对比使用下述 `G`、`C`，从步骤 2 起执行。**行为保持依据**：工具只读输入，仅写报告，不进入构建链。**通过**：测试覆盖缺成员、内容变更、header 改变、截断/无效格式及白名单传播；gold 记录完成且自比成功。**失败/回退**：按统一规则，保留 gold 不删。**工作量**：0.5–1.5 天。
+对四个 gold 分别自比；`$CHANGED_BOOT` 为测试夹具中已知成员内容被改变的镜像，自比必须 exit 0、变更必须非零且报告准确。完整构建与对比使用下述 `G`、`C`，从步骤 2 起执行。**行为保持依据**：工具只读输入，仅写报告，不进入构建链。**通过**：测试覆盖缺成员、内容变更、header 改变、截断/无效格式及白名单传播；gold 记录完成且自比成功。**失败/回退**：按统一规则，保留 gold 不删。**工作量**：0.5–1.5 天。
 
 ## 共用构建与比较命令
 
@@ -95,9 +106,9 @@ python3 -B scripts/build/compare_boot.py --baseline "$GOLD_BOOT" --candidate "$C
 
 ```sh
 # G：当前脚本参照，分别使用步骤 0 的三个现有命令和全新输出目录。
-scripts/package.sh --no-deps --os ipados-17.7.11-21H461 --out "$REPO/out/$RUN-restore"
-python3.11 -B candidates/ufs-media-panel-20261130/build.py "$REPO/out/$RUN-ufs"
-python3.11 -B candidates/data-ark-20261201/build.py "$REPO/out/$RUN-ark" 1
+scripts/package.sh --no-deps --os ipados-17.7.11-21H461 --out "$REPO/out/restore-$RUN"
+python3.11 -B candidates/ufs-media-panel-20261130/build.py "$REPO/out/ufs-$RUN"
+python3.11 -B candidates/data-ark-20261201/build.py "$REPO/out/ark-$RUN" 1
 
 # C：对每个受影响目标各执行一次；GOLD_BOOT/CANDIDATE_BOOT 必须是同目标。
 python3 -B scripts/build/compare_boot.py \
@@ -110,11 +121,13 @@ sha256sum "$GOLD_BOOT" "$CANDIDATE_BOOT" "$GOLD_PRELINK" "$CANDIDATE_PRELINK" \
 
 ## 步骤 2：显式编排，原命令不变
 
+**前置：** 步骤 0–1 完成，所有受影响 gold 完整。**耗时：** 0.5–1.5 天。**文件：** `scripts/build/build.py`、`scripts/tests/test_build_entry.py`、`porting.toml`。**命令：** 下方新入口、G 与 C。**预期输出：** 每目标新目录、调用记录及比较报告。**判据：** 参数和执行顺序与原命令一致，满足统一判据。**回退：** 按统一规则回退本步提交。
+
 新增 `scripts/build/build.py` 和入口测试；最小 `restore-baseline` 编排先仅封装实际 gold 命令，提取 `build_kernel()`、`build_prelink()`、`build_adt()`、`pack_boot()` 中**真实可分割**的动作。若官方 `release` 将某几项合并，先作为整体函数调用，不虚构拆分接口。保留 argv、顺序、工作目录、环境、输入和错误码；旧入口仍可用。此时允许逐项记录旧树依赖，**不宣称闭包已干净**。
 
 ```sh
 python3 -B -m unittest discover -s scripts/tests -p 'test_build_entry.py'
-python3 -B scripts/build/build.py --target restore-baseline --out "$REPO/out/$RUN-new"
+python3 -B scripts/build/build.py --target restore-baseline --out "$REPO/out/new-$RUN"
 # 对 restore 新产物运行 C；同时运行 G 的 UFS 与 DataArk 及各自 C。
 ```
 
@@ -140,45 +153,57 @@ def pack_boot(config: BuildConfig, prelink: PrelinkResult, adt: AdtResult, out_d
 
 ## 步骤 3：单独拆出 pack_boot
 
+**前置：** 步骤 2 通过且已证明官方工具可拆分。**耗时：** 0.5 天。**文件：** `scripts/build/build.py`、`scripts/tests/test_build_entry.py`、`porting.toml`。**命令：** 步骤 2 入口、G、C 及下方 `cmp`。**预期输出：** 固定打包输入的新 boot 与测试报告。**判据：** 固定输入打包逐字节相同，完整构建满足统一判据；不可拆分则 blocked。**回退：** 按统一规则回退本步。
+
 仅改 `scripts/build/build.py` 与入口测试，将实际可单独调用的 boot 打包动作搬进 `pack_boot()`；若固定官方工具不支持独立调用，就保留合并节点并标阻塞，不改官方语义或伪造边。针对步骤 0 保留的相同打包输入，在新目录调用该函数，再跑步骤 2 的新入口、G 和各目标 C；用 `sha256sum` 与 `cmp "$OLD_PACK_BOOT" "$NEW_PACK_BOOT"` 对固定输入的打包输出逐字节比较。补充模拟打包失败、参数和顺序测试。
 
 **行为保持依据**：相同工具、输入字节及参数，只变函数边界。**通过**：固定输入的 boot 必须逐字节相同，完整构建符合统一判据；**失败/回退**：统一规则，不以随机 ADT 解释固定打包输入的变化。**工作量**：0.5 天。
 
 ## 步骤 4：只写 manifest
 
+**前置：** 步骤 3 通过或保留合并节点并明确 blocked。**耗时：** 0.5–1 天。**文件：** `scripts/build/build.py`、`scripts/tests/test_build_entry.py`、`porting.toml`。**命令：** 步骤 2 测试、入口、G、C 与下方 JSON 检查。**预期输出：** 交付目录 `manifest.json` 与校验报告。**判据：** 清单与实物一致且产物满足统一判据。**回退：** 按统一规则回退本步，不删证据。
+
 在 `scripts/build/build.py` 构建成功及既有验证之后增加 `manifest.json` 写出，测试写入失败要非零且无成功标记；manifest 位于产物旁，不进入 payload/boot，不改变参数或工具调用。记录目标、revision、输入/工具/补丁及顺序、环境、宏、输出原始 hash/大小、完整成员、header、链接检查与非确定性说明；私钥、设备标识和敏感路径不入可共享文件。
 
-执行步骤 2 的单元测试、新入口、G 和各目标 C；另对新输出运行 `python3 -m json.tool "$REPO/out/$RUN-new/manifest.json"`，逐项人工核对 `sha256sum` 与 C 报告。**行为保持依据**：只增加外部记录，不读取 manifest 驱动流程。**通过**：固定相同输入下 boot 等产物逐字节相同；实际重建含随机 ADT 时适用统一语义判据；清单与实物一致。**失败/回退**：统一规则，错报或成功标记早于检查同样失败。**工作量**：0.5–1 天。
+manifest schema 1 至少含 `schema_version`、`target`、`recipe_version`、`repositories`、`patches`、`macros`、`tools`、`environment`、`inputs`、`outputs`、`inspection`、`checks`。文件条目含 `path`、`bytes`、完整 `sha256`；仓条目含 `commit` 和 `dirty`，patch 按应用顺序排列。输入逐项记录用途、来源、路径、hash、大小及身份；seed 同记编码/逻辑 hash、容器和卷 UUID、生成回执；固件记源码/submodule、厂商输入、工具和 FD hash；Apple 输入记产品/build、原件及派生件 hash、提取和 trust 身份。各目标只填实际需要的项，不声称通用清单已闭包。检查记录 root UUID、实际调用数、undefined imports、预算及隔离证据；输出包含 native/prelink、ADT、payload、boot、header、全部 FAT 成员与非确定项的原始摘要和精确位置。私有路径仅存本机受控 manifest。
+
+未来 `--reproduce <参考manifest>` 只指定对照，不隐式提取构建输入；先核对显式输入身份，再比较原始 hash 和完整报告。只有所有原始 hash 相同称逐字节复现；白名单差异必须证明传播闭合，只能称语义一致。APFS 重新生成 UUID 如确需例外，须另审其一一映射、所有引用和签名 policy；固定 seed UUID 永不忽略。
+
+执行步骤 2 的单元测试、新入口、G 和各目标 C；另对新输出运行 `python3 -m json.tool "$REPO/out/new-$RUN/manifest.json"`，逐项人工核对 `sha256sum` 与 C 报告。**行为保持依据**：只增加外部记录，不读取 manifest 驱动流程。**通过**：固定相同输入下 boot 等产物逐字节相同；实际重建含随机 ADT 时适用统一语义判据；清单与实物一致。**失败/回退**：统一规则，错报或成功标记早于检查同样失败。**工作量**：0.5–1 天。
 
 ## 步骤 5：缓存影子模式
+
+**前置：** 步骤 4 通过，候选节点的可用输入清单已识别。**耗时：** 1–2 天。**文件：** `scripts/build/build.py`、`scripts/tests/test_build_cache.py`、`porting.toml`。**命令：** 下方测试、shadow 与无 shadow 构建、G 和 C。**预期输出：** 每次交付目录的 `cache-shadow.jsonl`、完整执行与比较报告。**判据：** 全节点真实执行、key 和日志符合下方契约，产物满足统一判据。**回退：** 停止真实缓存推进并按统一规则回退本步。
 
 仅在 `scripts/build/build.py` 增加 key 计算和本地命中/未命中诊断，增加对应测试；不读取缓存输出、不发布可复用 action、不更改节点执行。为后续选定的单一候选节点记录实际输入闭包、顺序敏感项、工具及运行时、环境、路径映射与上游实际输出 hash；无法确认完整闭包时只报告不可缓存。
 
 ```sh
 python3 -B -m unittest discover -s scripts/tests -p 'test_build_cache.py'
-python3 -B scripts/build/build.py --target restore-baseline --out "$REPO/out/$RUN-shadow" --cache shadow
+python3 -B scripts/build/build.py --target restore-baseline --out "$REPO/out/shadow-$RUN" --cache shadow
 # 同一输入另建无 shadow 的新目录；对两份及 gold 分别运行 C，并运行 G。
 ```
 
 `--cache shadow` 是本步骤拟实现接口。检查动作执行日志证明所有节点确实运行，修改一个真实输入/宏后 key 应改变；同内容不同 mtime 不应改变 key。**行为保持依据**：只计算、记录，不复用结果。**通过**：执行序列一致、产物满足统一判据，随机 ADT 仍每次新鲜生成。**失败/回退**：发现隐式依赖或输出变化即停；不进入真实缓存。**工作量**：1–2 天。
 
-影子日志保存于本次输出目录 `cache-shadow.jsonl`，每行一个 UTF-8 JSON 对象，字段及序列固定为 `schema_version`、`target`、`node`、`action_key`、`lookup`、`executed`、`reason`，例如：
+影子记录为该次交付目录 `cache-shadow.jsonl`，UTF-8，每行一个 JSON，固定键顺序：
 
 ```json
-{"schema_version":1,"target":"restore-baseline","node":"prelink","action_key":"完整sha256","lookup":"miss","executed":true,"reason":"no_action"}
+{"schema":1,"run":"restore-a","node":"kernel","action_sha256":"<64小写hex>","eligible":true,"lookup":"hit","executed":true,"output_sha256":"<64小写hex>","reason":"verified"}
 ```
 
-`lookup` 仅为 `hit`、`miss`、`uncacheable`；不可缓存时 `action_key` 为 `null`，`reason` 写明缺失闭包项，其他情况记录命中或未命中原因。无论 lookup 如何，`executed` 必须为 `true`，不得含敏感路径或密钥。
+`lookup` 为 `hit|miss|ineligible|error`；`eligible=false` 必须为 `ineligible`，`executed` 始终为 `true`；`reason` 为 `verified|not_found|unclosed_inputs|randomness|secret|corrupt|key_conflict`。随机 ADT、payload、boot 默认 `ineligible/randomness`，不完整闭包为 `ineligible/unclosed_inputs`，机密动作为 `ineligible/secret`；损坏或冲突报 `error` 并停止，不伪装 miss。只读共享 `out/build-cache/` 的既有 action/blob 校验预测，不产生可复用条目；无记录则合格节点均 miss，测试用临时合成缓存证明 hit。每节点命中率分母仅 `eligible=true` 且 `lookup` 是 hit/miss，影子命中不代表实际复用；不记录私钥、随机明文或敏感路径。
 
 ## 步骤 6：单一节点真实缓存
+
+**前置：** 步骤 5 通过，节点输入闭包、隔离及复用安全均已证明，否则 blocked。**耗时：** 1–3 天。**文件：** 设备侧缓存实现、`scripts/tests/test_build_cache.py`、`porting.toml`。**命令：** 下方 cold/hit、测试、G 和 C。**预期输出：** 两次交付及共享 `out/build-cache/` 的 blob、action 与命中证据。**判据：** 命中节点逐字节一致、确实跳过，其余检查照常。**回退：** 禁用该节点缓存并回退提交，保留证据。
 
 只选一个已证明输入闭包、隔离及安全复用的确定性节点，例如经实测合格的 `prelink`；若无法证明则本步 blocked，不为达进度降门槛。改设备侧缓存实现及测试；本地内容 blob 和 action manifest 独立，命中后校验 key、各输出 hash/大小/类型；损坏或缺失即报错，不静默回退。不得缓存私钥参与动作或新鲜随机 ADT、其 payload 和 boot 下游。
 
 ```sh
 python3 -B -m unittest discover -s scripts/tests -p 'test_build_cache.py'
-python3 -B scripts/build/build.py --target restore-baseline --out "$REPO/out/$RUN-cold" --cache on
-python3 -B scripts/build/build.py --target restore-baseline --out "$REPO/out/$RUN-hit" --cache on
-cmp "$REPO/out/$RUN-cold/<prelink-path>" "$REPO/out/$RUN-hit/<prelink-path>"
+python3 -B scripts/build/build.py --target restore-baseline --out "$REPO/out/cold-$RUN" --cache on
+python3 -B scripts/build/build.py --target restore-baseline --out "$REPO/out/hit-$RUN" --cache on
+cmp "$REPO/out/cold-$RUN/<prelink-path>" "$REPO/out/hit-$RUN/<prelink-path>"
 # cold、hit 各对 gold 执行 C；执行 G 和其他目标 C。
 ```
 
@@ -186,11 +211,13 @@ cmp "$REPO/out/$RUN-cold/<prelink-path>" "$REPO/out/$RUN-hit/<prelink-path>"
 
 ## 步骤 7：先补 DataArk 祖先源码闭包
 
+**前置：** 步骤 0–6 对应门禁已通过，迁移高风险部分有明确 brief 和所需审查。**耗时：** 2–5 天起。**文件：** 清点确认的 `candidates/**`、`package/**`、`patches/xnu/**` 和 `porting.toml`，具体文件先列清单。**命令：** 下方 on/off、writer/metadata 测试，G 和 C。**预期输出：** 逐项源码清单及新旧构建报告。**判据：** 祖先、生成头、许可和调用点可追溯且满足统一判据。**回退：** 仅回退该次差异提交，保留历史证据。
+
 逐项清点 `candidates/data-ark-20261201/build.py` 的 `EXEC`、`R13` 源码、头文件、脚本内面板替换、生成头、宏、link 列表和许可，对照固定源码与仓内 `patches/xnu/enuma-data-ark.patch`、`package/EnumaDataArk*.c`；仅将确认为必要的源码差异转成可追溯源码/有序补丁，不借旧对象或改名旧 `out/` 伪装闭包。每个独立差异以独立小步提交并重新执行 G、DataArk on/off 构建和 C；原候选构建路线暂不变。
 
 ```sh
-python3.11 -B candidates/data-ark-20261201/build.py "$REPO/out/$RUN-ark-off" 0
-python3.11 -B candidates/data-ark-20261201/build.py "$REPO/out/$RUN-ark-on" 1
+python3.11 -B candidates/data-ark-20261201/build.py "$REPO/out/ark-off-$RUN" 0
+python3.11 -B candidates/data-ark-20261201/build.py "$REPO/out/ark-on-$RUN" 1
 python3.11 -B scripts/tests/test_enuma_data_ark_writer.py
 python3.11 -B scripts/tests/test_enuma_data_ark_metadata.py
 # off/on 分别与步骤 0 对应版本执行 C；另执行 G 的 restore 与 UFS、各自 C。
@@ -200,11 +227,13 @@ python3.11 -B scripts/tests/test_enuma_data_ark_metadata.py
 
 ## 步骤 8：DataArk 从旧 boot 复制改为补丁加开关
 
+**前置：** 步骤 7 闭包、seed 身份及所需 deep 审查完成。**耗时：** 2–5 天，闭包未齐更长。**文件：** `scripts/build/build.py`、步骤 7 确认的补丁及必要源码、相关测试、`porting.toml`。**命令：** 下方 off/on、writer/metadata 测试、G 和 C。**预期输出：** 新 off/on 交付及完整成员和调用点报告。**判据：** 身份、调用数和差异均有证据且满足统一判据。**回退：** 回退新配方提交并恢复原路线。
+
 闭包齐全后，在 `scripts/build/build.py` 中增加 DataArk 配方；显式应用步骤 7 已审有序补丁和 `XNU_ENUMA_DATA_ARK=0/1`，从源码及固定外部 seed 重建，不复制旧 boot、payload 或 link.filelist。现有 DataArk 候选旧包仅作只读对照，restore 与 r13 功能差异不得省略。涉及启动链、并发及 rename/VFS 契约按要求另交 `deep_reviewer`。
 
 ```sh
-python3 -B scripts/build/build.py --target data-ark --data-ark 0 --out "$REPO/out/$RUN-off"
-python3 -B scripts/build/build.py --target data-ark --data-ark 1 --out "$REPO/out/$RUN-on"
+python3 -B scripts/build/build.py --target data-ark --data-ark 0 --out "$REPO/out/off-$RUN"
+python3 -B scripts/build/build.py --target data-ark --data-ark 1 --out "$REPO/out/on-$RUN"
 python3.11 -B scripts/tests/test_enuma_data_ark_writer.py
 python3.11 -B scripts/tests/test_enuma_data_ark_metadata.py
 # 新 off/on 分别对步骤 0 同版本运行 C；再运行 G 的三目标与各自 C。
@@ -214,6 +243,8 @@ python3.11 -B scripts/tests/test_enuma_data_ark_metadata.py
 
 ## 步骤 9：逐条断开历史 out 依赖
 
+**前置：** 步骤 8 完成，逐条识别真实依赖及所需审查。**耗时：** 每条 0.5–2 天。**文件：** 每条依赖对应设备侧配方、源码或补丁、测试及 `porting.toml`，实施前精确列出。**命令：** 下方三目标构建、G、C、隔离访问审计及缺失/篡改输入测试。**预期输出：** 每条依赖替换记录、访问日志与失败注入报告。**判据：** 单边变更通过比较，已迁移目标无历史构建输入。**回退：** 回退当次单边提交并停止。
+
 对 restore、UFS 诊断、DataArk 逐一枚举真实访问；每次只替换**一条**历史源码/生成头/对象/链接清单/产物依赖，以固定源码和本次工作区重建或明确、验 hash 的外部原始输入替换，记录新旧来源与影响，再提交。`board.toml:45` 的 r64 重建脚本及其旧树生成头属于实际依赖；涉及 UFS 初始化/DMA/锁的实质迁移须专项 brief 和 deep 审查。不得把旧构建输出改名成外部输入；明确 pin 的 Apple 原始/派生输入可在本地 `out/`。
 
 每断一条执行步骤 2 的 restore、步骤 8 的 DataArk on/off、步骤 0 的 UFS 构建或其迁移后的新入口，再分别运行 C；UFS 新入口仅在对应配方已实现后使用，不假设现成 CLI。对新入口在限制旧 `out/` 可见性或采集实际文件访问的环境重建，允许精确列出的外部输入，不开放整个历史输出目录；无法做到则报告未证明 hermetic，不得启用该节点跨运行缓存。分别测试缺失输入与篡改 hash 均首错非零、无成功 manifest。
@@ -222,17 +253,23 @@ python3.11 -B scripts/tests/test_enuma_data_ark_metadata.py
 
 ## 步骤 10：归档与目录清理只列后续，不在本轮执行
 
+**前置：** 全部活动配方完成隔离重建和独立核对。**耗时：** 未估，另行立项。**文件：** 本步不修改历史脚本、产物或 claim；未来方案的文件另定。**命令：** 本轮无归档或清理命令；未来仅按另获授权的计划运行已迁移目标的隔离构建、C 和记录检查。**预期输出：** 后续计划及历史证据索引。**判据：** 本轮无历史文件移动或删除。**回退：** 证据受损即停止，由主控处理；不得自行清理或覆盖。
+
 在全部活动配方完成隔离重建和独立核对后，另提计划，仅考虑标注历史脚本为只读及证据索引；先核对引用、权限和保留策略。**本轮不移动、不删除任何历史产物、脚本或 claim**，不运行清理命令。未来若改变归档状态，仍需重跑各已迁移目标的隔离构建、C 和记录检查；清理另需明确授权。**通过**：本轮无文件归档或删除；**失败**：有历史证据受损即停。**工作量**：未估，待另行立项。
 
 ## 比较脚本规格与白名单
 
+首版只允许经实际产物确认的精确 `random-seed` 属性和成员路径（历史 DataArk 使用 `/EFI/UniXNU/Payloads/kernel.macho.adt`），不做模糊匹配，也不假设属性位于 `/chosen` 或 `/defaults`。两边属性长度相同，在内存副本中归一化对应字节后重比 ADT 及容器；压缩或其他变化无法证明传播范围即失败。时间戳及生成 UUID 初版不允许；须经审查增添具体规则、测试与传播证明后才能作为例外。不得固定实际构建随机性。
+
+stdout 逐行 `PASS|DIFF|ALLOW|ERROR <JSON-pointer> <detail>`，末行 `RESULT <verdict>`；stderr 首行给首错。报告先完整写临时文件再无覆盖发布。拒绝未知 header、越界、重叠、重复路径或截断；不存在字段记 null，不按 v0 偏移解析 v3/v4。比较 FAT 卷标、序列号、布局、保留区和未分配空间；seed 编码/逻辑 hash 及 UUID 由已验证工具关联，解析失败不猜值。
+
 拟新增的 CLI 为 `scripts/build/compare_boot.py --baseline A --candidate B --report R [--allowlist W] [--baseline-prelink P --candidate-prelink Q]`，只读输入，报告写入新路径；拒绝覆盖输入和已有报告。prelink 若能从镜像确定提取则使用嵌入副本，否则须成对传入外部 prelink 并验证其与嵌入内容的绑定；无法证明绑定即失败。识别并校验实际 Android boot header 版本、长度、组件偏移/边界及 shim，提取 ramdisk/FAT 到本地受控临时空间；递归枚举全部目录和文件，比较路径、类型、大小及逐文件 SHA-256。解析 `unixnu.toml` 的 boot-args，解析 ADT 的属性、根匹配及随机字段；核对 trust/policy 成员与身份。
 
-退出码：`0` 为逐字节一致，或仅有经显式白名单及完整传播证明的语义一致；`1` 为不允许或未证明的差异；`2` 为参数、输入、解析、I/O 或报告写入错误。默认无白名单，仅逐字节一致可返回 0。报告为 UTF-8 JSON，固定顶层 `schema_version`、`baseline`、`candidate`、`comparison`、`differences`、`verdict`：两侧对象各含原始 boot/payload/ADT/trust/prelink 的 `size`、`sha256`、header 全字段与 FAT 清单；`comparison` 含 boot-args、root matching、trust/policy 身份和检查结果；`differences` 每项含 `path`、`field`、`offset`、`baseline_sha256`、`candidate_sha256`、`classification`、`rule_id`、`propagation_evidence`；`verdict` 为 `byte_identical`、`semantic_equal`、`different` 或 `error`。遇无法写报告时以 stderr 与 exit 2 报告，不制造成功报告。不得向报告输出 seed 明文、Apple 文件内容、私钥或设备标识。
+退出码：`0` 为逐字节一致，或仅有经显式白名单及完整传播证明的语义一致；`1` 为不允许或未证明的差异；`2` 为参数、输入、解析、I/O 或报告写入错误。默认无白名单，仅逐字节一致可返回 0。报告为 UTF-8 JSON，固定顶层 `schema_version`、`baseline`、`candidate`、`comparison`、`differences`、`unexplained_ranges`、`verdict`：两侧对象各含原始 boot/payload/ADT/trust/prelink 的 `size`、`sha256`、header 全字段与 FAT 清单；`comparison` 含 boot-args、root matching、trust/policy 身份和检查结果；`differences` 每项含 `path`、`field`、`offset`、`baseline_sha256`、`candidate_sha256`、`classification`、`rule_id`、`propagation_evidence`；`unexplained_ranges` 每项含 `offset`、`length`；`verdict` 为 `byte_identical`、`semantic_equal`、`different` 或 `error`。遇无法写报告时以 stderr 与 exit 2 报告，不制造成功报告。不得向报告输出 seed 明文、Apple 文件内容、私钥或设备标识。
 
-白名单为显式传入的 UTF-8 JSON，例如 `{"schema_version":1,"rules":[{"id":"adt-random","kind":"adt_random_seed","path":"/defaults/random-seed","length":256},{"id":"fat-time","kind":"timestamp","path":"具体FAT成员路径","field":"精确时间字段"}]}`；路径和长度须先依据实际 gold 取证，示例不是实测值。每条规则只允许命名的精确属性或字段，必须唯一且有取证说明；未知字段、重复规则、未匹配或过宽规则均报错，传播证据单独列出，不能因规则存在而自动忽略容器差异。
+白名单为显式传入的 UTF-8 JSON，例如 `{"schema_version":1,"rules":[{"id":"adt-random","kind":"adt_random_seed","member":"<实际FAT成员路径>","path":"<实际ADT属性路径>","length":256}]}`；路径和长度须先依据实际 gold 取证，示例不是实测值。每条规则只允许命名的精确属性或字段，必须唯一且有取证说明；未知字段、重复规则、未匹配或过宽规则均报错，传播证据单独列出，不能因规则存在而自动忽略容器差异。
 
-- 默认严格逐字节比较。ADT `random-seed` 仅限已定位属性的随机字节不同且长度与其余属性一致；时间戳仅限事先声明、确认不影响执行或身份的具体 FAT/容器元数据字段。必须精确比较两侧内容及剩余字段，并证明 boot/header、FAT 分配、校验值等所有容器层差异均由允许项传播。不能只屏蔽整个 ADT、payload、boot 或任意区间，也不能只比较解析出的语义而漏掉未解析字节。报告原始 hash；只有传播完整证明才能标记“语义一致、非逐字节复现”，否则退出非零。
+- 默认严格逐字节比较。ADT `random-seed` 仅限已定位属性的随机字节不同且长度与其余属性一致；以后若经审查扩展，时间戳仅限确认不影响执行或身份的具体 FAT/容器元数据字段。必须精确比较两侧内容及剩余字段，并证明 boot/header、FAT 分配、校验值等所有容器层差异均由允许项传播。不能只屏蔽整个 ADT、payload、boot 或任意区间，也不能只比较解析出的语义而漏掉未解析字节。报告原始 hash；只有传播完整证明才能标记“语义一致、非逐字节复现”，否则退出非零。
 - 不允许成员增删、非白名单字段变化、boot-args、trust、policy/签名、固定 seed 内容或 UUID、root matching、固件/DTB 身份、宏、补丁顺序、链接成员/实际调用点或未解释机器代码变化。boot 内部 `kernel.macho` 的符号/调用点须结合 native/prelink、link map、`llvm-nm`、`llvm-objdump` 单独审计；不能声称仅凭 boot FAT 比较器证实所有编译宏或调用点。
 - 测试覆盖：相同、每类 header 差异、添加/删除/改名成员、单字节变化、随机 seed 及其传播、合法和非法时间字段、未知差异、异常/截断/非法偏移、嵌套 FAT 目录、损坏镜像、目标文件已存在。对于不支持的格式或无法证明的容器传播一律失败。ADT 随机值不能因测试归一化而用于实际构建，也不得缓存 ADT。
 
@@ -253,24 +290,6 @@ build(enuma): <步骤号> <实际变更>
 证据: <脱敏报告或日志路径；白名单及传播证明>
 状态: self-checked；独立 verifier <结果或尚未复跑>
 ```
-
-### 逐步执行补充表
-
-所有命令从设备仓根执行，先按步骤 0 设置 `$REPO`、各目标 gold 和本次唯一 `$RUN`；`G`、`C` 为上文命令块，按各步骤指定目标逐条粘贴并填实际路径，不是 shell 命令。预期的构建、测试和比较成功退出码均为 0；明确的负向测试除外。回退均执行「统一判据与回退」，不删除产物。以下时间是该步骤工作量估计，不是实测构建时长。
-
-| 步骤 | 前置及主要路径 | 可粘贴命令与预期输出 | 通过 / 失败回退 | 耗时 |
-| --- | --- | --- | --- | --- |
-| 0 | WSL、固定输入及四个空目录；`scripts/package.sh`、两个候选 `build.py`、`out/refactor-gold-*/gold.json` | 逐条执行步骤 0 代码块；四份产物、日志和完整 gold JSON | 四构建及测试成功且清单齐全；失败停止并保留日志 | 0.5–1.5 天，构建另计 |
-| 1 | 步骤 0 已保存原件；`scripts/build/compare_boot.py`、`scripts/tests/test_compare_boot.py` | 执行步骤 1 代码块；自比报告 `byte_identical`、变更报告 `different` 且 exit 1 | 全测试成功并补齐 gold；失败回退工具提交，保留 gold | 0.5–1.5 天 |
-| 2 | 完整 gold、步骤 1；`scripts/build/build.py`、`scripts/tests/test_build_entry.py` | 执行步骤 2 代码块及对应 G/C；生成新 restore 和三目标比较报告 | 调用顺序及三目标符合统一判据；失败回退本步 | 0.5–1.5 天 |
-| 3 | 步骤 2、固定打包输入；同上两个文件 | `python3 -B -m unittest discover -s scripts/tests -p 'test_build_entry.py'`，再执行步骤 2 新入口及 G/C，`cmp "$OLD_PACK_BOOT" "$NEW_PACK_BOOT"`；`cmp` 无输出、exit 0 | 固定输入逐字节一致；工具不可拆分则阻塞，不伪造接口 | 0.5 天 |
-| 4 | 步骤 3；`scripts/build/build.py`、入口测试、新输出 `manifest.json` | 执行步骤 2 测试及入口和 G/C，再执行 `python3 -m json.tool "$REPO/out/$RUN-new/manifest.json"`；输出合法 JSON | 清单与实物一致且满足统一判据；失败回退本步 | 0.5–1 天 |
-| 5 | 步骤 4、候选节点闭包；`scripts/build/build.py`、`scripts/tests/test_build_cache.py`、`cache-shadow.jsonl` | 执行步骤 5 代码块及 G/C；影子记录 `executed=true` | key 测试和执行序列符合要求；失败回退本步，不启用缓存 | 1–2 天 |
-| 6 | 步骤 5、已证明确定性节点；设备侧缓存实现及 `scripts/tests/test_build_cache.py` | 执行步骤 6 代码块及 G/C；`cmp` 无输出、exit 0，第二次日志显示命中 | 所有缓存与负向测试成功；失败禁用节点缓存并回退本步 | 1–3 天 |
-| 7 | 步骤 0 的 on/off gold；`candidates/data-ark-20261201/build.py`、`patches/xnu/enuma-data-ark.patch`、`package/EnumaDataArk*.c` | 执行步骤 7 代码块及 G/C；on/off 调用点分别 1/0 | 祖先差异及许可逐项映射；失败回退当前单差异提交 | 2–5 天起 |
-| 8 | 步骤 7 闭包及必要审查；`scripts/build/build.py`、步骤 7 的源码和补丁 | 执行步骤 8 代码块及 G/C；on/off 各有报告、调用点 1/0 | 身份、完整差异及调用点满足判据；失败回退新配方 | 2–5 天起 |
-| 9 | 步骤 8；`board.toml`、各配方实际读取的历史依赖及其替代源码/补丁 | 执行步骤 2、8 和步骤 0 的 UFS 命令及各自 C；缺失/篡改测试非零且无成功 manifest | 每条替代均满足三目标判据；失败回退该单边提交 | 每条 0.5–2 天 |
-| 10 | 独立核对后另行立项；`out/_archive/` 及历史索引，本轮均不修改 | `git status --short`；无本步移动或删除 | 保持历史证据；发现受损立即停止，不运行清理 | 未估，另行立项 |
 
 ## 停止条件
 
