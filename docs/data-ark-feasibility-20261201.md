@@ -1,8 +1,47 @@
 # DataArk feasibility (2026-12-01)
 
+## 用户提供的单帧转录（2026-12-01）
+
+用户提供 `media/ark_85.jpg` 的逐字符转录如下；记录者未独立核读照片，
+无录像，无法判断等待是否持续、事件先后或后续状态：
+
+```text
+UniXNU enuma | up=145.741s diag+129.902s | detail=SB/owner F17-20 snap=S7@136.667s
+BB seq(last16): D1 D2 DD DE
+DISPLAY VALIDATE enter=1 accept=1 reject=0
+DISPLAY PREPARE enter=1 false=0
+CRASH exit=7 crash=2 ovf=0 gen=253 table-drop=0
+PROC census (one-shot): enuma-ps: n=119
+mobileactivationd p=6a r=5 s=5 n=2:5 pc=100715ac0 lr=100715ac0 e=2 x=1 c=1
+EXIT (msgbuf): enuma-exit; pid=54 st=0 sig=0 comm=mtmergeprops
+SB SpringBoard first gen=11 age=1069ms sample_up=144.672s fresh cache_slide=16f74000
+LS lsd g=b fresh r=11 incomplete-no-hit checked=2 fail=0 tr8=1 tr24=1 age=1069ms @144.672s
+ARK wait=85 scan=4 parsed=4 state=unique tgt=488E3EF9 plist=yes rn=0 rd=new write=ok
+STK0 s=S7 SpringBoard p5 id=11 tid=f4 ULOCK op=02 obj=20b7f8878
+OWN0 s=S7 hint=2 sys=-47 S=0 R=1 dst=- local=- rcv=00007a03 msgid=-
+owner=resolved s=S7 src=ull-cache p5/11 tid=400 WAIT same=7 slide=16f74000
+OWNER0 s=S7 PC=1e26f4b58 LR=1e26f8224 e=0 F17:1a6529c9c 1a652acc0 1a65068f8 1a6507374
+STK1 p0 id=0 no upstream edge
+wait1 state=unavailable
+rel=none reason=no-upstream
+OWNER1 s=S7 deep-stack=not-applicable
+STK2 p0 id=0 no upstream edge
+wait2 state=unavailable
+rel=none reason=no-upstream
+OWNER2 s=S7 deep-stack=not-applicable
+```
+
+面板报告唯一匹配、rename 成功且目标回读为新内容；`plist=yes` 为写前
+存在状态。`wait=85` 是该记录的等待读数、`scan=4 parsed=4` 是该次扫描
+的计数，不证明容器恰在 85 秒创建。SB 的 `S7@136.667s` 是冻结样本，
+不是 `up=145.741s` 时实时栈；`ull-cache` owner 不证明当下仍持锁。
+LS 采样为 `incomplete-no-hit`，不能排除未采到的线程或 selector。
+单帧不证明 activation、迁移成功或崩溃修复，也不证明 XPC 对端、
+等待因果、运行连续性或持久化；阶段不提升。镜像身份、设备操作及
+审验记录本次未提供，不作推断。本次记录未接设备；`self-checked`。
+
 Initial assessment was source and record inspection only. The later candidate
-below is host-built and self-checked only; no device access or runtime
-observation.
+below was host-built and self-checked only before the reported frame above.
 
 ## Separate rename and readback status
 
