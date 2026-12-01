@@ -32,7 +32,7 @@ SEEDFIX = DEV / "out/seedfix-systemgroup-20261127-r2"
 R1 = DEV / "out/seedfix-systemgroup-20261127-r1"
 R6_SRC = DEV / "candidates/bootprogress-20261125"
 RUNSTATE = DEV / "candidates/bootprogress-run-state-20261126"
-LEGACY = DEV / "out/bootprogress-display-chain-20261126-src/candidates/bootprogress-legacy-open-20261126"
+LEGACY = DEV / "candidates/bootprogress-legacy-open-20261126"
 DISPLAY_EVENTS = DEV / "out/bootprogress-display-events-20261126-r4"
 
 DC_BOOT = "6533f27e784037cd479d905dff5d732ad01e0398770b90a7ecf59006fe3533af"

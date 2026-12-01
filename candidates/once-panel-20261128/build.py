@@ -22,7 +22,7 @@ BASE = DEV / "out/ustack-once-20261128-r1"
 PANEL = DEV / "out/keystore-panel-20261127-r1"
 R64 = DEV / "out/ufs-sm8250-ustack-20261124-r64"
 HID = DEV / "out/bootprogress-hid-event-20261126-r2"
-HID_SOURCE = DEV / "out/bootprogress-display-chain-20261126-src/package/EnumaHidStandin.cpp"
+HID_SOURCE = DEV / "candidates/bootprogress-hid-event-20261126/EnumaHidStandin.cpp"
 EPOCH = 315532800
 BOOT_SHA = "23a863cecb3d5e0433406d7b02328cfceacee17adff6b50fe80b04157a2d2434"
 KERNEL_SHA = "ff7b0c41f0825ce26ba671b1c4835f221efe52a3c49c7b096bc6b3a52b06c5f3"
@@ -53,7 +53,7 @@ INPUTS = {
     BASE / "commands.json": "91ba78394f5102febf290961a84a649af72ac4a99c577c4bb998a322a07a59c1",
     BASE / "boot.json": "d4a1cc76460158f3aff4dd6b9afdc6c5c878540cee6b1af20aa772f0d0e1c0e6",
     PANEL / "video_console.o": "89b5592cb2a19901e2f6eaf10c26d2bb1fd2451374c57669fb970bdb229125eb",
-    PANEL / "commands.json": "35a66dcba6487f837264d01a22c5c0c646b12736dab774f433c95d1c0632ff8e",
+    PANEL / "commands.json": "fb7fa42d142b4fa4c915430fd2897a7a0d3d5ff32d67659ffe0c81f700cc6265",
     R64 / "source/bsd/vm/vm_unix.c": "9cf08d356413fd09d0d5c35dab2d5c4b9c93a357f7c1129bd7a7e2a2eed4a39f",
     R64 / "objects/vm_unix.o": "8d0115b386fb1d1843f25c5f891061222cc85819a81fa349323fa8481cbab3b2",
     R64 / "commands.json": "701376e90e392f149e622d9055649a78bd35c336cfff80353c34e263e5476ac9",

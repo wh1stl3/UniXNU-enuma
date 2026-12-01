@@ -19,7 +19,7 @@ EXEC = DEVICE / "out/keystore-panel-20261127-r1"
 EXEC_PINS = {
     "kern_exec.c": "2fef02c0dd2629119d9767537d73017087ac9d83c4005607e3b933b86826e34c",
     "kern_exec.o": "f1de13e32991ebfe3b2e780ce6f73bc011dab8417651e80287759370434e43de",
-    "commands.json": "35a66dcba6487f837264d01a22c5c0c646b12736dab774f433c95d1c0632ff8e",
+    "commands.json": "fb7fa42d142b4fa4c915430fd2897a7a0d3d5ff32d67659ffe0c81f700cc6265",
 }
 UFS = DEVICE / "out/ufs-sm8250-ustack-20261124-r64/objects"
 RAM = DEVICE / "out/ufs-sm8250-launchd-data-20261119-r1/self-check/libRamBlock.a"
