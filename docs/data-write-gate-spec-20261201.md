@@ -30,6 +30,8 @@ window = [61093985, 61618171)
 
 这是上述 seed 和历史 `userdata` 几何下的示例，不是固定地址；窗口大小按 overlay 的 header、bitmap 和 seed 页数计算，userdata 尾部保留 1 GiB。旧值 `[59782912, 61880315)` 按 8 GiB 目标和 1 MiB 起点对齐、直抵 userdata 尾部，因此不同。GPT 自报尾部五块 `[61880315,61880320)` 在 userdata 和窗口之外，绝不可写；该范围不是独立物理末尾测量。对于历史 9,382,658,048 B root 镜像，末端为 4,977,664，guard 末端为 4,978,688，低于窗口起点；每次启动仍需检查实际 manifest，不以历史值代替。
 
+**容量结论：**seed 逻辑大小为 524,169 块（2,146,996,224 B），窗口为 524,186 块（含 header 和 bitmap），二者均约 2 GiB。依据 `UniXNU/drivers/RamBlock/PersistOverlay.h:6-9,41-43,127-132`，每个 seed 页对应一个 overlay 页槽且越界写入被拒绝，因此 overlay 能承载的不同脏页上限约等于 seed 逻辑大小；真实 Data 若显著大于该值，超出 seed 逻辑范围的部分无法写入 overlay。这是当前 seed + overlay 模型的固有容量限制，不是参数没调好。若需要更大 Data，须加大 seed 并同步放大窗口，或改为直接在 UFS 窗口挂裸 APFS；后者需另行验证 NXSB 和卷 UUID，本文件不展开。
+
 ## 重定位与介质格式
 
 每次启动重新从主 GPT 推导窗口，不把绝对地址作为持久状态使用。沿用 sheng 方案，运行时不校验 NXSB 或 Data 卷 UUID：窗口承载 overlay，裸 APFS NXSB 不在本设计内。已有 overlay 的 `SHNGDATA` header 必须通过格式和 CRC 检查，且其 seed SHA-256 与当前 seed 一致；不符时拒绝写入并回退 scratch，不能静默重建。新建或重建需另设默认关闭的独立 create 开关及当轮设备写授权；创建流程、空介质判断、种子布局和掉电恢复均须另行规格化和 deep 审查，不能将 create 用作正常挂载的兜底。
