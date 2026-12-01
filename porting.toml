@@ -141,6 +141,20 @@ evidence = [{ kind = "source", reference = "docs/usb0-smmu-evidence-20261201.md"
   { kind = "device", reference = "docs/firmware-log-capture.md", command = "fastboot -s <enuma> boot out/enuma/stage3/boot.img (then fastboot continue + pstore read-back)", revision = "bf4eeffdde548ffafa813062bfaac52c01d38d56", result = "Log: 'UNIXNURAMDISK: device tree at 0xA3DFE000, 980302 bytes' and 'UNIXNURAMDISK: initrd block device 0xA3FFF000 size 0xC000000 Success'. ABL wrote initrd into /chosen; ramdisk 0xA3FFF000-0xAFFFF000 sits inside Kernel reservation 0xA0000000/0x10000000 with no overlap vs FD / DXE Heap 2 / ramoops. 192 MiB initrd occupies most of the 256 MiB Kernel reservation -> stage-4 DarwinBoot window / owned_memory_size must be re-derived on device." }, { kind = "device", reference = "docs/firmware-log-capture.md", command = "fastboot -s <enuma> boot out/enuma/stage4-log/boot.img (then fastboot continue + pstore read-back)", revision = "829cf6a491ec2af86dc086410eea46d57b937408", result = "DARWINBOOT: hand-off to the kernel: kernel va 0xFFFFFFF00427C000 pa 0xC007C000, entry pa 0xC321A488 (words 140006F5), args pa 0xC40B0000 window 0x20000000 bytes, video base 0x9C000000 1600x2560 row 6400 32 bpp, CurrentEL 1 SCTLR_EL1 0xC0180D; 'Exiting boot services'. No NO WINDOW / BIG RUN / FREE, so the 512 MiB window was allocated at ~0xC0000000. Does not prove XNU entry / MMU enable (needs entry probe)." }]
 
 [[area]]
+id = "android-restore-20261201"
+status = "planned"
+components = []
+paths = ["docs/android-restore-20261201.md"]
+inputs = ["User-supplied fastboot output and confirmation; historical stock package checksums."]
+configuration = ["Stock OS1.0.3.0.TKZCNXM Android 13; active slot a reported by user."]
+procedure = ["Record the user-performed stock restore; no device commands by recorder."]
+findings = ["User reports all listed manual fastboot operations OKAY, Android booted and adb available; previous UniXNU Data overlay and ARKV/PC observations are no longer a usable device state. Physical overwrite extent and current GPT are not verified; see docs/android-restore-20261201.md."]
+completion = ["Retain the user-reported restoration and its evidence limits."]
+limits = ["No independent output inspection, package hash recomputation, device-side readback or pre-write review record; sparse flashing does not establish full physical erasure."]
+next_action = ["Treat earlier device state as historical; separately authorize any future device operation."]
+evidence = [{ kind = "device", reference = "docs/android-restore-20261201.md", revision = "0796364980c414d71b720b3240695426d82a536a", command = "Record user-performed manual fastboot operations; no device command by recorder", result = "User reports all listed operations OKAY, set_active a, reboot to Android and adb availability; no independent device readback. Repository revision is the recording baseline, not stock package provenance; self-checked." }]
+
+[[area]]
 id = "data-ark-feasibility-20261201"
 status = "planned"
 components = ["RamBlock"]

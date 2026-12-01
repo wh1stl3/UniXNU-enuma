@@ -7,6 +7,7 @@
 官方设备索引把 enuma 归档为 `SM8250`（系列名）；本仓与 board.toml 一律写 `SM8250-AC`。
 
 ## 基线
+- 2026-12-01 用户刷回 Android 的记录及旧设备状态边界见 `docs/android-restore-20261201.md`（`self-checked`）。
 - 2026-12-01 ARKV 两轮跨断电见 `docs/enuma-data-store-20261201.md`「ARKV 两轮跨断电（2026-12-01）」（`self-checked`，阶段不提升）。
 - 2026-12-01 Data store 跨断电单次观察见 `docs/enuma-data-store-20261201.md`「跨断电视察（2026-12-01）」（`self-checked`，阶段不提升）。
 - 2026-12-01 DataArk 用户提供的单帧转录见 `docs/data-ark-feasibility-20261201.md`（`self-checked`，阶段不提升）。
