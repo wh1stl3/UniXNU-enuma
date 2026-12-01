@@ -65,12 +65,17 @@ class DataStoreCandidate(unittest.TestCase):
         stop = source.index("    bool wait (unsigned index)", start)
         publication = source[start:stop]
         commands = BUILD["stage_commands"]((FROZEN / "headers/RootCommands.h").read_text())
-        # Reuse the r64 media fixture's production headers, host state and backing.
+        target = (FROZEN / "headers/RootWarmTarget.h").read_text()
+        start = target.index("  __attribute__((noinline)) bool allocate ()")
+        allocate = target[start:target.index("  uint64_t contiguous ()", start)]
+        start = source.index("struct UfsHost {")
+        host = source[start:source.index("\n\n", start)]
+        # Reuse the r64 media fixture's headers and diagnostic types.
         harness = (DEVICE / "scripts/tests/enuma_ufs_media_identity_host.cpp").read_text().split("struct Step {")[0]
         harness = harness.replace('"../../candidates/shengufs-r64-source-20261129/Source/headers/',
                                   f'"{FROZEN / "headers"}/')
-        harness = harness.replace("struct Host {", "struct IOLock {};\nstruct Host {")
-        harness = harness.replace("void *lock", "IOLock *lock")
+        harness = harness[:harness.index("alignas(64) static uint8_t arena")]
+        harness = harness[:harness.index("struct Host {")] + harness[harness.index("struct Diagnostic {"):]
         harness = harness.replace("struct Diagnostic {", """struct Diagnostic {
   const char *stage;
   unsigned publicationPhase, publicationWindow;
@@ -78,22 +83,60 @@ class DataStoreCandidate(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="enuma-data-lock-") as tmp:
             path = pathlib.Path(tmp) / "store.cpp"
             path.write_text(harness + r"""
+struct IOLock {};
+struct IOMemoryMap;
+template <class T> struct OSSharedPtr {};
+using IOOptionBits = unsigned;
+enum { kIODirectionInOut = 1, kIOMemoryPhysicallyContiguous = 2, kIOMemoryMapperNone = 4 };
+static void *kernel_task;
 static IOLock transport;
-static bool held, timeout, checkPoison;
-static unsigned db, irq, submits, mmioReads, cacheOps, unlocks;
+static IOLock *IOLockAlloc () { return &transport; }
+static unsigned allocations, releases;
+static constexpr uint64_t physicalBase = 0x100000;
+struct IOBufferMemoryDescriptor {
+  alignas(4096) uint8_t bytes[kDmaBytes];
+  static IOBufferMemoryDescriptor *inTaskWithOptions (void *task, unsigned options, size_t size, size_t align) {
+    assert (task == kernel_task && size == kDmaBytes && align == 4096);
+    assert (options == (kIODirectionInOut | kIOMemoryPhysicallyContiguous | kIOMemoryMapperNone));
+    ++allocations;
+    return new IOBufferMemoryDescriptor;
+  }
+  void *getBytesNoCopy () { return bytes; }
+  uint64_t getPhysicalSegment (size_t offset, uint64_t *length, unsigned options) {
+    assert (!offset && options == kIOMemoryMapperNone);
+    *length = sizeof (bytes);
+    return physicalBase;
+  }
+  void release () { ++releases; delete this; }
+};
+""" + host + r"""
+struct WarmAllocation {
+  uint64_t physicalBytes = 0;
+""" + allocate + r"""
+};
+
+enum class Completion { Success, Stuck, ClearsWithoutOcs, ClearsAfterTimeout };
+static Completion completion;
+static bool held, checkPoison;
+static unsigned db, irq, doorbellWrites, mmioReads, mmioWrites, civacs, invalidates, unlocks;
 static uint64_t ticks;
 static void (*afterUnlock)();
 static const uint8_t *expected;
 static std::array<uint8_t, kDmaBytes> before;
 static bool verifyPreflight;
 
+static auto ioCounts () {
+  return std::array {civacs, invalidates, mmioReads, mmioWrites, doorbellWrites, gRootDiagnostic.command};
+}
+static bool noIo () { return ioCounts () == decltype (ioCounts ()) {}; }
+
 static void IOLockLock (IOLock *lock) { assert (lock == &transport && !held); held = true; }
 static void IOLockUnlock (IOLock *lock) {
   assert (lock == &transport && held);
-  if (checkPoison && submits) assert (gHost.poisoned && !gHost.ready);
+  if (checkPoison && doorbellWrites) assert (gHost.poisoned && !gHost.ready);
   held = false;
   ++unlocks;
-  if (afterUnlock && submits) {
+  if (afterUnlock && doorbellWrites) {
     auto action = afterUnlock;
     afterUnlock = nullptr;
     action ();
@@ -103,40 +146,46 @@ static uint32_t read32 (uintptr_t, unsigned offset) {
   assert (held && (offset == 0x58 || offset == 0x20));
   ++mmioReads;
   if (verifyPreflight) {
-    assert (std::memcmp (arena, before.data (), sizeof (arena)) == 0);
+    assert (std::memcmp (gHost.virt, before.data (), before.size ()) == 0);
     if (offset == 0x20) verifyPreflight = false;
   }
   return offset == 0x58 ? db : irq;
 }
-static void cacheInvalidate (const void *, size_t) { assert (held); ++cacheOps; }
-static void cacheCivac (const void *, size_t) { assert (held); ++cacheOps; }
+static void cacheInvalidate (const void *, size_t) { assert (held); ++invalidates; }
+static void cacheCivac (const void *, size_t) { assert (held); ++civacs; }
 static uint64_t mach_absolute_time () { return ticks; }
-static void IODelay (unsigned) { ticks += 100000; }
+static void IODelay (unsigned) {
+  ticks += 100000;
+  if (completion == Completion::ClearsWithoutOcs) db = 0;
+}
 static void clock_interval_to_deadline (unsigned us, int, uint64_t *deadline) { *deadline = ticks + us; }
 static IOReturn recordTransport (IOReturn status, uint32_t ocs) {
   assert (held);
+  gRootDiagnostic.result = status;
   gRootDiagnostic.ocs = ocs;
   return status;
 }
 static void hostWrite (unsigned offset, uint32_t value) {
   assert (held && value == 1 && (offset == 0x20 || offset == 0x58));
+  ++mmioWrites;
   if (offset != 0x58) return;
-  ++submits;
+  ++doorbellWrites;
+  uint8_t *arena = gHost.virt;
   const uint8_t *ucd = arena + kUcdOffset;
   if (ucd[16] == 0x2a) {
-    assert (ucd[17] == 8 && gRootDiagnostic.lba == 737825 + (submits - 1) * 32);
+    assert (ucd[17] == 8 && gRootDiagnostic.lba == 737825 + (doorbellWrites - 1) * 32);
     const unsigned bytes = ((unsigned (ucd[23]) << 8) | ucd[24]) * 4096;
     assert (bytes && bytes <= kDataMax);
-    assert (std::memcmp (arena + kDataOffset, expected + (submits - 1) * kDataMax, bytes) == 0);
+    assert (std::memcmp (arena + kDataOffset, expected + (doorbellWrites - 1) * kDataMax, bytes) == 0);
   } else {
     assert (ucd[16] == 0x28 || ucd[16] == 0x35);
   }
-  if (timeout) { db = 1; return; }
+  if (completion != Completion::Success) { db = 1; return; }
   arena[kUcdOffset + kRspOffset] = 0x21;
   reinterpret_cast<uint32_t *> (arena)[2] = 0;
 }
 
-""" + commands + r"""
+""" + commands + f'\n#include "{FROZEN / "headers/RootWindowRead.h"}"\n' + r"""
 namespace UfsPlatform { enum class Policy { Sm8250Warm }; }
 static const auto gActivePolicy = UfsPlatform::Policy::Sm8250Warm;
 static bool PE_parse_boot_argn (const char *name, void *out, size_t) {
@@ -168,24 +217,94 @@ struct PublishStart {
 };
 
 static const StoreGeometry geometry {true, true, true, 100, 1000033, 4096, 2, 0, 0, 1};
+static void disposeFixtureBacking () {
+  gHost.dma->release ();
+  gHost.dma = nullptr;
+}
 static void reset () {
   assert (!held);
-  gHost = {0, arena, 0x100000, &transport, true, false};
+  if (gHost.dma) disposeFixtureBacking ();
+  gHost = {};
+  WarmAllocation allocation;
+  assert (allocation.allocate () && allocation.physicalBytes == kDmaBytes);
+  gHost.ready = true;
+  gRootDiagnostic = {};
   gStoreHostLock = nullptr;
   gStoreEpoch = 0;
   gStoreGeometry = {};
   gStoreOpen = false;
   gStoreFirst = gStoreBlocks = gStoreRegionFirst = gStoreRegionBlocks = 0;
-  submits = mmioReads = cacheOps = unlocks = db = irq = 0;
+  doorbellWrites = mmioReads = mmioWrites = civacs = invalidates = unlocks = db = irq = 0;
+  ticks = 0;
   afterUnlock = nullptr;
-  timeout = checkPoison = verifyPreflight = false;
-  std::memset (arena, 0xa5, sizeof (arena));
-  std::memcpy (before.data (), arena, sizeof (arena));
+  completion = Completion::Success;
+  checkPoison = verifyPreflight = false;
+  std::memset (gHost.virt, 0xa5, kDmaBytes);
+  std::memcpy (before.data (), gHost.virt, before.size ());
 }
 static void open () {
   publishStoreGeometry (geometry);
   uint64_t first;
   assert (native_ufs_store_open (65, &first, nullptr) && first == 737825);
+}
+static void checkQuarantined (Completion mode, const uint8_t *a) {
+  reset ();
+  open ();
+  const auto live = std::array {allocations, releases};
+  auto *const owner = gHost.dma;
+  expected = a;
+  completion = mode;
+  checkPoison = true;
+  assert (!native_ufs_store_write (0, 1, a) && !held);
+  assert (doorbellWrites == 1 && gRootDiagnostic.command == 1 && gRootDiagnostic.dbSeen == 1);
+  assert (gRootDiagnostic.result == kIOReturnTimeout && gRootDiagnostic.ocs == 15);
+  assert (gHost.poisoned && !gHost.ready && gStoreOpen && hostInWindowLocked (737825, 1));
+  assert (db == (mode == Completion::ClearsWithoutOcs ? 0U : 1U));
+  assert ((invalidates != 0) == (mode == Completion::ClearsWithoutOcs));
+  assert ((std::array {allocations, releases} == live));
+  assert (allocations == releases + 1 && gHost.dma == owner);
+  auto *const virt = gHost.virt;
+  const auto phys = gHost.phys;
+  assert (virt == owner->getBytesNoCopy () && phys == physicalBase);
+  const auto counts = ioCounts ();
+  std::array<uint8_t, kDmaBytes> snapshot;
+  std::memcpy (snapshot.data (), virt, snapshot.size ());
+  if (mode == Completion::ClearsAfterTimeout) db = 0;
+  const auto assertUnchanged = [&] {
+    assert (!held && gHost.poisoned && !gHost.ready);
+    assert (db == (mode == Completion::Stuck ? 1U : 0U));
+    assert ((std::array {allocations, releases} == live));
+    assert (gHost.dma == owner && gHost.virt == virt && gHost.phys == phys);
+    assert (ioCounts () == counts);
+    assert (std::memcmp (virt, snapshot.data (), snapshot.size ()) == 0);
+  };
+
+  std::array<uint8_t, 4096> b;
+  b.fill (0x5a);
+  assert (std::memcmp (snapshot.data () + kDataOffset, a, b.size ()) == 0);
+  assert (std::memcmp (a, b.data (), b.size ()) != 0);
+  assert (!native_ufs_store_write (0, 1, b.data ()));
+  assertUnchanged ();
+  assert (!native_ufs_store_sync ());
+  assertUnchanged ();
+  struct RootRead {
+    bool locked = false;
+    void lock () { assert (!locked); locked = true; }
+    void unlock () { assert (locked); locked = false; }
+    IOReturn read (uint64_t lba, uint32_t blocks, void *out) {
+      assert (locked && lba == 5 && blocks == 1);
+      return hostRead4k (0, lba, blocks, out);
+    }
+    IOReturn verify (uint64_t, const void *, size_t) { assert (false); return kIOReturnError; }
+    uint64_t copy (uint64_t, const void *, uint64_t) { assert (false); return 0; }
+  } root;
+  const auto result = ufsReadWindow (root, 5 * 4096, 4096, 0, 8, b.data ());
+  assert (result.status == kIOReturnBadArgument && !result.done && !root.locked);
+  assertUnchanged ();
+
+  // Only the host fixture releases the owner, after all quarantine checks.
+  disposeFixtureBacking ();
+  assert (releases == live[1] + 1 && releases == allocations);
 }
 int main () {
   std::vector<uint8_t> data (65 * 4096);
@@ -200,17 +319,17 @@ int main () {
   gPendingStoreGeometry = geometry;
   assert (!PublishStart ().start (1));
   assert (gStoreEpoch == 1 && !gStoreGeometry.valid && !gStoreOpen && !gStoreRegionBlocks);
-  assert (!native_ufs_store_write (0, 1, expected) && !mmioReads && !cacheOps && !submits);
+  assert (!native_ufs_store_write (0, 1, expected) && noIo ());
 
   reset ();
   open ();
   assert (!native_ufs_store_write (UINT64_MAX, 1, expected));
   assert (!native_ufs_store_write (64, 2, expected));
-  assert (!mmioReads && !cacheOps && !submits);
+  assert (noIo ());
   verifyPreflight = true;
-  assert (native_ufs_store_write (0, 65, expected) && !verifyPreflight && submits == 3);
-  assert (native_ufs_store_sync () && submits == 4);
-  assert (native_ufs_store_read (0, 1, data.data ()) && submits == 5);
+  assert (native_ufs_store_write (0, 65, expected) && !verifyPreflight && doorbellWrites == 3);
+  assert (native_ufs_store_sync () && doorbellWrites == 4);
+  assert (native_ufs_store_read (0, 1, data.data ()) && doorbellWrites == 5);
 
   reset ();
   open ();
@@ -219,7 +338,7 @@ int main () {
     // Synthetic reopening isolates epoch rejection from the closed-window gate.
     open ();
   };
-  assert (!native_ufs_store_write (0, 65, expected) && gStoreEpoch == 1 && submits == 1);
+  assert (!native_ufs_store_write (0, 65, expected) && gStoreEpoch == 1 && doorbellWrites == 1);
   assert (gStoreOpen);
 
   for (unsigned fault = 0; fault < 2; ++fault) {
@@ -228,22 +347,18 @@ int main () {
     if (fault) irq = kUfsFatalStatus; else db = 1;
     verifyPreflight = true;
     assert (!native_ufs_store_write (0, 1, expected) && gHost.poisoned && !gHost.ready);
-    assert (!submits && !cacheOps && std::memcmp (arena, before.data (), sizeof (arena)) == 0);
+    assert (!doorbellWrites && !mmioWrites && !civacs && !invalidates);
+    assert (std::memcmp (gHost.virt, before.data (), before.size ()) == 0);
   }
 
-  reset ();
-  open ();
-  timeout = checkPoison = true;
-  assert (!native_ufs_store_write (0, 1, expected) && submits == 1 && !held);
-  const unsigned accesses = mmioReads + cacheOps;
-  assert (!native_ufs_store_write (0, 1, expected) && !native_ufs_store_sync ());
-  assert (hostRead4k (0, 5, 1, data.data ()) != kIOReturnSuccess);
-  assert (mmioReads + cacheOps == accesses && submits == 1 && db == 1);
+  for (auto mode : {Completion::Stuck, Completion::ClearsWithoutOcs, Completion::ClearsAfterTimeout})
+    checkQuarantined (mode, data.data ());
 }
 """)
             binary = path.with_suffix("")
             subprocess.run(["clang++", "-std=c++17", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
-                            "-Wno-unused-function", "-fsanitize=address,undefined", "-fno-pie", "-no-pie",
+                            "-Wno-unused-function", "-fsanitize=address,undefined",
+                            "-fno-sanitize-recover=all", "-fno-pie", "-no-pie",
                             "-DXNU_ENUMA_DATA_STORE=1", str(path), "-o", str(binary)], check=True)
             subprocess.run([str(binary)], check=True)
 

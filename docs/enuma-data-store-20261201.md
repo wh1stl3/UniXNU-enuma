@@ -1,6 +1,7 @@
 # enuma Data store 候选（2026-12-01）
 
-状态：`self-checked`，仅主机；未接设备、未部署，待 deep_reviewer 与独立 verifier。
+状态：`self-checked`，仅主机；主控报告生产改动深度复审 PASS WITH CONDITIONS。
+本轮仅补超时隔离 fixture，待独立 verifier 复跑；上机仍 NO-GO，未接设备、未部署。
 候选派生自冻结的 `candidates/shengufs-r64-source-20261129`，不改冻结源或默认 recipe。
 构建脚本在 `out/` 的源副本上派生 `NativeUfs.cpp`、`RootCommands.h`，并输出两份源码 diff。
 所有行为改动仅在 `XNU_ENUMA_DATA_STORE=1` 时编译；`storeBound` 启用时为 true，关闭时为 false。
@@ -67,18 +68,33 @@ boot-args 追加 `sheng-data-persist=2`，关闭时不追加；`storeMode` 解�
 fixture 替换 MMIO、时钟、锁调度、DMA backing 和 IOKit 发布对象，覆盖：
 初始撤销不取锁、最终窗口 `start` 不持锁且失败后撤销、相对越界拒绝、
 65 块三 chunk 的绝对 LBA/FUA/数据与同步/读取、首块后撤销时 epoch 阻断下块
-（合成重开隔离 epoch 判据）、预检 busy/fatal 早于 backing 修改、超时 poison 早于解锁，
-以及后续读写不再访问该 transport。替身骨架复用本仓 r64 media fixture
+（合成重开隔离 epoch 判据）及预检 busy/fatal 早于 backing 修改。替身骨架复用本仓 r64 media fixture
 `scripts/tests/enuma_ufs_media_identity_host.cpp`（BSD-2-Clause-Patent）。
+
+超时隔离 fixture 用实际 `UfsWarmTarget::allocate()` 将堆分配的 descriptor 替身交给 `gHost.dma`。
+A 敲一次 doorbell 后超时（OCS 保持 15，介质结果未知），在解锁前已 `poisoned=true`、`ready=false`。
+在仍合法的同一 Data 块以不同数据发起 B 写入，另发起 sync 和普通根卷读（`ufsReadWindow` → `hostRead4k`）。
+三者分别被拒绝；每次都检查整个 arena 字节、descriptor/VA/PA 身份不变，cache clean/invalidate、
+MMIO 读写、doorbell 写和提交计数零增量。分配/释放计数从 A 提交前至各项断言均不变；
+只有测试清理会调用释放替身，并断言计数实际增加。覆盖 DB 持续为 1、轮询期间归零但无可信完成、
+以及 A 超时返回后才归零三种情况；DB=0 均不解除隔离。ASan/UBSan 复跑 4 项通过，退出 0。
+
+本轮在 `out/enuma-data-quarantine-fixture-20261201-{off,on1,on2}` 重建关闭版一次、开启版两次；
+两次开启版 `boot.img` `cmp` 退出 0，关闭版对象/归档仍与冻结 r64 相同。
+三个结果各自与 `out/enuma-data-lock-20261201-{off,on1,on2}` 的派生源、`result.json` 和 `boot.img`
+逐字节相同，上表各产物哈希均未变。两份派生源的 SHA-256 在三个构建中都相同：
+
+- `Source/native/NativeUfs.cpp`：`23a054bc366cd3a1825d003983a3fc5ebe22292fe9b58ed9f584fb1d3cf5f36e`
+- `Source/headers/RootCommands.h`：`c9a5ffb38802679db0184bc8211ccad6b16e5fce97b705cb4de3897df74f0b8a`
 
 ## 未实现验证
 
 - fixture 不运行完整 XNU `startRoot`、GPT 复核数据路径、IOKit 服务调度或真实多 CPU 锁；
   上述锁调度是单进程替身插入点，不是内核抢占/调度测量。enuma 禁用的 log/export 未执行正向 I/O。
-- 无真实控制器提交测试，未验证真实 DMA 所有权、时序、cache、控制器完成、FUA/flush、
-  断电后的持久性或 `SHNGDATA` 挂载结果。预期超时后不允许 CPU 重用 backing，
-  不是设备已停止访问的证据。
-- 最终 diff 待 `deep_reviewer`；最终构建和测试待独立 `verifier` 复跑。未接设备，阶段不提升。
+- 无真实控制器提交测试，未验证内核实际 descriptor 生命周期、DMA 所有权、时序、cache、
+  控制器完成、FUA/flush、断电持久性或 `SHNGDATA` 挂载结果。替身未释放且 CPU 未重用 backing，
+  不证明设备已停止访问，也不表明超时写入未改变介质。
+- 最终构建与新增 fixture 待独立 `verifier` 复跑。未接设备，阶段不提升。
 
 ## 历史主机结果（参数接线前）
 
@@ -103,13 +119,20 @@ root guard 与 GPT 自报尾部范围；不是对当前设备几何的证明。
 在已准备的 WSL 主机，设备仓目录下，使用三个全新的 `out/` 子目录：
 
 ```sh
+set -e
 py=/home/wh1stl3/.local/bin/python3.11
+prefix=out/verify-data-quarantine
 "$py" -B scripts/tests/test_enuma_data_store.py -v
-"$py" -B candidates/enuma-data-store-20261201/build.py out/verify-data-off
-"$py" -B candidates/enuma-data-store-20261201/build.py out/verify-data-on1 --enable
-"$py" -B candidates/enuma-data-store-20261201/build.py out/verify-data-on2 --enable --pass2 out/verify-data-on1
-cmp out/verify-data-off/NativeUfs.o out/ufs-sm8250-ustack-20261124-r64/objects/NativeUfs.o
-cmp out/verify-data-off/libShengUfs.a out/ufs-sm8250-ustack-20261124-r64/objects/libShengUfs.a
-cmp out/verify-data-on1/boot.img out/verify-data-on2/boot.img
+"$py" -B candidates/enuma-data-store-20261201/build.py "$prefix-off"
+"$py" -B candidates/enuma-data-store-20261201/build.py "$prefix-on1" --enable
+"$py" -B candidates/enuma-data-store-20261201/build.py "$prefix-on2" --enable --pass2 "$prefix-on1"
+cmp "$prefix-off/NativeUfs.o" out/ufs-sm8250-ustack-20261124-r64/objects/NativeUfs.o
+cmp "$prefix-off/libShengUfs.a" out/ufs-sm8250-ustack-20261124-r64/objects/libShengUfs.a
+cmp "$prefix-on1/boot.img" "$prefix-on2/boot.img"
+for mode in off on1 on2; do
+  for name in Source/native/NativeUfs.cpp Source/headers/RootCommands.h boot.img result.json; do
+    cmp "$prefix-$mode/$name" "out/enuma-data-lock-20261201-$mode/$name"
+  done
+done
 "$py" -B /mnt/d/Code/PortingiOS/UniXNU/scripts/porting-record.py check --device . --base origin/feat/step10-ramblock-probe
 ```
