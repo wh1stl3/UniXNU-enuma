@@ -163,6 +163,20 @@ evidence = [
 ]
 
 [[area]]
+id = "data-arkv-20261201"
+status = "planned"
+components = ["RamBlock", "ShengUfs"]
+paths = ["candidates/data-arkv-20261201/**", "package/EnumaDataArkv.c", "package/EnumaDataArkvPanel.h", "docs/data-arkv-20261201.md"]
+inputs = ["Frozen no-reset Data store boot and recorded link inputs; read-only DataArk scan and existing MCM metadata parser."]
+configuration = ["XNU_ENUMA_DATA_ARK defaults off; both builds preserve sheng-data-persist=2 without reset."]
+procedure = ["Build probe off once and on twice; compare boot images and receipts. Future separately authorized observation compares before and after true power loss."]
+findings = ["Read-only unique-match metadata observation reports the full container UUID, actual-byte SHA-256 and checked APFS Data volume identity on a cached fixed panel row; no marker, counter or store changes."]
+completion = ["Both device samples must report vol=ok and equal whole UUID and digest; compare full log SHA-256 if available."]
+limits = ["Host self-check only; no target VFS/atime/panel validation, userspace readback, whole-volume validation, isolated FUA conclusion or interactive UI evidence."]
+next_action = ["Independent final build rerun and review before any device observation; no deployment authorized."]
+evidence = [{ kind = "host", reference = "docs/data-arkv-20261201.md", revision = "693f5d9cae8a408dd18b39f3f9fdc4228c934241", command = "/home/wh1stl3/.local/bin/python3.11 -B scripts/tests/test_enuma_data_ark_metadata.py -v; candidates/data-arkv-20261201/build.py off/on1/on2; cmp boot.img and result.json", result = "Self-checked: five metadata tests passed; disabled boot matches frozen no-reset baseline; two enabled boots and receipts cmp equal. No runtime or device observation." }]
+
+[[area]]
 id = "seed-empty-stores-20261201"
 status = "planned"
 components = ["RamBlock"]
