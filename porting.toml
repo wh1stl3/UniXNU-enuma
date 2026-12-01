@@ -1156,6 +1156,20 @@ next_action = ["Deep review the primary GPT field-only binding draft, TOCTOU and
 evidence = [{ kind = "host", reference = "docs/twrp-gpt-device-20261130.md", revision = "bb6ba83a6943c490b107e42f8d4506e5a95f1bcb", command = "python3 -B scripts/check-enuma-twrp-gpt-offline.py CAPTURE --receipt MAINT_GPT_SHA256", result = "Self-checked restricted raw and report: four segment hashes match, snapshot validation succeeds and GPT digest matches the supplied MAINT receipt; no device action, package verification or write grant." }, { kind = "host", reference = "docs/twrp-gpt-device-20261130.md", revision = "8cd8de79784b9a991ef64d17b8bcba56a89e2167", command = "python3 -B scripts/tests/test_enuma_twrp_gpt.py -q; python3 -B scripts/tests/test_enuma_store_v1.py -q; python3 -B scripts/tests/test_enuma_ufs_media_identity.py -q", result = "Host-only test changes explicitly skip the historical raw case when any of four files is absent; the capture directory alone does not establish fixture availability. See the record for the missing-file observation and test results; independent rerun pending." }, { kind = "host", reference = "docs/store-primary-gpt-binding-20261130.md", revision = "654580e2ce884e9a24933891a05ef1099a53863c", command = "Read restricted TWRP GPT segments using store_placement_v1.gpt.snapshot and inspect r64 RootLayout, NativeUfs and RamBlock sources", result = "Self-checked field values and proposed comparison point only; clone identity, unbound GPT changes, TOCTOU and D2 remain open for deep review. No implementation, device operation, build or write admission." }]
 
 [[area]]
+id = "enuma-data-write-gate-spec"
+status = "planned"
+components = ["ShengUfs", "RamBlock"]
+paths = ["docs/data-write-gate-spec-20261201.md", "scripts/tests/test_enuma_data_write_gate_spec.py"]
+inputs = ["Parent-reported user acceptance of analyzer PARTIAL ROUTE SWITCH; r64 candidate sources and pinned UniXNU RamBlock source; synthetic GPT and UUID values."]
+configuration = ["Host-only specification model; no runtime gate or device modification."]
+procedure = ["python3 -B scripts/tests/test_enuma_data_write_gate_spec.py -v"]
+findings = ["Proposed fixed userdata-tail window and primary-GPT gate; primary-only runtime checks conflict with the separately stated backup CRC requirement, pending parent decision.", "Existing SHNGDATA overlay is not a raw NXSB container; creating or resuming the proposed direct APFS format needs separate design and review.", "External-writer exclusion is a user-accepted residual risk per parent; no write authorization or stage promotion."]
+completion = ["Host-only specification and synthetic model self-checked; independent verifier rerun pending."]
+limits = ["Model is not the kernel implementation or an APFS UUID parser. No direct APFS layout, FUA/flush durability, runtime safety, device access or write admission is established."]
+next_action = ["Parent to reconcile backup CRC requirements and record the decision in the shared ledger; future kernel and concurrency changes require deep review."]
+evidence = [{ kind = "host", reference = "docs/data-write-gate-spec-20261201.md", revision = "022dad878fbd6897e6e0a20c75b261fdebadea7a", command = "python3 -B scripts/tests/test_enuma_data_write_gate_spec.py -v", result = "Synthetic primary GPT and gate model self-checked; revision is repository HEAD before these edits, not their provenance. No kernel execution, APFS parser, device access or storage write." }]
+
+[[area]]
 id = "enuma-bb-kdebug-trace"
 status = "planned"
 components = []
