@@ -4,12 +4,68 @@ Initial assessment was source and record inspection only. The later candidate
 below is host-built and self-checked only; no device access or runtime
 observation.
 
-## Read-only candidate after deep FAIL
+## Direct write and fixed panel candidate
+
+By user decision this candidate ports the direct-write behavior of the nuwa
+`NuwaContainerArk` approach; it does not copy nuwa source or assets. It
+creates no backup and does not retain old file contents. The replacement is
+not atomic: failure after truncation can leave an empty or incomplete file.
+The user accepts this risk. Finding 2 is also accepted: setting six state
+fields simultaneously is an intervention, not evidence that activation or
+migration succeeded. Absence of `Migration failed` is not a success criterion.
+
+After a complete scan and recheck identify exactly one container,
+`package/EnumaDataArk.c` creates missing `Library` and `internal` as
+501:501/0755 without changing existing directory attributes. It creates a
+missing plist exclusively as 501:501/0600; for an existing file it checks
+the opened vnode against the held vnode and truncates only after the check.
+This is equivalent to direct truncating write, but deliberately does not
+pass `O_TRUNC` before the identity check. Existing file attributes are not
+changed. It writes the six-key UTF-8 XML, fsyncs, closes and reads the target
+back with an 8 KiB size ceiling. `write=ok` requires successful write, fsync,
+close, and byte-for-byte readback; errors return without an added panic.
+The pre-existing Data mount failure panic occurs before this hook and remains
+unchanged. Runtime filesystem behavior and concurrent writers are unverified.
+
+The boot page uses zero-based row 42 and the post-handoff live banner uses
+zero-based fixed row 10, ahead of rotating detail rows. The live panel has 11
+diagnostic rows and 23 total rows; each refresh samples the published one-shot
+snapshot. Each buffer is 120 bytes and the visible width follows framebuffer
+geometry. The row is absent when the default-off flag is disabled; before the
+probe completes it reads `ARK pending`, then:
+
+`ARK scan=<n> parsed=<n> state=<state> tgt=<prefix|none> plist=<yes|no|na> write=<ok|fail|na>`
+
+`scan` counts UUID-shaped entries and `parsed` successfully parsed metadata;
+states are defined below. `tgt` is at most eight UUID characters. `plist`
+records the pre-write lookup, and `write=na` means no write was attempted.
+Neither full UUIDs nor plist contents are displayed.
+
+```sh
+python3.11 -B candidates/data-ark-20261201/build.py out/data-ark-direct-panel-20261201-off 0
+python3.11 -B candidates/data-ark-20261201/build.py out/data-ark-direct-panel-20261201-a1 1
+python3.11 -B candidates/data-ark-20261201/build.py out/data-ark-direct-panel-20261201-b 1
+cmp out/data-ark-direct-panel-20261201-a1/boot.img out/data-ark-direct-panel-20261201-b/boot.img
+```
+
+All three builds and the comparison returned 0 (`self-checked`); the first
+enabled attempt failed compilation due to an incorrectly scoped variable and
+was rebuilt in a new output directory. The off boot SHA-256 is
+`e36ac3d797617d8cdd6ff34ea89414d120740ff4b01332b18798aa4dbe286ac1`;
+both on boots are
+`d573b51239608fc1e8e03b33f94596db93881503675f3d44dc019b21049287ff`.
+Packed and logical seed hashes match the original baseline. The build checks
+zero/one hook calls and rejects a backup path in the source. Host panel and
+metadata tests passed. No runtime filesystem or target rendering test was run;
+this startup/concurrency change still requires `deep_reviewer` review and
+independent `verifier` reruns before deployment.
+
+## Historical read-only candidate after deep FAIL
 
 The parent reports `deep_reviewer` **FAIL** on the earlier write candidate,
 with two mandatory fixes; the actual two finding texts and reviewer identity
 were not supplied to this implementer. Per the parent's instruction this
-revision removes file creation, truncation, writes, ownership or mode changes,
+revision removed file creation, truncation, writes, ownership or mode changes,
 and fsync instead of attempting another write path. The earlier write-capable
 `out/data-ark-hook-v3-20261201-*` images are frozen and must not be deployed.
 
@@ -19,7 +75,7 @@ The unchanged hook remains in `load_init_program` after successful
 zero and one direct calls respectively. The pre-existing Data mount failure
 still panics before this hook; this observation does not change that path.
 
-`package/EnumaDataArk.c` performs only vnode lookup, directory enumeration,
+At commit `fffc4f62`, `package/EnumaDataArk.c` performed only vnode lookup, directory enumeration,
 metadata reads and attribute queries. It checks the mount is APFS on the
 expected Data device and refuses nonzero store mode; it performs no explicit
 file-writing operation. Read-side filesystem effects such as access-time
@@ -64,8 +120,8 @@ Host builds and `cmp` returned 0 (`self-checked`). Disabled boot SHA-256
 `e36ac3d797617d8cdd6ff34ea89414d120740ff4b01332b18798aa4dbe286ac1`;
 both enabled boots SHA-256
 `db31e89cda02fbb23af2b22eda1c9d30e30b37eb3169d7fc69d070c7eaa16533`.
-The enabled build checks source tokens and target-object imports against
-write interfaces; this is not a runtime filesystem test. The changed probe
+That historical enabled build checked source tokens and target-object imports against
+write interfaces; this was not a runtime filesystem test. The changed probe
 requires a new `deep_reviewer` review and independent `verifier` rerun; it has
 not been deployed or tested on device.
 

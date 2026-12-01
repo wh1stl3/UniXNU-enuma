@@ -96,20 +96,58 @@ def build(out, enabled):
             os.utime(obj, (EPOCH, EPOCH))
             objects.append(obj)
         probe = (ROOT / "package/EnumaDataArk.c").read_text()
-        forbidden = ("UIO_WRITE", "vn_open_auth", "vnode_open", "vn_create",
-                     "vnode_setsize", "vnode_setattr", "VNOP_FSYNC", "VATTR_SET",
-                     "vn_authorize_mkdir", "vnode_update_identity")
-        if any(name in probe for name in forbidden) or probe.count("vn_rdwr(UIO_READ") != 1:
-            raise SystemExit("read-only source invariant failed")
-        imports = run(["llvm-nm", "-u", objects[0]], out, env)
-        if any("_" + name in imports for name in forbidden):
-            raise SystemExit("read-only object imports a forbidden write interface")
+        if ".bak" in probe or "ark_backup" in probe:
+            raise SystemExit("unexpected backup path")
     files = (R13 / "link.filelist").read_text()
     old = str(EXEC / "kern_exec.o")
     if files.count(old) != 1:
         raise SystemExit("baseline kern_exec object is not unique")
-    (out / "link.filelist").write_text(files.replace(old, str(out / "kern_exec.o")))
     commands = json.loads((R13 / "commands.json").read_text())
+    files = files.replace(old, str(out / "kern_exec.o"))
+    if enabled:
+        panel = out / "panel"
+        panel.mkdir()
+        for pattern in ("*.h", "*.inc"):
+            for dependency in R13.glob(pattern):
+                shutil.copyfile(dependency, panel / dependency.name)
+        shutil.copyfile(R13 / "video_console.c", panel / "video_console.c")
+        banner = panel / "live-banner.inc"
+        text = banner.read_text()
+        substitutions = (
+            ('#include "EnumaAksReport.h"\n',
+             '#include "EnumaAksReport.h"\n#include "EnumaDataArkPanel.h"\n'),
+            ('\tpanel_bb_reports(page);\n',
+             '\tpanel_bb_reports(page);\n'
+             '\tenuma_data_ark_row(page->main[42].text, PANEL_COLS, &enuma_data_ark_report);\n'
+             '\tpage->main[42].fg = PANEL_WHITE;\n'),
+            ('\tenuma_live_log_lines();\n',
+             '\tenuma_live_log_lines();\n'
+             '\tenuma_data_ark_row(enuma_live_rows[10], LIVE_COLS, &enuma_data_ark_report);\n'),
+        )
+        for source_text, replacement in substitutions:
+            if text.count(source_text) != 1:
+                raise SystemExit("panel source anchor is not unique")
+            text = text.replace(source_text, replacement)
+        banner.write_text(text)
+        raster = panel / "live-raster.h"
+        text = raster.read_text()
+        before = "LIVE_DIAG_ROWS = 10, LIVE_ROWS = LIVE_DIAG_ROWS + 12"
+        if text.count(before) != 1:
+            raise SystemExit("panel geometry anchor is not unique")
+        raster.write_text(text.replace(before, "LIVE_DIAG_ROWS = 11, LIVE_ROWS = LIVE_DIAG_ROWS + 12"))
+        video = commands["compile-video_console.o"]
+        args = video["argv"][:]
+        args[2] = str(panel / "video_console.c")
+        args[4] = str(out / "video_console.o")
+        args += ["-I", str(ROOT / "package"),
+                 "-ffile-prefix-map=" + str(out) + "=/enuma-data-ark"]
+        run(args, video["cwd"], env)
+        os.utime(out / "video_console.o", (EPOCH, EPOCH))
+        old_video = str(R13 / "video_console.o")
+        if files.count(old_video) != 1:
+            raise SystemExit("baseline video console object is not unique")
+        files = files.replace(old_video, str(out / "video_console.o"))
+    (out / "link.filelist").write_text(files)
     for tag in ("link", "prelink"):
         original = commands[tag]
         args = original["argv"][:]
