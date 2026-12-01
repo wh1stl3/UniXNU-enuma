@@ -21,7 +21,7 @@
 
 - `out/<target>-<时间戳>/`：每次运行的新目录，存交付产物、日志、检查和 `manifest.json`。
 - 时间戳采用 UTC `YYYYMMDDTHHMMSSZ`；重名时失败，用户须指定另一个新目录。
-- 构建期间工作区位于本次目录，成功后可移除中间件；`intermediates.json` 记录路径、长度及哈希。
+- 比较和绑定所需中间件保留在本次交付目录 `intermediates/`，manifest 记录相对路径、长度及哈希；其余临时工作区成功后可释放。
 - `out/build-cache/objects/sha256/<sha256>`：本机受控、不可变的输出内容对象。
 - `out/build-cache/actions/<action-key>/manifest.json`：动作键到完整输出对象列表的不可变索引。
 - `out/_archive/`：历史产物及脚本的只读归档，不允许新配方读取；保留原始引用和校验记录。
@@ -100,30 +100,32 @@
 
 ```json
 {
-  "manifest_version": 1,
+  "schema_version": 1,
   "target": "example-target",
   "recipe_version": "1",
   "inputs": [{"path":"source/kernelcache","sha256":"<64-lowercase-hex>","kind":"kernelcache","bytes":123,"source":"pinned-release"}],
-  "toolchain": [{"name":"compiler","version":"pinned-version","sha256":"<64-lowercase-hex>"}],
+  "tools": [{"name":"compiler","version":"pinned-version","sha256":"<64-lowercase-hex>"}],
   "macros": {"FEATURE":"0"},
   "patches": [{"path":"patches/01.patch","sha256":"<64-lowercase-hex>"}],
   "outputs": [{"path":"boot.img","sha256":"<64-lowercase-hex>","bytes":456}],
   "nondeterministic": [{"path":"adt:/chosen/random-seed","kind":"random","length":32,"comparison":"exact-field","propagates":["payload.img","boot.img"]}],
   "repositories": [{"name":"core","commit":"<full-commit>","dirty":false}],
   "environment": {"locale":"C","timezone":"UTC","epoch":"<declared-value>"},
+  "inspection": {"boot_header":{},"fat_members":[]},
   "checks": {"boot_header":"pass","members":"pass","identity":"pass","link_calls":"pass"}
 }
 ```
 
 - 顶层所有示例字段均必填；不适用的 `inputs`、`patches`、`macros`、`nondeterministic` 使用空数组或对象。
-- `manifest_version` 是整数 `1`；未知版本或必填字段缺失必须拒绝，`target` 和 `recipe_version` 非空。
+- `schema_version` 是整数 `1`；未知版本或必填字段缺失必须拒绝，`target` 和 `recipe_version` 非空。
 - `inputs` 每项必须含逻辑 `path`、完整小写 `sha256`、`kind`、`bytes`、`source`；列表覆盖实际输入。
-- `toolchain` 列出每项实际工具及版本和摘要；运行时、SDK 与动态依赖按同样结构列出。
+- `tools` 列出每项实际工具及版本和摘要；运行时、SDK 与动态依赖按同样结构列出。
 - `macros` 是实际宏值 map；`patches` 数组按应用顺序记录路径和摘要。
 - `outputs` 每项含本轮相对路径、原始 SHA-256 和字节数；必须覆盖交付文件及独立节点产物。
 - `nondeterministic` 每项标注精确结构位置、类别、长度、比较规则和实际传播输出；不得记录随机明文。
 - `repositories` 记录全部源码 revision、脏状态及脏内容摘要；`environment` 包含所有影响输出的受控值。
 - `checks` 必须记录实际适用的 header、完整成员、身份、链接调用点及预算结果和报告位置。
+- `inspection` 记录 boot header 全字段及递归 FAT 成员的路径、类型、大小和逐成员摘要；检查器机器校验必填字段、文件实际大小和摘要、嵌入与独立输出绑定及适用的调用数。
 - seed 另记录编码与逻辑摘要、容器和卷 UUID；缺少必要身份时失败，不能填写推测值。
 - manifest 可含敏感本机路径或受限摘要，必须留本地；可分享副本须先脱敏且不能改变原始证据。
 
@@ -141,6 +143,7 @@
 10. 中断留下的临时文件不是 action；不能识别为完整已发布记录，且不得自动清理历史证据。
 11. SHA-256 只检出内容损坏，不认证来源；缓存目录权限或来源不可信时禁止使用。
 12. 日志必须区分 shadow 的预测 hit 与实际复用；缓存命中不能称为独立重建。
+13. 并发测试各用新建隔离测试缓存及同步屏障：同键同内容两进程均成功且仅发布一个 action；同键不同内容一方退出 `4` 并保留双方证据；中断不得产生可命中条目。另测同名新交付目录恰好一个创建者，其余失败且不覆盖。
 
 ## 8. 确定性与差异传播
 
@@ -157,11 +160,12 @@
 
 ## 9. 比较器与金标准
 
-比较器 CLI：`compare --baseline MANIFEST --candidate MANIFEST --json NEW_PATH`。
+唯一公开比较器 CLI：`compare --baseline MANIFEST --candidate MANIFEST --json NEW_PATH [--allowlist W]`；boot 比较是内部子模式，不另设公开退出码契约。
 两个 manifest 和关联文件只读；报告必须写新路径，禁止覆盖；目标与输入身份先比较。
-返回 `0` 表示逐字节一致或证明的语义一致，`2` 表示差异，`3` 表示输入缺失/不合法，`5` 表示解析或报告写入失败。
-stdout 逐项输出 `PASS|ALLOW|DIFF|ERROR <路径或字段> <说明>`，末行输出 `RESULT byte-identical|semantic-equal|different|error`。
-JSON 必含 `version`、`result`、两侧原始摘要、`items`（路径、状态、两侧摘要、规则和证据）及 `unexplained_ranges`。
+返回 `0` 表示逐字节一致或证明的语义一致，`2` 表示产物差异，`3` 表示必需输入缺失，`5` 表示工具、参数、解析、校验或报告写入失败；存在但损坏的 JSON、缺必填字段及文件与自身 manifest 不符均为 `5`。
+stdout 逐项输出 `PASS|ALLOW|DIFF|ERROR <路径或字段> <说明>`，末行输出 `RESULT byte_identical|semantic_equal|different|error`。
+JSON 必含 `schema_version`、`baseline`、`candidate`、`comparison`、`differences`、`unexplained_ranges`、`verdict`；两侧含 boot/payload/ADT/trust/prelink 原始大小、摘要、header 全字段及 FAT 清单；`differences` 含路径、字段、偏移、两侧摘要、分类、规则及传播证据。报告无法写入时 stderr 报错并退出 `5`。
+自比必须 `0/byte_identical`；自洽的已知产物差异 `2/different`；缺输入 `3/error`；解析失败 `5/error`。每种情况均断言退出码及 JSON verdict（报告本身无法写入时除外）。
 
 - 比较 boot header 全字段、组件偏移/大小/摘要、padding 和尾部；拒绝不支持的版本及越界。
 - 递归比较 payload 全部文件及目录、路径、类型、大小、摘要、属性、布局和未分配区域。
