@@ -4,7 +4,63 @@ Initial assessment was source and record inspection only. The later candidate
 below is host-built and self-checked only; no device access or runtime
 observation.
 
-## Direct write and fixed panel candidate
+## Polling worker and fixed panel candidate
+
+The user reports one device observation of the preceding one-shot candidate:
+`ARK scan=0 parsed=0 state=empty tgt=none plist=na write=na`. This indicates
+that scan saw no UUID-shaped directories, not that a container could never
+appear later. The user also reports that nuwa's retained Data already had
+an MCM-created container, while this scratch Data is reloaded from seed;
+those explanations were not independently checked here.
+
+The same default-off `load_init_program` hook now starts one normal-priority
+kernel thread and returns without waiting for its scan. The worker scans
+immediately and sleeps 500 ms after each unsuccessful scan with
+`assert_wait_deadline` and `thread_block`, until a 120-second monotonic
+deadline. These are configurable source constants. The deadline is checked
+before each scan and before an eligible write; a VFS call already in flight
+is not forcibly cancelled and can run past the deadline.
+
+`empty` and `no-match` continue; `metadata-bad` and `scan-error` are
+reported and retried; `multi` stops without writing. A unique match is
+rechecked, then the existing plist is left unchanged with `write=skip`.
+Otherwise `O_CREAT|O_EXCL` ensures a competing creation is also skipped;
+a newly created file is written, synced, closed and read back before
+`write=ok`. Failure yields `write=fail` and ends the worker. Newly created
+directories use 501:501/0755 and the new plist 501:501/0600; existing
+directories are not changed. Timeout retains the last scan state and sets
+`write=na`. A thread-start failure reports `scan-error` and `write=na`.
+The pre-existing Data-mount failure panic remains before this hook.
+
+Each scan publishes a consistent atomic snapshot for both existing fixed
+rows. Before the first publication the row says `ARK pending`; a refresh
+that cannot obtain a consistent snapshot in four tries says `ARK updating`
+and retries on the next refresh. Otherwise it reads
+`ARK wait=<seconds> scan=<n> parsed=<n> state=<state> tgt=<prefix|none> plist=<yes|no|na> write=<pending|ok|skip|fail|na>`.
+After the worker exits its last snapshot remains fixed. Timing, scheduling,
+MCM concurrency, live VFS operations and panel presentation have not been
+observed on the device. A successful write does not establish migration or
+activation; a later daemon-created plist may cause `skip`.
+
+```sh
+python3.11 -B candidates/data-ark-20261201/build.py out/data-ark-poll-20261201-final-off 0
+python3.11 -B candidates/data-ark-20261201/build.py out/data-ark-poll-20261201-final-a 1
+python3.11 -B candidates/data-ark-20261201/build.py out/data-ark-poll-20261201-final-b 1
+cmp out/data-ark-poll-20261201-final-a/boot.img out/data-ark-poll-20261201-final-b/boot.img
+```
+
+The disabled and both enabled host builds and `cmp` returned 0
+(`self-checked`); the first two enabled attempts failed compilation because
+the self-termination declaration was unavailable. Disabled boot SHA-256:
+`e36ac3d797617d8cdd6ff34ea89414d120740ff4b01332b18798aa4dbe286ac1`;
+enabled boot SHA-256, both builds:
+`c540e5b13b2eb9b4401a7e39d72b1058119d0165df12537df7dc04b45cc463b9`.
+The seed remains pinned. The host snapshot test stresses concurrent updates;
+metadata fixtures and build-time exclusive-create/no-truncate checks are also
+host-only. This change requires startup and concurrency `deep_reviewer`
+review and independent `verifier` reruns before any deployment.
+
+## Historical direct write and fixed panel candidate
 
 By user decision this candidate ports the direct-write behavior of the nuwa
 `NuwaContainerArk` approach; it does not copy nuwa source or assets. It

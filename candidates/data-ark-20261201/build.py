@@ -96,8 +96,14 @@ def build(out, enabled):
             os.utime(obj, (EPOCH, EPOCH))
             objects.append(obj)
         probe = (ROOT / "package/EnumaDataArk.c").read_text()
-        if ".bak" in probe or "ark_backup" in probe:
-            raise SystemExit("unexpected backup path")
+        if any(token in probe for token in (".bak", "ark_backup", "vnode_setsize", "O_TRUNC")):
+            raise SystemExit("unexpected backup or truncate path")
+        if "O_CREAT | O_EXCL" not in probe:
+            raise SystemExit("exclusive create is missing")
+        imports = run(["llvm-nm", "-u", objects[0]], out, env)
+        if any("_" + name not in imports for name in
+               ("kernel_thread_start", "assert_wait_deadline", "thread_block")):
+            raise SystemExit("polling thread imports are missing")
     files = (R13 / "link.filelist").read_text()
     old = str(EXEC / "kern_exec.o")
     if files.count(old) != 1:

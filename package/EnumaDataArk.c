@@ -8,13 +8,19 @@
 #include <sys/uio_internal.h>
 #include <sys/vnode_internal.h>
 #include <kern/kalloc.h>
+#include <kern/clock.h>
+#include <kern/sched_prim.h>
+#include <kern/thread.h>
 #include "EnumaDataArkMetadata.h"
 #include "EnumaDataArkPanel.h"
 
 #define ARK_BUFFER 4096
 #define ARK_SCAN_LIMIT 1024
+#define ARK_POLL_MS 500
+#define ARK_TIMEOUT_SEC 120
 
 extern unsigned native_ufs_store_mode(void);
+extern void thread_terminate_self(void);
 struct enuma_data_ark_report enuma_data_ark_report;
 static uint32_t enuma_data_ark_claim;
 
@@ -202,10 +208,11 @@ ark_readback(vnode_t parent, mount_t mp, vfs_context_t ctx, char *buf)
 
 static int
 ark_write(vnode_t target, mount_t mp, vfs_context_t ctx, char *buf,
-    const char **present)
+    const char **present, int *skipped)
 {
     vnode_t library = NULLVP, internal = NULLVP, old = NULLVP, vp = NULLVP;
-    int mode = FWRITE | O_NOFOLLOW, resid = 0, read_error = 0;
+    int mode = FWRITE | O_NOFOLLOW | O_CREAT | O_EXCL, resid = 0, read_error = 0;
+    *skipped = 0;
     int error = ark_mkdir(target, "Library", mp, ctx, &library);
     if (!error) error = ark_mkdir(library, "internal", mp, ctx, &internal);
     if (error) goto out;
@@ -213,17 +220,19 @@ ark_write(vnode_t target, mount_t mp, vfs_context_t ctx, char *buf,
     if (error == ENOENT) {
         error = 0;
         *present = "no";
-        mode |= O_CREAT | O_EXCL;
     } else if (!error) {
-        if (vnode_mount(old) != mp || vnode_vtype(old) != VREG) {
-            error = EINVAL;
-            goto out;
-        }
         *present = "yes";
+        *skipped = 1;
+        goto out;
     }
     if (error) goto out;
     error = ark_open(internal, "data_ark.plist", mp, ctx, mode, old, &vp);
-    if (!error && old) error = vnode_setsize(vp, 0, 0, ctx);
+    if (error == EEXIST) {
+        *present = "yes";
+        *skipped = 1;
+        error = 0;
+        goto out;
+    }
     if (!error) {
         error = vn_rdwr(UIO_WRITE, vp, (char *)ark_xml, sizeof(ark_xml) - 1, 0,
             UIO_SYSSPACE, 0, vfs_context_ucred(ctx), &resid, PROC_NULL);
@@ -323,8 +332,8 @@ ark_plist_observe(vnode_t target, mount_t mp, vfs_context_t ctx)
     return present;
 }
 
-void
-enuma_data_ark(dev_t expected)
+static int
+enuma_data_ark_scan(dev_t expected, uint64_t end, struct enuma_data_ark_report *result)
 {
     static const char *const path[] = {"containers", "Data", "System"};
     vfs_context_t ctx = vfs_context_kernel();
@@ -336,12 +345,9 @@ enuma_data_ark(dev_t expected)
     uio_t uio = NULL;
     unsigned scanned = 0, parsed = 0, matches = 0;
     const char *state = "scan-error";
-    const char *present = "na", *write = "na";
-    int error = 0, eof = 0, match;
+    const char *present = "na", *write = "pending";
+    int error = 0, eof = 0, match, skipped = 0, stop = 0;
 
-    uint32_t unclaimed = 0;
-    if (!__atomic_compare_exchange_n(&enuma_data_ark_claim, &unclaimed, 1, 0,
-        __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return;
     if (native_ufs_store_mode() != 0) { error = EPERM; goto done; }
     error = vnode_lookup("/private/var", VNODE_LOOKUP_NOFOLLOW, &root, ctx);
     if (error) goto done;
@@ -421,20 +427,28 @@ enuma_data_ark(dev_t expected)
 done:
     printf("ENUDATAARK: scan=%u parsed=%u target=%s state=%s err=%d\n",
         scanned, parsed, !strcmp(state, "unique") ? prefix : "none", state, error);
-    if (!strcmp(state, "unique")) {
+    if (!strcmp(state, "unique") && mach_absolute_time() >= end) {
+        write = "na";
+        stop = 1;
+    } else if (!strcmp(state, "unique")) {
         present = ark_plist_observe(target, mp, ctx);
-        error = ark_write(target, mp, ctx, buf, &present);
-        write = error ? "fail" : "ok";
-        printf("ARK attempt=1 ok=%d write=%s err=%d\n", !error, write, error);
+        if (mach_absolute_time() >= end) {
+            write = "na";
+        } else {
+            error = ark_write(target, mp, ctx, buf, &present, &skipped);
+            write = error ? "fail" : skipped ? "skip" : "ok";
+            printf("ARK attempt=1 ok=%d write=%s err=%d\n", !error && !skipped, write, error);
+        }
+        stop = 1;
     }
-    enuma_data_ark_report.scanned = scanned;
-    enuma_data_ark_report.parsed = parsed;
-    enuma_data_ark_report.state = state;
-    enuma_data_ark_report.plist = present;
-    enuma_data_ark_report.write = write;
-    strlcpy(enuma_data_ark_report.target,
-        !strcmp(state, "unique") ? prefix : "none", sizeof(enuma_data_ark_report.target));
-    __atomic_store_n(&enuma_data_ark_report.ready, 1, __ATOMIC_RELEASE);
+    if (!strcmp(state, "multi")) { write = "na"; stop = 1; }
+    result->scanned = scanned;
+    result->parsed = parsed;
+    result->state = state;
+    result->plist = present;
+    result->write = write;
+    strlcpy(result->target,
+        !strcmp(state, "unique") ? prefix : "none", sizeof(result->target));
     if (uio) uio_free(uio);
     if (buf) kfree_data(buf, ARK_BUFFER);
     if (metadata) kfree_data(metadata, ARK_BUFFER);
@@ -443,4 +457,55 @@ done:
     if (next) vnode_put(next);
     if (parent) vnode_put(parent);
     if (root) vnode_put(root);
+    return stop;
+}
+
+static void
+enuma_data_ark_worker(void *argument, wait_result_t wait_result)
+{
+    (void)wait_result;
+    dev_t expected = (dev_t)(uintptr_t)argument;
+    uint64_t start = mach_absolute_time(), interval;
+    clock_interval_to_absolutetime_interval(ARK_TIMEOUT_SEC, NSEC_PER_SEC, &interval);
+    uint64_t end = start + interval;
+    struct enuma_data_ark_report result = {
+        .state = "scan-error", .plist = "na", .write = "pending", .target = "none"
+    };
+    for (;;) {
+        int stop = 0;
+        if (mach_absolute_time() < end)
+            stop = enuma_data_ark_scan(expected, end, &result);
+        uint64_t now = mach_absolute_time(), elapsed = 0;
+        absolutetime_to_nanoseconds(now - start, &elapsed);
+        result.waited = (unsigned)(elapsed / NSEC_PER_SEC);
+        if (!stop && now >= end) { result.write = "na"; stop = 1; }
+        enuma_data_ark_publish(&enuma_data_ark_report, &result);
+        if (stop) break;
+        uint64_t next;
+        clock_interval_to_deadline(ARK_POLL_MS, NSEC_PER_MSEC, &next);
+        if (next > end) next = end;
+        if (assert_wait_deadline((event_t)&enuma_data_ark_claim, THREAD_UNINT, next) == THREAD_WAITING)
+            thread_block(THREAD_CONTINUE_NULL);
+    }
+    thread_terminate_self();
+}
+
+void
+enuma_data_ark(dev_t expected)
+{
+    uint32_t unclaimed = 0;
+    if (!__atomic_compare_exchange_n(&enuma_data_ark_claim, &unclaimed, 1, 0,
+        __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return;
+    thread_t thread;
+    kern_return_t kr = kernel_thread_start(enuma_data_ark_worker,
+        (void *)(uintptr_t)expected, &thread);
+    if (kr == KERN_SUCCESS) {
+        thread_deallocate(thread);
+    } else {
+        struct enuma_data_ark_report result = {
+            .state = "scan-error", .plist = "na", .write = "na", .target = "none"
+        };
+        enuma_data_ark_publish(&enuma_data_ark_report, &result);
+        printf("ARK thread-start failed=%d\n", kr);
+    }
 }
