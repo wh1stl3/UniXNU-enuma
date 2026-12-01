@@ -1,5 +1,83 @@
 # enuma Data store 候选（2026-12-01）
 
+## 当前候选：live bootprogress + 固定 DS 行
+
+状态：`self-checked`，仅主机。基线是
+`candidates/bootprogress-live-banner-20261128/build.py`（r13 血统、现有 LSW 精确分类修订 `041753c`），
+不再从 r64 链接或打包。r64 仍是该面板基线本来就用的 **ShengUfs 组件输入**。
+开启 `--enable` 才传 `XNU_ENUMA_DATA_STORE=1`，在这个归档的源副本上重放既有锁修复和
+`storeBound` 初始化补丁。`live.py` 只替换 live-banner 链接命令中的 ShengUfs/RamBlock
+归档参数，并在 live-banner 的 FAT 打包步骤追加 `sheng-data-persist=2`；不叠用旧 r64 的
+链接、配置或整包。两边没有重叠的源 hunk。RamBlock 复用此基线的
+`UniXNU/RamBlock@4be2d7eb05ef5a98126c91e0302c149140c0e3e1` 及既有本地派生源
+（BSD-2-Clause-Patent），只替换 `NativeRamBlock.o`，其 `original-bindings.o` 字节不变。
+ADT、trustcache、scratch seed、trace/fixup 参数及 shim 不变；只改内核与 `unixnu.toml`，
+不追加 `sheng-data-reset`。
+
+`live.py` 在暂存的 `live-banner.inc` 的 `panel_sample()` 写 `main[43]`，
+在 `enuma_live_sample()` 写固定栏 `live_rows[10]`，分页区从 `LIVE_DIAG_ROWS=11` 开始。
+DS 不依赖滚动日志或 LS 页选择；基线保留 LS/LSW，不含独立 DataArk 候选的 ARK 行，
+本候选不移植 ARK 的行为。显示仍受既有 boot panel/live handoff、刷新及停止条件约束。
+
+```
+DS pending
+DS mode=2 bound=1 ovl=kept wr=na rsn=NONE
+```
+
+- `mode`：首次进入 root 路径或 RamBlock store attach 后，取 `native_ufs_store_mode()`；
+  此前显示 `DS pending`。`bound` 是已发布 geometry 中的 `storeBound`，撤销清零；
+  不是 owner placement 已认证，也不等于开窗或挂载成功。
+- `ovl`：`none` 为未得可应用 overlay（包括只读 Blank）；`kept` 为 `PersistOverlay::Kept`
+  且非损坏 header，未修改旧窗口；`resumed` 为 `Resumed`；`reset` 为 `Fresh`；
+  `bad` 为损坏 header 或 `Failed`。`bad` 不意味着执行 reset，`resumed` 也不证明
+  APFS 后续挂载成功。
+- `wr`：首次 `native_ufs_store_write()` 请求，`na` 表示尚未尝试或尚未返回，
+  `ok`/`fail` 为整个调用的结果；不会被后续写覆盖。`fail` 不能排除已完成的前缀或超时后
+  未知的介质结果；`ok` 不证明断电持久。此行不会主动探写。
+- `rsn`：当前观测到的拒绝类别。`CRC` 含主 GPT header CRC/revision 合并分支；
+  `CAPACITY` 是已有 `size` 窗口拒绝，不代表实测 LUN 容量；`RANGE` 是 GPT/窗口范围，
+  `GEOMETRY` 是 GPT 格式/布局或绑定拒绝。另有 `NOT_READY`、`OFF`、`OWNER`、
+  `MANIFEST`、`UNSUPPORTED`（大 seed 的 mode 1）、`HEADER`、`IO` 和 `NONE`。
+  这条基线没有独立 GUID 或 `NXSB_UNIMPLEMENTED` 准入分支，不伪造对应原因码；
+  RamBlock 的前后 GPT 复核仍只是原有诊断，不变成新门禁。
+
+关闭版整包与 live-banner 对照一致；重编的关闭版 ShengUfs 对象/归档及面板对象
+也分别与基线一致。开启 pass1/pass2 在不同目录构建，结果清单相同，
+两版镜像均为 169,951,232 B：
+
+| 构建 | `boot.img` SHA-256 |
+| --- | --- |
+| 关闭 | `de489be86efa6e8e385a07d33c1ea8198efd6e40f492651058fba0051d69936e` |
+| 开启 pass1 / pass2 | `d8d51d50ca19a0b3e7ed27e02f81b75230bb24f8d0c8da6753c9b499dfff19e8` |
+
+复跑（WSL root，三个全新 `out/` 子目录）：
+
+```sh
+set -e
+p=/home/wh1stl3/.local/bin/python3.11
+b=candidates/enuma-data-store-20261201/build.py
+o=out/verify-data-store-live
+"$p" -B scripts/tests/test_enuma_data_store.py -v
+"$p" -B "$b" "$o-off"
+"$p" -B "$b" "$o-on1" --enable
+"$p" -B "$b" "$o-on2" --enable --pass2 "$o-on1"
+cmp "$o-off/boot.img" out/bootprogress-lsw-exact-20261201-c/boot.img
+cmp "$o-off/video_console.o" out/bootprogress-lsw-exact-20261201-c/video_console.o
+cmp "$o-off/NativeUfs.o" out/ufs-sm8250-ustack-20261124-r64/objects/NativeUfs.o
+cmp "$o-off/libShengUfs.a" out/ufs-sm8250-ustack-20261124-r64/objects/libShengUfs.a
+cmp "$o-on1/boot.img" "$o-on2/boot.img"
+sha256sum "$o-off/boot.img" "$o-on1/boot.img" "$o-on2/boot.img"
+cd ../../UniXNU
+"$p" -B scripts/porting-record.py check --device ../enuma/UniXNU-enuma --base origin/feat/step10-ramblock-probe
+```
+
+四项既有 host 测试及构建中的 live-banner fixture、DS 报告 ASan/UBSan fixture、
+358 槽编译检查和 native/prelink 无未定义符号自检通过。首轮 DS host fixture 曾误用目标
+工具链 `PATH`，使汇编收到 `--64`；改用 live-banner 既有宿主环境后重建通过。
+最终整合待 deep review 和独立 verifier；未接设备、未刷写，未验证面板实显或持久 Data。
+
+## 历史基线：r64（已替代）
+
 状态：`self-checked`，仅主机；主控报告生产改动深度复审 PASS WITH CONDITIONS。
 本轮仅补超时隔离 fixture，待独立 verifier 复跑；上机仍 NO-GO，未接设备、未部署。
 候选派生自冻结的 `candidates/shengufs-r64-source-20261129`，不改冻结源或默认 recipe。
@@ -114,9 +192,10 @@ initializer 嵌入现有 `RootLayout.cpp` 合成 fixture，开关分别编译运
 `startRoot`、发布线程或设备测试。第 2 项检查源码公式并以历史输入计算窗口、
 root guard 与 GPT 自报尾部范围；不是对当前设备几何的证明。
 
-## 独立复跑
+## 历史 r64 独立复跑
 
-在已准备的 WSL 主机，设备仓目录下，使用三个全新的 `out/` 子目录：
+以下命令只对应 `981045b` 的旧 r64 构建脚本。在已准备的 WSL 主机，
+设备仓目录下使用三个全新的 `out/` 子目录：
 
 ```sh
 set -e

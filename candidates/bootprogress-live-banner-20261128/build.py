@@ -387,13 +387,13 @@ def qualify_late():
     return len(slots)
 
 
-def compile_link(base, env):
+def compile_link(base, env, extra_flags=(), archives=()):
     commands = json.loads((R1 / "commands.json").read_text())
     display = json.loads((DISPLAY / "commands.json").read_text())
     prefix = (f"-ffile-prefix-map={OUT}=.",)
     replay(base, "compile-video_console.o", commands["compile-video_console.o"],
            [(R1 / "video_console.c", OUT / "video_console.c"),
-             (R1 / "video_console.o", OUT / "video_console.o")], env, prefix)
+              (R1 / "video_console.o", OUT / "video_console.o")], env, prefix + extra_flags)
     replay(base, "compile-sys_ulock.o", commands["compile-kdebug.o"],
            [(R1 / "kdebug.c", OUT / "sys_ulock.c"), (R1 / "kdebug.o", OUT / "sys_ulock.o")],
            env, prefix)
@@ -424,7 +424,7 @@ def compile_link(base, env):
            [(R1 / "link.filelist", OUT / "link.filelist"),
             (R1 / "native.macho", OUT / "native.macho"),
             (R1 / "native-link.map", OUT / "native-link.map"),
-             (DISPLAY / "libEnumaGopLegacy.a", OUT / "libEnumaGopLegacy.a")], env,
+              (DISPLAY / "libEnumaGopLegacy.a", OUT / "libEnumaGopLegacy.a"), *archives], env,
            ("-Xlinker", "-oso_prefix", "-Xlinker", str(OUT) + "/"))
     replay(base, "prelink", commands["prelink"],
            [(R1 / "native.macho", OUT / "native.macho"),
@@ -452,7 +452,7 @@ def members(base, image, label, env):
     return result
 
 
-def pack(base, env):
+def pack(base, env, config_edit=None):
     ref, header, kernel, start, ramdisk = base.extract_boot(R2 / "boot.img")
     payload = OUT / "payload.img"
     payload.write_bytes(ramdisk)
@@ -470,10 +470,19 @@ def pack(base, env):
     os.utime(staged, (EPOCH, EPOCH))
     base.run("write-kernel", ["mcopy", "-o", "-m", "-i", payload,
                               staged, MEMBER + "Payloads/kernel.macho"],
-             env={**env, "MTOOLS_SKIP_CHECK": "1", "TZ": "UTC"})
+              env={**env, "MTOOLS_SKIP_CHECK": "1", "TZ": "UTC"})
+    expected = {"Payloads/kernel.macho": sha(staged)}
+    if config_edit is not None:
+        config = OUT / "unixnu.toml"
+        config.write_bytes(config_edit((EXTRACT / "before-unixnu.toml").read_bytes()))
+        os.utime(config, (EPOCH, EPOCH))
+        base.run("write-config", ["mcopy", "-o", "-m", "-i", payload, config,
+                                  MEMBER + "unixnu.toml"],
+                 env={**env, "MTOOLS_SKIP_CHECK": "1", "TZ": "UTC"})
+        expected["unixnu.toml"] = sha(config)
     after = members(base, payload, "after", env)
     changed = sorted(k for k in before if before[k] != after[k])
-    need(changed == ["Payloads/kernel.macho"] and after[changed[0]] == sha(staged),
+    need(changed == sorted(expected) and all(after[k] == v for k, v in expected.items()),
          "unexpected r3 member changes")
     config = tomllib.loads((EXTRACT / "after-unixnu.toml").read_text())
     args = next(x for x in config["entry"] if x["id"] == "xnu")["args"].split()
@@ -589,12 +598,13 @@ def stage_trace_test():
     (OUT / "test-live-trace-extract.inc").write_text(focus + select + trace)
 
 
-def build():
+def build(overlay=None):
     need(subprocess.check_output(["git", "-C", str(CORE), "rev-parse", "HEAD"],
                                  text=True).strip() == CORE_PIN, "UniXNU pin drift")
     stage()
     base = helper()
     env = base.linux_env()
+    flags, archives = overlay.stage(base, env) if overlay else ((), ())
     test_env = {**os.environ, "PATH": "/usr/bin:/bin", "ASAN_OPTIONS": "detect_leaks=0"}
     base.run("compile-test-live", ["/usr/bin/cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
              "-Wno-unused-function",
@@ -618,8 +628,8 @@ def build():
              "-fno-pie", "-no-pie", "-I", OUT, "-I", XNU_HEADERS,
              HERE / "test-live-trace.c", "-o", OUT / "test-live-trace"], env=test_env)
     base.run("test-live-trace", [OUT / "test-live-trace"], env=test_env)
-    slots = compile_link(base, env)
-    result = pack(base, env)
+    slots = compile_link(base, env, flags, archives)
+    result = pack(base, env, overlay.config if overlay else None)
     result["kernel_checks"] = checks(base, env)
     result["compiled_vtable_slots"] = slots
     result["status"] = "self-checked"
