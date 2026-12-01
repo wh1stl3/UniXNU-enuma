@@ -2,8 +2,8 @@
 
 状态：`self-checked`，仅主机；未接设备、未部署，待 deep_reviewer 与独立 verifier。
 候选派生自冻结的 `candidates/shengufs-r64-source-20261129`，不改冻结源或默认 recipe。
-构建脚本只在源副本的 `NativeUfs.cpp:2970-2974` 初始化处按默认关闭的
-`XNU_ENUMA_DATA_STORE` 选择 `storeBound`；启用时为 true，关闭时为 false。
+构建脚本在 `out/` 的源副本上派生 `NativeUfs.cpp`、`RootCommands.h`，并输出两份源码 diff。
+所有行为改动仅在 `XNU_ENUMA_DATA_STORE=1` 时编译；`storeBound` 启用时为 true，关闭时为 false。
 该初始化之前仍须 `findRootLayout`、有效 root manifest 和已签名 root window 验证成功。
 没有新增 seed 哈希、门禁、硬编码窗口或 overlay 改动；这个布尔值不表示 owner placement 已认证。
 
@@ -14,11 +14,25 @@
 窗口是 `[61093985,61618171)`；这是计算示例，不是新常量或运行时设备证据。
 `PersistOverlay.h:82-106` 不变：不匹配且没有 reset 为 `Kept`，不重建、不写介质；
 `sheng-data-reset=1/2` 才请求重建，且可在挂载前写 bitmap/header。
+mode 2 的 `Kept` 拒绝使用旧 overlay、不会挂入旧内容；要求持久 Data 的验收中
+`Kept` 判失败，不自动 reset。它仍可从 seed 单独运行，不能据此声称 Data 持久。
+reset 非原子：首次安装只针对明确可丢弃的窗口；若需保留旧 Data 或保证中断后拒挂，
+须另行实现失效标记或事务协议。
 
-## 绕过普通 store 写入口的路径
+## 已实现：锁覆盖与请求语义
 
-- `NativeUfs.cpp:1895-1917` 的 log/export 直接调用 `hostWrite4k`；
-  `:1848-1851` 在 `Sm8250Warm` 返回 log mode 0；其他平台/构建不能据此认定关闭。
+- 首次 `startRoot` 依赖静态未发布状态，不取尚未分配的锁。发布、撤销和 store/log 开窗均用已有传输锁；发布函数先解锁，才调用 `device->start`。撤销递增 epoch，清除已发布 geometry 和两类窗口；重复撤销不重复递增。
+- 读写每个 chunk 在同一把锁内检查 epoch、geometry、ready/poison 和相对范围，计算绝对 LBA，再进入 `…Locked` 传输方法；在进入下一 chunk 前解锁。普通根卷读取使用取锁包装，GPT 复核、同步和 log/export 使用同一把锁，不递归取锁。
+- WRITE 数据拷贝在 `hostClearUcd()` 通过之后。软件拒绝或首道控制器 busy/fatal 拒绝时不改 DMA backing、不做 cache 操作、不写 doorbell。原有提交前第二道寄存器检查保留：首次预检通过后、提交前才出现的控制器异常仍可能留下已填充的 CPU backing，但不会由该分支敲 doorbell。
+- 获准并可信完成只表示该 chunk 完成。已提交却无可信完成时，介质结果未知；在解锁前置 poison、清 ready、保留 backing，不取消、不重试。撤销返回不证明 DMA 已停止。
+
+多 chunk 请求可以只有前缀完成，其余 chunk 被撤销拒绝；整体失败不代表介质未被修改。
+当前 store 入口不接收调用者会话或 epoch；单次请求中的 epoch 快照可以阻止撤销后继续处理后续 chunk，但不能识别撤销后重新发起请求的旧调用者。
+
+## 其他写入口
+
+- r64 的 log/export 直接调用 `hostWrite4k`；开启候选改走同一锁内的 transport 方法。
+  `Sm8250Warm` 仍固定返回 log mode 0；其他平台/构建不能据此认定关闭。
 - overlay reset 写入发生在挂载之前，但通过 `StoreOps`、`native_ufs_store_write`
   和现有 store 窗口，不绕过该窗口；它可以绕过“先匹配旧 overlay seed 才写”的假设。
 - probe：本冻结源码的只读 probe/host 读取路径不写存储；未证明所有条件编译变体
@@ -28,10 +42,45 @@
 
 现有 `native_ufs_store_write` 调 `hostWrite4k(..., true)` 使用 FUA，
 `RootCommands.h:316-320` 存在 `SYNCHRONIZE CACHE(10)` `0x35`；
-设备是否正确执行 FUA/flush 和断电持久性未验证。该候选沿用 r64 boot-args，
-其中没有 `sheng-data-persist=2`，不是可直接测试持久写入的部署包。
+设备是否正确执行 FUA/flush 和断电持久性未验证。新构建开启开关时在 r64
+boot-args 追加 `sheng-data-persist=2`，关闭时不追加；`storeMode` 解析该值，
+`native_ufs_store_open` 在 mode 2 的条件满足后调用 `hostStoreOpen`
+（冻结基线 `NativeUfs.cpp:1727-1735,1746-1773`）。本轮未部署。
 
-## 主机结果
+## 已实现验证（主机 `self-checked`）
+
+关闭版一次、开启版 pass1/pass2 各一次；三份 `boot.img` 均为 169951232 B。
+开启两轮的 `result.json` 内容比对一致，`cmp` 两份 `boot.img` exit 0。
+关闭版 `NativeUfs.o` 和 `libShengUfs.a` 对 r64 分别 `cmp` exit 0；整包不声称与 r64 一致。
+
+| 产物 | 关闭版 SHA-256 | 开启 pass1 / pass2 SHA-256（两轮相同） |
+| --- | --- | --- |
+| `NativeUfs.o` | `c7acc3659d54138c6eb2a2fec3f421b165fc2909a612ade0bbebee4ae7f4ee32` | `9c226b4d019bf5187aecb6b3c375508d5ef7553b84078a8987a3db0303cd15ac` |
+| `libShengUfs.a` | `cef82e0a3093f5e5dd563b328cc140c5a66847183a2ca3c90d1b22282a098b89` | `a87dbbcfbe9cf100047a9c6a533c428c3192221374e2fe1b6d3d6318c9fe41c8` |
+| `native.macho` | `917eb63af7d4be250038649ba5a79d4f9c2ed7d5f9aa5f66a2f16464c8e4152b` | `ca230e37a01bc7706e1921b284640d39bdf83bcde7bb5777211a2b1cead59f0f` |
+| `prelink.macho` | `153b41a9cb854c1c3cdb5dc6a3c9954a968069378cdae57f60892f6754eff144` | `f72121ccb1c6730a2e6d6abd61736761301909906bf4d7399918c9723d4c86b7` |
+| `payload.img` | `82a908c43337b985be1f9efa5b0913fcd22fbd6fc75344c62bd5a9837950aaa7` | `ea61157cfd9e0839b4107406347cb88db9dccd86db37116b3a2b67778d9b6f28` |
+| `boot.img` | `888ca978a4aa7f5a9d8213247b8388d6299c670fcefa585d7a784e10f55f88db` | `b2a4ec3489a02960a63605efe7f89b9b910d0d3b67a84f10ba30992a7db163eb` |
+
+`scripts/tests/test_enuma_data_store.py -v` 4 项通过：参数接线、两档 GPT/layout
+合成测试、窗口公式，以及在 ASan/UBSan 下编译运行派生源码的 transport fixture。
+fixture 替换 MMIO、时钟、锁调度、DMA backing 和 IOKit 发布对象，覆盖：
+初始撤销不取锁、最终窗口 `start` 不持锁且失败后撤销、相对越界拒绝、
+65 块三 chunk 的绝对 LBA/FUA/数据与同步/读取、首块后撤销时 epoch 阻断下块
+（合成重开隔离 epoch 判据）、预检 busy/fatal 早于 backing 修改、超时 poison 早于解锁，
+以及后续读写不再访问该 transport。替身骨架复用本仓 r64 media fixture
+`scripts/tests/enuma_ufs_media_identity_host.cpp`（BSD-2-Clause-Patent）。
+
+## 未实现验证
+
+- fixture 不运行完整 XNU `startRoot`、GPT 复核数据路径、IOKit 服务调度或真实多 CPU 锁；
+  上述锁调度是单进程替身插入点，不是内核抢占/调度测量。enuma 禁用的 log/export 未执行正向 I/O。
+- 无真实控制器提交测试，未验证真实 DMA 所有权、时序、cache、控制器完成、FUA/flush、
+  断电后的持久性或 `SHNGDATA` 挂载结果。预期超时后不允许 CPU 重用 backing，
+  不是设备已停止访问的证据。
+- 最终 diff 待 `deep_reviewer`；最终构建和测试待独立 `verifier` 复跑。未接设备，阶段不提升。
+
+## 历史主机结果（参数接线前）
 
 | 构建 | boot.img SHA-256 |
 | --- | --- |
@@ -54,10 +103,13 @@ root guard 与 GPT 自报尾部范围；不是对当前设备几何的证明。
 在已准备的 WSL 主机，设备仓目录下，使用三个全新的 `out/` 子目录：
 
 ```sh
-python3.11 scripts/tests/test_enuma_data_store.py -v
-python3.11 candidates/enuma-data-store-20261201/build.py out/verify-data-off
-python3.11 candidates/enuma-data-store-20261201/build.py out/verify-data-on1 --enable
-python3.11 candidates/enuma-data-store-20261201/build.py out/verify-data-on2 --enable --pass2 out/verify-data-on1
+py=/home/wh1stl3/.local/bin/python3.11
+"$py" -B scripts/tests/test_enuma_data_store.py -v
+"$py" -B candidates/enuma-data-store-20261201/build.py out/verify-data-off
+"$py" -B candidates/enuma-data-store-20261201/build.py out/verify-data-on1 --enable
+"$py" -B candidates/enuma-data-store-20261201/build.py out/verify-data-on2 --enable --pass2 out/verify-data-on1
+cmp out/verify-data-off/NativeUfs.o out/ufs-sm8250-ustack-20261124-r64/objects/NativeUfs.o
+cmp out/verify-data-off/libShengUfs.a out/ufs-sm8250-ustack-20261124-r64/objects/libShengUfs.a
 cmp out/verify-data-on1/boot.img out/verify-data-on2/boot.img
-python3.11 /mnt/d/Code/PortingiOS/UniXNU/scripts/porting-record.py check --device . --base origin/feat/step10-ramblock-probe
+"$py" -B /mnt/d/Code/PortingiOS/UniXNU/scripts/porting-record.py check --device . --base origin/feat/step10-ramblock-probe
 ```
