@@ -387,7 +387,7 @@ def qualify_late():
     return len(slots)
 
 
-def compile_link(base, env, extra_flags=(), archives=()):
+def compile_link(base, env, extra_flags=(), archives=(), objects=()):
     commands = json.loads((R1 / "commands.json").read_text())
     display = json.loads((DISPLAY / "commands.json").read_text())
     prefix = (f"-ffile-prefix-map={OUT}=.",)
@@ -418,8 +418,11 @@ def compile_link(base, env, extra_flags=(), archives=()):
     need(files.count(str(R1 / "video_console.o")) == 1, "video filelist entry")
     original_ulock = [path for path in files.splitlines() if path.endswith("/bsd/DEVELOPMENT/sys_ulock.o")]
     need(len(original_ulock) == 1, "ulock filelist entry")
-    (OUT / "link.filelist").write_text(files.replace(str(R1 / "video_console.o"),
-          str(OUT / "video_console.o")).replace(original_ulock[0], str(OUT / "sys_ulock.o")))
+    files = files.replace(str(R1 / "video_console.o"),
+          str(OUT / "video_console.o")).replace(original_ulock[0], str(OUT / "sys_ulock.o"))
+    for old, new in objects:
+        files = one(files, f"{old}\n", f"{new}\n")
+    (OUT / "link.filelist").write_text(files)
     replay(base, "link", commands["link"],
            [(R1 / "link.filelist", OUT / "link.filelist"),
             (R1 / "native.macho", OUT / "native.macho"),
@@ -628,7 +631,7 @@ def build(overlay=None):
              "-fno-pie", "-no-pie", "-I", OUT, "-I", XNU_HEADERS,
              HERE / "test-live-trace.c", "-o", OUT / "test-live-trace"], env=test_env)
     base.run("test-live-trace", [OUT / "test-live-trace"], env=test_env)
-    slots = compile_link(base, env, flags, archives)
+    slots = compile_link(base, env, flags, archives, overlay.objects if overlay else ())
     result = pack(base, env, overlay.config if overlay else None)
     result["kernel_checks"] = checks(base, env)
     result["compiled_vtable_slots"] = slots

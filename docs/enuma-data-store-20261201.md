@@ -1,6 +1,6 @@
 # enuma Data store 候选（2026-12-01）
 
-## 当前候选：live bootprogress + 固定 DS 行
+## 实机观察所用候选：live bootprogress + 固定 DS 行
 
 状态：`self-checked`，仅主机。基线是
 `candidates/bootprogress-live-banner-20261128/build.py`（r13 血统、现有 LSW 精确分类修订 `041753c`），
@@ -84,7 +84,7 @@ mode 2 显式 reset 也可以丢弃有效旧 overlay，顺序为清零 bitmap �
 | 开启，无 reset，pass1 / pass2 | 169,951,232 | `f29fa49c65f112c549c97c00272dfa87e0261a72d1d4cdb476fef05d387009ac` |
 | 开启，带 reset，pass1 / pass2 | 169,951,232 | `07087d303166d3572e9f56ec478be8642898b97b2a095d458a6009513ccca466` |
 
-复跑（WSL root，五个全新 `out/` 子目录）：
+复跑 DS-only 镜像（设备仓检出 `1e8d18e`，WSL root，五个全新 `out/` 子目录）：
 
 ```sh
 set -e
@@ -159,6 +159,62 @@ LSW g=8 reg=0 inst=0 seed=0 other=2 total=2 ild=no ildw=na
 
 两帧 `LSW` 均为 `reg=inst=seed=0`、`ild=no`（采样时 `installd` 不在进程表）；
 这是待查线索，不是原因或运行状态的结论。
+
+## Data 文件持久计数探针
+
+开启 `XNU_ENUMA_DATA_STORE=1` 的构建在 `load_init_program()` 完成 Data 挂载校验后、
+PID 1 exec 前调用 `enuma_persist_count()`；关闭版不暂存或重编 `kern_exec`，也没有 `PC` 行。
+VFS 操作沿用本仓 `package/EnumaDataArk.c` 的 vnode / rename 用法
+（`UniXNU-enuma@8aa3ad8f8e461782458db808a345d098a617125a`，BSD-2-Clause-Patent），不启用 DataArk。
+
+探针校验挂载设备、APFS、可写性与 `db` 目录的同卷归属。不创建目录；只读目标文件，只写该文件
+在同一目录下的独占临时文件并 rename 替换。已有目标须为同卷普通文件且属性正确，持有原 vnode
+到 rename 查名阶段并再次核对身份；新文件为 `501:501/0644`。计数以十进制和换行存储，
+先同步临时文件、原子 rename，再同步目录。失败只记录；写入中断可能留下本次的临时文件，
+下次不读取或清理它。未改 store 门禁、锁修复或默认配方。
+
+面板始终与 DS 相邻：初始面板零基 `[44]`，live 固定栏 `[11]`，等待链从 `[12]` 开始；
+结果发布前显示 `PC pending`，之后显示本次读到的旧值和本次写入结果。
+
+1. 使用已初始化且不含计数文件的同一 Data 窗口，启动不带 reset 的开启版，预期
+   `PC n=0 rd=missing wr=ok`。这表示缺项后已成功走完写回，不单凭它判定断电持久。
+2. 不 reset、不换 seed 或窗口，真断电后再启动同一镜像，预期 `PC n=1 rd=ok wr=ok`，
+   并同帧确认 `DS mode=2 bound=1 ovl=resumed`。该判据验证这个 APFS 文件的内容跨断电保留，
+   不是整卷内容或交互通过。
+3. 两次均为 `n=0 rd=missing wr=ok` 则计数内容没有在冷启的 UFS 窗口中恢复；
+   不能凭这一行区分写入没落盘、挂载回退或读回不可见。若首轮 `wr=fail`，先处理写入失败，
+   不能据此判断跨断电。
+
+主机 `self-checked`：五项测试通过；关闭版与 DS-only 关闭版 `cmp` 相同且无 `PC` 符号。
+开启无 reset 的两轮 `boot.img` 与 `result.json` 分别 `cmp` 相同，ShengUfs、RamBlock 对象与
+DS-only 开启版逐字节相同。两种 `boot.img` 均为 169,951,232 B：
+
+| 构建目录（`out/`） | SHA-256 |
+| --- | --- |
+| `enuma-pc-20261201-off` | `de489be86efa6e8e385a07d33c1ea8198efd6e40f492651058fba0051d69936e` |
+| `enuma-pc-20261201-r3-on1` / `-r3-on2` | `a3594990f4ab077737b56d5cadbb5b7b30d1e6ba012ecfad76a16cad7ef3020a` |
+
+未接设备、未刷写；实际 VFS 行为、面板可见性及断电持久性待实机；交付前待 deep review
+与独立 verifier 复跑，阶段不提升。
+
+复跑（WSL root，三个全新 `out/` 子目录，随后在 UniXNU 仓运行记录检查）：
+
+```sh
+set -e
+p=/home/wh1stl3/.local/bin/python3.11
+b=candidates/enuma-data-store-20261201/build.py
+o=out/verify-enuma-pc
+"$p" -B scripts/tests/test_enuma_data_store.py -v
+"$p" -B "$b" "$o-off"
+"$p" -B "$b" "$o-on1" --enable
+"$p" -B "$b" "$o-on2" --enable --pass2 "$o-on1"
+cmp "$o-off/boot.img" out/enuma-data-store-first-install-20261201-off/boot.img
+cmp "$o-on1/boot.img" "$o-on2/boot.img"
+cmp "$o-on1/result.json" "$o-on2/result.json"
+sha256sum "$o"-{off,on1,on2}/boot.img
+cd ../../UniXNU
+"$p" -B scripts/porting-record.py check --device ../enuma/UniXNU-enuma --base origin/feat/step10-ramblock-probe
+```
 
 ## 历史基线：r64（已替代）
 
