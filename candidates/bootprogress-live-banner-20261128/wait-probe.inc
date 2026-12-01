@@ -284,7 +284,7 @@ wait_capture_task(struct enuma_wait_hop *h, task_t task, thread_t selected,
 struct enuma_wait_select {
 	const char *name;
 	struct enuma_wait_hop *hop;
-	bool found;
+	bool seen, found;
 	struct enuma_wait_proc {
 		task_t task;
 		uint64_t uniqueid;
@@ -338,7 +338,7 @@ static int
 wait_selected_capture(proc_t proc, void *arg)
 {
 	struct enuma_wait_select *pick = arg;
-	pick->found = true;
+	pick->seen = true;
 	if (!pick->proc.task)
 		wait_get_task(proc, pick->hop, pick->name, &pick->proc);
 	return PROC_RETURNED;
@@ -434,16 +434,31 @@ wait_capture_installd(struct enuma_wait_snapshot *draft)
 	struct enuma_wait_select pick = {.name = "installd", .hop = &h};
 	proc_iterate(PROC_ALLPROCLIST | PROC_NOWAITTRANS, wait_selected_capture,
 	    &pick, wait_selected, &pick);
-	draft->installd = pick.found ? ILD_PRESENT : ILD_ABSENT;
+	draft->installd = pick.seen ? ILD_UNKNOWN : ILD_ABSENT;
 	if (!pick.proc.task)
 		return;
 	if (wait_identity_current(&h, &pick.proc)) {
-		wait_capture_task(&h, pick.proc.task, THREAD_NULL, NULL, NULL);
-		if (wait_identity_current(&h, &pick.proc) &&
-		    (h.status == WAIT_SAMPLED || h.status == WAIT_NO_REGS))
-			draft->installd = h.sleeping &&
-			    (h.hint == kThreadWaitPortReceive || h.hint == kThreadWaitPortSetReceive) ?
-			    ILD_MACH : ILD_OTHER;
+		unsigned state = ILD_PRESENT;
+		task_t task = pick.proc.task;
+		if (task_lock_try(task)) {
+			if (task->active && !queue_empty(&task->threads)) {
+				thread_t thread = (thread_t)queue_first(&task->threads);
+				bool irq = ml_set_interrupts_enabled(false);
+				if (simple_lock_try(&thread->sched_lock, &thread_lck_grp)) {
+					unsigned mask = TH_WAIT | TH_RUN | TH_TERMINATE | TH_TERMINATE2;
+					state = (thread->state & mask) == TH_WAIT &&
+					    (thread->block_hint == kThreadWaitPortReceive ||
+					    thread->block_hint == kThreadWaitPortSetReceive) ? ILD_MACH : ILD_OTHER;
+					thread_unlock(thread);
+				}
+				ml_set_interrupts_enabled(irq);
+			}
+			task_unlock(task);
+		}
+		if (wait_identity_current(&h, &pick.proc)) {
+			pick.found = true;
+			draft->installd = state;
+		}
 	}
 	task_deallocate(pick.proc.task);
 }

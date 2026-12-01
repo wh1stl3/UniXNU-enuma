@@ -466,9 +466,9 @@ enuma_live_sample_trace(uint64_t generation[ENUMA_WAIT_ROOTS])
 					unsigned long long hit = enuma_diag_ms(c->hit_at);
 					char *note = enuma_live_rows[LIVE_DIAG_ROWS + ENUMA_WAIT_ROWS + 2];
 					unsigned len = (unsigned)strlen(note);
-					snprintf(note + len, LIVE_COLS - len, " | %sL%llx last-hit=%llu.%03llus tid=%llx historical req=uncorrelated",
+					snprintf(note + len, LIVE_COLS - len, " | %sL%llx last-hit=%llu.%03llus tid=%llx historical req=uncorrelated%s",
 					    page.owners ? "" : "s=", (unsigned long long)win->sample.generation, hit / 1000, hit % 1000,
-					    (unsigned long long)c->hit_tid);
+					    (unsigned long long)c->hit_tid, c->hit_partial ? " partial" : "");
 					if (!page.owners) {
 						char frame[12];
 						if (c->hit_frame)
@@ -476,23 +476,30 @@ enuma_live_sample_trace(uint64_t generation[ENUMA_WAIT_ROOTS])
 						else
 							snprintf(frame, sizeof(frame), "LR");
 						snprintf(enuma_live_rows[LIVE_DIAG_ROWS + ENUMA_WAIT_ROWS + 3], LIVE_COLS,
-						    "MATCH s=L%llx %s=%llx tid=%llx reg=%06x inst=%06x seed=%06x",
+						    "MATCH s=L%llx %s=%llx tid=%llx reg=%06x inst=%06x seed=%06x%s",
 						    (unsigned long long)win->sample.generation, frame,
 						    (unsigned long long)c->hit_address, (unsigned long long)c->hit_tid,
 						    c->hit_match.frames_mask[LS_REG], c->hit_match.frames_mask[LS_INST],
-						    c->hit_match.frames_mask[LS_SEED]);
+						    c->hit_match.frames_mask[LS_SEED], c->hit_partial ? " partial" : "");
 					}
 				}
 			}
 		}
 	}
 	if (page.root == ENUMA_LS_ROOT && sample[ENUMA_LS_ROOT].generation) {
-		const struct enuma_wait_snapshot *s = &sample[ENUMA_LS_ROOT];
+		const struct enuma_owner_window *win = page.owners ? &frozen : &ls_chain;
+		if (!(win->valid & 1)) {
+			snprintf(enuma_live_rows[7], LIVE_COLS, "LSW frozen snapshot unavailable");
+			return;
+		}
+		const struct enuma_wait_snapshot *s = &win->sample;
 		const struct enuma_ls_coverage *c = &s->ls;
 		snprintf(enuma_live_rows[7], LIVE_COLS,
-		    "LSW reg=%u inst=%u seed=%u other=%u total=%u ild=%s ildw=%s",
+		    "LSW g=%llx%s reg=%u inst=%u seed=%u other=%u total=%u ild=%s ildw=%s",
+		    (unsigned long long)s->generation, c->hit_tid && c->hit_partial ? " partial" : "",
 		    c->counts[LS_REG], c->counts[LS_INST], c->counts[LS_SEED],
-		    c->counts[LS_OTHER], c->total, s->installd == ILD_ABSENT ? "no" : "yes",
+		    c->counts[LS_OTHER], c->total, s->installd == ILD_UNKNOWN ? "na" :
+		    s->installd == ILD_ABSENT ? "no" : "yes",
 		    s->installd == ILD_MACH ? "mach" : s->installd == ILD_OTHER ? "other" : "na");
 	}
 }

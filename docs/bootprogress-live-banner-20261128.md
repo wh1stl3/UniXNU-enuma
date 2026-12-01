@@ -1,20 +1,22 @@
 # r2 交接后 live diagnostics 横幅（2026-11-28）
 
-## 2026-12-01：LS 返回地址分类（仅主机）
+## 2026-12-01：LS 返回地址分类（仅主机；原版 deep FAIL）
 
 候选沿用 `UniXNU/UniXNU-sheng@da9fab96aea0b5dcdb3bef730b10397276514dac`
 的 MIT 用户栈回溯器；只改设备仓独立 live-banner 候选，不接默认 recipe。
 该候选镜像本身启用 live 探针，默认生产配置不启用它。
 
-- `reg`、`inst`、`seed` 的未滑动目标分别为 `0x187d0aa30`、
-  `0x187d0eff4`、`0x187d63e78`。按当前任务 shared-cache slide 换算，
-  返回地址 `a == t+4` 或 `t <= a < t+0x40` 命中；后者已包含前者。
+- 修订版 `reg`、`inst`、`seed` 的未滑动返回地址分别为 `0x187d0aa34`、
+  `0x187d0eff8`、`0x187d63e7c`，均加当前任务 shared-cache slide 后
+  精确比较；原版 `t+0x40` 窗口被 deep 判 FAIL，不再作为分类依据。
   不以 PC 匹配。最多检查 LR（帧 0）和 23 个 FP 返回地址（F1–F23）。
 - 每个名单项记录三个 24-bit 帧位图，位 `n` 是该类命中帧 `n`；
   同类多帧及跨类同时保留。线程计数按 `reg > inst > seed > other`
   互斥，最近的命中详情行显示各位图及优先类别首帧；名单记录只在
   当前采样轮保留，不是永久日志。
-- LS 页行 `LSW reg=… inst=… seed=… other=… total=… ild=… ildw=…`：
+- LS 页行 `LSW g=… reg=… inst=… seed=… other=… total=… ild=… ildw=…`
+  与详情来自同一冻结快照，`g` 为十六进制代次，须与详情 `s=L…`
+  一致；实时 LS 摘要独立更新。读栈先命中后出错的详情标 `partial`。
   `total` 是本轮保存态有效且读栈无错的已采样线程数，等于四类之和；
   失败项不冒充 `other`。仍有最多 64 TID、每次发布最多 4 项、分时
   扫描、线程变动和读栈失败；结合原摘要的 `checked/fail/tr24/cap`、
@@ -24,12 +26,23 @@
   进程可能未列入；`ildw=mach` 是首线程观察到睡眠且 hint 为 Mach
   port 或 port-set receive，`other` 是已观察但不满足，无法取稳定首
   线程时为 `na`。该观察与 LS 名单并非原子快照。
-- 返回地址匹配是启发式，窗口内其他调用也可能命中；帧截断、无法
-  读栈和非原子采样可能漏判，不能证明等待对象身份、完成回调或
+- 精确命中表示该调用在所采栈上；仍需同一 TID 的睡眠状态和不同时刻
+  的采样佐证。帧截断、无法读栈和非原子采样可能漏判，不能证明等待对象身份、完成回调或
   服务响应。沿用既有进程身份、slide 与线程状态复核、只读用户栈；
   不修改 VFS、不写文件、不新增 UFS 命令或改变 store 门禁。
 
-主机自检：`out/bootprogress-lsw-20261201-e/` 与
+修订版主机自检：`out/bootprogress-lsw-exact-20261201-c/` 与
+`out/bootprogress-lsw-exact-20261201-d/` 各自 pass1/pass2 均完成，
+两份 `reproduce.json` 均为 `identical: true`，跨目录 `cmp` exit 0；
+`boot.img` 169951232 字节，SHA-256
+`de489be86efa6e8e385a07d33c1ea8198efd6e40f492651058fba0051d69936e`。
+四组 ASan/UBSan fixture 随构建运行，包含三个精确地址和三个反例、
+非零 slide、多类位图、冻结与实时跨代、先命中后读错。installd 只在
+身份复核后确认存在，并只读取首线程状态和等待 hint，不读其 PCB、
+用户栈或端口；身份不稳定显示 `ild=na`。未接设备，待 deep 复审与
+独立 verifier 复跑，不得部署。
+
+原版历史主机自检（deep FAIL，不得部署）：`out/bootprogress-lsw-20261201-e/` 与
 `out/bootprogress-lsw-20261201-f/` 均完成 pass1 和同路径 pass2，
 两份 `reproduce.json` 均为 `identical: true`，跨目录 `boot.img`
 的 `cmp` exit 0，169951232 字节，SHA-256

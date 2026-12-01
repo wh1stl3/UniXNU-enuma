@@ -276,15 +276,15 @@ test_frozen_owner(void)
 static void
 test_ls_scan(void)
 {
-	const uint64_t method = UINT64_C(0x187d0aa30), adapter = UINT64_C(0x187d0eff4);
+	const uint64_t method = UINT64_C(0x187d0aa34), adapter = UINT64_C(0x187d0eff8);
 	const uint32_t slide = 0xfb14000;
 	struct enuma_wait_hop ranges = {.status = WAIT_SAMPLED, .cache_slide = slide};
 	ranges.main.entry.lr = method + slide - 1;
 	assert(!enuma_ls_match_frames(&ranges).mask);
-	ranges.main.entry.lr = method + slide + 4;
+	ranges.main.entry.lr = method + slide;
 	ranges.main.frames[0] = method + slide;
-	ranges.main.frames[1] = adapter + slide + 0x3f;
-	ranges.main.frames[22] = UINT64_C(0x187d63e78) + slide;
+	ranges.main.frames[1] = adapter + slide;
+	ranges.main.frames[22] = UINT64_C(0x187d63e7c) + slide;
 	struct enuma_ls_match all = enuma_ls_match_frames(&ranges);
 	assert(all.mask == 7 && all.frame[LS_REG] == 0 && all.frame[LS_INST] == 2 &&
 	    all.frame[LS_SEED] == 23 && all.frames_mask[LS_REG] == 3 &&
@@ -295,10 +295,10 @@ test_ls_scan(void)
 	assert(multi.matches[0].mask == 7 && multi.coverage.total == 1 &&
 	    multi.coverage.counts[LS_REG] == 1 && !multi.coverage.counts[LS_INST] &&
 	    !multi.coverage.counts[LS_SEED] && multi.coverage.hit_match.frame[LS_SEED] == 23);
-	ranges.main.entry.lr = method + slide + 0x40;
+	ranges.main.entry.lr = UINT64_C(0x187d0aa3c) + slide;
 	ranges.main.frames[0] = 0;
-	ranges.main.frames[1] = adapter + slide + 0x40;
-	ranges.main.frames[22] = 0;
+	ranges.main.frames[1] = UINT64_C(0x187d0f010) + slide;
+	ranges.main.frames[22] = UINT64_C(0x187d63ea0) + slide;
 	ranges.main.frames[23] = method + slide;
 	assert(!enuma_ls_match_frames(&ranges).mask);
 	ranges.cache_slide = UINT32_MAX;
@@ -350,6 +350,7 @@ test_ls_scan(void)
 			assert(one.coverage.hit_tid == 7 && one.coverage.hit_at == 12 &&
 			    one.coverage.hit_frame == cases[i].selected &&
 			    one.coverage.hit_address == (cases[i].selected == 0 ? adapter + slide : method + slide));
+			assert(one.coverage.hit_partial == (cases[i].error != 0));
 		}
 		if (cases[i].reads <= BT_FRAMES)
 			assert(!h.main.frames[BT_FRAMES]); /* no stale deep match */

@@ -48,7 +48,7 @@ struct enuma_ls_coverage {
 	unsigned round, checked, failed, truncated, truncated24, hit_frame;
 	unsigned counts[LS_OTHER + 1], total;
 	struct enuma_ls_match hit_match;
-	bool complete, partial, hit;
+	bool complete, partial, hit, hit_partial;
 };
 struct enuma_ls_scan {
 	struct enuma_wait_id id;
@@ -208,7 +208,7 @@ static inline struct enuma_ls_match
 enuma_ls_match_frames(const struct enuma_wait_hop *h)
 {
 	static const uint64_t target[LS_CLASSES] = {
-	    UINT64_C(0x187d0aa30), UINT64_C(0x187d0eff4), UINT64_C(0x187d63e78)
+	    UINT64_C(0x187d0aa34), UINT64_C(0x187d0eff8), UINT64_C(0x187d63e7c)
 	};
 	struct enuma_ls_match result = {0};
 	if (h->status != WAIT_SAMPLED || h->cache_slide == UINT32_MAX)
@@ -219,7 +219,7 @@ enuma_ls_match_frames(const struct enuma_wait_hop *h)
 			continue;
 		a -= h->cache_slide;
 		for (unsigned c = 0; c < LS_CLASSES; ++c) {
-			if (a == target[c] + 4 || (a >= target[c] && a - target[c] < 0x40)) {
+			if (a == target[c]) {
 				if (!(result.mask & (1u << c)))
 					result.frame[c] = i;
 				result.mask |= 1u << c;
@@ -311,6 +311,7 @@ enuma_ls_account(struct enuma_ls_scan *scan, const struct enuma_wait_hop *h,
 	c->complete = c->checked == scan->count;
 	if (hit) {
 		c->hit = true;
+		c->hit_partial = h->main.entry.error != 0;
 		c->hit_at = at;
 		c->hit_tid = h->tid;
 		c->hit_match = match;
