@@ -4,6 +4,36 @@ This is a stdlib-only mechanism skeleton, not a build recipe. It has no
 registered targets and does not run existing project build scripts. Run from the
 repository root with Python 3.11 or newer.
 
+## Tool adapter contract
+
+Projects register `ToolSpec` objects in `ctx.tools`; the shared layer does not
+know concrete tool names or commands. The fixed step slots are `prepare`,
+`definition`, `payload`, `bootimg` and `firmware`. A spec contains `name`,
+`kind` (`cli` or `python`), `argv` (CLI command template or `None`), `func`
+(Python callable or `None`), and `version_probe` (command or `None`). CLI
+arguments may use `{workdir}` and `{outdir}`; they run without a shell in
+`workdir`. Python tools receive `func(ctx, **kwargs)` and return a dictionary
+containing `outputs`, a list of output paths relative to `outdir`. CLI output
+paths are provided by the project in `ctx.outputs[spec.name]`. The project must
+identify the generated ADT in `ctx.adt` and include it in payload outputs.
+Missing or invalid registrations raise `InputMissing` (exit 3); a tool failure
+is exit 5. `version(spec, workdir)` runs a registered probe and returns stdout;
+projects that provide cache keys must include the probe result and all other
+relevant tool identities in the key.
+
+The five steps correspond to runtime preparation (seed, trust, addon together),
+kernel plus prelink, payload (including ADT), boot image, and firmware FD.
+The pipeline records the ADT digest as an output and marks `adt.random-seed`
+as nondeterministic. Its default target does not enable caching, including for
+the payload and downstream artifacts; this is not a determinism proof.
+
+To use this pipeline, construct `Pipeline(workdir=..., tools=..., outputs=...,
+adt=..., toolchain=..., inputs=..., manifest_inputs=..., macros=..., patches=...)`
+and pass it to `main(targets={"name": pipeline})`. The project supplies the
+inputs and the complete output list for each CLI spec. Python specs return their
+output list themselves. All five slots are required; this adapter does not
+register or invoke any real project tool by itself.
+
 ## Project integration
 
 Import `tools.buildkit.cli.main` and pass a `targets` mapping. Each target
