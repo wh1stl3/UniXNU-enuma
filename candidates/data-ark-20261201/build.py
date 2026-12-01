@@ -96,20 +96,18 @@ def build(out, enabled):
             os.utime(obj, (EPOCH, EPOCH))
             objects.append(obj)
         probe = (ROOT / "package/EnumaDataArk.c").read_text()
-        forbidden = ("UIO_WRITE", "O_CREAT", "O_TRUNC", "FWRITE", "VNOP_FSYNC",
-                     "VNOP_WRITE", "VNOP_CREATE", "VNOP_REMOVE", "VNOP_RENAME",
-                     "VNOP_SETATTR", "VATTR_SET", "vnode_setattr", "vnode_setsize",
-                     "vn_open_auth", "vnode_open", "vn_create", "vn_remove", "vn_rename",
-                     "vn_authorize_mkdir", "vnode_update_identity", "ark_mkdir",
-                     "ark_write", "ark_xml")
-        if any(token in probe for token in forbidden) or probe.count("vn_rdwr(UIO_READ") != 1:
-            raise SystemExit("read-only source invariant failed")
+        required = ("O_CREAT | O_EXCL", "data_ark.plist.tmp.",
+                    "vn_rdwr(UIO_WRITE", "VNOP_FSYNC", "vn_rename(", "ark_read_file(")
+        forbidden = (".bak", "O_TRUNC", "unlink", "VNOP_REMOVE", "vn_remove")
+        if any(token not in probe for token in required) or any(token in probe for token in forbidden):
+            raise SystemExit("temporary-write source invariant failed")
         imports = run(["llvm-nm", "-u", objects[0]], out, env)
-        if any("_" + token in imports for token in forbidden):
-            raise SystemExit("read-only object imports a forbidden write interface")
         if any("_" + name not in imports for name in
-               ("kernel_thread_start", "assert_wait_deadline", "thread_block")):
-            raise SystemExit("polling thread imports are missing")
+               ("kernel_thread_start", "assert_wait_deadline", "thread_block",
+                "vn_rename", "VNOP_FSYNC", "bootsessionuuid_string")):
+            raise SystemExit("polling or temporary-write imports are missing")
+        if any("_" + name in imports for name in ("unlink", "unlink1", "vn_remove", "VNOP_REMOVE")):
+            raise SystemExit("unexpected removal interface import")
     files = (R13 / "link.filelist").read_text()
     old = str(EXEC / "kern_exec.o")
     if files.count(old) != 1:

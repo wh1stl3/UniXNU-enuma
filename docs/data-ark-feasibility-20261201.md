@@ -4,7 +4,54 @@ Initial assessment was source and record inspection only. The later candidate
 below is host-built and self-checked only; no device access or runtime
 observation.
 
-## Read-only polling candidate
+## Temp-rename candidate without unlink
+
+The previous uncommitted experiment checked a temporary name's vnode and
+then unlinked by name, allowing a concurrent replacement to be removed.
+Per user decision, this candidate performs no explicit unlink or backup.
+Temporary files can remain after an error; the user accepts this because
+scratch Data is reloaded from seed at boot. Atomic rename can replace an
+existing target; it is not a backup.
+
+The temporary name is `data_ark.plist.tmp.<bootid>` when XNU's
+`bootsessionuuid_string` is a syntactically valid UUID; otherwise it uses
+an incrementing counter local to this boot. The latter is not a persistent
+cross-boot counter. `O_CREAT|O_EXCL` rejects collisions rather than
+overwriting an existing name; a collision ends this attempt with
+`write=fail`. Source: pinned XNU `iokit/Kernel/IOPMrootDomain.cpp`,
+`initializeBootSessionUUID`, which generates the boot-session UUID.
+
+After writing the six-key XML, the worker fsyncs and closes the temporary
+file and attempts same-directory, same-mount `vn_rename`. It reads the
+target regardless of the rename return, at most 8 KiB. `new` means byte
+equality with the requested XML, `old` means equality with a readable
+pre-operation snapshot, `different` means neither, and `unknown` means the
+target could not be read. Only `new` produces `write=ok`; this can also
+happen if the target already contained the requested bytes before a failed
+rename. A matching readback does not prove activation or migration.
+
+The polling and fixed panel remain default-off. The first row before a
+snapshot is `ARK pending`, then
+`ARK wait=<seconds> scan=<n> parsed=<n> state=<state> tgt=<prefix|none> plist=<yes|no|na> write=<pending|ok|fail|na>`.
+The old no-unlink check-to-unlink race is absent; the custom rename
+namei/compound-VFS contract and boot-UUID initialization ordering require
+`deep_reviewer` review. Host builds do not prove APFS atomicity or device
+execution; do not deploy before that review and independent verification.
+
+```sh
+python3.11 -B candidates/data-ark-20261201/build.py out/data-ark-atomic-nounlink-20261201-off 0
+python3.11 -B candidates/data-ark-20261201/build.py out/data-ark-atomic-nounlink-20261201-a 1
+python3.11 -B candidates/data-ark-20261201/build.py out/data-ark-atomic-nounlink-20261201-b 1
+cmp out/data-ark-atomic-nounlink-20261201-a/boot.img out/data-ark-atomic-nounlink-20261201-b/boot.img
+```
+
+The off and two on builds and `cmp` returned 0 (`self-checked`). Off boot
+SHA-256 `e36ac3d797617d8cdd6ff34ea89414d120740ff4b01332b18798aa4dbe286ac1`;
+both on boots SHA-256
+`fbc9af564247c7e1d384cdf2851ce35a7982456fbedf422415789df40d453e30`.
+No device VFS operation was performed.
+
+## Historical read-only polling candidate
 
 The user reports deep **FAIL** for the preceding write-enabled polling
 candidate: `O_CREAT|O_EXCL` makes the new empty name visible before content

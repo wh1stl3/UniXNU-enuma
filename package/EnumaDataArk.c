@@ -2,9 +2,12 @@
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/dirent.h>
+#include <sys/fcntl.h>
 #include <sys/mount_internal.h>
+#include <sys/namei.h>
 #include <sys/uio_internal.h>
 #include <sys/vnode_internal.h>
+#include <uuid/uuid.h>
 #include <kern/kalloc.h>
 #include <kern/clock.h>
 #include <kern/sched_prim.h>
@@ -13,14 +16,30 @@
 #include "EnumaDataArkPanel.h"
 
 #define ARK_BUFFER 4096
+#define ARK_PLIST_LIMIT 8192
 #define ARK_SCAN_LIMIT 1024
 #define ARK_POLL_MS 500
 #define ARK_TIMEOUT_SEC 120
 
 extern unsigned native_ufs_store_mode(void);
 extern void thread_terminate_self(void);
+extern uuid_string_t bootsessionuuid_string;
 struct enuma_data_ark_report enuma_data_ark_report;
 static uint32_t enuma_data_ark_claim;
+static uint32_t enuma_data_ark_temp_sequence;
+
+static const char ark_xml[] =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+    "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
+    "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">"
+    "<plist version=\"1.0\"><dict>"
+    "<key>-ActivationState</key><string>Activated</string>"
+    "<key>-BrickState</key><false/>"
+    "<key>-BuildVersion</key><string>21H461</string>"
+    "<key>-ProductVersion</key><string>17.7.11</string>"
+    "<key>-DataMigrationCompleted</key><true/>"
+    "<key>-PreSydroDataMigrationCompleted</key><true/>"
+    "</dict></plist>";
 
 static int
 ark_dir(vnode_t parent, const char *name, mount_t mp, vfs_context_t ctx,
@@ -48,6 +67,263 @@ ark_uuid(const char *name, size_t length)
             (c >= 'a' && c <= 'f'))) return 0;
     }
     return 1;
+}
+
+static void
+ark_temp_name(char name[64])
+{
+    uuid_string_t bootid;
+    memcpy(bootid, bootsessionuuid_string, sizeof(bootid));
+    if (bootid[36] == '\0' && ark_uuid(bootid, 36)) {
+        snprintf(name, 64, "data_ark.plist.tmp.%.36s", bootid);
+    } else {
+        unsigned sequence = __atomic_add_fetch(&enuma_data_ark_temp_sequence, 1, __ATOMIC_RELAXED);
+        snprintf(name, 64, "data_ark.plist.tmp.%u", sequence);
+    }
+}
+
+static int
+ark_check_attrs(vnode_t vp, unsigned mode, vfs_context_t ctx)
+{
+    struct vnode_attr va;
+    VATTR_INIT(&va);
+    VATTR_WANTED(&va, va_uid);
+    VATTR_WANTED(&va, va_gid);
+    VATTR_WANTED(&va, va_mode);
+    int error = vnode_getattr(vp, &va, ctx);
+    if (error) return error;
+    if (!VATTR_IS_SUPPORTED(&va, va_uid) || !VATTR_IS_SUPPORTED(&va, va_gid) ||
+        !VATTR_IS_SUPPORTED(&va, va_mode)) return ENOTSUP;
+    return va.va_uid == 501 && va.va_gid == 501 &&
+        (va.va_mode & 07777) == mode ? 0 : EINVAL;
+}
+
+static int
+ark_mkdir(vnode_t parent, const char *name, mount_t mp, vfs_context_t ctx,
+    vnode_t *out)
+{
+    struct nameidata nd = {0};
+    struct vnode_attr va;
+    vnode_t dvp, vp;
+    int created = 0, error = ark_dir(parent, name, mp, ctx, out);
+    if (error != ENOENT) return error;
+    NDINIT(&nd, CREATE, OP_MKDIR, LOCKPARENT | NOFOLLOW | USEDVP | NOCROSSMOUNT,
+        UIO_SYSSPACE, CAST_USER_ADDR_T(name), ctx);
+    nd.ni_cnd.cn_flags |= WILLBEDIR;
+    nd.ni_dvp = parent;
+    nd.ni_flag = NAMEI_COMPOUNDMKDIR;
+again:
+    error = namei(&nd);
+    if (error) return error;
+    dvp = nd.ni_dvp;
+    vp = nd.ni_vp;
+    if (dvp != parent || vnode_mount(dvp) != mp) {
+        error = EXDEV;
+    } else if (vp) {
+        error = EEXIST;
+    } else {
+        VATTR_INIT(&va);
+        VATTR_SET(&va, va_type, VDIR);
+        VATTR_SET(&va, va_mode, 0755);
+        VATTR_SET(&va, va_uid, 501);
+        VATTR_SET(&va, va_gid, 501);
+        error = vn_authorize_mkdir(dvp, &nd.ni_cnd, &va, ctx, NULL);
+        if (!error) error = vn_create(dvp, &vp, &nd, &va, 0, 0, NULL, ctx);
+        if (error == EKEEPLOOKING) {
+            nd.ni_vp = vp;
+            goto again;
+        }
+        if (!error) {
+            int update = 0;
+            created = 1;
+            if (!vp->v_name) update |= VNODE_UPDATE_NAME;
+            if (!vp->v_parent) update |= VNODE_UPDATE_PARENT;
+            if (update) vnode_update_identity(vp, dvp, nd.ni_cnd.cn_nameptr,
+                nd.ni_cnd.cn_namelen, nd.ni_cnd.cn_hash, update);
+        }
+    }
+    nameidone(&nd);
+    if (vp) vnode_put(vp);
+    if (dvp) vnode_put(dvp);
+    if (error && error != EEXIST) return error;
+    error = ark_dir(parent, name, mp, ctx, out);
+    if (!error && created) {
+        error = ark_check_attrs(*out, 0755, ctx);
+        if (error) {
+            vnode_put(*out);
+            *out = NULLVP;
+        }
+    }
+    return error;
+}
+
+static int
+ark_open(vnode_t parent, const char *name, mount_t mp, vfs_context_t ctx,
+    int mode, vnode_t *out)
+{
+    struct nameidata nd = {0};
+    struct vnode_attr va;
+    *out = NULLVP;
+    NDINIT(&nd, LOOKUP, OP_OPEN, USEDVP | NOFOLLOW | NOCROSSMOUNT,
+        UIO_SYSSPACE, CAST_USER_ADDR_T(name), ctx);
+    nd.ni_dvp = parent;
+    VATTR_INIT(&va);
+    if (mode & O_CREAT) {
+        VATTR_SET(&va, va_mode, 0600);
+        VATTR_SET(&va, va_uid, 501);
+        VATTR_SET(&va, va_gid, 501);
+    }
+    int error = vn_open_auth(&nd, &mode, &va, NULLVP);
+    if (error) return error;
+    vnode_t vp = nd.ni_vp;
+    if (vnode_mount(vp) != mp || vnode_vtype(vp) != VREG)
+        error = EINVAL;
+    if (!error && (mode & O_CREAT)) error = ark_check_attrs(vp, 0600, ctx);
+    if (error) {
+        (void)vn_close(vp, mode, ctx);
+        vnode_put(vp);
+        return error;
+    }
+    *out = vp;
+    return 0;
+}
+
+static int
+ark_rename(vnode_t parent, const char *temp_name, vnode_t expected, mount_t mp, vfs_context_t ctx)
+{
+    struct ark_rename_data { struct nameidata from, to; };
+    struct ark_rename_data *data = kalloc_type(struct ark_rename_data, Z_WAITOK);
+    vnode_t fdvp = NULLVP, fvp = NULLVP, tdvp = NULLVP, tvp = NULLVP;
+    int error;
+    NDINIT(&data->from, DELETE, OP_UNLINK, WANTPARENT | NOFOLLOW | USEDVP | NOCROSSMOUNT,
+        UIO_SYSSPACE, CAST_USER_ADDR_T(temp_name), ctx);
+    data->from.ni_dvp = parent;
+    error = namei(&data->from);
+    if (error) goto out;
+    fdvp = data->from.ni_dvp;
+    fvp = data->from.ni_vp;
+    if (fdvp != parent || !fvp || fvp != expected ||
+        vnode_mount(fvp) != mp || vnode_vtype(fvp) != VREG) {
+        error = EINVAL;
+        goto out;
+    }
+    NDINIT(&data->to, RENAME, OP_RENAME, WANTPARENT | NOFOLLOW | USEDVP | NOCROSSMOUNT,
+        UIO_SYSSPACE, CAST_USER_ADDR_T("data_ark.plist"), ctx);
+    data->to.ni_dvp = parent;
+    error = namei(&data->to);
+    if (error) goto out;
+    tdvp = data->to.ni_dvp;
+    tvp = data->to.ni_vp;
+    if (tdvp != parent || vnode_mount(tdvp) != mp ||
+        (tvp && (vnode_mount(tvp) != mp || vnode_vtype(tvp) != VREG || tvp == fvp))) {
+        error = EINVAL;
+        goto out;
+    }
+    int batched = vnode_compound_rename_available(fdvp);
+    if (!batched) {
+        error = vn_authorize_rename(fdvp, fvp, &data->from.ni_cnd,
+            tdvp, tvp, &data->to.ni_cnd, ctx, NULL);
+        if (error) goto out;
+    }
+    const char *old_name = fvp->v_name;
+    vnode_t old_parent = fvp->v_parent;
+    error = vn_rename(fdvp, &fvp, &data->from.ni_cnd, NULL,
+        tdvp, &tvp, &data->to.ni_cnd, NULL, 0, ctx);
+    if (!error && fvp &&
+        (batched || (old_name == fvp->v_name && old_parent == fvp->v_parent)))
+        vnode_update_identity(fvp, tdvp, data->to.ni_cnd.cn_nameptr,
+            data->to.ni_cnd.cn_namelen, data->to.ni_cnd.cn_hash, VNODE_UPDATE_NAME);
+out:
+    if (tdvp) {
+        nameidone(&data->to);
+        if (tvp) vnode_put(tvp);
+        vnode_put(tdvp);
+    }
+    if (fdvp) {
+        nameidone(&data->from);
+        if (fvp) vnode_put(fvp);
+        vnode_put(fdvp);
+    }
+    kfree_type(struct ark_rename_data, data);
+    return error;
+}
+
+static int
+ark_read_file(vnode_t parent, mount_t mp, vfs_context_t ctx, char *buf, size_t *length)
+{
+    vnode_t vp = NULLVP;
+    struct vnode_attr va;
+    int resid = 0;
+    int mode = FREAD | O_NOFOLLOW;
+    int error = ark_open(parent, "data_ark.plist", mp, ctx, mode, &vp);
+    if (error) return error;
+    VATTR_INIT(&va);
+    VATTR_WANTED(&va, va_data_size);
+    error = vnode_getattr(vp, &va, ctx);
+    if (!error && !VATTR_IS_SUPPORTED(&va, va_data_size)) error = ENOTSUP;
+    if (!error && va.va_data_size > ARK_PLIST_LIMIT) error = EFBIG;
+    if (!error && va.va_data_size) {
+        error = vn_rdwr(UIO_READ, vp, buf, (int)va.va_data_size, 0, UIO_SYSSPACE,
+            0, vfs_context_ucred(ctx), &resid, PROC_NULL);
+        if (!error && resid) error = EIO;
+    }
+    int close_error = vn_close(vp, mode, ctx);
+    vnode_put(vp);
+    if (!error) error = close_error;
+    if (!error) *length = (size_t)va.va_data_size;
+    return error;
+}
+
+static const char *
+ark_write(vnode_t target, mount_t mp, vfs_context_t ctx)
+{
+    vnode_t library = NULLVP, internal = NULLVP, temp = NULLVP;
+    int mode = FWRITE | O_NOFOLLOW | O_CREAT | O_EXCL;
+    int resid = 0, rename_error = 0;
+    const char *write = "fail", *readback = "unknown";
+    char temp_name[64];
+    char *data = NULL;
+    size_t old_length = 0, new_length = 0;
+    int old_valid = 0;
+    int error = ark_mkdir(target, "Library", mp, ctx, &library);
+    if (!error) error = ark_mkdir(library, "internal", mp, ctx, &internal);
+    if (!error) {
+        data = kalloc_data(2 * ARK_PLIST_LIMIT, Z_WAITOK);
+        if (!data) error = ENOMEM;
+    }
+    if (!error)
+        old_valid = !ark_read_file(internal, mp, ctx, data, &old_length);
+    ark_temp_name(temp_name);
+    if (!error) error = ark_open(internal, temp_name, mp, ctx, mode, &temp);
+    if (error) goto out;
+    error = vn_rdwr(UIO_WRITE, temp, (char *)ark_xml, sizeof(ark_xml) - 1, 0,
+        UIO_SYSSPACE, 0, vfs_context_ucred(ctx), &resid, PROC_NULL);
+    if (!error && resid) error = EIO;
+    if (!error) error = VNOP_FSYNC(temp, MNT_WAIT, ctx);
+    int close_error = vn_close(temp, mode, ctx);
+    if (!error) error = close_error;
+    if (error) goto out;
+    rename_error = ark_rename(internal, temp_name, temp, mp, ctx);
+    if (!ark_read_file(internal, mp, ctx, data + ARK_PLIST_LIMIT, &new_length)) {
+        const char *current = data + ARK_PLIST_LIMIT;
+        if (new_length == sizeof(ark_xml) - 1 && !memcmp(current, ark_xml, new_length))
+            readback = "new";
+        else if (old_valid && old_length == new_length && !memcmp(current, data, new_length))
+            readback = "old";
+        else
+            readback = "different";
+    }
+    if (!strcmp(readback, "new")) {
+        write = "ok";
+    }
+out:
+    printf("ARK write=%s err=%d rename=%d readback=%s\n",
+        write, error, rename_error, readback);
+    if (temp) vnode_put(temp);
+    if (data) kfree_data(data, 2 * ARK_PLIST_LIMIT);
+    if (internal) vnode_put(internal);
+    if (library) vnode_put(library);
+    return write;
 }
 
 static int
@@ -141,7 +417,7 @@ enuma_data_ark_scan(dev_t expected, uint64_t end, struct enuma_data_ark_report *
     uio_t uio = NULL;
     unsigned scanned = 0, parsed = 0, matches = 0;
     const char *state = "scan-error";
-    const char *present = "na";
+    const char *present = "na", *write = "pending";
     int error = 0, eof = 0, match, stop = 0;
 
     if (native_ufs_store_mode() != 0) { error = EPERM; goto done; }
@@ -223,18 +499,26 @@ enuma_data_ark_scan(dev_t expected, uint64_t end, struct enuma_data_ark_report *
 done:
     if (mach_absolute_time() >= end) {
         state = "timeout";
+        write = "na";
         stop = 1;
     } else if (!strcmp(state, "unique")) {
         present = ark_plist_observe(target, mp, ctx);
+        if (mach_absolute_time() >= end) {
+            state = "timeout";
+            write = "na";
+        } else {
+            write = ark_write(target, mp, ctx);
+        }
         stop = 1;
     }
-    if (!strcmp(state, "multi")) stop = 1;
-    printf("ENUDATAARK: scan=%u parsed=%u target=%s state=%s err=%d write=disabled\n",
-        scanned, parsed, !strcmp(state, "unique") ? prefix : "none", state, error);
+    if (!strcmp(state, "multi")) { write = "na"; stop = 1; }
+    printf("ENUDATAARK: scan=%u parsed=%u target=%s state=%s err=%d write=%s\n",
+        scanned, parsed, !strcmp(state, "unique") ? prefix : "none", state, error, write);
     result->scanned = scanned;
     result->parsed = parsed;
     result->state = state;
     result->plist = present;
+    result->write = write;
     strlcpy(result->target,
         !strcmp(state, "unique") ? prefix : "none", sizeof(result->target));
     if (uio) uio_free(uio);
@@ -257,7 +541,7 @@ enuma_data_ark_worker(void *argument, wait_result_t wait_result)
     clock_interval_to_absolutetime_interval(ARK_TIMEOUT_SEC, NSEC_PER_SEC, &interval);
     uint64_t end = start + interval;
     struct enuma_data_ark_report result = {
-        .state = "scan-error", .plist = "na", .target = "none"
+        .state = "scan-error", .plist = "na", .write = "pending", .target = "none"
     };
     for (;;) {
         int stop = 0;
@@ -266,7 +550,7 @@ enuma_data_ark_worker(void *argument, wait_result_t wait_result)
         uint64_t now = mach_absolute_time(), elapsed = 0;
         absolutetime_to_nanoseconds(now - start, &elapsed);
         result.waited = (unsigned)(elapsed / NSEC_PER_SEC);
-        if (!stop && now >= end) { result.state = "timeout"; stop = 1; }
+        if (!stop && now >= end) { result.state = "timeout"; result.write = "na"; stop = 1; }
         enuma_data_ark_publish(&enuma_data_ark_report, &result);
         if (stop) break;
         uint64_t next;
@@ -291,7 +575,7 @@ enuma_data_ark(dev_t expected)
         thread_deallocate(thread);
     } else {
         struct enuma_data_ark_report result = {
-            .state = "scan-error", .plist = "na", .target = "none"
+            .state = "scan-error", .plist = "na", .write = "na", .target = "none"
         };
         enuma_data_ark_publish(&enuma_data_ark_report, &result);
         printf("ARK thread-start failed=%d\n", kr);
