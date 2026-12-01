@@ -1,6 +1,6 @@
 # UniXNU-enuma
 
-**2026-12-01 Data store 跨断电单次观察（`self-checked`）**：两帧转录及证据边界见[设备记录](docs/enuma-data-store-20261201.md#跨断电-overlay-恢复单次观察)；阶段不提升。
+**2026-12-01 Data store 跨断电单次观察（`self-checked`）**：两帧转录及证据边界见[设备记录](docs/enuma-data-store-20261201.md#跨断电视察2026-12-01)；阶段不提升。
 
 **2026-12-01 DataArk 单帧（`self-checked`）**：用户转录及边界见[设备记录](docs/data-ark-feasibility-20261201.md#用户提供的单帧转录2026-12-01)；阶段不提升。
 

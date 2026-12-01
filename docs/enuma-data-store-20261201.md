@@ -129,6 +129,37 @@ cd ../../UniXNU
 这是跨断电 overlay 恢复单次观察，包含至少一个旧 overlay 数据页读成功；未证明 APFS
 挂载、内容正确或界面可交互，不提升阶段。
 
+## 跨断电视察（2026-12-01）
+
+`self-checked`：每次启动各一帧用户提供的照片，以下由主控转录，未独立核读；无录像。
+
+首装在 23:18 前一次启动，镜像 SHA-256
+`07087d303166d3572e9f56ec478be8642898b97b2a095d458a6009513ccca466`，
+含 `sheng-data-persist=2` 和 `sheng-data-reset=1`。同帧另有 `mobileactivationd p=9a …`。
+
+```text
+DS mode=2 bound=1 ovl=reset wr=ok rsn=NONE gen=1 pg=0/41081 rd=na
+LSW g=34 reg=0 inst=0 seed=0 other=2 total=2 ild=no ildw=na
+```
+
+真断电后换无 reset 镜像冷启，镜像 SHA-256
+`f29fa49c65f112c549c97c00272dfa87e0261a72d1d4cdb476fef05d387009ac`，
+同帧另有 `PROC census: enuma-ps n=110`。
+
+```text
+DS mode=2 bound=1 ovl=resumed wr=ok rsn=NONE gen=1 pg=41089/41143 rd=ok
+LSW g=8 reg=0 inst=0 seed=0 other=2 total=2 ild=no ildw=na
+```
+
+判据对照：首装 `N=41081>0`；冷启 `gen=1` 与首装相同，
+打开时 `M=41089 ≥ N`，且 `rd=ok`。按面板定义，这一单次观察仅支持同 seed、
+同代 overlay 的 header/bitmap 跨断电恢复，以及首次新写前读回至少一个已置位页。
+不证明 APFS 从 UFS 窗口挂载成功、页内容逐字节正确、用户态数据跨重启保留或界面可交互；
+阶段不提升。
+
+两帧 `LSW` 均为 `reg=inst=seed=0`、`ild=no`（采样时 `installd` 不在进程表）；
+这是待查线索，不是原因或运行状态的结论。
+
 ## 历史基线：r64（已替代）
 
 状态：`self-checked`，仅主机；主控报告生产改动深度复审 PASS WITH CONDITIONS。

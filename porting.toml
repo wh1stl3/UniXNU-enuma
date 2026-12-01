@@ -193,6 +193,20 @@ evidence = [{ kind = "host", reference = "docs/seed-ls-directories-20261201.md",
   { kind = "host", reference = "docs/seed-ls-directories-20261201.md", command = "VM dd original and /tmp seed; HTTP transfer; build.py out/seed-ls-a and out/seed-ls-b --pass2 out/seed-ls-a; cmp", revision = "853869422c0a20fdcf7c1fdee05695039545c04d", result = "Self-checked original and /tmp VM DBR reads succeeded; host HTTP transfer packed 2302096 B SHA-256 3e3778d52cc05355dc72a4f8ea1be8f979e74975eb7dc292d3654bf686caeab5, logical inspect SHA-256 396522b82a961c06ae5abc1cf7b9563475c2f3955bf323ce8188b06b0769dd67. VM HTTP server stopped. Only scratch-data.img differs from r13; two 169951232-byte boots SHA-256 330d4cfc3cc5d143e85be5e328f383500d585cc8fb86c01dde6289192a0b8b58 and cmp exit 0. No device access; independent verifier pending." }]
 
 [[area]]
+id = "data-store-power-loss-20261201"
+status = "planned"
+components = ["RamBlock", "ShengUfs"]
+paths = ["docs/enuma-data-store-20261201.md"]
+inputs = ["Parent transcription of two user-provided still photos."]
+configuration = ["First-install reset followed by a no-reset image after power loss."]
+procedure = ["Record and compare the reported DS and LSW rows; no device command by the recorder."]
+findings = ["One reported cold-power-loss observation meets the overlay header/bitmap and pre-write page-read criteria; LSW and installd observations are clues only. See docs/enuma-data-store-20261201.md."]
+completion = ["Record the observation and its evidential boundaries without stage promotion."]
+limits = ["No video or independent image reading; APFS mount from the UFS window, bytewise page contents, user-data persistence and interactive UI are unproven."]
+next_action = ["Investigate the LSW and installd clues separately; any device action requires authorization."]
+evidence = [{ kind = "device", reference = "docs/enuma-data-store-20261201.md", revision = "1e8d18ec231467439659b6e48f304ee0e3d9fc4d", command = "Record parent-transcribed user photographs; no device command by recorder", result = "Self-checked transcription: reset gen=1 pg=0/41081; after power loss no-reset gen=1 pg=41089/41143 rd=ok. One same-seed, same-generation overlay header/bitmap recovery and pre-write read of at least one set page; no bytewise comparison, APFS mount, user-data persistence, interactive UI or stage promotion proven." }]
+
+[[area]]
 id = "storage"
 status = "planned"
 components = ["RamBlock", "ShengUfs", "VirtioMmioBlock", "VerifiedRoot"]
