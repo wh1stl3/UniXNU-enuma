@@ -14,15 +14,16 @@
 
 - **官方 `unixnu release` 是阶段粒度**：`deps → preflight → patches → build → pack → verify`，按流水线顺序一次跑完，阶段内部不可分割，也不能作为缓存单元；改一个宏就要全跑 `build`。
 - **本设计是产物粒度**：按依赖图分节点，每个节点有独立输入、输出和 action key，可以精确复用。
+- 节点仅有 `prepare`（seed + trust + addon）、`definition`（kernel + prelink）、`payload`（含 ADT 生成）、`bootimg`、`firmware`；只对目标实际需要的节点执行。
 
 ### 映射表
 
 | 官方阶段 | 对应产物节点 | 说明 |
 | --- | --- | --- |
-| `deps` | （无独立节点） | 折叠为工具注册和输入 sha256 校验，不单独成节点。 |
+| `deps` | （无独立节点） | 折叠为工具注册和输入 sha256 校验，不单独成节点；目标所需 seed、trust、addon 的准备由设备侧 `prepare` 承担，不假定它等同于官方 `deps`。 |
 | `preflight` | （无独立节点） | 折叠为各节点开头的输入校验；固件 preflight 归 `firmware`。 |
 | `patches` | `definition` 的输入 | 有序补丁列表及其内容摘要进入 action key，不单独成节点。 |
-| `build` | `definition` | 一次调用同时产出 `native.macho` 与 `prelink.macho`；官方工具不拆，本设计**不拆**。 |
+| `build` | `definition` | 一次调用同时产出 `native.macho` 与预链接内核；官方工具不拆，本设计**不拆**。 |
 | `pack` | `payload` + `bootimg` | 拆成两个节点：前者产出 `payload.img` 与 FAT 成员（ADT 在此内部生成），后者产出 `boot.img` 与 header。 |
 | `verify` | 各节点内检查 + `compare.py` | 不做独立节点；每节点失败即停，跨产物一致性由比较器判定。 |
 
@@ -30,7 +31,7 @@
 
 1. **不得为凑节点图而拆官方动作**：官方工具内部合并的动作，如 kernel+prelink、payload 内生成 ADT，保持为一个节点。
 2. **缓存只按产物节点**，不按官方阶段；阶段名仅用于与官方文档对照和向外部解释。
-3. 若未来官方工具支持拆开，才新增 `prelink`、`adt` 等节点，并同步更新本文与 `build-system-spec-portable-20261201.md`。
+3. `kernel`、`prelink`、`adt` 是概念子步骤，不是可注册节点，不单独缓存；仅当未来官方工具支持拆分时才升级为节点，并同步更新本文与 `build-system-spec-portable-20261201.md`。
 4. 接入方在方案中须同时给出「官方阶段 → 节点」的映射，缺失映射视为未完成接入。
 
 ## Soong 与 Ninja 概念对照
@@ -65,31 +66,27 @@ Python 单入口是**设备侧候选编排**，不是替代或改写官方 `pack
 
 ```python
 def restore_baseline(inputs, options):
+    prepared = prepare(inputs, options)  # 仅准备目标实际需要的 seed、trust、addon
     firmware = build_firmware(inputs.firmware, options.firmware_target)
-    kernel = build_kernel(inputs.sources, inputs.patches, options.macros)
-    prelink = build_prelink(kernel, inputs.kernelcache, options.prelink)
-    adt = build_adt(inputs.dts, inputs.os_identity, options.adt)
-    payload = build_payload(prelink, adt, inputs.trust, inputs.ramdisk)
+    definition = build_definition(inputs, options, prepared.definition_inputs)
+    payload = build_payload(definition, prepared, inputs, options)
     return build_bootimg(firmware, inputs.firmware_dtb, payload, options.bootimg)
 
 def data_ark(inputs, options):
-    seed = prepare_seed(inputs.seed)
-    # 仅当该具体内核配置编译绑定 seed UUID 时，将 seed 身份传给 build_kernel。
-    # 其余显式调用与已声明的补丁、宏、目标边在实施时逐项写明。
+    prepared = prepare(inputs, options)
+    # 仅当该具体内核配置编译绑定 seed UUID 时，definition 才依赖该身份。
+    # 其余节点调用与实际需要的边在实施时逐项写明。
 ```
 
-上图是最低结构，不保证固定 revision 的工具支持将 ADT 或其他步骤拆开独立执行；拆分前须核实接口、真实文件访问和原子输出。若官方工具实际合并动作，保持为一个不可分割动作，不伪造缓存边。构建应在新的可写工作目录内运行，固定源码/外部输入只读；不访问旧 `out/` 的 boot、payload、prelink、对象、链接清单、生成头或源码快照。允许 `out/` 内明确指定、固定哈希的 Apple 外部输入及新缓存，不能允许整个旧输出目录而宣称隔离。
+上图是最低结构，`prepared.definition_inputs` 仅包含实际被 definition 消费的准备结果。下表中 `definition` 内的 `kernel`/`prelink` 和 `payload` 内的 `adt` 是概念子步骤，不是可注册节点，不单独缓存；仅当未来官方工具支持拆分时才升级为节点，并须核实接口、真实文件访问和原子输出。构建应在新的可写工作目录内运行，固定源码/外部输入只读；不访问旧 `out/` 的 boot、payload、prelink、对象、链接清单、生成头或源码快照。允许 `out/` 内明确指定、固定哈希的 Apple 外部输入及新缓存，不能允许整个旧输出目录而宣称隔离。
 
 | 节点 | 直接输入及真实依赖边 | 输出 | 缓存键额外重点；失败语义 |
 | --- | --- | --- | --- |
-| `kernel` | 固定 XNU、arch/SoC/OS/device 源码与实际头文件闭包、组件和 archive 源码、defconfig/片段、按序 patch/series、工具、编译/链接宏及参数；仅在配置实际使用时依赖 seed UUID 或 policy 的具体身份。 | 本轮 native kernel、必要符号/链接核查材料。 | 源码树及生成器闭包、生成头、archive 顺序、宏和链接调用点；任何 patch 应用失败、缺依赖、编译或链接失败即停。 |
-| `prelink` | `kernel` 实际输出、固定 kernelcache、prelink 工具/依赖、roots、slide、ABI 地址与参数。 | prelinked `kernel.macho` 和组成/符号检查结果。 | kernel **输出摘要**、kernelcache 摘要及完整 prelink 参数；输入不符、预链接/符号验证失败即停。 |
-| `adt` | 板级 DTS 与递归 include、OS identity、最终合并的 ADT/boot-args/root matching、生成器；真实随机源。 | `kernel.macho.adt` 和不泄露随机字节的属性检查结果。 | DTS/include 和全部配置；新鲜随机值不可作为可复用 action 的隐含输入，默认每次生成、不读取或发布可复用 action entry；属性或 root 匹配错误即停。 |
-| `payload` | `prelink`、`adt` 实际输出、所选 trust/可选 `trust_policy`、所选 ramdisk/可选 `seed`、菜单及 FAT 参数和工具。 | `payload.img`、完整 FAT 成员清单与摘要。 | 上游实际输出摘要、成员路径/内容、尺寸、卷配置；随机 ADT 存在时本次及下游默认不命中或发布 action cache；缺成员、身份不符、容量或内容检查失败即停。 |
+| `prepare` | 目标所需的外部 seed、生成回执及编码/逻辑摘要和 UUID，或生成素材/参数；Apple trust 材料及身份、owner trust/policy 和公钥身份、addon 输入、生成/验证工具。 | 目标所需的验过身份的 seed、trust bundle / policy、addon 及相应回执或公开校验摘要。 | 整体键包含实际选用的原始/派生摘要、卷/容器 UUID、生成配方、OS/policy/公钥身份、addon 内容及工具；新建随机 UUID 或秘密参与签名时整体默认不缓存；私钥不进入 manifest、Git 或缓存。固定 seed 身份、签名或其他输入核验失败即停，不静默新建。 |
+| `definition` | 固定 XNU、arch/SoC/OS/device 源码与实际头文件闭包、组件和 archive 源码、defconfig/片段、按序 patch/series、编译/链接工具、宏及参数；固定 kernelcache、prelink 工具/依赖、roots、slide、ABI 地址与参数；仅在实际使用时依赖 `prepare` 输出的 seed UUID 或 policy 身份。 | 本轮 `native.macho`、prelinked `kernel.macho` 及必要的组成、符号和链接检查材料。 | 一个整体键涵盖源码/生成器闭包、生成头、archive 顺序、宏、链接调用点、kernelcache 摘要及全部 prelink 参数；kernel 和 prelink 不单独缓存。patch、编译、链接、预链接或符号验证失败即停。 |
+| `payload` | `definition` 的实际输出、`prepare` 中目标所需的 trust/policy、seed 和 addon，所选 ramdisk、板级 DTS 与递归 include、OS identity、最终合并的 ADT/boot-args/root matching、真实随机源、菜单、FAT 参数和工具。 | 内部生成的 `kernel.macho.adt`、不泄露随机字节的属性检查结果、`payload.img` 和完整 FAT 成员清单与摘要。 | 上游实际输出摘要、DTS/include 和全部 ADT 配置、成员路径/内容、尺寸及卷配置；新鲜随机 ADT 存在时本节点及下游默认不读取或发布可复用 action entry；属性、root 匹配、成员、身份、容量或内容检查失败即停。 |
 | `bootimg` | `payload`、`firmware` 的 FD、固件 DTB、shim、header/偏移/压缩配置和工具。 | `boot.img`、解析的 header 和成员/大小摘要。 | 各实际内容摘要及 header 参数；继承随机 payload 的不可复用策略；打包、header 或分区预算失败即停。 |
-| `seed` | 已指定的外部 seed、生成回执及编码/逻辑摘要和 UUID；如明确要求生成则是生成素材、工具与生成参数。 | 验过身份的 seed 路径/内容及回执。 | 原始与逻辑摘要、卷/容器 UUID、生成配方；固定 seed 身份不匹配即停，严禁静默新建；新建含随机 UUID 时默认不复用生成动作。 |
 | `firmware` | 固定 UEFI/edk2 及 submodule、设备源码、厂商固件输入、preflight、patches、DSC/FDF、defines、工具链与 target。 | FD；若实际 preflight 生成固件 DTB，则同时列其为显式输出，否则 DTB 为独立固定输入。 | 子模块、二进制输入、全部 defines/工具/构建目标及脚本闭包；缺 pin、preflight、构建或 FD/DTB 校验失败即停。 |
-| `trust_policy` | 所选 Apple trust 材料及身份、明确指定的 owner trust/policy 和公钥身份、生成/验证工具；仅目标实际使用时启用。 | 验过身份的 trust bundle / policy 与公开校验摘要。 | 原始/派生摘要、所选 OS 身份、policy/公钥身份和工具；签名输入不可公开时使用本地受控输入，私钥不进入 manifest、Git 或缓存；身份或签名核验失败即停。 |
 
 每个节点的完整键还包含下节共同字段。某节点是否消费 seed UUID、policy 或固件 DTB 要从实际目标及工具调用确定，不把上表解释成所有目标都有这些边；有闭包缺口即该节点不能缓存，更不能静默回退历史材料。
 
@@ -100,15 +97,15 @@ def data_ark(inputs, options):
 1. **确定 action key。** 对有版本的、无歧义的规范序列化数据计算 `SHA-256`：节点名和配方实现/版本及依赖脚本摘要，target/variant，按相对逻辑路径排列的所有输入文件内容摘要、文件类型/权限及影响结果的符号链接目标与目录成员列表，有序的 patch/series、配置片段与 archive 列表和补丁内容摘要，全部宏、实参、工作目录映射，固定源码 commit/脏树内容，工具二进制及运行时/SDK/相关动态依赖的版本与摘要，受控环境、locale、时区和时间基准，以及每个上游**实际输出内容**摘要。顺序有语义的列表不得排序；map 的序列化键排序。路径若影响工具输出，固定映射或将实际值纳入键。目录发现、编译器隐式 include 和生成文件都须闭合；不能只 hash Git commit、命令或 mtime。
 2. **先判资格再查找。** 仅已证明输入闭包、隔离边界、可重复安全复用语义的节点允许跨运行缓存。不可确定的隐式输入、时间、随机、宿主状态或外部访问未建模时不使用缓存；不能因为 hash 一份不完整清单就声称正确。密钥参与签名或秘密影响输出的动作默认不缓存，除非未来经专项设计和审查，不以公开 key 指纹代替私钥行为。
 3. **命中。** 查 action key 后核对 manifest 版本、精确键、全部必需输出相对路径、文件类型、大小和每个 blob 的原始 SHA-256，再物化到本轮私有工作目录；目标依赖不能通过可写硬链接改写缓存对象。任何缺失、损坏、元数据冲突即报首个错误并停止，不静默使用旧结果；不自动删除已有记录。命中后仍跑节点应有的身份、安全和最终 verify 检查。
-4. **未命中。** 使用只读输入快照和独立临时工作区执行，采集访问/依赖证据并检查所有预期输出；对每个输出计算原始摘要，只有全部成功后才发布 objects 和 action manifest。构建失败不得发布成功记录，既有缓存不可覆盖。构建前后验证输入快照未变，避免散列后被修改造成键与实际输入不一致。
+4. **未命中。** 使用只读输入快照和独立临时工作区执行，采集访问/依赖证据并检查所有预期输出；对每个输出计算原始摘要，仅可缓存节点在全部成功后才发布 objects 和 action manifest。不具资格的节点只执行和验证，不发布可复用 action entry。构建失败不得发布成功记录，既有缓存不可覆盖。构建前后验证输入快照未变，避免散列后被修改造成键与实际输入不一致。
 5. **唯一与并发发布。** 同一 action key 对应一个不可变 manifest，blob 按输出内容去重；先在同一文件系统暂存并校验，再用原子、不覆盖的发布操作。两个构建竞争时，输者核验已发布内容与自身结果；相同则复用，不同则报告非确定性/键不完整并失败，保留证据，不覆盖。中断的临时内容不作为命中；不设计自动删除历史或缓存。
 
 这是一层设备侧**action key → 输出摘要**索引与**输出摘要 → 内容 blob**的组合，不把 action key 误称为输出内容哈希。完整性 manifest + SHA-256 能发现意外损坏，不能单独证明缓存来源可信：缓存只能来自本机受控构建，来源/权限被破坏时不得信任。不得用 manifest 自身与其旁边的 hash 声称有签名认证。缓存目录占用和去重收益须实际测量，不能保证消除现有 348 GiB。
 
 ## 非确定性与不可忽略项
 
-- **ADT `random-seed`：** 每次正式生成必须使用工具原有的新鲜熵，不固定随机数、不把随机属性归零后复用真实 ADT。该节点及含它的 payload、bootimg 默认每次重新执行；可复用不含它的上游 kernel/prelink。原始二进制及产物 SHA-256 要保留，但随机值只记录安全摘要/长度与位置，避免将种子明文写进 manifest。若未来支持分离模板与最后注入，先证明安全性和整个输出链，再调整策略；本设计不假设现有工具支持。
-- **APFS UUID：** 固定 seed 的卷/容器 UUID 和编码、逻辑内容均是身份，不允许改变或忽略。仅明确新建且 UUID 属生成值时，记录原始值并在独立语义比较中做一一映射；该构建内 kernel、ADT/root matching、policy 与所有引用必须一致。新 UUID 的 seed 默认不复用生成动作；不把它当成同字节复现。
+- **ADT `random-seed`：** 每次正式生成必须使用工具原有的新鲜熵，不固定随机数、不把随机属性归零后复用真实 ADT。包含 ADT 生成的 `payload` 和下游 `bootimg` 默认每次重新执行；符合缓存条件的上游 `definition` 可整体复用。原始二进制及产物 SHA-256 要保留，但随机值只记录安全摘要/长度与位置，避免将种子明文写进 manifest。若未来支持分离模板与最后注入，先证明安全性和整个输出链，再调整策略；本设计不假设现有工具支持。
+- **APFS UUID：** 固定 seed 的卷/容器 UUID 和编码、逻辑内容均是身份，不允许改变或忽略。仅明确新建且 UUID 属生成值时，记录原始值并在独立语义比较中做一一映射；该构建内 kernel、ADT/root matching、policy 与所有引用必须一致。生成新 UUID 时 `prepare` 默认不复用整个动作；不把它当成同字节复现。
 - **时间和容器元数据：** 尽量固定可安全固定的 epoch；只能对事先确定为非执行、非身份且可精确定位的时间字段做语义比较。必须保留原始 hash，证明 payload/boot 所有差异均由允许字段传播；未解释字节即失败。安全相关时间、签名有效期、真实内容不能忽略。
 - **绝不忽略：** 真实输入及完整 hash、固定 seed 与根卷 UUID、boot-args、trust cache、签名 policy 与签名结果、补丁顺序、编译宏、链接成员与实际调用点、固件/DTB 身份、内核机器码中未解释的变化。私钥、设备标识不因审计需求而记录或公开。
 
