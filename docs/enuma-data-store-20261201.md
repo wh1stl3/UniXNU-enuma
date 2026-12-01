@@ -218,6 +218,40 @@ cd ../../UniXNU
 "$p" -B scripts/porting-record.py check --device ../enuma/UniXNU-enuma --base origin/feat/step10-ramblock-probe
 ```
 
+## ARKV 两轮跨断电（2026-12-01）
+
+`self-checked`：两轮各一帧用户提供的照片，以下由主控转录，未独立核读；无录像。
+两轮使用同一开启镜像 SHA-256
+`1d804bd9100b07ba69908e46615ec2f8758109479b871a7ae5e6d7f1bf718194`，
+含 `sheng-data-persist=2`、ARKV 和 PC；两轮之间真断电由用户确认。
+
+第一轮：
+
+```text
+DS   mode=2 bound=1 ovl=resumed wr=ok rsn=NONE gen=1 pg=41336/41426 rd=ok
+PC   n=0 rd=missing wr=ok
+ARKV uuid=7F4E5680-F9D4-40DF-AA10-101E9E417C9C md=12084c302ecde74d vol=ok
+```
+
+第二轮：
+
+```text
+DS   mode=2 bound=1 ovl=resumed wr=ok rsn=NONE gen=1 pg=41494/41494 rd=ok
+PC   n=1 rd=ok wr=ok
+ARKV uuid=7F4E5680-F9D4-40DF-AA10-101E9E417C9C md=12084c302ecde74d vol=ok
+```
+
+| 对照项 | 第一轮 | 第二轮 | 结果 |
+| --- | --- | --- | --- |
+| MCM 容器 UUID | `7F4E5680-F9D4-40DF-AA10-101E9E417C9C` | `7F4E5680-F9D4-40DF-AA10-101E9E417C9C` | 相同 |
+| 元数据摘要 `md` | `12084c302ecde74d` | `12084c302ecde74d` | 相同 |
+| Data 卷检查 `vol` | `ok` | `ok` | 两轮均为 `ok` |
+| 持久计数 `PC n` | `0` | `1` | 递增 |
+
+按探针定义和上述转录，这次观察证明内核经 VFS 写入 Data 的计数文件跨断电可读回且递增，
+以及 MCM 容器 UUID 与元数据摘要跨断电一致。未取得完整 SHA-256 日志，摘要比较仅限面板
+64 位前缀。不证明用户态进程读回、全卷正确、APFS 挂载无其他缺陷或界面可交互；阶段不提升。
+
 ## 历史基线：r64（已替代）
 
 状态：`self-checked`，仅主机；主控报告生产改动深度复审 PASS WITH CONDITIONS。
