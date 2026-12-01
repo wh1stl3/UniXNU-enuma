@@ -4,7 +4,51 @@ Initial assessment was source and record inspection only. The later candidate
 below is host-built and self-checked only; no device access or runtime
 observation.
 
-## Polling worker and fixed panel candidate
+## Read-only polling candidate
+
+The user reports deep **FAIL** for the preceding write-enabled polling
+candidate: `O_CREAT|O_EXCL` makes the new empty name visible before content
+is written, so another service can read an incomplete plist. The preceding
+`c158e8dc` write-enabled candidate is frozen and must not be deployed.
+This candidate answers only whether a matching MCM container is observed
+within the polling window; it does not create or modify files or directories.
+
+The existing default-off startup hook, worker, 500 ms sleep and 120 s
+monotonic deadline remain. `empty`, `no-match`, `metadata-bad` and
+`scan-error` retry; `multi` stops; expiration reports `state=timeout`.
+A unique metadata match is rechecked and then `Library/internal/data_ark.plist`
+is looked up without following symlinks. `plist=yes` means a regular file was
+observed, `no` means a path component was absent, and `na` means the lookup
+or type could not be established. The log records size when available; the
+plist contents are not read. A `unique` observation ends the worker.
+An in-flight VFS operation can outlast the deadline.
+
+The fixed row displays
+`ARK wait=<seconds> scan=<n> parsed=<n> state=<state> tgt=<prefix|none> plist=<yes|no|na> write=disabled`.
+Before initial publication or during a conflicting update it instead shows
+`ARK pending write=disabled` or `ARK updating write=disabled`. A timeout
+means no unique match was observed before the deadline; it does not prove
+that no container existed between scans, nor identify who created it.
+No state here proves activation or migration.
+
+```sh
+python3.11 -B candidates/data-ark-20261201/build.py out/data-ark-poll-readonly-20261201-off 0
+python3.11 -B candidates/data-ark-20261201/build.py out/data-ark-poll-readonly-20261201-a 1
+python3.11 -B candidates/data-ark-20261201/build.py out/data-ark-poll-readonly-20261201-b 1
+cmp out/data-ark-poll-readonly-20261201-a/boot.img out/data-ark-poll-readonly-20261201-b/boot.img
+```
+
+All builds and `cmp` returned 0 (`self-checked`). Disabled boot SHA-256
+`e36ac3d797617d8cdd6ff34ea89414d120740ff4b01332b18798aa4dbe286ac1`;
+both enabled boots SHA-256
+`2bedeae9fe3a69d612a41de651229a51a67edd05c7ec59f5a321c9f30c569791`.
+Packed and logical seed pins remain unchanged. Source and undefined-import
+gates reject the listed write APIs; they do not characterize filesystem
+access-time or other implicit read effects. Host snapshot and metadata tests
+are not target filesystem tests. This candidate still requires startup and
+concurrency `deep_reviewer` review and independent `verifier` reruns.
+
+## Historical write-enabled polling candidate — deep FAIL
 
 The user reports one device observation of the preceding one-shot candidate:
 `ARK scan=0 parsed=0 state=empty tgt=none plist=na write=na`. This indicates

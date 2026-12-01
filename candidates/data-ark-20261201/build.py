@@ -96,11 +96,17 @@ def build(out, enabled):
             os.utime(obj, (EPOCH, EPOCH))
             objects.append(obj)
         probe = (ROOT / "package/EnumaDataArk.c").read_text()
-        if any(token in probe for token in (".bak", "ark_backup", "vnode_setsize", "O_TRUNC")):
-            raise SystemExit("unexpected backup or truncate path")
-        if "O_CREAT | O_EXCL" not in probe:
-            raise SystemExit("exclusive create is missing")
+        forbidden = ("UIO_WRITE", "O_CREAT", "O_TRUNC", "FWRITE", "VNOP_FSYNC",
+                     "VNOP_WRITE", "VNOP_CREATE", "VNOP_REMOVE", "VNOP_RENAME",
+                     "VNOP_SETATTR", "VATTR_SET", "vnode_setattr", "vnode_setsize",
+                     "vn_open_auth", "vnode_open", "vn_create", "vn_remove", "vn_rename",
+                     "vn_authorize_mkdir", "vnode_update_identity", "ark_mkdir",
+                     "ark_write", "ark_xml")
+        if any(token in probe for token in forbidden) or probe.count("vn_rdwr(UIO_READ") != 1:
+            raise SystemExit("read-only source invariant failed")
         imports = run(["llvm-nm", "-u", objects[0]], out, env)
+        if any("_" + token in imports for token in forbidden):
+            raise SystemExit("read-only object imports a forbidden write interface")
         if any("_" + name not in imports for name in
                ("kernel_thread_start", "assert_wait_deadline", "thread_block")):
             raise SystemExit("polling thread imports are missing")

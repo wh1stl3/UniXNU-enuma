@@ -8,7 +8,7 @@
 struct enuma_data_ark_report {
     uint32_t sequence;
     unsigned waited, scanned, parsed;
-    const char *state, *plist, *write;
+    const char *state, *plist;
     char target[9];
 };
 
@@ -24,7 +24,6 @@ enuma_data_ark_publish(struct enuma_data_ark_report *dst,
     __atomic_store_n(&dst->parsed, src->parsed, __ATOMIC_SEQ_CST);
     __atomic_store_n(&dst->state, src->state, __ATOMIC_SEQ_CST);
     __atomic_store_n(&dst->plist, src->plist, __ATOMIC_SEQ_CST);
-    __atomic_store_n(&dst->write, src->write, __ATOMIC_SEQ_CST);
     for (unsigned i = 0; i < sizeof(dst->target); ++i)
         __atomic_store_n(&dst->target[i], src->target[i], __ATOMIC_SEQ_CST);
     __atomic_add_fetch(&dst->sequence, 1, __ATOMIC_SEQ_CST);
@@ -36,7 +35,7 @@ enuma_data_ark_row(char *row, size_t size, const struct enuma_data_ark_report *r
     for (unsigned attempt = 0; attempt < 4; ++attempt) {
         uint32_t sequence = __atomic_load_n(&report->sequence, __ATOMIC_SEQ_CST);
         if (!sequence) {
-            snprintf(row, size, "ARK pending");
+            snprintf(row, size, "ARK pending write=disabled");
             return;
         }
         if (sequence & 1) continue;
@@ -45,16 +44,15 @@ enuma_data_ark_row(char *row, size_t size, const struct enuma_data_ark_report *r
         unsigned parsed = __atomic_load_n(&report->parsed, __ATOMIC_SEQ_CST);
         const char *state = __atomic_load_n(&report->state, __ATOMIC_SEQ_CST);
         const char *plist = __atomic_load_n(&report->plist, __ATOMIC_SEQ_CST);
-        const char *write = __atomic_load_n(&report->write, __ATOMIC_SEQ_CST);
         char target[9];
         for (unsigned i = 0; i < sizeof(target); ++i)
             target[i] = __atomic_load_n(&report->target[i], __ATOMIC_SEQ_CST);
         if (sequence != __atomic_load_n(&report->sequence, __ATOMIC_SEQ_CST)) continue;
-        snprintf(row, size, "ARK wait=%u scan=%u parsed=%u state=%s tgt=%.8s plist=%s write=%s",
-            waited, scanned, parsed, state, target, plist, write);
+        snprintf(row, size, "ARK wait=%u scan=%u parsed=%u state=%s tgt=%.8s plist=%s write=disabled",
+            waited, scanned, parsed, state, target, plist);
         return;
     }
-    snprintf(row, size, "ARK updating");
+    snprintf(row, size, "ARK updating write=disabled");
 }
 
 #endif
