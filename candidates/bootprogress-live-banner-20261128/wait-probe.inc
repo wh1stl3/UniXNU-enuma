@@ -284,6 +284,7 @@ wait_capture_task(struct enuma_wait_hop *h, task_t task, thread_t selected,
 struct enuma_wait_select {
 	const char *name;
 	struct enuma_wait_hop *hop;
+	bool found;
 	struct enuma_wait_proc {
 		task_t task;
 		uint64_t uniqueid;
@@ -337,6 +338,7 @@ static int
 wait_selected_capture(proc_t proc, void *arg)
 {
 	struct enuma_wait_select *pick = arg;
+	pick->found = true;
 	if (!pick->proc.task)
 		wait_get_task(proc, pick->hop, pick->name, &pick->proc);
 	return PROC_RETURNED;
@@ -377,6 +379,9 @@ wait_capture_ls(struct enuma_wait_channel *channel, const struct enuma_wait_proc
 		task_unlock(task);
 		++c->round;
 		c->checked = c->failed = c->truncated = c->truncated24 = 0;
+		memset(c->counts, 0, sizeof(c->counts));
+		c->total = 0;
+		memset(scan->matches, 0, sizeof(scan->matches));
 		c->hit = false;
 		c->complete = scan->count == 0;
 	}
@@ -423,6 +428,27 @@ out:
 }
 
 static void
+wait_capture_installd(struct enuma_wait_snapshot *draft)
+{
+	struct enuma_wait_hop h = {.status = WAIT_MISSING};
+	struct enuma_wait_select pick = {.name = "installd", .hop = &h};
+	proc_iterate(PROC_ALLPROCLIST | PROC_NOWAITTRANS, wait_selected_capture,
+	    &pick, wait_selected, &pick);
+	draft->installd = pick.found ? ILD_PRESENT : ILD_ABSENT;
+	if (!pick.proc.task)
+		return;
+	if (wait_identity_current(&h, &pick.proc)) {
+		wait_capture_task(&h, pick.proc.task, THREAD_NULL, NULL, NULL);
+		if (wait_identity_current(&h, &pick.proc) &&
+		    (h.status == WAIT_SAMPLED || h.status == WAIT_NO_REGS))
+			draft->installd = h.sleeping &&
+			    (h.hint == kThreadWaitPortReceive || h.hint == kThreadWaitPortSetReceive) ?
+			    ILD_MACH : ILD_OTHER;
+	}
+	task_deallocate(pick.proc.task);
+}
+
+static void
 wait_capture(struct enuma_wait_channel *channel, const char *focus, bool ls)
 {
 	struct enuma_wait_snapshot *draft = &channel->draft;
@@ -437,6 +463,7 @@ wait_capture(struct enuma_wait_channel *channel, const char *focus, bool ls)
 	    &pick, wait_selected, &pick);
 	struct enuma_wait_proc bound = pick.proc;
 	if (ls) {
+		wait_capture_installd(draft);
 		wait_capture_ls(channel, &bound);
 		if (bound.task)
 			task_deallocate(bound.task);

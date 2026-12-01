@@ -23,6 +23,13 @@ enum enuma_peer_status {
     PEER_NO_RIGHT, PEER_NO_RECEIVER, PEER_OWNER, PEER_LS_SCAN
 };
 enum enuma_kernel_stack_status { KSTACK_NA, KSTACK_OK, KSTACK_NO_STACK, KSTACK_INVALID };
+enum { LS_REG, LS_INST, LS_SEED, LS_OTHER, LS_CLASSES = LS_OTHER };
+enum { ILD_UNKNOWN, ILD_ABSENT, ILD_PRESENT, ILD_MACH, ILD_OTHER };
+struct enuma_ls_match {
+	unsigned mask;
+	unsigned frame[LS_CLASSES];
+	unsigned frames_mask[LS_CLASSES];
+};
 struct enuma_wait_id {
 	int pid;
 	uint64_t task_id;
@@ -39,6 +46,8 @@ struct enuma_wait_hop {
 struct enuma_ls_coverage {
 	uint64_t hit_at, hit_tid, hit_address;
 	unsigned round, checked, failed, truncated, truncated24, hit_frame;
+	unsigned counts[LS_OTHER + 1], total;
+	struct enuma_ls_match hit_match;
 	bool complete, partial, hit;
 };
 struct enuma_ls_scan {
@@ -46,11 +55,13 @@ struct enuma_ls_scan {
 	uint32_t slide;
 	unsigned count;
 	uint64_t tids[ENUMA_LS_ROSTER];
+	struct enuma_ls_match matches[ENUMA_LS_ROSTER];
 	struct enuma_ls_coverage coverage;
 };
 struct enuma_wait_snapshot {
 	uint64_t generation, started;
 	struct enuma_ls_coverage ls;
+	unsigned installd;
 	struct enuma_wait_hop hop[ENUMA_WAIT_HOPS];
 	struct enuma_owner_sample {
 		struct enuma_wait_hop thread;
@@ -193,27 +204,39 @@ enuma_ls_bind(struct enuma_ls_scan *scan, struct enuma_wait_id id, uint32_t slid
 	}
 }
 
-static inline bool
-enuma_ls_selector_pc(uint64_t pc, uint32_t slide)
+static inline struct enuma_ls_match
+enuma_ls_match_frames(const struct enuma_wait_hop *h)
 {
-	if (slide == UINT32_MAX || pc < slide)
-		return false;
-	pc -= slide;
-	/* 21H461 CoreServices: exclusive selector body or completion adapter. */
-	return (pc >= UINT64_C(0x187cc6a68) && pc < UINT64_C(0x187cc6bb4)) ||
-	    (pc >= UINT64_C(0x187cc7048) && pc < UINT64_C(0x187cc7060));
+	static const uint64_t target[LS_CLASSES] = {
+	    UINT64_C(0x187d0aa30), UINT64_C(0x187d0eff4), UINT64_C(0x187d63e78)
+	};
+	struct enuma_ls_match result = {0};
+	if (h->status != WAIT_SAMPLED || h->cache_slide == UINT32_MAX)
+		return result;
+	for (unsigned i = 0; i < ENUMA_OWNER_FRAMES; ++i) {
+		uint64_t a = i ? h->main.frames[i - 1] : h->main.entry.lr;
+		if (a < h->cache_slide)
+			continue;
+		a -= h->cache_slide;
+		for (unsigned c = 0; c < LS_CLASSES; ++c) {
+			if (a == target[c] + 4 || (a >= target[c] && a - target[c] < 0x40)) {
+				if (!(result.mask & (1u << c)))
+					result.frame[c] = i;
+				result.mask |= 1u << c;
+				result.frames_mask[c] |= 1u << i;
+			}
+		}
+	}
+	return result;
 }
 
 static inline unsigned
 enuma_ls_selector_frame(const struct enuma_wait_hop *h)
 {
-	if (h->status != WAIT_SAMPLED)
-		return UINT32_MAX;
-	if (enuma_ls_selector_pc(h->main.entry.pc, h->cache_slide))
-		return 0; /* PC; FP frames are numbered 1 through 24. */
-	for (unsigned i = 0; i < ENUMA_OWNER_FRAMES; ++i)
-		if (enuma_ls_selector_pc(h->main.frames[i], h->cache_slide))
-			return i + 1;
+	struct enuma_ls_match match = enuma_ls_match_frames(h);
+	for (unsigned c = 0; c < LS_CLASSES; ++c)
+		if (match.mask & (1u << c))
+			return match.frame[c];
 	return UINT32_MAX;
 }
 
@@ -257,7 +280,7 @@ enuma_ls_walk(struct enuma_wait_hop *h, bt_reader read, void *context)
 	if (result.truncated) {
 		struct bt_entry tail = {.fp = r.next};
 		bt_walk_n(&tail, enuma_ls_read, &r, h->main.frames + BT_FRAMES,
-		    ENUMA_OWNER_FRAMES - BT_FRAMES);
+		    ENUMA_OWNER_FRAMES - 1 - BT_FRAMES);
 		e->error = tail.error;
 		result.truncated24 = !tail.error && r.next != 0;
 	}
@@ -269,8 +292,20 @@ enuma_ls_account(struct enuma_ls_scan *scan, const struct enuma_wait_hop *h,
     bool hit, struct enuma_ls_walk_result walk, uint64_t at)
 {
 	struct enuma_ls_coverage *c = &scan->coverage;
+	struct enuma_ls_match match = enuma_ls_match_frames(h);
+	scan->matches[c->checked] = match;
 	++c->checked;
 	c->failed += h->status != WAIT_SAMPLED || h->main.entry.error != 0;
+	if (h->status == WAIT_SAMPLED && !h->main.entry.error) {
+		unsigned category = LS_OTHER;
+		for (unsigned i = 0; i < LS_CLASSES; ++i)
+			if (match.mask & (1u << i)) {
+				category = i;
+				break;
+			}
+		++c->counts[category];
+		++c->total;
+	}
 	c->truncated += h->status == WAIT_SAMPLED && walk.truncated;
 	c->truncated24 += h->status == WAIT_SAMPLED && walk.truncated24;
 	c->complete = c->checked == scan->count;
@@ -278,8 +313,9 @@ enuma_ls_account(struct enuma_ls_scan *scan, const struct enuma_wait_hop *h,
 		c->hit = true;
 		c->hit_at = at;
 		c->hit_tid = h->tid;
+		c->hit_match = match;
 		c->hit_frame = enuma_ls_selector_frame(h);
-		c->hit_address = c->hit_frame ? h->main.frames[c->hit_frame - 1] : h->main.entry.pc;
+		c->hit_address = c->hit_frame ? h->main.frames[c->hit_frame - 1] : h->main.entry.lr;
 	}
 }
 

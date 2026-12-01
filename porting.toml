@@ -1241,6 +1241,20 @@ next_action = ["Continue the separately specified host-only live-banner candidat
 evidence = [{ kind = "source", reference = "docs/worktree-backlog-20261128.md", result = "Self-checked per-file content classification and SHA-256; no historical script execution or device access." }]
 
 [[area]]
+id = "enuma-ls-return-address-20261201"
+status = "planned"
+components = []
+paths = ["candidates/bootprogress-live-banner-20261128/**", "docs/bootprogress-live-banner-20261128.md"]
+inputs = ["21H461 unslid return-address targets supplied for reg 0x187d0aa30, inst 0x187d0eff4 and seed 0x187d63e78.", "Existing UniXNU/UniXNU-sheng da9fab96aea0b5dcdb3bef730b10397276514dac BootUiTraceCore.h FP walker, MIT; UniXNU pin 693f5d9cae8a408dd18b39f3f9fdc4228c934241."]
+configuration = ["The separate live-banner candidate samples LR and at most 23 FP return addresses, uses slide-relative [target,target+0x40) matching, retains per-thread class/frame bitmaps, and counts valid samples by reg > inst > seed > other. The default production recipe does not include this candidate."]
+procedure = ["Build in two fresh directories, run same-path pass2 for each, compare boot images and run porting-record check using Python 3.11. No device operation."]
+findings = ["LSW reports mutually exclusive counts and total valid samples, plus installd presence and first-thread Mach receive hint. Failed samples are excluded; existing checked/fail/tr24/cap fields qualify coverage.", "Per-frame return address matches are heuristic and cannot prove wait-object identity. Truncation can miss frames or a higher-priority class; the roster is capped and observations are not atomic."]
+completion = ["Self-checked: both pass1 and pass2 builds completed; both reproduce manifests report identical and boot image cmp exit 0. Each boot image is 169951232 bytes, SHA-256 bbda324ebe376c8371469b8157bb313946371d57143db2b82259a401a149a24f; four sanitizer fixture suites ran in each build."]
+limits = ["No device access or runtime observation. A transitional installd can be skipped by PROC_NOWAITTRANS; unavailable first-thread state yields ildw=na. Per-thread match records are retained for the current roster only. Sampling and additional process observation await deep review; final build awaits independent verifier."]
+next_action = ["Parent to arrange deep_reviewer and verifier; do not deploy without review and separate device authorization."]
+evidence = [{ kind = "host", reference = "docs/bootprogress-live-banner-20261128.md", revision = "34b3f3c21937caee571bcdef224d2e0bb96db989", command = "build.py out/bootprogress-lsw-20261201-e and -f; pass2 in each; cmp boot.img; sha256sum", result = "Self-checked candidate after the recorded pre-change HEAD; matching image hash bbda324ebe376c8371469b8157bb313946371d57143db2b82259a401a149a24f; no device operation." }]
+
+[[area]]
 id = "enuma-live-wait-lsd-r13"
 status = "planned"
 components = []

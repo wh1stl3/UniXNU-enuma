@@ -276,18 +276,34 @@ test_frozen_owner(void)
 static void
 test_ls_scan(void)
 {
-	const uint64_t method = UINT64_C(0x187cc6a68), adapter = UINT64_C(0x187cc7048);
+	const uint64_t method = UINT64_C(0x187d0aa30), adapter = UINT64_C(0x187d0eff4);
 	const uint32_t slide = 0xfb14000;
-	assert(enuma_ls_selector_pc(method, 0));
-	assert(enuma_ls_selector_pc(method + slide, slide));
-	assert(!enuma_ls_selector_pc(method + slide - 1, slide));
-	assert(enuma_ls_selector_pc(UINT64_C(0x187cc6bb3) + slide, slide));
-	assert(!enuma_ls_selector_pc(UINT64_C(0x187cc6bb4) + slide, slide));
-	assert(enuma_ls_selector_pc(adapter + slide, slide) &&
-	    !enuma_ls_selector_pc(adapter + slide + 0x18, slide));
-	assert(!enuma_ls_selector_pc(UINT64_C(0x187d63cd0), 0) &&
-	    !enuma_ls_selector_pc(UINT64_C(0x187d7c9c8), 0));
-	assert(!enuma_ls_selector_pc(method, UINT32_MAX) && !enuma_ls_selector_pc(0, slide));
+	struct enuma_wait_hop ranges = {.status = WAIT_SAMPLED, .cache_slide = slide};
+	ranges.main.entry.lr = method + slide - 1;
+	assert(!enuma_ls_match_frames(&ranges).mask);
+	ranges.main.entry.lr = method + slide + 4;
+	ranges.main.frames[0] = method + slide;
+	ranges.main.frames[1] = adapter + slide + 0x3f;
+	ranges.main.frames[22] = UINT64_C(0x187d63e78) + slide;
+	struct enuma_ls_match all = enuma_ls_match_frames(&ranges);
+	assert(all.mask == 7 && all.frame[LS_REG] == 0 && all.frame[LS_INST] == 2 &&
+	    all.frame[LS_SEED] == 23 && all.frames_mask[LS_REG] == 3 &&
+	    all.frames_mask[LS_INST] == 4 && all.frames_mask[LS_SEED] == (1u << 23) &&
+	    enuma_ls_selector_frame(&ranges) == 0);
+	struct enuma_ls_scan multi = {.count = 1, .coverage.round = 1};
+	enuma_ls_account(&multi, &ranges, true, (struct enuma_ls_walk_result){0}, 1);
+	assert(multi.matches[0].mask == 7 && multi.coverage.total == 1 &&
+	    multi.coverage.counts[LS_REG] == 1 && !multi.coverage.counts[LS_INST] &&
+	    !multi.coverage.counts[LS_SEED] && multi.coverage.hit_match.frame[LS_SEED] == 23);
+	ranges.main.entry.lr = method + slide + 0x40;
+	ranges.main.frames[0] = 0;
+	ranges.main.frames[1] = adapter + slide + 0x40;
+	ranges.main.frames[22] = 0;
+	ranges.main.frames[23] = method + slide;
+	assert(!enuma_ls_match_frames(&ranges).mask);
+	ranges.cache_slide = UINT32_MAX;
+	ranges.main.entry.lr = method;
+	assert(!enuma_ls_match_frames(&ranges).mask);
 
 	const struct {
 		unsigned depth, hit_frame, fail_at, reads, error, selected;
@@ -295,20 +311,21 @@ test_ls_scan(void)
 		const char *result;
 	} cases[] = {
 		{8, 0, 0, 8, 0, UINT32_MAX, false, false, false, "no-hit"},
-		{24, 9, 0, 24, 0, 9, false, true, false, "hit"},
-		{24, 24, 0, 24, 0, 24, false, true, false, "hit"},
-		{24, 0, 0, 24, 0, UINT32_MAX, false, true, false, "no-hit"},
-		{25, 0, 0, 24, 0, UINT32_MAX, false, true, true, "incomplete-no-hit"},
+		{23, 9, 0, 23, 0, 9, false, true, false, "hit"},
+		{23, 23, 0, 23, 0, 23, false, true, false, "hit"},
+		{24, 24, 0, 23, 0, UINT32_MAX, false, true, true, "incomplete-no-hit"},
+		{23, 0, 0, 23, 0, UINT32_MAX, false, true, false, "no-hit"},
+		{25, 0, 0, 23, 0, UINT32_MAX, false, true, true, "incomplete-no-hit"},
 		{24, 0, 9, 9, 1, UINT32_MAX, false, true, false, "incomplete-no-hit"},
 		{24, 0, 16, 16, 1, UINT32_MAX, false, true, false, "incomplete-no-hit"},
 		{24, 9, 16, 16, 1, 9, false, true, false, "hit"},
-		{25, 4, 0, 24, 0, 4, false, true, true, "hit"},
-		{24, 9, 0, 24, 0, 0, true, true, false, "hit"},
+		{25, 4, 0, 23, 0, 4, false, true, true, "hit"},
+		{23, 9, 0, 23, 0, 9, true, true, false, "hit"},
 	};
 	for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
 		struct enuma_wait_hop h = {.status = WAIT_SAMPLED, .cache_slide = slide, .tid = 7};
 		h.main.entry.fp = 0x3000;
-		h.main.entry.pc = cases[i].pc_hit ? adapter + slide : 0x4000;
+		h.main.entry.lr = cases[i].pc_hit ? adapter + slide : 0x4000;
 		for (unsigned f = 0; f < ENUMA_OWNER_FRAMES; ++f)
 			h.main.frames[f] = method + slide; /* stale data must not match */
 		struct ls_stack_reader r = {
@@ -332,7 +349,7 @@ test_ls_scan(void)
 		if (hit) {
 			assert(one.coverage.hit_tid == 7 && one.coverage.hit_at == 12 &&
 			    one.coverage.hit_frame == cases[i].selected &&
-			    one.coverage.hit_address == (cases[i].pc_hit ? adapter + slide : method + slide));
+			    one.coverage.hit_address == (cases[i].selected == 0 ? adapter + slide : method + slide));
 		}
 		if (cases[i].reads <= BT_FRAMES)
 			assert(!h.main.frames[BT_FRAMES]); /* no stale deep match */
@@ -357,7 +374,8 @@ test_ls_scan(void)
 	scan.coverage.partial = true;
 	assert(!strcmp(enuma_ls_result(&scan.coverage), "partial-no-hit"));
 	h.status = WAIT_SAMPLED;
-	h.main.entry.pc = adapter + slide;
+	h.main.entry.lr = adapter + slide;
+	scan.count = 3;
 	enuma_ls_account(&scan, &h, true, (struct enuma_ls_walk_result){0}, 12);
 	assert(scan.coverage.hit_tid == 7 && scan.coverage.hit_at == 12 &&
 	    scan.coverage.hit_frame == 0 && scan.coverage.hit_address == adapter + slide);

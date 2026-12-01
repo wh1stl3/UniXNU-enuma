@@ -1,5 +1,46 @@
 # r2 交接后 live diagnostics 横幅（2026-11-28）
 
+## 2026-12-01：LS 返回地址分类（仅主机）
+
+候选沿用 `UniXNU/UniXNU-sheng@da9fab96aea0b5dcdb3bef730b10397276514dac`
+的 MIT 用户栈回溯器；只改设备仓独立 live-banner 候选，不接默认 recipe。
+该候选镜像本身启用 live 探针，默认生产配置不启用它。
+
+- `reg`、`inst`、`seed` 的未滑动目标分别为 `0x187d0aa30`、
+  `0x187d0eff4`、`0x187d63e78`。按当前任务 shared-cache slide 换算，
+  返回地址 `a == t+4` 或 `t <= a < t+0x40` 命中；后者已包含前者。
+  不以 PC 匹配。最多检查 LR（帧 0）和 23 个 FP 返回地址（F1–F23）。
+- 每个名单项记录三个 24-bit 帧位图，位 `n` 是该类命中帧 `n`；
+  同类多帧及跨类同时保留。线程计数按 `reg > inst > seed > other`
+  互斥，最近的命中详情行显示各位图及优先类别首帧；名单记录只在
+  当前采样轮保留，不是永久日志。
+- LS 页行 `LSW reg=… inst=… seed=… other=… total=… ild=… ildw=…`：
+  `total` 是本轮保存态有效且读栈无错的已采样线程数，等于四类之和；
+  失败项不冒充 `other`。仍有最多 64 TID、每次发布最多 4 项、分时
+  扫描、线程变动和读栈失败；结合原摘要的 `checked/fail/tr24/cap`、
+  轮次及 fresh/stale 判读，不把计数当原子全线程快照。24 帧后仍有
+  下一 FP 时 `tr24` 增加；截断即使有命中也可能漏掉更高优先类别。
+- `ild=yes/no` 是 `PROC_NOWAITTRANS` 进程名筛选的观察，处于转换中的
+  进程可能未列入；`ildw=mach` 是首线程观察到睡眠且 hint 为 Mach
+  port 或 port-set receive，`other` 是已观察但不满足，无法取稳定首
+  线程时为 `na`。该观察与 LS 名单并非原子快照。
+- 返回地址匹配是启发式，窗口内其他调用也可能命中；帧截断、无法
+  读栈和非原子采样可能漏判，不能证明等待对象身份、完成回调或
+  服务响应。沿用既有进程身份、slide 与线程状态复核、只读用户栈；
+  不修改 VFS、不写文件、不新增 UFS 命令或改变 store 门禁。
+
+主机自检：`out/bootprogress-lsw-20261201-e/` 与
+`out/bootprogress-lsw-20261201-f/` 均完成 pass1 和同路径 pass2，
+两份 `reproduce.json` 均为 `identical: true`，跨目录 `boot.img`
+的 `cmp` exit 0，169951232 字节，SHA-256
+`bbda324ebe376c8371469b8157bb313946371d57143db2b82259a401a149a24f`。
+构建脚本运行四组 ASan/UBSan fixture；未运行独立 verifier、未接设备。
+中间 fixture 曾因新优先级及冻结窗口复用断言失败，修正后最终四次
+构建均通过。活动 UniXNU pin `693f5d9cae8a408dd18b39f3f9fdc4228c934241`，
+构建前后官方 HEAD 均为 `47657585ad2b357de7d544e7bd94057d0cef6c13`。
+该采样路径需 deep_reviewer 审查，最终构建需 verifier 独立复跑；
+均未获通过前不得部署。
+
 LS roster 观测候选 `2926e4e11316a87b57d7ca2f09e4f8682d9e9165` 已由 `f3ac19573e0f657243f5d99b05ef814772aa9a66` 回退：观测轮换复杂度高于收益，改走 seed 补齐。
 
 ## r13：LS 截断栈的 24 帧匹配（仅主机）

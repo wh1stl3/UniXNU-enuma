@@ -474,15 +474,26 @@ enuma_live_sample_trace(uint64_t generation[ENUMA_WAIT_ROOTS])
 						if (c->hit_frame)
 							snprintf(frame, sizeof(frame), "F%u", c->hit_frame);
 						else
-							snprintf(frame, sizeof(frame), "PC");
+							snprintf(frame, sizeof(frame), "LR");
 						snprintf(enuma_live_rows[LIVE_DIAG_ROWS + ENUMA_WAIT_ROWS + 3], LIVE_COLS,
-						    "MATCH s=L%llx %s=%llx tid=%llx",
+						    "MATCH s=L%llx %s=%llx tid=%llx reg=%06x inst=%06x seed=%06x",
 						    (unsigned long long)win->sample.generation, frame,
-						    (unsigned long long)c->hit_address, (unsigned long long)c->hit_tid);
+						    (unsigned long long)c->hit_address, (unsigned long long)c->hit_tid,
+						    c->hit_match.frames_mask[LS_REG], c->hit_match.frames_mask[LS_INST],
+						    c->hit_match.frames_mask[LS_SEED]);
 					}
 				}
 			}
 		}
+	}
+	if (page.root == ENUMA_LS_ROOT && sample[ENUMA_LS_ROOT].generation) {
+		const struct enuma_wait_snapshot *s = &sample[ENUMA_LS_ROOT];
+		const struct enuma_ls_coverage *c = &s->ls;
+		snprintf(enuma_live_rows[7], LIVE_COLS,
+		    "LSW reg=%u inst=%u seed=%u other=%u total=%u ild=%s ildw=%s",
+		    c->counts[LS_REG], c->counts[LS_INST], c->counts[LS_SEED],
+		    c->counts[LS_OTHER], c->total, s->installd == ILD_ABSENT ? "no" : "yes",
+		    s->installd == ILD_MACH ? "mach" : s->installd == ILD_OTHER ? "other" : "na");
 	}
 }
 
