@@ -12,6 +12,7 @@ import tomllib
 HERE = Path(__file__).resolve().parent
 DEVICE = HERE.parents[1]
 LIVE = DEVICE / "candidates/bootprogress-live-banner-20261128"
+ARKV = DEVICE / "candidates/data-arkv-20261201/build.py"
 REF = DEVICE / "out/bootprogress-lsw-exact-20261201-c"
 REF_BOOT = "de489be86efa6e8e385a07d33c1ea8198efd6e40f492651058fba0051d69936e"
 EXEC = DEVICE / "out/keystore-panel-20261127-r1"
@@ -153,7 +154,7 @@ def stage_ram(text, one):
     return text
 
 
-def stage_panel(text, one):
+def stage_panel(text, one, arkv=False):
     text = one(text, '#include "live-raster.h"\n',
                '#include "live-raster.h"\n#define ENUMA_DS_RENDER 1\n'
                '#include "store-report.h"\n#include "persist-count.h"\n')
@@ -163,23 +164,36 @@ def stage_panel(text, one):
                "\tpage->main[43].fg = PANEL_WHITE;\n"
                "\tenuma_pc_row(page->main[44].text, PANEL_COLS);\n"
                "\tpage->main[44].fg = PANEL_WHITE;\n")
-    return one(text, "\tenuma_live_log_lines();\n",
+    text = one(text, "\tenuma_live_log_lines();\n",
                "\tenuma_live_log_lines();\n"
                "\tenuma_ds_row(enuma_live_rows[10], LIVE_COLS);\n"
                "\tenuma_pc_row(enuma_live_rows[11], LIVE_COLS);\n")
+    if arkv:
+        text = one(text, '#include "persist-count.h"\n',
+                   '#include "persist-count.h"\n#include "EnumaDataArkvPanel.h"\n')
+        text = one(text, "\tpage->main[44].fg = PANEL_WHITE;\n",
+                   "\tpage->main[44].fg = PANEL_WHITE;\n"
+                   "\tenuma_arkv_row(page->main[45].text, PANEL_COLS);\n"
+                   "\tpage->main[45].fg = PANEL_WHITE;\n")
+        text = one(text, "\tenuma_pc_row(enuma_live_rows[11], LIVE_COLS);\n",
+                   "\tenuma_pc_row(enuma_live_rows[11], LIVE_COLS);\n"
+                   "\tenuma_arkv_row(enuma_live_rows[12], LIVE_COLS);\n")
+    return text
 
 
-def stage_raster(text, one):
-    return one(text, "LIVE_DIAG_ROWS = 10", "LIVE_DIAG_ROWS = 12")
+def stage_raster(text, one, arkv=False):
+    return one(text, "LIVE_DIAG_ROWS = 10", f"LIVE_DIAG_ROWS = {12 + arkv}")
 
 
-def stage_exec(text, one):
+def stage_exec(text, one, arkv=False):
     text = one(text, "\nvoid\nload_init_program(proc_t p)\n",
                '\n#if XNU_ENUMA_DATA_STORE\n#include "persist-count.inc"\n#endif\n'
                "\nvoid\nload_init_program(proc_t p)\n")
     anchor = '\tif (data_error) panic("offline scratch Data mount failed: %d", data_error);\n'
-    return one(text, anchor, anchor + "#if XNU_ENUMA_DATA_STORE\n"
-               "\tenuma_persist_count(native_owner_data_device);\n#endif\n")
+    hooks = "#if XNU_ENUMA_DATA_STORE\n\tenuma_persist_count(native_owner_data_device);\n#endif\n"
+    if arkv:
+        hooks += "\textern void enuma_data_arkv(dev_t);\n\tenuma_data_arkv(native_owner_data_device);\n"
+    return one(text, anchor, anchor + hooks)
 
 
 def load_live():
@@ -189,27 +203,29 @@ def load_live():
     return live
 
 
-def report_test_command(live, banner, raster):
+def report_test_command(live, banner, raster, arkv=False):
     out = live.OUT
     live.stage_trace_test()
     scaffold = (LIVE / "test-live-trace.c").read_text().split("static void\ntest_roots", 1)[0]
     dimensions, = (line for line in raster.splitlines() if line.startswith("enum { LIVE_DIAG_ROWS"))
     scaffold = live.one(scaffold, "enum { LIVE_DIAG_ROWS = 10, LIVE_ROWS = 22, LIVE_COLS = 120 };",
                         dimensions)
-    rows = banner.split("\tenuma_live_log_lines();\n", 1)[1].splitlines()[:2]
+    rows = banner.split("\tenuma_live_log_lines();\n", 1)[1].splitlines()[:2 + arkv]
     (out / "test-store-live.inc").write_text(
         scaffold + "static void fill_reports(void)\n{\n" + "\n".join(rows) + "\n}\n")
     return ["/usr/bin/cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
             "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-pie", "-no-pie",
-            "-I", out, "-I", live.XNU_HEADERS, "-I", LIVE, HERE / "test-report.c",
+             "-I", out, "-I", live.XNU_HEADERS, "-I", LIVE, "-I", DEVICE / "package",
+             f"-DXNU_ENUMA_DATA_ARKV={int(arkv)}", HERE / "test-report.c",
             "-o", out / "test-store-report"]
 
 
 class Overlay:
-    def __init__(self, live, transforms, reset):
+    def __init__(self, live, transforms, reset, arkv):
         self.live = live
         self.transforms = transforms
         self.reset = reset
+        self.arkv = arkv
         self.out = live.OUT
         self.r = runpy.run_path(str(DEVICE / "scripts/rebuild-sheng-ufs-r64.py"))
         self.objects = ()
@@ -259,12 +275,16 @@ class Overlay:
         for pattern in ("*.h", "*.inc"):
             for path in EXEC.glob(pattern):
                 shutil.copyfile(path, exec_src.parent / path.name)
-        exec_src.write_text(stage_exec((EXEC / exec_src.name).read_text(), live.one))
-        live.replay(base, "compile-persist-kern_exec.o", load(EXEC / "commands.json")["compile-kern_exec.o"],
+        exec_src.write_text(stage_exec((EXEC / exec_src.name).read_text(), live.one, self.arkv))
+        exec_cc = load(EXEC / "commands.json")["compile-kern_exec.o"]
+        live.replay(base, "compile-persist-kern_exec.o", exec_cc,
                     [(EXEC / exec_src.name, exec_src), (EXEC / exec_obj.name, exec_obj)], env,
                     (*FLAGS, "-iquote", EXEC, f"-ffile-prefix-map={out}=."))
         os.utime(exec_obj, (live.EPOCH, live.EPOCH))
         self.objects = ((EXEC / exec_obj.name, exec_obj),)
+        if self.arkv:
+            objects = runpy.run_path(str(ARKV))["compile_probe"](live, base, env, exec_cc, EXEC)
+            self.objects = ((EXEC / exec_obj.name, "\n".join(map(str, (exec_obj, *objects)))),)
         archive = self.compile_ufs(base, env, True)
         src = out / "NativeRamBlock.cpp"
         for name, digest in RAM_PINS.items():
@@ -287,18 +307,20 @@ class Overlay:
         os.utime(ram_archive, (live.EPOCH, live.EPOCH))
 
         banner = out / "live-banner.inc"
-        banner_text = stage_panel(banner.read_text(), live.one)
+        banner_text = stage_panel(banner.read_text(), live.one, self.arkv)
         banner.write_text(banner_text)
         raster = out / "live-raster.h"
-        raster_text = stage_raster(raster.read_text(), live.one)
+        raster_text = stage_raster(raster.read_text(), live.one, self.arkv)
         raster.write_text(raster_text)
         host_env = {**os.environ, "PATH": "/usr/bin:/bin", "ASAN_OPTIONS": "detect_leaks=0"}
-        base.run("compile-test-store-report", report_test_command(live, banner_text, raster_text), env=host_env)
+        base.run("compile-test-store-report",
+                 report_test_command(live, banner_text, raster_text, self.arkv), env=host_env)
         base.run("test-store-report", [out / "test-store-report"], env=host_env)
-        return FLAGS, ((UFS / archive.name, archive), (RAM, ram_archive))
+        flags = (*FLAGS, "-I", str(DEVICE / "package")) if self.arkv else FLAGS
+        return flags, ((UFS / archive.name, archive), (RAM, ram_archive))
 
 
-def build_live(out, enabled, reset, first, transforms):
+def build_live(out, enabled, reset, first, transforms, arkv):
     live = load_live()
     live.need(out.parent == DEVICE / "out" and not out.exists(), "fresh device out/ child required")
     live.need(first is None or enabled, "pass2 requires --enable and a fresh output")
@@ -306,7 +328,7 @@ def build_live(out, enabled, reset, first, transforms):
     out.mkdir()
     (out / "tmp").mkdir()
     live.EXTRACT = Path(tempfile.mkdtemp(prefix="extract-", dir=out / "tmp"))
-    overlay = Overlay(live, transforms, reset)
+    overlay = Overlay(live, transforms, reset, arkv)
     result = live.build(overlay if enabled else None)
     config = tomllib.loads((live.EXTRACT / "boot-unixnu.toml").read_text())
     entry, = (item for item in config["entry"] if item["id"] == "xnu")
@@ -327,8 +349,15 @@ def build_live(out, enabled, reset, first, transforms):
              "payload.img", "boot.img"]
     if enabled:
         names += ["NativeRamBlock.o", "libRamBlock.a", "kern_exec.o"]
+    if arkv:
+        names += ["EnumaDataArkv.o", "EnumaDataArkMetadata.o"]
+    base = live.helper()
+    base.records.update(load(out / "commands.json"))
+    runpy.run_path(str(ARKV))["check_link"](live, base, base.linux_env(), enabled, arkv)
     result = dict(enabled=enabled, reset=reset, store_args=args, manifest=result,
-                  hashes={name: live.sha(out / name) for name in names})
+                   hashes={name: live.sha(out / name) for name in names})
+    if arkv:
+        result["arkv"] = True
     if first:
         live.need(result == load(first / "result.json"), "pass2 differs")
     (out / "result.json").write_text(json.dumps(result, indent=2) + "\n")

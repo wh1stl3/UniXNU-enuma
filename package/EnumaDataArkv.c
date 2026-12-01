@@ -216,7 +216,7 @@ ark_worker(void *argument, wait_result_t wait_result)
 }
 
 void
-enuma_data_ark(dev_t expected)
+enuma_data_arkv(dev_t expected)
 {
 	thread_t thread;
 	kern_return_t kr = kernel_thread_start(ark_worker, (void *)(uintptr_t)expected, &thread);

@@ -198,6 +198,8 @@ DS-only 开启版逐字节相同。两种 `boot.img` 均为 169,951,232 B：
 与独立 verifier 复跑，阶段不提升。
 
 复跑（WSL root，三个全新 `out/` 子目录，随后在 UniXNU 仓运行记录检查）：
+需要同时启用 ARKV 时使用 `--enable --arkv`；关闭版一次及开启版两次的完整命令、
+新入口构建结果和三份哈希见 `docs/data-arkv-20261201.md`。下列命令不启用 ARKV。
 
 ```sh
 set -e

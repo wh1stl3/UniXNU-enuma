@@ -6,6 +6,10 @@
 #define ENUMA_DS_RENDER 1
 #include "store-report.h"
 #include "persist-count.h"
+#if XNU_ENUMA_DATA_ARKV
+#include "EnumaDataArkvPanel.h"
+const struct enuma_arkv_result *enuma_arkv_sample;
+#endif
 
 uint32_t enuma_ds_report = DS_NOT_READY << DS_REASON;
 uint64_t enuma_ds_open_pages;
@@ -25,7 +29,7 @@ expect(const char *text)
 static void
 test_live_rows(void)
 {
-	_Static_assert(LIVE_ROWS == 24, "DS/PC plus twelve wait rows");
+	_Static_assert(LIVE_ROWS == 24 + XNU_ENUMA_DATA_ARKV, "fixed reports plus twelve wait rows");
 	fake_now = 10000;
 	seed(1, "lsd", 0x58, 9000);
 	struct enuma_wait_snapshot *sample = &wait_channel[1].latest;
@@ -40,13 +44,17 @@ test_live_rows(void)
 		refresh();
 		assert(!strncmp(ds, "DS ", 3) && !strcmp(enuma_live_rows[10], ds));
 		assert(!strcmp(enuma_live_rows[11], "PC n=1 rd=ok wr=ok"));
+#if XNU_ENUMA_DATA_ARKV
+		assert(!strcmp(enuma_live_rows[12],
+		    "ARKV uuid=12345678-1234-4123-8123-123456789abc md=0123456789abcdef vol=ok"));
+#endif
 		char rows[ENUMA_WAIT_ROWS][ENUMA_WAIT_COLS] = {{0}};
 		enuma_wait_format(&sample->hop[0], 0, slice < ENUMA_CHAIN_PAGES ? slice : 0, rows);
-		assert(rows[0][0] && !strcmp(enuma_live_rows[12], rows[0]));
+		assert(rows[0][0] && !strcmp(enuma_live_rows[LIVE_DIAG_ROWS], rows[0]));
 		enuma_wait_format(&sample->hop[2], 2, slice < ENUMA_CHAIN_PAGES ? slice : 0, rows);
 		if (slice >= ENUMA_CHAIN_PAGES)
 			snprintf(rows[3], sizeof(rows[3]), "OWNER2 s=L58 deep-stack=not-applicable");
-		assert(rows[3][0] && !strcmp(enuma_live_rows[23], rows[3]));
+		assert(rows[3][0] && !strcmp(enuma_live_rows[LIVE_ROWS - 1], rows[3]));
 	}
 }
 
@@ -70,6 +78,20 @@ main(void)
 	enuma_pc_row(row, sizeof(row));
 	assert(!strcmp(row, "PC n=0 rd=fail wr=fail"));
 	enuma_pc_report = (struct enuma_pc_result){1, PC_OK, 1};
+#if XNU_ENUMA_DATA_ARKV
+	enuma_arkv_row(row, sizeof(row));
+	assert(!strcmp(row, "ARKV pending"));
+	static const struct enuma_arkv_result no_match = {.vol = "na"};
+	enuma_arkv_sample = &no_match;
+	enuma_arkv_row(row, sizeof(row));
+	assert(!strcmp(row, "ARKV uuid=- md=- vol=na"));
+	static const struct enuma_arkv_result found = {
+		.uuid = "12345678-1234-4123-8123-123456789abc",
+		.md = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		.vol = "ok",
+	};
+	enuma_arkv_sample = &found;
+#endif
 	expect("DS pending");
 	enuma_ds_begin(2);
 	expect("DS mode=2 bound=0 ovl=none wr=na rsn=NOT_READY");
@@ -103,5 +125,5 @@ main(void)
 	assert(enuma_ds_write_begin());
 	enuma_ds_set(3u << DS_WRITE, DS_FAIL << DS_WRITE);
 	expect("DS mode=2 bound=0 ovl=resumed wr=fail rsn=NONE gen=1 pg=17/25 rd=ok");
-	puts("DS/PC [10]/[11] and live trace rows [12], [23]: ok");
+	puts("fixed reports and live trace rows: ok");
 }

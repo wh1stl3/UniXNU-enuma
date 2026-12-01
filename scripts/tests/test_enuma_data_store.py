@@ -35,6 +35,12 @@ class DataStoreCandidate(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertIn("--reset requires --enable", result.stderr)
             self.assertFalse(out.exists())
+            for flags in (["--arkv"], ["--arkv", "--enable", "--reset"]):
+                result = subprocess.run([sys.executable, "-B", CANDIDATE / "build.py", out, *flags],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("--arkv requires --enable without --reset", result.stderr)
+                self.assertFalse(out.exists())
 
     def test_report_and_live_trace(self):
         tools = runpy.run_path(str(CANDIDATE / "live.py"))
@@ -44,11 +50,14 @@ class DataStoreCandidate(unittest.TestCase):
             live.OUT = pathlib.Path(tmp)
             runpy.run_path(str(baseline / "trace-stage.py"))["stage"](
                 DEVICE, live.OUT, live.need, live.one)
-            banner = tools["stage_panel"]((baseline / "live-banner.inc").read_text(), live.one)
-            raster = tools["stage_raster"]((baseline / "live-raster.h").read_text(), live.one)
-            command = tools["report_test_command"](live, banner, raster)
-            subprocess.run(command, check=True)
-            subprocess.run([live.OUT / "test-store-report"], check=True)
+            for arkv in (False, True):
+                banner = tools["stage_panel"]((baseline / "live-banner.inc").read_text(), live.one, arkv)
+                raster = tools["stage_raster"]((baseline / "live-raster.h").read_text(), live.one, arkv)
+                self.assertIn("enuma_pc_row(page->main[44].text, PANEL_COLS);", banner)
+                self.assertEqual("enuma_arkv_row(page->main[45].text, PANEL_COLS);" in banner, arkv)
+                command = tools["report_test_command"](live, banner, raster, arkv)
+                subprocess.run(command, check=True)
+                subprocess.run([live.OUT / "test-store-report"], check=True)
 
     def test_layout_and_initializer(self):
         source = BUILD["stage"]((FROZEN / "native/NativeUfs.cpp").read_text())

@@ -293,10 +293,14 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("out", type=Path)
     p.add_argument("--enable", action="store_true")
+    p.add_argument("--arkv", action="store_true", help="add the read-only container metadata probe")
     p.add_argument("--reset", action="store_true", help="reinitialize the overlay on every boot of this image")
     p.add_argument("--pass2", type=Path)
     args = p.parse_args()
     if args.reset and not args.enable:
         p.error("--reset requires --enable")
+    if args.arkv and (not args.enable or args.reset):
+        p.error("--arkv requires --enable without --reset")
     build_live(args.out.resolve(), args.enable, args.reset, args.pass2,
-               SimpleNamespace(stage=stage, stage_commands=stage_commands, stage_args=stage_args))
+               SimpleNamespace(stage=stage, stage_commands=stage_commands, stage_args=stage_args),
+               args.arkv)
