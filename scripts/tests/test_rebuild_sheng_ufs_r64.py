@@ -2,10 +2,12 @@
 """Host-only checks of the r64 rebuild's input and closure guards."""
 
 import hashlib
+import difflib
 import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -22,6 +24,11 @@ GENERATED_SCRIPT = SCRIPT.parent / "rebuild-sheng-ufs-generated-20261202.py"
 spec = importlib.util.spec_from_file_location("rebuild_sheng_ufs_generated", GENERATED_SCRIPT)
 generated = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(generated)
+
+OBSERVATION_SCRIPT = SCRIPT.parent / "build-enuma-r64-observation.py"
+spec = importlib.util.spec_from_file_location("build_enuma_r64_observation", OBSERVATION_SCRIPT)
+observation = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(observation)
 
 
 class RebuildGuards(unittest.TestCase):
@@ -122,6 +129,73 @@ class RebuildGuards(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
                     builder.rebuild(device, output)
             self.assertEqual(output.read_bytes(), b"existing archive")
+
+
+class ObservationGuards(unittest.TestCase):
+    def test_geometry_overlay_only_adds_condition_and_line_directives(self):
+        device = SCRIPT.parent.parent
+        original = (device / builder.SNAPSHOT / "Source/device/EnumaStoreGeometry.inc").read_text()
+        overlay = (device / "package/EnumaStoreGeometry.inc").read_text()
+        additions = {"#if !NATIVE_UFS_OBSERVATION_ONLY\n", "#line 19\n",
+                     "#endif\n", "#line 26\n"}
+        self.assertEqual("".join(line for line in overlay.splitlines(keepends=True)
+                                 if line not in additions), original)
+
+    @unittest.skipUnless(shutil.which("patch"), "patch is required")
+    def test_native_patch_only_adds_conditional_and_line_directives(self):
+        device = SCRIPT.parent.parent
+        original = (device / builder.SNAPSHOT / "Source/native/NativeUfs.cpp").read_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            native = root / "native"
+            native.mkdir()
+            staged = native / "NativeUfs.cpp"
+            staged.write_text(original)
+            subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "-d", str(root), "-i",
+                            str(device / "patches/isolated/enuma-r64-observation-guard.patch")],
+                           check=True, capture_output=True)
+            changes = list(difflib.ndiff(original.splitlines(), staged.read_text().splitlines()))
+            self.assertFalse([line for line in changes if line.startswith("- ")])
+            additions = [line[2:] for line in changes if line.startswith("+ ")]
+            self.assertTrue(additions)
+            for line in additions:
+                self.assertTrue(line in ("#if !NATIVE_UFS_OBSERVATION_ONLY",
+                                         "#if !NATIVE_UFS_OBSERVATION_ONLY || NATIVE_UFS_ENABLE_SM8550_LEGACY",
+                                         "#endif") or line.startswith("#line "), line)
+
+    def test_failed_install_preserves_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "board.toml").write_text('[kernel]\nstore_provider = "stub"\n')
+            target = root / "libShengUfs.a"
+            target.write_bytes(b"existing")
+            with mock.patch.object(observation, "DEVICE", root), \
+                 mock.patch.dict(os.environ, {"UNIXNU_DEVICE": str(root)}), \
+                 mock.patch.object(sys, "argv", ["build", "--mode", "observation",
+                                                 "--install-to", str(target)]), \
+                 mock.patch.object(observation, "build", side_effect=ValueError("compile failed")):
+                with self.assertRaisesRegex(ValueError, "compile failed"):
+                    observation.main()
+            self.assertEqual(target.read_bytes(), b"existing")
+
+    def test_install_rejects_r64_provider(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            selected = root / "selected"
+            selected.mkdir()
+            (root / "board.toml").write_text('[kernel]\nstore_provider = "stub"\n')
+            (selected / "board.toml").write_text('[kernel]\nstore_provider = "r64"\n')
+            target = root / "libShengUfs.a"
+            target.write_bytes(b"existing")
+            with mock.patch.object(observation, "DEVICE", root), \
+                 mock.patch.dict(os.environ, {"UNIXNU_DEVICE": str(selected)}), \
+                 mock.patch.object(sys, "argv", ["build", "--mode", "observation",
+                                                 "--install-to", str(target)]), \
+                 mock.patch.object(observation, "build") as run:
+                with self.assertRaisesRegex(ValueError, "requires the stub store provider"):
+                    observation.main()
+            run.assert_not_called()
+            self.assertEqual(target.read_bytes(), b"existing")
 
 
 class GeneratedRebuildGuards(unittest.TestCase):

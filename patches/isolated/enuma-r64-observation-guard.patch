@@ -1,0 +1,38 @@
+--- a/native/NativeUfs.cpp
++++ b/native/NativeUfs.cpp
+@@ -158,0 +159,2 @@
++#if !NATIVE_UFS_OBSERVATION_ONLY || NATIVE_UFS_ENABLE_SM8550_LEGACY
++#line 159
+@@ -159,0 +162,2 @@
++#endif
++#line 160
+@@ -1306,0 +1311,2 @@
++#if !NATIVE_UFS_OBSERVATION_ONLY
++#line 1307
+@@ -1307,0 +1314,2 @@
++#endif
++#line 1308
+@@ -1664,0 +1673,2 @@
++#if !NATIVE_UFS_OBSERVATION_ONLY
++#line 1665
+@@ -1665,0 +1676,2 @@
++#endif
++#line 1666
+@@ -1668,0 +1681,2 @@
++#if !NATIVE_UFS_OBSERVATION_ONLY
++#line 1669
+@@ -1702,0 +1717,2 @@
++#endif
++#line 1703
+@@ -2003,0 +2020,2 @@
++#if !NATIVE_UFS_OBSERVATION_ONLY || NATIVE_UFS_ENABLE_SM8550_LEGACY
++#line 2004
+@@ -2005,0 +2024,2 @@
++#endif
++#line 2006
+@@ -2018,0 +2039,2 @@
++#if !NATIVE_UFS_OBSERVATION_ONLY || NATIVE_UFS_ENABLE_SM8550_LEGACY
++#line 2019
+@@ -2030,0 +2053,2 @@
++#endif
++#line 2031

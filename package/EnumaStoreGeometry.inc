@@ -16,6 +16,8 @@ struct EnumaStoreGeometry {
 static EnumaStoreGeometry gEnumaStoreGeometry;
 static bool gEnumaStoreGeometryReady;
 
+#if !NATIVE_UFS_OBSERVATION_ONLY
+#line 19
 static void enumaStoreGeometryCapture(const RootLayout &layout)
 {
   gEnumaStoreGeometry = {layout.userdataFirst, layout.userdataLast, layout.imageBytes,
@@ -23,6 +25,8 @@ static void enumaStoreGeometryCapture(const RootLayout &layout)
                         layout.magic0, layout.magic1};
   __atomic_store_n(&gEnumaStoreGeometryReady, true, __ATOMIC_RELEASE);
 }
+#endif
+#line 26
 }
 
 extern "C" __attribute__((noinline)) void enuma_storegeom_report(void)
