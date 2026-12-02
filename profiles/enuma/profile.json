@@ -21,6 +21,16 @@
       "bytes": 141789
     },
     {
+      "path": "../../UniXNU/kits/VerifiedRoot/include/verified_root.h",
+      "sha256": "fef4bdbd541734041c1bd6456cb5aeccb1a1b1fa5912eecf1b8f61bf03d954d4",
+      "bytes": 1544
+    },
+    {
+      "path": "../../UniXNU/drivers/VirtioMmioBlock/VerifiedBlockPolicy.h",
+      "sha256": "61788332a5548eb32c9b6f78a30c2a52ac9ea1c2763e979cfd8d9c82f73fc9bf",
+      "bytes": 686
+    },
+    {
       "path": "out/ufs-sm8250-ustack-20261124-r64/objects/libShengUfs.a",
       "sha256": "cef82e0a3093f5e5dd563b328cc140c5a66847183a2ca3c90d1b22282a098b89",
       "bytes": 526528

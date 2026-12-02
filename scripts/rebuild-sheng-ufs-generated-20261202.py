@@ -15,6 +15,8 @@ SPEC = importlib.util.spec_from_file_location("r64", DEVICE / "scripts/rebuild-s
 r64 = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(r64)
 OLD_TREE = "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/"
+OLD_DEVICE_TREE = str(DEVICE / ".cache/ufs-observation-output-20261112/target2/tree")
+BASE = DEVICE.parents[1] / "UniXNU"
 
 
 def main():
@@ -33,6 +35,8 @@ def main():
         OLD_TREE + "build/xnu/ios-obj/": str(experiment / "build/ios-obj") + "/",
         OLD_TREE + ".cache/xnu-work/": str(experiment / "source") + "/",
         OLD_TREE + ".cache/fakeroot/": str(experiment / "fakeroot") + "/",
+        OLD_DEVICE_TREE + "/kits/VerifiedRoot/include": str(BASE / "kits/VerifiedRoot/include"),
+        OLD_DEVICE_TREE + "/drivers/VirtioMmioBlock": str(BASE / "drivers/VirtioMmioBlock"),
     }
 
     def remap(value):
