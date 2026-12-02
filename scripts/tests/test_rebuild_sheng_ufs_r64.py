@@ -6,6 +6,8 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -170,6 +172,131 @@ class GeneratedRebuildGuards(unittest.TestCase):
         self.assertNotIn("out/", text)
         self.assertNotIn("input-pins.json", text)
         self.assertNotIn("read_text(", text)
+
+
+class ExplicitObjectRebuildGuards(unittest.TestCase):
+    @staticmethod
+    def load(name):
+        path = SCRIPT.parent / f"rebuild-{name}-20261202.py"
+        spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_no_historical_paths_or_command_records(self):
+        for name in ("ramblock-patched", "ramblock-bindings", "kernel-objects"):
+            text = (SCRIPT.parent / f"rebuild-{name}-20261202.py").read_text()
+            for forbidden in ("out/", ".cache", "commands.json", "compile-command.json"):
+                self.assertNotIn(forbidden, text, name)
+
+    def test_ramblock_inputs_environment_and_hash_gate(self):
+        module = self.load("ramblock-patched")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "input"
+            source.mkdir()
+            for name in module.FILES:
+                (source / name).write_bytes(b"patched")
+            commands = []
+
+            def run(command, **kwargs):
+                commands.append((command, kwargs))
+                if command[0] == str(root / "clang"):
+                    Path(command[command.index("-o") + 1]).write_bytes(b"object")
+                return subprocess.CompletedProcess(command, 0, stdout="")
+
+            arguments = ["rebuild", "--xnu-source", str(root / "xnu"),
+                         "--headers", str(root / "headers"), "--source", str(source),
+                         "--patch", str(root / "patch"), "--patch-tool", str(root / "patch-tool"),
+                         "--storage-headers", str(root / "storage"), "--toolchain", str(root / "clang"),
+                         "--cflags=-fdebug-prefix-map={source}=/debug", "--output-dir", str(root / "out")]
+            with mock.patch.object(module, "EXPECTED_SOURCE", hashlib.sha256(b"patched").hexdigest()), \
+                 mock.patch.object(sys, "argv", arguments), mock.patch("subprocess.run", side_effect=run), \
+                 mock.patch.dict(os.environ, {"CPATH": "/undeclared", "CCC_OVERRIDE_OPTIONS": "bad"}):
+                with self.assertRaisesRegex(ValueError, "object SHA-256 mismatch"):
+                    module.main()
+            command, kwargs = commands[-1]
+            self.assertIn("--no-default-config", command)
+            self.assertIn(f"-fdebug-prefix-map={root / 'out/source'}=/debug", command)
+            self.assertNotIn("CPATH", kwargs["env"])
+            self.assertNotIn("CCC_OVERRIDE_OPTIONS", kwargs["env"])
+
+    def test_kernel_includes_are_explicit_and_hashes_are_checked(self):
+        module = self.load("kernel-objects")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            baseline = root / "baseline"
+            cases = {}
+            for name, (relative, _, _) in module.CASES.items():
+                path = baseline / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"patched")
+                cases[name] = (relative, hashlib.sha256(b"patched").hexdigest(),
+                               hashlib.sha256(b"object").hexdigest())
+            for name in ("exec.inc", "console.inc"):
+                (root / name).write_bytes(name.encode())
+            commands = []
+
+            def run(command, **kwargs):
+                commands.append(command)
+                if command[0] == str(root / "clang"):
+                    Path(command[command.index("-o") + 1]).write_bytes(b"object")
+                return subprocess.CompletedProcess(command, 0, stdout="")
+
+            arguments = ["rebuild", "--xnu-source", str(root / "xnu"),
+                         "--baseline", str(baseline), "--headers", str(root / "headers"),
+                         "--exec-patch", str(root / "exec.patch"), "--console-patch", str(root / "console.patch"),
+                         "--patch-tool", str(root / "patch-tool"), "--exec-include", str(root / "exec.inc"),
+                         "--exec-stock", str(root / "stock"), "--console-include", str(root / "console.inc"),
+                         "--console-support", str(root / "support"), "--font-headers", str(root / "font"),
+                         "--owner-header", str(root / "owner.h"), "--toolchain", str(root / "clang"),
+                         "--output-dir", str(root / "out"),
+                         "--expect-exec-sha256", cases["kern_exec"][2],
+                         "--expect-console-sha256", cases["video_console"][2]]
+            with mock.patch.object(module, "CASES", cases), mock.patch.object(sys, "argv", arguments), \
+                 mock.patch("subprocess.run", side_effect=run):
+                module.main()
+            self.assertEqual((root / "out/kern_exec/source/bsd/kern/exec.inc").read_bytes(), b"exec.inc")
+            self.assertEqual((root / "out/video_console/source/osfmk/console/console.inc").read_bytes(),
+                             b"console.inc")
+            self.assertEqual(sum("--no-default-config" in command for command in commands), 2)
+
+    def test_bindings_declared_tools_and_hash_gates(self):
+        module = self.load("ramblock-bindings")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base = root / "base"
+            for name in ("scripts/build-virtio-mmio-bindings.py", "scripts/kernel_target.py",
+                         "kits/XnuPrelink/native_prelink.py"):
+                path = base / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("")
+            (root / "native.o").write_bytes(b"native")
+            (root / "audit.json").write_text("{}")
+            commands = []
+
+            def run(command, **kwargs):
+                commands.append((command, kwargs))
+                if command[0] == str(root / "ar"):
+                    Path(command[2]).write_bytes(b"archive")
+                else:
+                    objects = Path(command[command.index("--directory") + 1])
+                    (objects / "original-bindings.o").write_bytes(b"binding")
+                return subprocess.CompletedProcess(command, 0, stdout="generated")
+
+            arguments = ["rebuild", "--base", str(base), "--native-object", str(root / "native.o"),
+                         "--audit", str(root / "audit.json"), "--toolchain", str(root / "clang"),
+                         "--ar", str(root / "ar"), "--cxxfilt", str(root / "cxxfilt"),
+                         "--output-dir", str(root / "out"),
+                         "--expect-sha256", hashlib.sha256(b"binding").hexdigest(),
+                         "--expect-archive-sha256", hashlib.sha256(b"archive").hexdigest()]
+            with mock.patch.object(module, "NATIVE_SHA256", hashlib.sha256(b"native").hexdigest()), \
+                 mock.patch.object(sys, "argv", arguments), mock.patch("subprocess.run", side_effect=run), \
+                 mock.patch.dict(os.environ, {"CPATH": "/undeclared"}):
+                module.main()
+            self.assertIn("--no-default-config", (root / "out/bin/xcrun").read_text())
+            self.assertNotIn("CPATH", commands[0][1]["env"])
+            self.assertEqual(commands[1][0][0], str(root / "ar"))
 
 
 if __name__ == "__main__":

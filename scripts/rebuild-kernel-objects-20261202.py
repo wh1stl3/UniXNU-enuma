@@ -1,140 +1,195 @@
 #!/usr/bin/env python3
-"""Replay two historical XNU object builds in an isolated output directory."""
+"""Rebuild two isolated XNU objects from explicitly supplied inputs."""
 
 import argparse
-import difflib
 import hashlib
 import importlib.util
-import json
+import os
 from pathlib import Path
 import shlex
 import shutil
 import subprocess
-import time
+import sys
 
-DEVICE = Path(__file__).resolve().parent.parent
-EXPERIMENT = DEVICE / "out/headers-20261202/experiment"
-PIN = "d8b80295118ef25ac3a784134bcf95cd8e88109f"
+
 CASES = {
-    "kern_exec": ("bsd/kern/kern_exec.c", "keystore-panel-20261127-r1",
-                  "kern-exec-keystore-20261202.patch",
+    "kern_exec": ("bsd/kern/kern_exec.c",
+                  "2fef02c0dd2629119d9767537d73017087ac9d83c4005607e3b933b86826e34c",
                   "f1de13e32991ebfe3b2e780ce6f73bc011dab8417651e80287759370434e43de"),
-    "video_console": ("osfmk/console/video_console.c", "bootprogress-lsw-exact-20261201-c",
-                      "video-console-lsw-20261202.patch",
+    "video_console": ("osfmk/console/video_console.c",
+                      "fdc3551e7ecedfa82c17894ad9a791b0a9516043e44968a13a2270e92bad9737",
                       "9feb21a9d5524c170b35a7a03f32a57d61a36004db9f4b72107a41c110a6348a"),
 }
-TREES = (
-    "/root/enuma-step10/UniXNU/out/enuma-ufs-version-diagnostic-20261112-python311/out/enuma/ipados-17.7.11-21H461/enuma/tree/",
-    "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/",
-    "/mnt/d/Code/PortingiOS/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/",
-)
-
-
-def digest(data):
-    return hashlib.sha256(data).hexdigest()
-
-
-def run(args, **kwargs):
-    return subprocess.run(args, check=True, **kwargs)
+COMMON_FLAGS = shlex.split("""\
+--target=arm64-apple-ios17.0 -mllvm -disable-atexit-based-global-dtor-lowering
+-c -g -nostdlibinc -ferror-limit=10000 -fno-builtin -fno-common
+-ftrivial-auto-var-init=zero -fsigned-bitfields -fmerge-all-constants
+-fc++-static-destructors=none -fsanitize-minimal-runtime
+""")
+WARNINGS = shlex.split("""\
+-Weverything -Wundef-prefix=TARGET_OS_ -Wundef-prefix=LCK_GRP_USE_ARG
+-Wno-pedantic -Wno-bad-function-cast -Wno-bitwise-instead-of-logical
+-Wno-c++-compat -Wno-c++98-compat -Wno-conditional-uninitialized
+-Wno-covered-switch-default -Wno-disabled-macro-expansion
+-Wno-documentation-unknown-command -Wno-extra-semi-stmt -Wno-format-non-iso
+-Wno-language-extension-token -Wno-missing-variable-declarations -Wno-packed
+-Wno-padded -Wno-partial-availability -Wno-reserved-id-macro
+-Wno-shift-sign-overflow -Wno-switch-enum -Wno-unaligned-access -Wno-undef
+-Wno-unused-macros -Wno-used-but-marked-unused -Wno-variadic-macros -Wno-vla
+-Wno-zero-length-array -Wno-packed -Wno-unknown-warning-option
+-Wno-anon-enum-enum-conversion -Wno-error=enum-enum-conversion
+-Wno-error=c99-designator -Wno-error=reorder-init-list -Wno-deprecated-volatile
+-Wno-error=incompatible-function-pointer-types-strict -Wno-error=cast-function-type-strict
+-Wno-declaration-after-statement -Wno-sign-compare -Wno-sign-conversion
+-Wpointer-arith -Wxnu-typed-allocators
+""")
+PRE_WARNINGS = shlex.split("""\
+-Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designated-field-initializers
+-Wno-suggest-override -Wno-unnecessary-virtual-specifier
+-Wno-suggest-destructor-override -Wno-ms-bitfield-padding
+""")
+EXEC_OMIT = set("""\
+IOASSERT=1 INET IF_FAKE IF_HEADLESS IF_REDIRECT PF DUMMYNET MULTIPATH MPTCP
+SKYWALK CONFIG_NEXUS_USER_PIPE CONFIG_NEXUS_KERNEL_PIPE CONFIG_NEXUS_MONITOR
+CONFIG_NEXUS_FLOWSWITCH CONFIG_NEXUS_NETIF KCTL_TEST SOCKETS CONFIG_FSE
+CONFIG_IMAGEBOOT FIFO FDESC DEVFS ROUTEFS FS_COMPRESSION ZLIB IF_BRIDGE
+IMPORTANCE_INHERITANCE CONFIG_ECC_LOGGING CONFIG_MACF
+""".split())
+CONSOLE_OMIT = set("""\
+IOASSERT=1 IMPORTANCE_INHERITANCE CONFIG_ECC_LOGGING NO_KEXTD MACH_KDP
+CONFIG_SERIAL_KDP CONFIG_QUIESCE_COUNTER
+""".split())
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--xnu-source", type=Path, required=True)
+    parser.add_argument("--baseline", type=Path, required=True)
+    parser.add_argument("--headers", type=Path, required=True)
+    parser.add_argument("--exec-patch", type=Path, required=True)
+    parser.add_argument("--console-patch", type=Path, required=True)
+    parser.add_argument("--patch-tool", type=Path, required=True)
+    parser.add_argument("--exec-include", type=Path, action="append", required=True)
+    parser.add_argument("--exec-stock", type=Path, required=True)
+    parser.add_argument("--console-include", type=Path, action="append", required=True)
+    parser.add_argument("--console-support", type=Path, required=True)
+    parser.add_argument("--font-headers", type=Path, required=True)
+    parser.add_argument("--owner-header", type=Path, required=True)
+    parser.add_argument("--toolchain", type=Path, required=True)
+    parser.add_argument("--exec-cflags", default="")
+    parser.add_argument("--console-cflags", default="")
+    parser.add_argument("--expect-exec-sha256", default=CASES["kern_exec"][2])
+    parser.add_argument("--expect-console-sha256", default=CASES["video_console"][2])
     parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--write-patches", action="store_true")
     args = parser.parse_args()
-    output = args.output_dir.resolve()
-    git = ["git", "-C", str(EXPERIMENT / "source")]
-    head = run(git + ["rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-    if head != PIN:
-        raise ValueError(f"XNU pin mismatch: {head}")
-    roots = {}
-    for tree in TREES:
-        roots[tree + "build/xnu/ios-obj/"] = str(EXPERIMENT / "build/ios-obj") + "/"
-        roots[tree + ".cache/xnu-work/"] = str(EXPERIMENT / "source") + "/"
-        roots[tree + ".cache/fakeroot/"] = str(EXPERIMENT / "fakeroot") + "/"
-
-    def remap(value):
-        for old, new in roots.items():
-            value = value.replace(old, new)
-        return value
-
-    spec = importlib.util.spec_from_file_location("r64", DEVICE / "scripts/rebuild-sheng-ufs-r64.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    spec = importlib.util.spec_from_file_location(
+        "shengufs_flags", Path(__file__).with_name("rebuild-sheng-ufs-generated-20261202.py"))
+    common = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(common)
+    xnu, headers = args.xnu_source.absolute(), args.headers.absolute()
+    objroot, fakeroot = headers / "build/ios-obj", headers / "fakeroot"
+    output = args.output_dir.absolute()
     output.mkdir(parents=True, exist_ok=False)
-    results = {}
-    for name, (relative, candidate_name, patch_name, expected) in CASES.items():
-        candidate = DEVICE / "out" / candidate_name
-        baseline = run(git + ["show", f"{PIN}:{relative}"], capture_output=True).stdout
-        historical = (candidate / f"{name}.c").read_bytes()
-        snapshot = candidate / f"{name}.o"
-        if digest(snapshot.read_bytes()) != expected:
-            raise ValueError(f"snapshot hash mismatch: {snapshot}")
-        patch_path = DEVICE / "patches/isolated" / patch_name
-        patch = "".join(difflib.unified_diff(
-            baseline.decode().splitlines(keepends=True),
-            historical.decode().splitlines(keepends=True),
-            fromfile="a/" + relative, tofile="b/" + relative))
-        if args.write_patches:
-            if patch_path.exists():
-                raise FileExistsError(patch_path)
-            patch_path.write_text(patch)
-        if patch_path.read_text() != patch:
-            raise ValueError(f"patch differs from pinned/candidate diff: {patch_path}")
-
-        case_dir = output / name
-        source_tree = case_dir / "source"
+    env = dict(os.environ)
+    for name in ("CCC_OVERRIDE_OPTIONS", "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH",
+                 "OBJC_INCLUDE_PATH", "SDKROOT", "IPHONEOS_DEPLOYMENT_TARGET",
+                 "MACOSX_DEPLOYMENT_TARGET"):
+        env.pop(name, None)
+    env["LC_ALL"] = "C"
+    for name, (relative, source_sha, _) in CASES.items():
+        is_exec = name == "kern_exec"
+        case = output / name
+        source_tree = case / "source"
         unit = source_tree / relative
         unit.parent.mkdir(parents=True)
-        unit.write_bytes(baseline)
-        run(["patch", "--fuzz=0", "-p1", "-i", str(patch_path)], cwd=source_tree)
-        if unit.read_bytes() != historical:
-            raise ValueError(f"patched source mismatch: {name}")
-        # Quoted includes were next to the historical candidate translation unit.
-        for path in candidate.iterdir():
-            if path.is_file() and path.suffix in (".h", ".inc"):
-                shutil.copyfile(path, unit.parent / path.name)
-        record = json.loads((candidate / "commands.json").read_text())[f"compile-{name}.o"]
-        old_source = record["argv"][2]
-        command = [remap(arg) for arg in record["argv"]]
-        command[2] = str(unit)
-        obj = case_dir / f"{name}.o"
-        command[command.index("-o") + 1] = str(obj)
-        old_dir = str(candidate)
-        for index, arg in enumerate(command):
-            if arg.startswith(("-ffile-prefix-map=", "-fmacro-prefix-map=")):
-                command[index] = arg.replace(old_dir + "=", str(unit.parent) + "=")
-        command.extend(["-iquote", old_dir, "-MD", "-MF", str(case_dir / f"{name}.d"),
-                        "-Wno-error=missing-designated-field-initializers"])
-        if not any(arg.startswith(f"-ffile-prefix-map={unit.parent}=") for arg in command):
-            command.append(f"-fdebug-prefix-map={unit.parent}={old_dir}")
-        tree = next(tree for tree in TREES if record["cwd"].startswith(tree))
-        for old, new in roots.items():
-            if not old.startswith(tree):
-                continue
-            command.append(f"-fdebug-prefix-map={new.rstrip('/')}={old.rstrip('/')}")
-        cwd = remap(record["cwd"])
-        (case_dir / "command.txt").write_text(f"cd {shlex.quote(cwd)}\n{shlex.join(command)}\n")
-        start = time.monotonic()
-        proc = subprocess.run(command, cwd=cwd, env=module.clean_environment(),
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        elapsed = time.monotonic() - start
-        (case_dir / "compile.log").write_text(proc.stdout)
-        if proc.returncode:
-            first = next((line for line in proc.stdout.splitlines() if "error:" in line), proc.stdout.strip())
-            raise RuntimeError(f"{name} compile failed ({proc.returncode}): {first}")
-        data = obj.read_bytes()
-        results[name] = {
-            "candidate": str(candidate), "source_sha256": digest(historical),
-            "baseline_sha256": digest(baseline), "patch_sha256": digest(patch.encode()),
-            "seconds": round(elapsed, 3), "size": len(data), "sha256": digest(data),
-            "snapshot_size": snapshot.stat().st_size, "snapshot_sha256": expected,
-            "equal": data == snapshot.read_bytes(),
-        }
-        print(name, json.dumps(results[name]), flush=True)
-    (output / "result.json").write_text(json.dumps(results, indent=2) + "\n")
+        unit.write_bytes((args.baseline / relative).read_bytes().replace(b"\r\n", b"\n"))
+        patch = args.exec_patch if is_exec else args.console_patch
+        subprocess.run([str(args.patch_tool.absolute()), "--fuzz=0", "-p1",
+                        "-i", str(patch.absolute())], cwd=source_tree, check=True)
+        if hashlib.sha256(unit.read_bytes()).hexdigest() != source_sha:
+            raise ValueError(f"patched source SHA-256 mismatch: {name}")
+        includes = args.exec_include if is_exec else args.console_include
+        for path in includes:
+            destination = unit.parent / path.name
+            if destination.exists():
+                raise ValueError(f"duplicate include name: {path.name}")
+            shutil.copyfile(path, destination)
+        obj, dep = case / f"{name}.o", case / f"{name}.d"
+        part = "bsd" if is_exec else "osfmk"
+        cwd = objroot / f"DEVELOPMENT_ARM64_BCM2837/{part}/DEVELOPMENT"
+        definitions = [v for v in common.KERNEL_DEFINES if v not in
+                       (EXEC_OMIT if is_exec else CONSOLE_OMIT)]
+        definitions.insert(definitions.index("IOKITSTATS"), "IOKITCPP")
+        if not is_exec:
+            definitions.insert(definitions.index("SOCKETS") + 1, "NETWORKING")
+        command = [str(args.toolchain.absolute()), "--no-default-config", "-xc", str(unit),
+                   "-o", str(obj), *COMMON_FLAGS,
+                   f"-fsanitize-ignorelist={objroot / 'san/kasan-blacklist-arm64'}",
+                   "-fsanitize=signed-integer-overflow",
+                   *common.define_flags(common.DEFINES[:1]), "-arch", "arm64",
+                   *common.define_flags(common.DEFINES[1:]), "-U", "ARM_LARGE_MEMORY",
+                   "-momit-leaf-frame-pointer", "-fno-strict-aliasing",
+                   *common.define_flags(definitions[:1]), "-mkernel", "-O2",
+                   "-mios-version-min=17.0", *common.define_flags(definitions[1:-3]),
+                   *PRE_WARNINGS, *common.define_flags(definitions[-3:]),
+                   "-include", "meta_features.h"]
+        if is_exec:
+            command.extend(common.define_flags(("DRIVER_PRIVATE", "_KERNEL_BUILD",
+                "KERNEL_BUILD", "MACH_KERNEL", "BSD_BUILD", "BSD_KERNEL_PRIVATE")))
+            command.append("-Warray-bounds-pointer-arithmetic")
+        else:
+            command.extend(common.define_flags(("MACH_KERNEL_PRIVATE", "MACH_KERNEL")))
+        command.extend(WARNINGS)
+        if is_exec:
+            command.extend(common.define_flags(("XNU_NATIVE_AIR_INIT=0", "XNU_OWNER_CACHE_MOUNT=1",
+                "XNU_OWNER_CACHE_STARTUP=1", "XNU_OWNER_BOOT_MANIFEST=1",
+                "XNU_OWNER_DATA_MOUNT=1", "XNU_NATIVE_RAM_BLOCK=1",
+                "XNU_OWNER_CRYPTEX_FILES=0", "XNU_OWNER_UNION_SYSTEMOS=1")))
+            command.extend(("-include", str(args.owner_header.absolute()), "-Wno-cast-align"))
+        else:
+            command.extend(("-Wshorten-64-to-32", "-Wno-cast-align",
+                            "-Wno-implicit-int-conversion", "-Wno-sign-conversion"))
+        command.extend(("-I", ".", "-I", str(xnu / part)))
+        parts = (("bsd", "osfmk", "libkern", "iokit", "pexpert", "libsa", "security", "san")
+                 if is_exec else
+                 ("osfmk", "bsd", "libkern", "iokit", "pexpert", "libsa", "security", "san"))
+        for item in parts:
+            command.extend(("-I", str(objroot / "EXPORT_HDRS" / item)))
+        command.extend(("-I", str(xnu / "EXTERNAL_HEADERS")))
+        if not is_exec:
+            command.extend(("-I", str(xnu / "osfmk/libsa")))
+        for path in (fakeroot / "usr/local/include/kernel", fakeroot / "usr/local/include",
+                     fakeroot / "System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders/platform"):
+            command.extend(("-I", str(path)))
+        command.extend(("-Wno-missing-designated-field-initializers", "-Wno-unused-but-set-global",
+                        "--target=arm64-apple-ios17.0.0"))
+        if is_exec:
+            command.extend(("-D", "XNU_ENUMA_PATH_PROBE=1", "-iquote", str(args.exec_stock.absolute())))
+        else:
+            command.extend(("-DXNU_NATIVE_LEGACY_DISPLAY=1", "-I",
+                            str(args.console_support.absolute()), "-iquote",
+                            str(xnu / "osfmk/console"), "-I", str(args.font_headers.absolute())))
+        command.extend(("-MD", "-MF", str(dep), "-Wno-error=missing-designated-field-initializers"))
+        substitutions = {"{source}": str(unit.parent), "{xnu}": str(xnu),
+                         "{objroot}": str(objroot), "{fakeroot}": str(fakeroot),
+                         "{stock}": str(args.exec_stock.absolute()),
+                         "{font}": str(args.font_headers.absolute())}
+        for flag in shlex.split(args.exec_cflags if is_exec else args.console_cflags):
+            for old, new in substitutions.items():
+                flag = flag.replace(old, new)
+            command.append(flag)
+        (case / "command.txt").write_text(f"cd {shlex.quote(str(cwd))}\n{shlex.join(command)}\n")
+        common.run_checked(command, str(cwd), env)
+        actual = hashlib.sha256(obj.read_bytes()).hexdigest()
+        expected = args.expect_exec_sha256 if is_exec else args.expect_console_sha256
+        print(f"{name} {obj.stat().st_size} {actual}", flush=True)
+        if actual != expected:
+            raise ValueError(f"{name} SHA-256 mismatch: expected {expected}, got {actual}")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        print(f"kernel object rebuild stopped: {exc}", file=sys.stderr)
+        sys.exit(1)
