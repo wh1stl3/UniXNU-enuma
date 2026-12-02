@@ -80,6 +80,8 @@ CONSOLE_GENERATED = {
     "sheng-proc.inc": "708e73933acf54f1be463f99e1b5f7f34605e497e9139b0eb00d21c646a24c88",
     "sheng-trace.inc": "33a327d9ac9db5ced35f996c6fe484dc43ab168eea669ccfea8bb8d04e509610",
 }
+HEADER_SUFFIXES = {".h", ".hpp", ".hh", ".hxx", ".inc", ".inl", ".ipp", ".tcc"}
+IGNORELIST_SOURCE = "/__enuma_xnu_source__"
 
 
 def run(argv, **kwargs):
@@ -94,13 +96,30 @@ def write_headers_archive(output, source, sdk, objroot):
         info.pax_headers.pop("mtime", None)
         return info
 
-    def source_filter(info):
-        return None if ".git" in Path(info.name).parts else normalize(info)
+    def headers_filter(info):
+        path = Path(info.name)
+        if ".git" in path.parts or path.parts[:3] in (
+                ("build", "ios-obj", "SETUP"), ("build", "ios-obj", "cscope.genhdrs")):
+            return None
+        if info.isdir() or ((info.isfile() or info.issym() or info.islnk()) and
+                (path.suffix.lower() in HEADER_SUFFIXES or
+                 info.name == "build/ios-obj/san/kasan-blacklist-arm64")):
+            return normalize(info)
+        return None
 
     with tarfile.open(output, "w") as archive:
-        archive.add(source, arcname="source", filter=source_filter)
-        archive.add(sdk, arcname="fakeroot", filter=normalize)
-        archive.add(objroot, arcname="build/ios-obj", filter=normalize)
+        archive.add(source, arcname="source", filter=headers_filter)
+        archive.add(sdk, arcname="fakeroot", filter=headers_filter)
+        archive.add(objroot, arcname="build/ios-obj", filter=headers_filter)
+
+
+def normalize_ignorelist(objroot, source):
+    ignorelist = objroot / "san/kasan-blacklist-arm64"
+    data = ignorelist.read_text()
+    prefix = f"src:{source}/"
+    if prefix not in data:
+        raise ValueError("KASAN ignorelist source prefix missing")
+    ignorelist.write_text(data.replace(prefix, f"src:{IGNORELIST_SOURCE}/"))
 
 
 def headers(output):
@@ -129,6 +148,7 @@ def headers(output):
     for name in ("IOBufferMemoryDescriptor.h", "IOMemoryDescriptor.h", "IOMemoryMap.h",
                  "IOService.h", "OSObject.h"):
         shutil.copyfile(objroot / "EXPORT_HDRS/iokit/DriverKit" / name, old_driverkit / name)
+    normalize_ignorelist(objroot, regen.XNU)
     write_headers_archive(output, regen.XNU, regen.SDK, objroot)
 
 
@@ -302,6 +322,8 @@ def kernel_objects(archive, output):
     work.mkdir()
     header_dir = work / "headers"
     unpack_headers(archive, header_dir)
+    shutil.copyfile(OFFLINE / "xnu-b7545ced/osfmk/console/iso_font.c",
+                    header_dir / "source/osfmk/console/iso_font.c")
     patched, stock = exec_inputs(work)
     console = console_inputs(work)
     owner = owner_header(work)

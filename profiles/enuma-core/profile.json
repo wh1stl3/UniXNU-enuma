@@ -7,7 +7,7 @@
     "headers": {
       "command": ["python3", "-B", "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/scripts/enuma-core-node-20261202.py", "headers", "--output", "{out}/headers.tar"],
       "inputs": [
-        {"path": "scripts/enuma-core-node-20261202.py", "sha256": "f4a0c22e25c0ca5e7b1074ff43723f1b8f5180f6f7146136656a1f4d3636ed70", "kind": "source"},
+        {"path": "scripts/enuma-core-node-20261202.py", "sha256": "f8f3e48543764032fd939e8ad8eff81adcf626e10925aa93bd21cf198e96aaa4", "kind": "source"},
         {"path": "inputs/enuma-core-ext/headers-20261202/regen.py", "sha256": "080f19c3e013d33189b24300bad2b2a8261bace8573776e66700c36ed562f453", "kind": "external"},
         {"path": "/root/enuma-step10/offline-sources/xnu-b7545ced", "sha256": "dabfe2001bb7a3ce4dd33f9f1706f3e31b214994a924f90bc53daffab9966e43", "kind": "source"},
         {"path": "/root/enuma-step10/offline-sources/AvailabilityVersions-6928d18a", "sha256": "b691ed93a3ed7545446a57a34b49cc0cd02fcd6eb7951de8367f2efccce960a6", "kind": "external"},
@@ -64,7 +64,7 @@
       "command": ["python3", "-B", "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/scripts/enuma-core-node-20261202.py", "shengufs", "--headers", "{node:headers}", "--output", "{out}/result"],
       "inputs": [
         {"node": "headers", "kind": "generated"},
-        {"path": "scripts/enuma-core-node-20261202.py", "sha256": "f4a0c22e25c0ca5e7b1074ff43723f1b8f5180f6f7146136656a1f4d3636ed70", "kind": "source"},
+        {"path": "scripts/enuma-core-node-20261202.py", "sha256": "f8f3e48543764032fd939e8ad8eff81adcf626e10925aa93bd21cf198e96aaa4", "kind": "source"},
         {"path": "scripts/rebuild-sheng-ufs-generated-20261202.py", "sha256": "be007b5949395c8dc80009cc9d923d0b948a3291e9beac83a49cabcf3666f885", "kind": "source"},
         {"path": "/opt/unixnu-linux", "sha256": "b4d2ba063b4579fbea32cde45775ce571b7b1537458206f28847a1981cfd8a12", "kind": "external"},
         {"path": "/usr/bin/python3", "sha256": "a2f33a6e006989270f4340528eb61f8f97366e00a5d1b602ac8672ea44fc56ae", "kind": "external"},
@@ -85,7 +85,7 @@
       "command": ["python3", "-B", "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/scripts/enuma-core-node-20261202.py", "ramblock", "--headers", "{node:headers}", "--output", "{out}/result"],
       "inputs": [
         {"node": "headers", "kind": "generated"},
-        {"path": "scripts/enuma-core-node-20261202.py", "sha256": "f4a0c22e25c0ca5e7b1074ff43723f1b8f5180f6f7146136656a1f4d3636ed70", "kind": "source"},
+        {"path": "scripts/enuma-core-node-20261202.py", "sha256": "f8f3e48543764032fd939e8ad8eff81adcf626e10925aa93bd21cf198e96aaa4", "kind": "source"},
         {"path": "scripts/rebuild-sheng-ufs-generated-20261202.py", "sha256": "be007b5949395c8dc80009cc9d923d0b948a3291e9beac83a49cabcf3666f885", "kind": "source"},
         {"path": "scripts/rebuild-ramblock-patched-20261202.py", "sha256": "51fd71cbd16d686c24122d27834f31db553f48d10f2334bdaafcbe76ef0da903", "kind": "source"},
         {"path": "/opt/unixnu-linux", "sha256": "b4d2ba063b4579fbea32cde45775ce571b7b1537458206f28847a1981cfd8a12", "kind": "external"},
@@ -110,7 +110,7 @@
       "command": ["python3", "-B", "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/scripts/enuma-core-node-20261202.py", "ramblock-bindings", "--headers", "{node:headers}", "--native-object", "{node:ramblock}", "--output", "{out}/result"],
       "inputs": [
         {"node": "headers", "kind": "generated"},
-        {"path": "scripts/enuma-core-node-20261202.py", "sha256": "f4a0c22e25c0ca5e7b1074ff43723f1b8f5180f6f7146136656a1f4d3636ed70", "kind": "source"},
+        {"path": "scripts/enuma-core-node-20261202.py", "sha256": "f8f3e48543764032fd939e8ad8eff81adcf626e10925aa93bd21cf198e96aaa4", "kind": "source"},
         {"path": "scripts/rebuild-sheng-ufs-generated-20261202.py", "sha256": "be007b5949395c8dc80009cc9d923d0b948a3291e9beac83a49cabcf3666f885", "kind": "source"},
         {"path": "scripts/rebuild-ramblock-bindings-20261202.py", "sha256": "422bdeb83773a02bb9ac8fb04c9d3342dfa9a296edbc44c1742a6cf981944838", "kind": "source"},
         {"path": "/opt/unixnu-linux", "sha256": "b4d2ba063b4579fbea32cde45775ce571b7b1537458206f28847a1981cfd8a12", "kind": "external"},
@@ -129,7 +129,7 @@
       "command": ["python3", "-B", "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/scripts/enuma-core-node-20261202.py", "kernel-objects", "--headers", "{node:headers}", "--output", "{out}/result"],
       "inputs": [
         {"node": "headers", "kind": "generated"},
-        {"path": "scripts/enuma-core-node-20261202.py", "sha256": "f4a0c22e25c0ca5e7b1074ff43723f1b8f5180f6f7146136656a1f4d3636ed70", "kind": "source"},
+        {"path": "scripts/enuma-core-node-20261202.py", "sha256": "f8f3e48543764032fd939e8ad8eff81adcf626e10925aa93bd21cf198e96aaa4", "kind": "source"},
         {"path": "scripts/rebuild-sheng-ufs-generated-20261202.py", "sha256": "be007b5949395c8dc80009cc9d923d0b948a3291e9beac83a49cabcf3666f885", "kind": "source"},
         {"path": "scripts/rebuild-kernel-objects-20261202.py", "sha256": "5bc2cf153e7c5b7535bc08f18e1631b4ec5033bbaaae8cd3bfd4e3fc8e2b41fc", "kind": "source"},
         {"path": "/opt/unixnu-linux", "sha256": "b4d2ba063b4579fbea32cde45775ce571b7b1537458206f28847a1981cfd8a12", "kind": "external"},
@@ -175,6 +175,7 @@
         {"path": "candidates/bootprogress-live-banner-20261128/live-gate.h", "sha256": "902ed059a3f8cce94e15dbd1bd00c18a9b9ea96ec3a7e1953eca94779e60e672", "kind": "source"},
         {"path": "candidates/bootprogress-live-banner-20261128/live-raster.h", "sha256": "33cab6fd0ac92fc668b90708df7b0097cc966402ebaf88a499f038e6b9f67ee0", "kind": "source"},
         {"path": "candidates/bootprogress-wrap-20261126/refresh.inc", "sha256": "86d9f88022ba30eb3c1fe41ce00577d741ff790bacf55f013f65a350d0bd2479", "kind": "source"},
+        {"path": "/root/enuma-step10/offline-sources/xnu-b7545ced/osfmk/console/iso_font.c", "sha256": "48e6340485eaeb2c2a283927f374a511d5e016de69e6ef87377f35fab7370500", "kind": "source"},
         {"path": "/root/enuma-step10/offline-sources/xnu-b7545ced/bsd/kern/kern_exec_internal.h", "sha256": "d045528ae40e787b561577f643539c7f7270b1a28d322fbe699fad96268b52f7", "kind": "source"},
         {"path": "package/EnumaMatchCount2.inc", "sha256": "7cbe23789d72de7042e8850d17e646954359b7ead982d25735e9ed77d84290fe", "kind": "source"},
         {"path": "package/EnumaBootProgress62Cpu.inc", "sha256": "6a9bf98a2a362a1243a07f9579f4a1133cf70763989c04ddf44af41ee527c46d", "kind": "source"},

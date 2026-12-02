@@ -132,6 +132,61 @@ class CoreHeaderInputsTest(unittest.TestCase):
             self.assertTrue(all((m.mtime, m.uid, m.gid, m.uname, m.gname) ==
                                 (0, 0, 0, "", "") for m in members))
 
+    def test_archive_filters_and_relocates_ignorelist(self):
+        node_path = SCRIPT.parent / "enuma-core-node-20261202.py"
+        node_spec = importlib.util.spec_from_file_location("core_headers_filter_test", node_path)
+        node = importlib.util.module_from_spec(node_spec)
+        node_spec.loader.exec_module(node)
+        archives = []
+        for number in (1, 2):
+            root = self.root / str(number)
+            source, sdk, objroot = (root / name for name in ("source", "sdk", "objroot"))
+            for path in (source / ".git", sdk, objroot / "san",
+                         objroot / "SETUP/config", objroot / "cscope.genhdrs",
+                         objroot / "DEVELOPMENT_ARM64_BCM2837/bsd/DEVELOPMENT"):
+                path.mkdir(parents=True)
+            for path in (source / "a.h", source / "extra.hpp", source / "part.inc",
+                         sdk / "sdk.h", objroot / "DEVELOPMENT_ARM64_BCM2837/bsd/DEVELOPMENT/meta_features.h"):
+                path.write_text(path.name)
+            (sdk / "sdk-link.h").symlink_to("sdk.h")
+            for path in (source / ".git/config", source / "Makefile", source / "unit.c",
+                         sdk / "unit.o", objroot / "SETUP/config/parser.h",
+                         objroot / "cscope.genhdrs/file.h", objroot / "san/dependencies.d"):
+                path.write_text(str(root))
+            (objroot / "san/kasan-blacklist-arm64").write_text(
+                f"src:{source}/osfmk/a.c\nsrc:{source}/san/b.c\n")
+            node.normalize_ignorelist(objroot, source)
+            archive = root / "headers.tar"
+            node.write_headers_archive(archive, source, sdk, objroot)
+            archives.append(archive)
+        self.assertEqual(archives[0].read_bytes(), archives[1].read_bytes())
+        with tarfile.open(archives[0]) as archive:
+            files = {member.name for member in archive if member.isfile()}
+            link = archive.getmember("fakeroot/sdk-link.h")
+            self.assertTrue(link.issym())
+            self.assertEqual(link.linkname, "sdk.h")
+        self.assertEqual(files, {
+            "source/a.h", "source/extra.hpp", "source/part.inc", "fakeroot/sdk.h",
+            "build/ios-obj/DEVELOPMENT_ARM64_BCM2837/bsd/DEVELOPMENT/meta_features.h",
+            "build/ios-obj/san/kasan-blacklist-arm64",
+        })
+        extracted = self.root / "extracted"
+        node.unpack_headers(archives[0], extracted)
+        self.assertEqual((extracted / "fakeroot/sdk-link.h").read_text(), "sdk.h")
+        self.assertEqual((extracted / "build/ios-obj/san/kasan-blacklist-arm64").read_text(),
+                         f"src:{extracted}/source/osfmk/a.c\nsrc:{extracted}/source/san/b.c\n")
+
+    def test_ignorelist_rejects_missing_source_prefix(self):
+        node_path = SCRIPT.parent / "enuma-core-node-20261202.py"
+        node_spec = importlib.util.spec_from_file_location("core_headers_bad_ignorelist_test", node_path)
+        node = importlib.util.module_from_spec(node_spec)
+        node_spec.loader.exec_module(node)
+        objroot = self.root / "objroot"
+        (objroot / "san").mkdir(parents=True)
+        (objroot / "san/kasan-blacklist-arm64").write_text("src:/other/osfmk/a.c\n")
+        with self.assertRaisesRegex(ValueError, "source prefix missing"):
+            node.normalize_ignorelist(objroot, self.root / "source")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -10,7 +10,7 @@
 
 | 节点 | 输入及命令 | 声明输出 |
 |---|---|---|
-| `headers` | 固定 XNU 源、arch/SoC/OS/device series、生成 fakeroot 所需源码、工具和下面列出的历史头生成输入；适配器调用旧 `regen.py` 的准备和 `exporthdrs`，再运行 iokit/bsd/osfmk 的 `doconf`。参数为 ARM64、BCM2837、DEVELOPMENT、iOS 17、`BUILD_LTO=0`。 | `headers.tar`，包含本次生成的源码、fakeroot 和 ios-obj |
+| `headers` | 固定 XNU 源、arch/SoC/OS/device series、生成 fakeroot 所需源码、工具和下面列出的历史头生成输入；适配器调用旧 `regen.py` 的准备和 `exporthdrs`，再运行 iokit/bsd/osfmk 的 `doconf`。参数为 ARM64、BCM2837、DEVELOPMENT、iOS 17、`BUILD_LTO=0`。 | `headers.tar`，包含 source、fakeroot、ios-obj 的头，以及下游需要的 KASAN ignorelist |
 | `shengufs` | `headers`、固定 r64 组件源码、IOStorageFamily 源头、固定 UniXNU 头、工具和 `rebuild-sheng-ufs-generated-20261202.py`。 | `libShengUfs.a` |
 | `ramblock` | `headers`、固定 RamBlock 源、隔离补丁、IOStorageFamily 源头、工具和 `rebuild-ramblock-patched-20261202.py`。 | `NativeRamBlock.o` |
 | `ramblock-bindings` | `headers`、`ramblock`、官方绑定脚本、静态审核输入和工具；调用 `rebuild-ramblock-bindings-20261202.py`。 | `original-bindings.o`、`libRamBlock.a` |
@@ -217,3 +217,56 @@ WSL root 下 `PYTHONPATH=/mnt/d/Code/PortingiOS/buildkit python3 -B -m bk check 
 第一次在 `out/enuma-core-outside-normalize-20261202-r1/` 运行 `PYTHONPATH=/mnt/d/Code/PortingiOS/buildkit python3 -B -m bk build --profile=../../profiles/enuma-core --to=kernel-objects --cache=off`，执行 `headers` 和 `kernel-objects`，无复用、exit 0。两个对象与 `out/enuma-core-deps-baseline-20261202/out/current/` 对应对象 `cmp` 相同：`kern_exec.o` SHA-256 `f1de13e32991ebfe3b2e780ce6f73bc011dab8417651e80287759370434e43de`，`video_console.o` SHA-256 `9feb21a9d5524c170b35a7a03f32a57d61a36004db9f4b72107a41c110a6348a`。第二次在同级 `out/enuma-core-outside-normalize-20261202-r2/` 执行 `--to=headers --cache=off`，执行 `headers`、无复用、exit 0。两类准备器、头输入与内核输入单测均为 `self-checked`。
 
 构建前后固定 UniXNU HEAD 均为 `693f5d9cae8a408dd18b39f3f9fdc4228c934241`；两次网络查询上游 HEAD 均为 `137740473de6ce9026484f69eb3c5d1703cf77ee`，未更新基座。未接设备；独立 verifier 尚未复跑。
+
+## 头归档过滤与独立生成（2026-12-02）
+
+状态 `self-checked`。归档只保留 `.h`、`.hpp`、`.hh`、`.hxx`、`.inc`、`.inl`、`.ipp`、`.tcc` 文件及同名符号链接、目录结构；排除 `.git`、`build/ios-obj/SETUP` 和 `cscope.genhdrs`，以及 Makefile、`.d`、`.o` 和其他非头文件。`ios-obj` 的生成头仍按原路径保留。唯一非头文件例外是三个编译节点共用的 `build/ios-obj/san/kasan-blacklist-arm64`：归档前将其中 `src:` 的生成源码根换成 `/__enuma_xnu_source__`，解包时沿用已有逻辑换回实际解包源码根；36 个 `src:` 路径均保留。各目录遍历按名称排序，归档成员 mtime、uid、gid 为 0，用户名和组名为空。
+
+首次过滤构建在 `video_console.c:111` 失败，因该编译单元以 `#include "iso_font.c"` 引用非头文件。当前固定生成树中的此文件与固定 XNU 源的 `osfmk/console/iso_font.c` 字节相同，SHA-256 `48e6340485eaeb2c2a283927f374a511d5e016de69e6ef87377f35fab7370500`。现由 `kernel-objects` 节点直接从已声明的固定源码复制到解包工作树，并在 profile 中单独 pin；不将其加入头归档。此限定不推断其他配置的全部文本包含依赖。
+
+在 `out/enuma-core-headers-filter-20261202-r1/` 运行 `bk build --profile=../../profiles/enuma-core --to=kernel-objects --cache=off`，在同级 `...-r2/` 运行 `--to=headers --cache=off`，各自独立生成、均未复用节点。两份 tar 均为 36,526,080 B，SHA-256 **`7b2201d7577aa638aa94c7ad35b81d5fea2e501f5f863e6592dbc3c2d1a231ed`**，逐字节相同。3,723 个成员含 580 个目录、3,142 个头（3,139 `.h`、2 `.inc`、1 `.hpp`，计入 8 个符号链接）和一个 KASAN ignorelist。按 `candidates/shengufs-r64-source-20261129/input-pins.json` 对照，原 345 个 ios-obj 头全部存在、路径和 SHA-256 均匹配；3,142 个保留的头与此前未过滤归档逐项内容及链接目标相同。扫描所有普通头内容中的 `/mnt/d/Code/PortingiOS/`、`/root/enuma-step10/`、`headers-work` 未见命中，不需对这些头做路径归一化；这不是对任意路径字符串的穷尽性检查。
+
+`kern_exec.o` 为 607,816 B，SHA-256 `f1de13e32991ebfe3b2e780ce6f73bc011dab8417651e80287759370434e43de`；`video_console.o` 为 471,984 B，SHA-256 `9feb21a9d5524c170b35a7a03f32a57d61a36004db9f4b72107a41c110a6348a`。另以第一份归档直接运行其余节点，`libShengUfs.a` 为 `cef82e0a3093f5e5dd563b328cc140c5a66847183a2ca3c90d1b22282a098b89`，`NativeRamBlock.o` 为 `6fb29075ca9a0a5b51ad5ad30a2908d2fce288bc53d023f7eb0410aba6de3f9a`，bindings 为 `de7a90286512003939fc223fbf0107728b8fa890eab764172818f95353387603`，`libRamBlock.a` 为 `6f4fda373f69e8b2ba557bbc5a1381784da149e3d4646ac82a6938d2be507395`，均匹配对应脚本 pin。首次直接调用 ShengUfs 时使用相对 `--output`，现有映射使用相对路径而编译器使用绝对路径，导致归档得到 `d7b0e3854282dfa961a45cfd52c8d050a76d2080a71bd044f29420a3731478b2` 并被 pin 拒绝；换新的绝对输出路径后得到上述匹配值，原失败输出保留。
+
+头输入、内核输入和重建脚本单测分别为 11、11、13 项，均 exit 0。`bk check inputs --deny-history` 检查 126 个唯一声明、0 失败、0 个按声明路径识别的历史依赖，exit 0；这仍不等于整个构建闭包无历史来源。
+
+独立 verifier 可在 WSL root 从两个全新目录复跑（目录不得已有 `out/current`），并运行以下成员及对象检查：
+
+```sh
+DEVICE=/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma
+RUN1="$DEVICE/out/enuma-core-headers-verifier-20261202-r1"
+RUN2="$DEVICE/out/enuma-core-headers-verifier-20261202-r2"
+mkdir "$RUN1" "$RUN2"
+(cd "$RUN1" && PYTHONPATH=/mnt/d/Code/PortingiOS/buildkit python3 -B -m bk build --profile="$DEVICE/profiles/enuma-core" --to=kernel-objects --cache=off)
+(cd "$RUN2" && PYTHONPATH=/mnt/d/Code/PortingiOS/buildkit python3 -B -m bk build --profile="$DEVICE/profiles/enuma-core" --to=headers --cache=off)
+python3 -B - "$DEVICE" "$RUN1/out/current" "$RUN2/out/current" <<'PY'
+import hashlib, json, pathlib, sys, tarfile
+device, first, second = map(pathlib.Path, sys.argv[1:])
+sha = lambda data: hashlib.sha256(data).hexdigest()
+a, b = (first / "headers-0.bin").read_bytes(), (second / "headers-0.bin").read_bytes()
+assert a == b and sha(a) == "7b2201d7577aa638aa94c7ad35b81d5fea2e501f5f863e6592dbc3c2d1a231ed"
+for name, expected in (("kernel-objects-0.bin", "f1de13e32991ebfe3b2e780ce6f73bc011dab8417651e80287759370434e43de"),
+                       ("kernel-objects-1.bin", "9feb21a9d5524c170b35a7a03f32a57d61a36004db9f4b72107a41c110a6348a")):
+    assert sha((first / name).read_bytes()) == expected
+prefix = "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/"
+pins = json.loads((device / "candidates/shengufs-r64-source-20261129/input-pins.json").read_text())
+needed = [item for item in pins["dependencies"] if item.get("path", "").startswith(prefix) and item["path"].endswith(".h")]
+suffixes = {".h", ".hpp", ".hh", ".hxx", ".inc", ".inl", ".ipp", ".tcc"}
+with tarfile.open(first / "headers-0.bin") as archive:
+    members = archive.getmembers()
+    headers = [m for m in members if not m.isdir() and pathlib.PurePosixPath(m.name).suffix.lower() in suffixes]
+    other = [m.name for m in members if not m.isdir() and m not in headers]
+    assert len(headers) == 3142 and other == ["build/ios-obj/san/kasan-blacklist-arm64"]
+    assert all((m.mtime, m.uid, m.gid, m.uname, m.gname) == (0, 0, 0, "", "") for m in members)
+    assert len(needed) == 345
+    for item in needed:
+        member = archive.getmember("build/ios-obj/" + item["path"][len(prefix):])
+        assert sha(archive.extractfile(member).read()) == item["sha256"], member.name
+print("tar equality, 3142 headers, 345 pinned headers and both objects: self-check complete")
+PY
+cd "$DEVICE"
+python3 -B -m unittest discover -s scripts/tests -p 'test_enuma_core_header_inputs.py' -v
+PYTHONPATH=/mnt/d/Code/PortingiOS/buildkit python3 -B -m bk check inputs --profile=profiles/enuma-core/profile.json --deny-history
+```
+
+固定 UniXNU HEAD 在构建前后均为 `693f5d9cae8a408dd18b39f3f9fdc4228c934241`，远程 HEAD 均为 `137740473de6ce9026484f69eb3c5d1703cf77ee`；未更新基座、未修改快照、未接设备。独立 verifier 尚未复跑；既有启动链和并发补丁的 deep review 不因本次归档改动而完成。
