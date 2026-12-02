@@ -24,7 +24,7 @@ STORAGE = OFFLINE / "IOStorageFamily-67f9003c"
 UFS = DEVICE / "candidates/shengufs-r64-source-20261129/Source"
 LEGACY_EXEC = DEVICE / "out/keystore-panel-20261127-r1"
 LEGACY_CONSOLE = DEVICE / "out/bootprogress-lsw-exact-20261201-c"
-REGEN = DEVICE / "out/headers-20261202/regen.py"
+REGEN = DEVICE / "inputs/enuma-core-ext/headers-20261202/regen.py"
 
 STORAGE_FILES = (
     "IOBlockStorageDevice.h", "IOStorageDeviceCharacteristics.h",
@@ -91,6 +91,7 @@ def headers(output):
     regen.TREE = regen.ROOT / "tree"
     regen.XNU = regen.TREE / ".cache/xnu-work"
     regen.SDK = regen.TREE / ".cache/fakeroot"
+    regen.OLD = DEVICE / "inputs/enuma-core-ext"
     regen.prepare()
     regen.generate()
     objroot = regen.TREE / "build/xnu/ios-obj"

@@ -1,5 +1,6 @@
 /local.toml
 /out/
+/inputs/enuma-core-ext
 /build/
 /.cache/
 /.bk-cache/

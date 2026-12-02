@@ -2,6 +2,8 @@
 
 状态：`self-checked`；没有设备操作、完整内核或镜像构建。此 profile 复现历史候选，不是默认生产 recipe；现有启动链及并发补丁仍待 deep review。
 
+以下 46 项为迁移前基线；本轮受控输入及 16 项声明计数见文末。
+
 ## 节点和检查口径
 
 `profiles/enuma-core/profile.json` 有五个节点，均使用 WSL root 环境：
@@ -116,3 +118,55 @@ buildkit 单测 14 项、设备仓显式重建脚本单测 13 项均 exit 0；`r
 这些声明不等于 hermetic：旧头生成器使用宿主工具、环境及符号链接，尚未通过系统调用追踪证明全部间接输入闭合；XNU 生成 tar 在不同私有路径的内容和 action key 稳定性也未验证。此 profile 不链接内核、不打包镜像、不授权任何设备操作。
 
 独立 verifier 可按本节命令重跑，并另用 `--cache=off` 从相同 pin 重建目标；在 buildkit 仓运行 `python3 -B -m unittest discover -s tests -t . -p 'test*.py'`，在设备仓运行 `python3 -B -m unittest discover -s scripts/tests -p 'test_rebuild_sheng_ufs_r64.py' -v`。独立 verifier 尚未执行。
+
+## 头生成输入受控副本（2026-12-02）
+
+状态 `self-checked`。30 个固定输入的声明路径为 `inputs/enuma-core-ext/` 下的相对路径；本地将其链接到 `out/enuma-core-ext/`，实体和链接均不入 Git，符合 Apple 派生内容只保留本地 `out/` 的约束。准备器 `python3 -B scripts/prepare-enuma-core-ext-20261202.py` 从上面的旧路径复制、逐项检查 profile 的 SHA-256 和 26 个 Git blob SHA-1，拒绝覆盖已有的不同文件；它不联网、也不修改旧源。首次准备仍依赖所列旧缓存，并未证明这些来源可以在没有旧缓存时重建。
+
+`headers` 适配器实际从新入口加载 `regen.py`，并在调用其 `prepare()` 前覆盖其旧缓存根目录。这里 `external` 也用于本地生成脚本以遵从该批输入的分类约定；脚本本身是本项目实验工作流产物，并非 Apple 组件。其 SHA-256 为 `080f19c3e013d33189b24300bad2b2a8261bace8573776e66700c36ed562f453`，来源是 `docs/build-headers-regen-20261202.md` 记录的本地头生成工作流。
+
+以下清单和 blob 来源为本地缓存中记录的 `apple-oss-distributions/xnu` 标签：DriverKit 与 crypto 是 `xnu-10063.121.3`，TrustCache 是 `xnu-8796.101.5`。三份 JSON 是历史工作流缓存的 GitHub Contents 元数据，部分 `download_url` 已指向本地 blob，并非声称原始 API 响应逐字节未改；当前生成器不访问这些 URL。blob 的 SHA-1 已按 Git blob 规则重算并匹配清单，SHA-256 均匹配 profile；未独立认证远程标签到 blob 的关联。部分文件含 APSL 2.0 声明，未逐项确认所有文件的再分发许可，故三份清单及 26 个 Apple 头均不入 Git 或上传。
+
+路径相对 `inputs/enuma-core-ext/`；每项完整 SHA-256：
+
+| 文件 | SHA-256 | 来源 |
+|---|---|---|
+| `headers-20261202/regen.py` | `080f19c3e013d33189b24300bad2b2a8261bace8573776e66700c36ed562f453` | 本地头生成工作流 |
+| `.cache/sources/xnu-driverkit-10063.121.3.json` | `2ccb2705ea689165d1bc93cfc5b08be705f0b0cd740bf44caf45416489fe7aa1` | DriverKit 缓存清单 |
+| `.cache/sources/xnu-driverkit-crypto-10063.121.3.json` | `993573f2d25772d3200237e2755525b5e0c7b721294028546cafdf7e54a242e1` | crypto 缓存清单 |
+| `.cache/sources/xnu-trustcache-8796.101.5.json` | `e2f64e0ab0110a4db00be63640017baaea7b20c191d6cbc672dd50db9f230a62` | TrustCache 缓存清单 |
+
+其余路径均以 `.cache/sources/verified-git-blobs/` 为前缀；表中的来源名及上方版本对应清单的原始文件路径：
+
+| Git blob 文件名 | SHA-256 | 来源文件 |
+|---|---|---|
+| `71c98a84650a7da3c66618d4306852d3df1c4d60` | `8dd82930c349cde7023a05281ffb4d76823f20617bc5c45e7733a5688bc3d02d` | DriverKit/IOKernelReportStructs.h |
+| `f4c43e837eab552e6e308896775dd3b96656fe29` | `0b322a2b4d81de7346c121c66512828aa3e8a9d9c3a8bc910ab29f548020f958` | DriverKit/IOKitKeys.h |
+| `7ffc6b73e32ba98616e35c999945d367d2b8751d` | `3463c83ffccead1f69c474d0d0ffcb5389cdcff923236d35600e31bcdbd229ce` | DriverKit/IORPC.h |
+| `dd81759a416ba5cc3b5f6b79f843554765053c22` | `d6b1a66d6e5933416e025efada06367fe15e642b9120eb0c24c13196a76e705f` | DriverKit/IOReportTypes.h |
+| `e36d37b374d1443c7721ade372a92ccc60d1d129` | `4767dd8a847d4b7dcff0b74c7a67013f0462f3ea6313e5a483f49fe046f93ab1` | DriverKit/IOReturn.h |
+| `661b05e764addaf97bee13e5f935b85aac3855da` | `f79e7bf7b97a1afbcb9023a2bc97d4ec3a969182f0dc36d4b9ccc841196266ad` | DriverKit/IOTypes.h |
+| `e413229b982880b91350e82520e4aaa6dfd18124` | `69c9ba2a35afe782a6de410698ff23d70c11a466b6278fd201153a9c0470f157` | DriverKit/OSBoundedArray.h |
+| `4467f6b6ff2ff3e50f495bcfce751adb82bd72a4` | `d716a3328942cc179f58c92768e9358e9a90b5a31049a6f4a78ce1f96e0b4f62` | DriverKit/OSBoundedArrayRef.h |
+| `6ea9b1340603fbb5edf7072a276650aed2223f58` | `9ac2ff2dd2700bde779b1eac359bc3ad252c1743b0b2a51bff8666c4601238df` | DriverKit/OSBoundedPtr.h |
+| `04c4df48c508f6c9c1a3f53fbb613130ede06b2f` | `fa359f42f2ee59354d571fdf9901faaaff9ebd23a34a87386d1cfdd390c24db6` | DriverKit/OSBoundedPtrFwd.h |
+| `57e102743d6f6039a27a6ff8310e9ce63d878d0e` | `2941818ae1b1456aed888f6cf420aadd7da7aca3b3c3506f34913b113cc60292` | DriverKit/bounded_array.h |
+| `fe060a6d72a9f6930071a701caf162d9bf275fff` | `4354d784f1ebbd393d83df839d21def8329a34a9641d12ad4763843510c8d4e9` | DriverKit/bounded_array_ref.h |
+| `4c7de13f1a5bfe6d130413bde4c9c3de444a93ad` | `29339515720513ba48414eae0869e80ae1d82bfec28d6b9692dc029d4e9f4255` | DriverKit/bounded_ptr.h |
+| `9613279e9841fef46f10398d4d5ac0d2c44a589a` | `40c619ee9a64a23e6a7ba662c83348ab6d7b5cd1199a8a8271db43970491750f` | DriverKit/bounded_ptr_fwd.h |
+| `02fff0602846c259670822c9766424c106ea6a2b` | `6bf35433d7fab3ea45dd0e19dd0998f59974bf87b2cf2b661be9d45ab3789d24` | DriverKit/macro_help.h |
+| `1d14efdeb7370869d2360a100ff07125c3055119` | `c7b422e473562a7ecf5345bd4f739f7cfbfbcf4c7906fe7d6092675f4c12a5fd` | DriverKit/queue_implementation.h |
+| `1d4759b1ab36d76e7604adce3939ef5b6a56d12f` | `24fd13492d10747f8b4f00a7cb5b8973fcf3e3aa780e8c4ce3bf3a4bbc897d7b` | DriverKit/safe_allocation.h |
+| `9e962a873c50d4bb5d37fb8e333c77985bbe532e` | `e217855801b7232726d8e877bd74d07b626b0007193c697d7d976ed949dd6049` | DriverKit/crypto/aes.h |
+| `4ecd947d7a61464543059eb6265ec4cc548c84f6` | `1f33a28ac6fb819ae949ac90d93652e1aa85d76cb149b7d264613d8eea981f1e` | DriverKit/crypto/md5.h |
+| `706d10f88a499090bbd9fe2b03b4028a6069f7ca` | `d84151b54492a1988c68d9a220bd8eccdbc9040bc0498521bfafe90facc8f3ac` | DriverKit/crypto/sha1.h |
+| `2e93f35d7cc6766f0996014362a7b6c57fa14f19` | `bf0d9f345cc763fe926d7b9394585df445df146d2f4bc1a844727c8033d2fb94` | DriverKit/crypto/sha2.h |
+| `d13cddf36560638696223559c210797fa0442f5d` | `a8e2994a5b6ec61e3aaab6516d82041f629322a76bb4ee1339a172aaea14417a` | TrustCache/API.h |
+| `16b684e219975b21f954813cad13bc243d2f6fe0` | `03e945ba48a3b3400012d42fc1b97fb70bc59835985c2921e8173369e40301bf` | TrustCache/RawTypes.h |
+| `440a53c4f85a025155a9ac408b4f31acf04089d8` | `d15cae97bb0c7cfa690b6ffa71805c7aa0c774e7c0bd23095d6684f564674b44` | TrustCache/Return.h |
+| `f3412f3869c69d1d2e40a0f8883aa9e3f5b3c7ae` | `68f179189fb0f5e37f6898c8a0daa80e44b4a05c5a7834e4ae68e05f1ef99c4a` | TrustCache/Types.h |
+| `d93e8b09336ea508a968c563f2b2483e074e3cd4` | `bb46daeff6efe7a7bc701741cbc73690b3ee5036aeac7096cbf269b751f0d1d3` | TrustCache/TypesConfig.h |
+
+WSL root 下的声明检查为 120 项、0 内容失败、16 个历史依赖；`--deny-history` 仍以 exit 1 拒绝。buildkit 按声明路径分类而不解析此链接；上述实体实际上在 `out/`，所以 46→16 是声明计数变化，不代表输入来源或整个构建闭包不再依赖历史。其余 16 项仍是上面的九个辅助文件与七个临时文件。
+
+在新的隔离工作目录 `out/enuma-core-ext-verification-20261202/`，以 `PYTHONPATH=/mnt/d/Code/PortingiOS/buildkit python3 -B -m bk build --profile=../../profiles/enuma-core --to=shengufs --cache=off` 实际执行 `headers` 和 `shengufs`，未复用节点、exit 0。归档 SHA-256 `cef82e0a3093f5e5dd563b328cc140c5a66847183a2ca3c90d1b22282a098b89`，与旧归档 `cmp` exit 0。`strace -f -e trace=open,openat,openat2` 显示 30 个新入口均被打开，未发现旧生成器或旧 `.cache/sources/` 的打开调用；仅覆盖本次追踪范围，不等于完整输入闭包。此隔离目录避免替换仓根 `out/current`。准备器单测 7 项和 ShengUfs 重建单测 13 项 exit 0。构建前后 UniXNU HEAD 均为 `693f5d9cae8a408dd18b39f3f9fdc4228c934241`，本地 `origin/main` 为 `47657585ad2b357de7d544e7bd94057d0cef6c13`，未更新网络。
