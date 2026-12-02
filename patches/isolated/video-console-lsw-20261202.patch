@@ -1,0 +1,560 @@
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -95,6 +95,11 @@
+ #include <kern/kalloc.h>
+ #include <kern/debug.h>
+ #include <kern/thread_call.h>
++#include <kern/enuma_pid1.h>
++#include <kern/thread.h>
++#include <kern/sched_prim.h>
++#include <kern/clock.h>
++#include <kern/misc_protos.h>
+ 
+ #include <vm/pmap.h>
+ #include <vm/vm_kern.h>
+@@ -104,6 +109,7 @@
+ #include <sys/kdebug.h>
+ 
+ #include "iso_font.c"
++#include "renderer.inc"
+ #if defined(XNU_TARGET_OS_OSX)
+ #include "progress_meter_data.c"
+ #endif
+@@ -151,6 +157,11 @@
+ 
+ LCK_GRP_DECLARE(vconsole_lck_grp, "vconsole");
+ static lck_ticket_t vcputc_lock;
++
++/* Permanent BSS; published numeric identities, never proc/reason/video pointers. */
++static struct ep_state enuma_pid1_state;
++static struct ep_console_gate enuma_pid1_console;
++static uint32_t enuma_pid1_lock_ready;
+ 
+ 
+ #define VCPUTC_LOCK_INIT()                              \
+@@ -474,6 +485,7 @@
+ 	if (gc_initialized == FALSE) {
+ 		/* Init our lock */
+ 		VCPUTC_LOCK_INIT();
++		__atomic_store_n(&enuma_pid1_lock_ready, 1, __ATOMIC_RELEASE);
+ 
+ 		gc_initialized = TRUE;
+ 	}
+@@ -1232,7 +1244,8 @@
+ {
+ 	if (gc_initialized && gc_enabled) {
+ 		VCPUTC_LOCK_LOCK();
+-		if (gc_enabled) {
++		struct enuma_bp_vc_lease lease __attribute__((cleanup(enuma_bp_vc_end))) = {0};
++		if (gc_enabled && (lease.counted = enuma_bp_vc_enter())) {
+ 			gc_hide_cursor(gc_x, gc_y);
+ 			gc_putchar(c);
+ 			gc_show_cursor(gc_x, gc_y);
+@@ -1242,6 +1255,119 @@
+ #endif /* SCHED_HYGIENE_DEBUG */
+ 		VCPUTC_LOCK_UNLOCK();
+ 	}
++}
++
++/* Fixed rows and printable-only text avoid wrap/scroll. Each reader batch is
++ * at most 16 characters; transitions revoke and drain under this same lock.
++ * Do not call vcputc (recursive lock), allocate, sleep or retain vinfo here. */
++static void
++enuma_pid1_write(unsigned int row, const char *text)
++{
++	unsigned int length = (unsigned int)strlen(text);
++	for (unsigned int col = 0; col < 96; col += 16) {
++		VCPUTC_LOCK_LOCK();
++		struct enuma_bp_vc_lease lease __attribute__((cleanup(enuma_bp_vc_end))) = {enuma_bp_vc_enter()};
++		if (!lease.counted || !ep_console_can_write(&enuma_pid1_console, gc_enabled) ||
++		    vinfo.v_columns < 100 || vinfo.v_rows < 6 || gc_vt100state != ESnormal) {
++			VCPUTC_LOCK_UNLOCK();
++			return;
++		}
++		unsigned int old_x = gc_x, old_y = gc_y;
++		int old_hanging = gc_hanging_cursor;
++		gc_hide_cursor(gc_x, gc_y);
++		gc_x = col;
++		gc_y = row;
++		gc_hanging_cursor = 0;
++		for (unsigned int i = col; i < col + 16; i++) {
++			gc_putchar(i < length ? text[i] : ' ');
++		}
++		gc_x = old_x;
++		gc_y = old_y;
++		gc_hanging_cursor = old_hanging;
++		gc_show_cursor(gc_x, gc_y);
++		VCPUTC_LOCK_UNLOCK();
++	}
++}
++
++static void
++enuma_pid1_observer(void *parameter __unused, wait_result_t result __unused)
++{
++	struct ep_state *s = &enuma_pid1_state;
++	uint64_t sequence = 0;
++	for (;;) {
++		char line[96];
++		uint32_t first = __atomic_load_n(&s->first.phase, __ATOMIC_ACQUIRE);
++		uint32_t exited = __atomic_load_n(&s->exit.phase, __ATOMIC_ACQUIRE);
++		uint64_t count = __atomic_load_n(&s->svc_count, __ATOMIC_RELAXED);
++		uint32_t started = __atomic_load_n(&s->observer_start, __ATOMIC_ACQUIRE);
++		/* Refresh sequence changes even if SVC count stalls. READY fields are
++		 * immutable; WRITING is reported numerically as pending, never waited on. */
++		snprintf(line, sizeof(line), "P1 REFRESH=%llu SVC=%llu ID=%llu",
++		    (unsigned long long)++sequence, (unsigned long long)count,
++		    (unsigned long long)s->target.uniqueid);
++		enuma_pid1_write(0, line);
++		snprintf(line, sizeof(line), "FIRST=%u PID=%u UID=%llu START=%u RC=%d", first,
++		    first == EP_READY ? s->first.pid : 0,
++		    first == EP_READY ? (unsigned long long)s->first.uniqueid : 0ULL,
++		    started, started == EP_START_RUNNING || started == EP_START_FAILED ||
++		    started == EP_START_SKIPPED ? s->observer_result : 0);
++		enuma_pid1_write(1, line);
++		snprintf(line, sizeof(line), "TRAP=%d PC=%016llX",
++		    first == EP_READY ? s->first.trap : 0,
++		    first == EP_READY ? (unsigned long long)s->first.pc : 0ULL);
++		enuma_pid1_write(2, line);
++		snprintf(line, sizeof(line), "EXIT_COMMITTED=%u WAIT=%d REASON=%u NS=%u CODE=%016llX",
++		    exited, exited == EP_READY ? s->exit.wait_status : 0,
++		    exited == EP_READY ? s->exit.reason_present : 0,
++		    exited == EP_READY ? s->exit.reason_namespace : 0,
++		    exited == EP_READY ? (unsigned long long)s->exit.reason_code : 0ULL);
++		enuma_pid1_write(3, line);
++		/* No console/proc lock is held across the timed blocking wait. */
++		assert_wait_timeout((event_t)s, THREAD_UNINT, 1000, NSEC_PER_MSEC);
++		thread_block(THREAD_CONTINUE_NULL);
++	}
++}
++
++void
++enuma_pid1_begin(uint32_t pid, uint64_t uniqueid)
++{
++	thread_t observer;
++	if (!ep_begin(&enuma_pid1_state, pid, uniqueid)) {
++		return;
++	}
++	if (!__atomic_load_n(&enuma_pid1_lock_ready, __ATOMIC_ACQUIRE)) {
++		ep_start_complete(&enuma_pid1_state, EP_START_SKIPPED, 0);
++		return;
++	}
++	VCPUTC_LOCK_LOCK();
++	int draw = ep_console_start(&enuma_pid1_console, gc_initialized, gc_enabled);
++	VCPUTC_LOCK_UNLOCK();
++	if (!draw) {
++		ep_start_complete(&enuma_pid1_state, EP_START_SKIPPED, 0);
++		return;
++	}
++	__atomic_store_n(&enuma_pid1_state.observer_start, EP_STARTING, __ATOMIC_RELEASE);
++	kern_return_t kr = kernel_thread_start(enuma_pid1_observer, NULL, &observer);
++	ep_start_complete(&enuma_pid1_state,
++	    kr == KERN_SUCCESS ? EP_START_RUNNING : EP_START_FAILED, kr);
++	if (kr == KERN_SUCCESS) {
++		/* kernel_thread_start uses the normal base priority; no startup failure
++		 * changes PID1 release. Drop the returned caller reference. */
++		thread_deallocate(observer);
++	}
++}
++
++void
++enuma_pid1_svc(uint32_t pid, uint64_t uniqueid, int32_t trap, uint64_t pc)
++{
++	ep_svc(&enuma_pid1_state, pid, uniqueid, trap, pc);
++}
++
++void
++enuma_pid1_exit(uint32_t pid, uint64_t uniqueid, int32_t status,
++    uint32_t present, uint32_t ns, uint64_t code)
++{
++	ep_exit_commit(&enuma_pid1_state, pid, uniqueid, status, present, ns, code);
+ }
+ 
+ void
+@@ -1328,6 +1454,7 @@
+ vc_clear_screen(unsigned int xx, unsigned int yy, unsigned int scrreg_top,
+     unsigned int scrreg_bottom, int which)
+ {
++	ENUMA_BP_VC_OR_RETURN();
+ 	uint32_t *p, *endp, *row;
+ 	int      linelongs, col;
+ 	int      rowline, rowlongs;
+@@ -1415,6 +1542,7 @@
+ vc_paint_char_8(unsigned int xx, unsigned int yy, unsigned char ch, int attrs,
+     __unused unsigned char ch_previous, __unused int attrs_previous)
+ {
++	ENUMA_BP_VC_OR_RETURN();
+ 	uint32_t *theChar;
+ 	uint32_t *where;
+ 	int i;
+@@ -1483,6 +1611,7 @@
+     __unused unsigned char ch_previous,
+     __unused int attrs_previous)
+ {
++	ENUMA_BP_VC_OR_RETURN();
+ 	uint32_t *theChar;
+ 	uint32_t *where;
+ 	int i;
+@@ -1544,6 +1673,7 @@
+ vc_paint_char_32(unsigned int xx, unsigned int yy, unsigned char ch, int attrs,
+     unsigned char ch_previous, int attrs_previous)
+ {
++	ENUMA_BP_VC_OR_RETURN();
+ 	uint32_t *theChar;
+ 	uint32_t *theCharPrevious;
+ 	uint32_t *where;
+@@ -1700,6 +1830,7 @@
+ static void
+ vc_reverse_cursor(unsigned int xx, unsigned int yy)
+ {
++	ENUMA_BP_VC_OR_RETURN();
+ 	uint32_t *where;
+ 	int line, col;
+ 
+@@ -1734,6 +1865,7 @@
+ static void
+ vc_scroll_down(int num, unsigned int scrreg_top, unsigned int scrreg_bottom)
+ {
++	ENUMA_BP_VC_OR_RETURN();
+ 	uint32_t *from, *to, linelongs, i, line, rowline, rowscanline;
+ 
+ 	if (!vinfo.v_depth) {
+@@ -1768,6 +1900,7 @@
+ static void
+ vc_scroll_up(int num, unsigned int scrreg_top, unsigned int scrreg_bottom)
+ {
++	ENUMA_BP_VC_OR_RETURN();
+ 	uint32_t *from, *to, linelongs, i, line, rowline, rowscanline;
+ 
+ 	if (!vinfo.v_depth) {
+@@ -1902,6 +2035,39 @@
+ static void vc_progressmeter_task( void * arg0, void * arg );
+ #endif  /* defined(XNU_TARGET_OS_OSX) */
+ 
++static __attribute__((noinline)) bool
++vc_blit_rect_leased(int x, int y, int bx,
++    int width, int height,
++    int sourceWidth, int sourceHeight,
++    int sourceRow, int backRow,
++    const unsigned char * dataPtr,
++    void * backBuffer,
++    unsigned int flags, const struct enuma_bp_vc_lease *lease)
++{
++	if (!lease->counted || x < 0 || y < 0 || width <= 0 || height <= 0 ||
++	    (unsigned)x > vinfo.v_width || (unsigned)width > vinfo.v_width - (unsigned)x ||
++	    (unsigned)y > vinfo.v_height || (unsigned)height > vinfo.v_height - (unsigned)y)
++		return false;
++	switch (vinfo.v_depth) {
++	case 8:
++		if (vc_clut8 == vc_clut) {
++			vc_blit_rect_8( x, y, bx, width, height, sourceWidth, sourceHeight, sourceRow, backRow, dataPtr, (unsigned char *) backBuffer, flags );
++			return true;
++		}
++		return false;
++	case 16:
++		vc_blit_rect_16( x, y, bx, width, height, sourceWidth, sourceHeight, sourceRow, backRow, dataPtr, (unsigned short *) backBuffer, flags );
++		return true;
++	case 32:
++		vc_blit_rect_32( x, y, bx, width, height, sourceWidth, sourceHeight, sourceRow, backRow, dataPtr, (unsigned int *) backBuffer, flags );
++		return true;
++	case 30:
++		vc_blit_rect_30( x, y, bx, width, height, sourceWidth, sourceHeight, sourceRow, backRow, dataPtr, (unsigned int *) backBuffer, flags );
++		return true;
++	}
++	return false;
++}
++
+ static void
+ vc_blit_rect(int x, int y, int bx,
+     int width, int height,
+@@ -1911,32 +2077,9 @@
+     void * backBuffer,
+     unsigned int flags)
+ {
+-	if (!vinfo.v_depth) {
+-		return;
+-	}
+-	if (((unsigned int)(x + width)) > vinfo.v_width) {
+-		return;
+-	}
+-	if (((unsigned int)(y + height)) > vinfo.v_height) {
+-		return;
+-	}
+-
+-	switch (vinfo.v_depth) {
+-	case 8:
+-		if (vc_clut8 == vc_clut) {
+-			vc_blit_rect_8( x, y, bx, width, height, sourceWidth, sourceHeight, sourceRow, backRow, dataPtr, (unsigned char *) backBuffer, flags );
+-		}
+-		break;
+-	case 16:
+-		vc_blit_rect_16( x, y, bx, width, height, sourceWidth, sourceHeight, sourceRow, backRow, dataPtr, (unsigned short *) backBuffer, flags );
+-		break;
+-	case 32:
+-		vc_blit_rect_32( x, y, bx, width, height, sourceWidth, sourceHeight, sourceRow, backRow, dataPtr, (unsigned int *) backBuffer, flags );
+-		break;
+-	case 30:
+-		vc_blit_rect_30( x, y, bx, width, height, sourceWidth, sourceHeight, sourceRow, backRow, dataPtr, (unsigned int *) backBuffer, flags );
+-		break;
+-	}
++	ENUMA_BP_VC_OR_RETURN();
++	(void)vc_blit_rect_leased(x, y, bx, width, height, sourceWidth, sourceHeight,
++	    sourceRow, backRow, dataPtr, backBuffer, flags, &bp_lease);
+ }
+ 
+ static void
+@@ -2319,6 +2462,7 @@
+     uint32_t       compressed_size,
+     const uint8_t *clut)
+ {
++	ENUMA_BP_VC_OR_RETURN(-1);
+ 	uint32_t* image_start;
+ 	uint32_t bytes_per_pixel = 4;
+ 	uint32_t bytes_per_row = vinfo.v_rowbytes;
+@@ -2411,6 +2555,7 @@
+ vc_display_icon( vc_progress_element * desc,
+     const unsigned char * data )
+ {
++	ENUMA_BP_VC_OR_RETURN();
+ 	int                 x, y, width, height;
+ 
+ 	if (vc_progress_enable && vc_clut) {
+@@ -2655,6 +2800,12 @@
+ 
+ 	if (vc_progress_enable) {
+ 		do {
++			struct enuma_bp_vc_lease lease __attribute__((cleanup(enuma_bp_vc_end))) = {enuma_bp_vc_enter()};
++			if (!lease.counted) {
++				clock_deadline_for_periodic_event(vc_progress_interval, mach_absolute_time(), &vc_progress_deadline);
++				thread_call_enter_delayed(&vc_progress_call, vc_progress_deadline);
++				break;
++			}
+ 			vc_progress_count++;
+ 			if (vc_progress_count >= vc_progress->count) {
+ 				vc_progress_count = 0;
+@@ -2710,13 +2861,15 @@
+ 
+ 			data += vc_progress_count * width * height;
+ 
+-			vc_blit_rect( x, y, 0,
++			if (vc_blit_rect_leased(x, y, 0,
+ 			    width, height, width, height, width, width,
+ 			    data, vc_saveunder,
+ 			    kDataAlpha
+ 			    | (vc_progress_angle & kDataRotate)
+-			    | (vc_needsave ? kSave : 0));
+-			vc_needsave = FALSE;
++			    | (vc_needsave ? kSave : 0), &lease))
++				vc_needsave = FALSE;
++			enuma_bp_vc_end(&lease);
++			lease.counted = 0;
+ 
+ 			clock_deadline_for_periodic_event(vc_progress_interval, mach_absolute_time(), &vc_progress_deadline);
+ 			thread_call_enter_delayed(&vc_progress_call, vc_progress_deadline);
+@@ -2793,9 +2946,34 @@
+ 	}
+ }
+ 
+-void
+-initialize_screen(PE_Video * boot_vinfo, unsigned int op)
+-{
++static int
++enuma_bp_screen_begin(bool attach_bootstrap)
++{
++	/* No VCPUTC/progress lock held here. Runtime IRQ or preemption-disabled
++	 * callers refuse before ep notifications, mapping edits, or any wait. */
++	bool waitable = vm_initialized && enuma_bp_waitable();
++	if ((vm_initialized && !waitable && !attach_bootstrap) ||
++	    !bp_transition_begin(&enuma_bp_gate, waitable))
++		return EBUSY;
++	bp_transition_drain(&enuma_bp_gate, enuma_bp_wait, NULL);
++	return 0;
++}
++
++static int
++enuma_bp_screen_apply(PE_Video *boot_vinfo, unsigned int op, bool stop, bool gui)
++{
++
++	/* The lock does not exist at the initial boot call. Publish its readiness
++	 * only after gc_initialize has initialized it. Before that boot is serial. */
++	int ep_lock = __atomic_load_n(&enuma_pid1_lock_ready, __ATOMIC_ACQUIRE);
++	if (ep_lock) {
++		VCPUTC_LOCK_LOCK();
++	}
++	int ep_first_mapping = ep_console_enter(&enuma_pid1_console, boot_vinfo != NULL);
++	if (ep_lock) {
++		VCPUTC_LOCK_UNLOCK();
++	}
++	int ep_boot_owned = 0;
+ 	unsigned int newMapSize = 0;
+ 	vm_offset_t newVideoVirt = 0;
+ 	boolean_t graphics_now;
+@@ -2880,6 +3058,11 @@
+ 				newVideoVirt = ml_io_map_unmappable((vm_map_offset_t)new_vinfo.v_physaddr, newMapSize, flags);   /* Allocate address space for framebuffer */
+ 			}
+ 			new_vinfo.v_baseaddr = newVideoVirt + boot_vinfo->v_offset;                     /* Set the new framebuffer address */
++			ep_boot_owned = makeMapping && kernel_map == VM_MAP_NULL &&
++			    newVideoVirt != 0 && new_vinfo.v_baseaddr != 0 &&
++			    new_vinfo.v_depth == 32 && new_vinfo.v_width != 0 &&
++			    new_vinfo.v_height != 0 && new_vinfo.v_width <= new_vinfo.v_rowbytes / 4 &&
++			    (uint64_t)new_vinfo.v_height * new_vinfo.v_rowbytes + boot_vinfo->v_offset <= newMapSize;
+ 		}
+ 
+ #if defined(__x86_64__)
+@@ -2887,6 +3070,20 @@
+ 		new_vinfo.v_baseaddr |= (VM_MIN_KERNEL_ADDRESS & ~LOW_4GB_MASK);
+ #endif
+ 
++		if (ep_first_mapping && ep_boot_owned && boot_vinfo->v_offset < newMapSize) {
++			const struct bp_framebuffer fb = {
++				(volatile unsigned char *)new_vinfo.v_baseaddr,
++				newMapSize - boot_vinfo->v_offset, new_vinfo.v_width,
++				new_vinfo.v_height, new_vinfo.v_rowbytes
++			};
++			/* DarwinBootVideoFromGop rejects every other GOP pixel format.
++			 * Only the initial boot_args Video populated by that path binds. */
++			const boot_args *args = (const boot_args *)PE_state.bootArgs;
++			enuma_bp_initial_mapping(&fb, args && args->Video.v_display == 1 &&
++			    args->Video.v_depth == 32 &&
++			    strcmp(boot_vinfo->v_pixelFormat, "BBBBBBBBGGGGGGGGRRRRRRRR") == 0 &&
++			    args->Video.v_baseAddr == new_vinfo.v_physaddr);
++		}
+ 		/* Update the vinfo structure atomically with respect to the vc_progress task if running */
+ 		if (vc_progress) {
+ 			simple_lock(&vc_progress_lock, LCK_GRP_NULL);
+@@ -2930,6 +3127,11 @@
+ 		}
+ 	}
+ 
++	/* Old mapping is retired. Only the transition's own synchronous stock
++	 * clear/cursor calls can use the new VC mapping before publication. */
++	if (vm_initialized && !gui && op != kPEReleaseScreen && op != kPEDisableScreen &&
++	    (stop || !(__atomic_load_n(&enuma_bp_gate.state, __ATOMIC_ACQUIRE) & BP_ACTIVE)))
++		__atomic_store_n(&enuma_bp_vc_owner, current_thread(), __ATOMIC_RELEASE);
+ 	graphics_now = gc_graphics_boot && !gc_desire_text;
+ 	switch (op) {
+ 	case kPEGraphicsMode:
+@@ -3048,6 +3250,99 @@
+ 	}
+ #endif
+ 	}
++	if (__atomic_load_n(&enuma_pid1_lock_ready, __ATOMIC_ACQUIRE)) {
++		VCPUTC_LOCK_LOCK();
++		ep_console_leave(&enuma_pid1_console, ep_first_mapping, ep_boot_owned);
++		VCPUTC_LOCK_UNLOCK();
++	} else {
++		ep_console_leave(&enuma_pid1_console, ep_first_mapping, ep_boot_owned);
++	}
++	__atomic_store_n(&enuma_bp_vc_owner, THREAD_NULL, __ATOMIC_RELEASE);
++	return op == kPEReleaseScreen || op == kPEDisableScreen ? stop || gui :
++	    op == kPEAcquireScreen || op == kPEEnableScreen || op == kPETextScreen ? 0 : -1;
++}
++
++typedef void (*enuma_screen_hook)(PE_Video *, unsigned int);
++static void
++enuma_bp_screen_reserved(PE_Video *info, unsigned int op, bool attach_bootstrap, bool gui,
++    enuma_screen_hook before, enuma_screen_hook after)
++{
++	if (before)
++		before(info, op);
++	bool stop = (info || (op == kPEReleaseScreen && !attach_bootstrap) ||
++	    op == kPEDisableScreen) &&
++	    __atomic_load_n(&enuma_bp_mode, __ATOMIC_ACQUIRE) == 2;
++	int paused = enuma_bp_screen_apply(info, op, stop, gui);
++	if (after)
++		after(info, op);
++	bp_transition_finish(&enuma_bp_gate, stop, gui, paused);
++}
++
++static __attribute__((noinline)) int
++enuma_bp_screen(PE_Video *info, unsigned int op, bool attach_bootstrap, bool gui)
++{
++	if (!gui) {
++		int error = enuma_bp_screen_begin(attach_bootstrap);
++		if (error)
++			return error;
++	}
++	enuma_bp_screen_reserved(info, op, attach_bootstrap, gui, NULL, NULL);
++	return 0;
++}
++
++extern int enuma_bp_pe_screen(PE_Video *, unsigned int, enuma_screen_hook, enuma_screen_hook);
++int
++enuma_bp_pe_screen(PE_Video *info, unsigned int op,
++    enuma_screen_hook before, enuma_screen_hook after)
++{
++	int error = enuma_bp_screen_begin(false);
++	if (error)
++		return error;
++	enuma_bp_screen_reserved(info, op, false, false, before, after);
++	return 0;
++}
++
++void
++initialize_screen(PE_Video *info, unsigned int op)
++{
++	/* Startup's void text/acquire requests are best-effort; no replay or BP
++	 * start follows here. PE uses its status-returning transaction above. */
++	(void)enuma_bp_screen(info, op, false, false);
++}
++
++bool enuma_live_mapping_valid(const PE_Video *);
++bool
++enuma_live_mapping_valid(const PE_Video *video)
++{
++	uint32_t state = __atomic_load_n(&enuma_bp_gate.state, __ATOMIC_ACQUIRE);
++	return video && (state & BP_GUI) && !(state & BP_PANIC) &&
++	    enuma_bp_map.base == (volatile unsigned char *)(uintptr_t)vinfo.v_baseaddr &&
++	    enuma_bp_map.width == vinfo.v_width && enuma_bp_map.height == vinfo.v_height &&
++	    enuma_bp_map.stride == vinfo.v_rowbytes && vinfo.v_depth == 32 &&
++	    vinfo.v_physaddr == video->v_baseAddr && vinfo.v_width == video->v_width &&
++	    vinfo.v_height == video->v_height && vinfo.v_rowbytes == video->v_rowBytes &&
++	    video->v_depth == 32 && !video->v_rotate;
++}
++
++extern bool enuma_bp_gui_take(const PE_Video *);
++bool
++enuma_bp_gui_take(const PE_Video *video)
++{
++	int reservation = bp_gui_begin(&enuma_bp_gate, vm_initialized && enuma_bp_waitable());
++	if (reservation != BP_GUI_PENDING)
++		return reservation == BP_GUI_OWNED;
++	bp_transition_drain(&enuma_bp_gate, enuma_bp_wait, NULL);
++	uint32_t state = __atomic_load_n(&enuma_bp_gate.state, __ATOMIC_ACQUIRE);
++	if ((state & BP_PANIC) || vinfo.v_physaddr != video->v_baseAddr ||
++	    vinfo.v_width != video->v_width || vinfo.v_height != video->v_height ||
++	    vinfo.v_rowbytes != video->v_rowBytes || vinfo.v_depth != 32 || vinfo.v_rotate) {
++		bp_transition_finish(&enuma_bp_gate, false, false, -1);
++		return false;
++	}
++	/* The stock kPEReleaseScreen switch and ep leave run before ownership
++	 * publication; serial-routing policy is not a pixel release signal. */
++	return enuma_bp_screen(NULL, kPEReleaseScreen, false, true) == 0 &&
++	    !(__atomic_load_n(&enuma_bp_gate.state, __ATOMIC_ACQUIRE) & BP_PANIC);
+ }
+ 
+ void vcattach(void); /* XXX gcc 4 warning cleanup */
+@@ -3082,11 +3377,11 @@
+ 	if (gc_graphics_boot == FALSE) {
+ 		long index;
+ 
+-		if (gc_acquired) {
+-			initialize_screen(NULL, kPEReleaseScreen);
+-		}
+-
+-		initialize_screen(NULL, kPEAcquireScreen);
++		if (gc_acquired && enuma_bp_screen(NULL, kPEReleaseScreen, true, false))
++			return;
++
++		if (enuma_bp_screen(NULL, kPEAcquireScreen, true, false))
++			return;
+ 
+ 		for (index = 0; index < msgbufp->msg_bufx; index++) {
+ 			if (msgbufp->msg_bufc[index] == '\0') {
+@@ -3100,6 +3395,7 @@
+ 			}
+ 		}
+ 	}
++	enuma_bp_start();
+ }
+ 
+ #if defined(XNU_TARGET_OS_OSX)
