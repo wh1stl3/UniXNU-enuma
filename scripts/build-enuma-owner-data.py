@@ -193,6 +193,8 @@ def build(out):
         for name in ('build-enuma-ram-block-store.py', 'build-enuma-ufs-observe.py'):
             board, n = re.subn(r'^\s*"' + re.escape(name) + r'",\n', '', board, flags=re.M)
             require(n == 1, 'unexpected archive recipe: ' + name)
+        board, n = re.subn(r'^store_provider = "(?:stub|r64)"$', 'store_provider = "r64"', board, flags=re.M)
+        require(n == 1, 'unexpected store provider selection')
         # Runtime enuma provider reads pmgr; unchanged host payload guard reads
         # sheng-pmgr. Both get exactly one value 2; neither name substitutes for
         # the other, and no new runtime alias is invented.

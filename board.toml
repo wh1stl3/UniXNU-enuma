@@ -17,6 +17,9 @@ include = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "XnuPrelink", "DarwinBoot",
 
 [kernel]
 defconfig = "enuma_defconfig"
+# Deep 判定：RAM-root + observation 用 stub，持久 Data 用 r64；两者不能同时提供六个 store 符号。
+# stub 不支持持久 store；r64 的选择本身不放行持久化或设备操作。
+store_provider = "stub"
 # 数组整体替换：必须写全四层片段（arch→soc→os），device defconfig 最后应用（官方 porting/migration 第 4 步）。
 config_fragments = ["arch:configs/common.config", "soc:configs/sm8250.config", "os:configs/ipados.config"]
 # 数组整体替换：os 层指向 device 本地 os-series（省略 zzz-boot-progress，保留两个 XnuPrelink ABI 补丁），

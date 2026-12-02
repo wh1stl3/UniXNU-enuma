@@ -13,6 +13,8 @@ import sys
 import tempfile
 import uuid
 
+from enuma_store_provider import selected
+
 
 def sha256(path):
     digest = hashlib.sha256()
@@ -23,6 +25,9 @@ def sha256(path):
 
 
 def main():
+    if selected() == "stub":
+        print("stub store provider selected; skipping r64 VerifiedRoot archive")
+        return
     device = Path(os.environ["UNIXNU_DEVICE"]).resolve()
     tree = Path.cwd()
     reports = [
