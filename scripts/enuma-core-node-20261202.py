@@ -86,6 +86,23 @@ def run(argv, **kwargs):
     subprocess.run([str(item) for item in argv], check=True, **kwargs)
 
 
+def write_headers_archive(output, source, sdk, objroot):
+    def normalize(info):
+        info.mtime = 0
+        info.uid = info.gid = 0
+        info.uname = info.gname = ""
+        info.pax_headers.pop("mtime", None)
+        return info
+
+    def source_filter(info):
+        return None if ".git" in Path(info.name).parts else normalize(info)
+
+    with tarfile.open(output, "w") as archive:
+        archive.add(source, arcname="source", filter=source_filter)
+        archive.add(sdk, arcname="fakeroot", filter=normalize)
+        archive.add(objroot, arcname="build/ios-obj", filter=normalize)
+
+
 def headers(output):
     spec = importlib.util.spec_from_file_location("legacy_header_regen", REGEN)
     regen = importlib.util.module_from_spec(spec)
@@ -112,12 +129,7 @@ def headers(output):
     for name in ("IOBufferMemoryDescriptor.h", "IOMemoryDescriptor.h", "IOMemoryMap.h",
                  "IOService.h", "OSObject.h"):
         shutil.copyfile(objroot / "EXPORT_HDRS/iokit/DriverKit" / name, old_driverkit / name)
-    with tarfile.open(output, "w") as archive:
-        def exclude_git(info):
-            return None if ".git" in Path(info.name).parts else info
-        archive.add(regen.XNU, arcname="source", filter=exclude_git)
-        archive.add(regen.SDK, arcname="fakeroot")
-        archive.add(objroot, arcname="build/ios-obj")
+    write_headers_archive(output, regen.XNU, regen.SDK, objroot)
 
 
 def unpack_headers(archive, directory):

@@ -21,7 +21,7 @@ class CoreKernelInputsTest(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.device = Path(self.temp.name) / "device"
         (self.device / "inputs").mkdir(parents=True)
-        store = self.device / "out/enuma-core-ext"
+        store = self.device.parent / "external/enuma-core-ext"
         store.mkdir(parents=True)
         (self.device / "inputs/enuma-core-ext").symlink_to(store, target_is_directory=True)
         (self.device / "profiles/enuma-core").mkdir(parents=True)
@@ -57,12 +57,12 @@ class CoreKernelInputsTest(unittest.TestCase):
         with mock.patch.object(subprocess, "check_output", return_value="0" * 40):
             with self.assertRaisesRegex(ValueError, "source revision mismatch"):
                 module.prepare(self.device, self.device / "repo")
-        self.assertFalse((self.device / "out/enuma-core-ext/sheng-21H461").exists())
+        self.assertFalse((self.device.parent / "external/enuma-core-ext/sheng-21H461").exists())
 
     def test_bad_existing_blob_is_not_overwritten(self):
         with mock.patch.object(subprocess, "check_output", side_effect=self.git):
             module.prepare(self.device, self.device / "repo")
-        target = self.device / "out/enuma-core-ext/sheng-21H461" / next(iter(self.data))
+        target = self.device.parent / "external/enuma-core-ext/sheng-21H461" / next(iter(self.data))
         target.write_bytes(b"keep")
         with self.assertRaisesRegex(ValueError, "source digest mismatch"):
             module.prepare(self.device, self.device / "repo")
@@ -77,7 +77,9 @@ class CoreKernelInputsTest(unittest.TestCase):
     def test_foreign_store_link_is_rejected(self):
         link = self.device / "inputs/enuma-core-ext"
         link.unlink()
-        link.symlink_to(self.device / "profiles", target_is_directory=True)
+        old_store = self.device / "out/enuma-core-ext"
+        old_store.mkdir(parents=True)
+        link.symlink_to(old_store, target_is_directory=True)
         with self.assertRaisesRegex(ValueError, "store is not prepared"):
             module.prepare(self.device, self.device / "repo")
 

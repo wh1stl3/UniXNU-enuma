@@ -29,9 +29,10 @@ def prepare(device, repo):
     if set(selected) != set(trace.BLOBS):
         raise ValueError("expected exactly the five pinned sheng source blobs")
 
-    store = device / "out/enuma-core-ext"
+    store = device.parent / "external/enuma-core-ext"
     link = device / "inputs/enuma-core-ext"
-    if store.is_symlink() or not link.is_symlink() or link.resolve() != store.resolve():
+    if (store.parent.is_symlink() or store.is_symlink() or not link.is_symlink()
+            or link.resolve() != store.resolve()):
         raise ValueError("core external input store is not prepared")
     target = store / "sheng-21H461"
     if target.is_symlink():

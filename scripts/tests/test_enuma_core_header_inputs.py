@@ -1,7 +1,9 @@
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
+import tarfile
 import tempfile
 import unittest
 
@@ -48,7 +50,8 @@ class CoreHeaderInputsTest(unittest.TestCase):
         self.assertEqual(module.prepare(self.device, self.cache), 30)
         link = self.device / "inputs/enuma-core-ext"
         self.assertTrue(link.is_symlink())
-        self.assertEqual(link.resolve(), self.device / "out/enuma-core-ext")
+        self.assertEqual(link.resolve(), self.root / "external/enuma-core-ext")
+        self.assertFalse((self.device / "out/enuma-core-ext").exists())
         for entry in self.entries:
             self.assertEqual(hashlib.sha256((self.device / entry["path"]).read_bytes()).hexdigest(),
                              entry["sha256"])
@@ -57,7 +60,7 @@ class CoreHeaderInputsTest(unittest.TestCase):
         (self.cache / sorted(module.MANIFESTS)[0]).write_bytes(b"modified")
         with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
             module.prepare(self.device, self.cache)
-        self.assertFalse((self.device / "out/enuma-core-ext").exists())
+        self.assertFalse((self.root / "external/enuma-core-ext").exists())
 
     def test_existing_copies_do_not_need_old_sources(self):
         self.assertEqual(module.prepare(self.device, self.cache), 30)
@@ -77,7 +80,7 @@ class CoreHeaderInputsTest(unittest.TestCase):
             module.prepare(self.device, self.cache)
 
     def test_existing_different_file_is_not_overwritten(self):
-        target = self.device / "out/enuma-core-ext/headers-20261202/regen.py"
+        target = self.root / "external/enuma-core-ext/headers-20261202/regen.py"
         target.parent.mkdir(parents=True)
         target.write_bytes(b"keep")
         with self.assertRaisesRegex(ValueError, "refusing to overwrite"):
@@ -85,16 +88,49 @@ class CoreHeaderInputsTest(unittest.TestCase):
         self.assertEqual(target.read_bytes(), b"keep")
 
     def test_foreign_input_link_is_rejected(self):
-        (self.device / "inputs/enuma-core-ext").symlink_to(self.cache, target_is_directory=True)
+        old_store = self.device / "out/enuma-core-ext"
+        old_store.mkdir()
+        (self.device / "inputs/enuma-core-ext").symlink_to(old_store, target_is_directory=True)
         with self.assertRaisesRegex(ValueError, "points elsewhere"):
             module.prepare(self.device, self.cache)
 
+    def test_symlinked_external_parent_is_rejected(self):
+        (self.root / "external").symlink_to(self.device / "out", target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "store must not be a symlink"):
+            module.prepare(self.device, self.cache)
+
     def test_symlinked_store_directory_is_rejected(self):
-        target = self.device / "out/enuma-core-ext"
-        target.mkdir()
+        target = self.root / "external/enuma-core-ext"
+        target.mkdir(parents=True)
         (target / ".cache").symlink_to(self.cache, target_is_directory=True)
         with self.assertRaisesRegex(ValueError, "store directory must not be a symlink"):
             module.prepare(self.device, self.cache)
+
+    def test_archive_repeated_with_different_mtimes(self):
+        node_path = SCRIPT.parent / "enuma-core-node-20261202.py"
+        node_spec = importlib.util.spec_from_file_location("core_headers_test", node_path)
+        node = importlib.util.module_from_spec(node_spec)
+        node_spec.loader.exec_module(node)
+        source, sdk, objroot = (self.root / name for name in ("source", "sdk", "objroot"))
+        for path in (source, sdk, objroot, source / ".git"):
+            path.mkdir()
+        for path in (source / "z.h", source / "a.h", source / ".git/config",
+                     sdk / "sdk.h", objroot / "object.h"):
+            path.write_bytes(path.name.encode())
+        first, second = self.root / "first.tar", self.root / "second.tar"
+        node.write_headers_archive(first, source, sdk, objroot)
+        for path in (source, sdk, objroot, source / "a.h", sdk / "sdk.h"):
+            os.utime(path, (123456789, 123456789))
+        node.write_headers_archive(second, source, sdk, objroot)
+        self.assertEqual(hashlib.sha256(first.read_bytes()).digest(),
+                         hashlib.sha256(second.read_bytes()).digest())
+        with tarfile.open(first) as archive:
+            members = archive.getmembers()
+            self.assertEqual([m.name for m in members[:3]],
+                             ["source", "source/a.h", "source/z.h"])
+            self.assertFalse(any(".git" in Path(m.name).parts for m in members))
+            self.assertTrue(all((m.mtime, m.uid, m.gid, m.uname, m.gname) ==
+                                (0, 0, 0, "", "") for m in members))
 
 
 if __name__ == "__main__":

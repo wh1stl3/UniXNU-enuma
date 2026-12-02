@@ -1,6 +1,8 @@
 /local.toml
 /out/
+# The sibling external store is outside this repository; ignore its local alias.
 /inputs/enuma-core-ext
+/external/
 /build/
 /.cache/
 /.bk-cache/

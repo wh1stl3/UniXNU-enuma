@@ -39,9 +39,9 @@ def prepare(device, old_cache):
     if len(selected) != 30 or len(blobs) != 26 or {rel for rel, _ in selected} != expected_names | set(blobs):
         raise ValueError("expected one generator, three manifests and 26 distinct blobs")
 
-    target = device / "out/enuma-core-ext"
+    target = device.parent / "external/enuma-core-ext"
     link = device / "inputs/enuma-core-ext"
-    if target.is_symlink():
+    if target.parent.is_symlink() or target.is_symlink():
         raise ValueError(f"store must not be a symlink: {target}")
     if link.is_symlink():
         if link.resolve() != target.resolve():

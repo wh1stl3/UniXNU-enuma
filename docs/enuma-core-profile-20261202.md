@@ -121,7 +121,7 @@ buildkit 单测 14 项、设备仓显式重建脚本单测 13 项均 exit 0；`r
 
 ## 头生成输入受控副本（2026-12-02）
 
-状态 `self-checked`。30 个固定输入的声明路径为 `inputs/enuma-core-ext/` 下的相对路径；本地将其链接到 `out/enuma-core-ext/`，实体和链接均不入 Git，符合 Apple 派生内容只保留本地 `out/` 的约束。准备器 `python3 -B scripts/prepare-enuma-core-ext-20261202.py` 从上面的旧路径复制、逐项检查 profile 的 SHA-256 和 26 个 Git blob SHA-1，拒绝覆盖已有的不同文件；它不联网、也不修改旧源。首次准备仍依赖所列旧缓存，并未证明这些来源可以在没有旧缓存时重建。
+状态 `self-checked`。30 个固定输入的声明路径为 `inputs/enuma-core-ext/` 下的相对路径；当时本地将其链接到 `out/enuma-core-ext/`，实体和链接均不入 Git。后续实体位置见文末迁移记录。准备器 `python3 -B scripts/prepare-enuma-core-ext-20261202.py` 从上面的旧路径复制、逐项检查 profile 的 SHA-256 和 26 个 Git blob SHA-1，拒绝覆盖已有的不同文件；它不联网、也不修改旧源。首次准备仍依赖所列旧缓存，并未证明这些来源可以在没有旧缓存时重建。
 
 `headers` 适配器实际从新入口加载 `regen.py`，并在调用其 `prepare()` 前覆盖其旧缓存根目录。这里 `external` 也用于本地生成脚本以遵从该批输入的分类约定；脚本本身是本项目实验工作流产物，并非 Apple 组件。其 SHA-256 为 `080f19c3e013d33189b24300bad2b2a8261bace8573776e66700c36ed562f453`，来源是 `docs/build-headers-regen-20261202.md` 记录的本地头生成工作流。
 
@@ -194,12 +194,26 @@ WSL root 下的声明检查为 120 项、0 内容失败、16 个历史依赖；`
 | `EnumaIpc.inc` | 当前 `package/` 副本不同（`bb2e4707…`），同一 exec 补丁恢复旧版本（`df1a0d2b…`）；该值也等于仓库 `2d8080e9593c78a711bef4df037b323c7e7450e8` 的同名文件。 |
 | `owner-data-volume.h` | 使用固定 UniXNU 官方生成器和候选三个 UUID 在私有工作目录生成；目标 SHA-256 `eb84a4f9…`。 |
 
-五个上游源文件暂为本地受控外部输入，置于 `inputs/enuma-core-ext/sheng-21H461/`（实体位于忽略的 `out/enuma-core-ext/`），不入 Git。来源为 `UniXNU/UniXNU-sheng@da9fab96aea0b5dcdb3bef730b10397276514dac`：`BootProcessProbe.c` 为 BSD-2-Clause-Patent，`BootUiTraceProbe.c`、两个 `BootUiTrace*.h` 和 `BootProgress.c` 为 MIT；文件 SHA-256 见 profile，Git blob ID 见 `trace-stage.py`。`scripts/prepare-enuma-core-kernel-inputs-20261202.py` 从固定本地 Git 对象库准备，先校验 revision、Git blob SHA-1 和声明的 SHA-256，拒绝覆盖不匹配文件；已准备好后可脱离该对象库复用，不代表首次准备摆脱该历史来源。构建时对生成片段再核对历史 SHA-256。固定上游源与原始 `trace-stage.py` 的适配仅在私有目录应用隔离补丁，不改历史候选或默认 series。
+五个上游源文件暂为本地受控外部输入，置于 `inputs/enuma-core-ext/sheng-21H461/`（当时实体位于忽略的 `out/enuma-core-ext/`），不入 Git。来源为 `UniXNU/UniXNU-sheng@da9fab96aea0b5dcdb3bef730b10397276514dac`：`BootProcessProbe.c` 为 BSD-2-Clause-Patent，`BootUiTraceProbe.c`、两个 `BootUiTrace*.h` 和 `BootProgress.c` 为 MIT；文件 SHA-256 见 profile，Git blob ID 见 `trace-stage.py`。`scripts/prepare-enuma-core-kernel-inputs-20261202.py` 从固定本地 Git 对象库准备，先校验 revision、Git blob SHA-1 和声明的 SHA-256，拒绝覆盖不匹配文件；已准备好后可脱离该对象库复用，不代表首次准备摆脱该历史来源。构建时对生成片段再核对历史 SHA-256。固定上游源与原始 `trace-stage.py` 的适配仅在私有目录应用隔离补丁，不改历史候选或默认 series。
 
-WSL root 下 `PYTHONPATH=/mnt/d/Code/PortingiOS/buildkit python3 -B -m bk check inputs --profile=profiles/enuma-core/profile.json --deny-history` 为 125 个唯一声明、0 个内容错误、0 个按声明路径识别的历史依赖，exit 0（`self-checked`）。这仍是词法计数，不追踪实际文件打开；本地受控输入的实体位于 `out/`，头输入首次准备还依赖旧缓存，不能据此宣称整个构建闭包没有历史来源。
+WSL root 下 `PYTHONPATH=/mnt/d/Code/PortingiOS/buildkit python3 -B -m bk check inputs --profile=profiles/enuma-core/profile.json --deny-history` 为 125 个唯一声明、0 个内容错误、0 个按声明路径识别的历史依赖，exit 0（`self-checked`）。这仍是词法计数，不追踪实际文件打开；当时本地受控输入的实体位于 `out/`，头输入首次准备还依赖旧缓存，不能据此宣称整个构建闭包没有历史来源。
 
 迁移前基线、仓库源码及补丁一类、控制台生成一类分别在 `out/enuma-core-deps-baseline-20261202/`、`out/enuma-core-deps-source-20261202/`、`out/enuma-core-deps-generated-20261202/` 以 `--to=kernel-objects --cache=off` 执行，均实际运行 `headers` 与 `kernel-objects`、exit 0。三个 `kern_exec.o` SHA-256 均为 `f1de13e32991ebfe3b2e780ce6f73bc011dab8417651e80287759370434e43de`，三个 `video_console.o` 均为 `9feb21a9d5524c170b35a7a03f32a57d61a36004db9f4b72107a41c110a6348a`。**中间 `headers.tar` 不同**：基线与源码类 SHA-256 分别为 `3862e715d9522219f209425e48fed32ca548c976520e387b58fc85d639f91152` 和 `d36245a475100c2581fefa6d39f722a113bee9d414094eeb3ac440506cb3b4d4`；两者均有 7173 个成员，首个成员 `source` 的 mtime 不同。未逐项比较 tar 内容，不能把全部差异归因于时间戳。结果均为 `self-checked`，不代表独立复核。
 
 最终 profile 另在新目录 `out/enuma-core-deps-final-20261202/` 以同一命令无缓存执行了 `headers` 和 `kernel-objects`，exit 0；两个最终对象分别与基线 `cmp` exit 0，SHA-256 与上一段相同。最终 `headers.tar` SHA-256 为 `ce9238a4f015218da53b878f25a60a3a14a88f7c2f32d87432ffa31ba616164b`，不是基线归档。新增输入及生成器单测 11 项、原头输入单测 7 项、重建脚本单测 13 项和 buildkit 单测 14 项 exit 0；两种本地输入准备器重复执行 exit 0。构建前后 UniXNU HEAD 均为 `693f5d9cae8a408dd18b39f3f9fdc4228c934241`，本地 `origin/HEAD` 为 `47657585ad2b357de7d544e7bd94057d0cef6c13`；没有联网刷新。没有执行内核链接、打包或设备操作。
 
 独立 verifier 应在 WSL root 下重新准备两类输入，运行上述 `--deny-history` 检查和 `python3 -B -m unittest discover -s scripts/tests -p 'test_enuma_core_kernel_inputs.py' -v`，并在新目录运行 `PYTHONPATH=/mnt/d/Code/PortingiOS/buildkit python3 -B -m bk build --profile=../../profiles/enuma-core --to=kernel-objects --cache=off`，对 `out/current/kernel-objects-{0,1}.bin` 与上述基线逐个 `cmp`。独立 verifier 与启动链/并发内容的 deep review 均尚未执行；此记录不授权部署。
+
+## 仓外实体与归档时间归一化（2026-12-02）
+
+按本轮对这组输入的明确授权，将原 `out/enuma-core-ext/` 的 35 个文件整体移至 `D:/Code/PortingiOS/enuma/external/enuma-core-ext/`；逐文件 SHA-256 在移动前后相同。`inputs/enuma-core-ext` 现以 `../../external/enuma-core-ext` 指向该仓外实体。原 `out/enuma-core-ext/` 已不存在；两个准备器改用新位置并重复运行各两次，均 exit 0。设备仓 `.gitignore` 排除链接与仓内同名目录；仓外 `external/.gitignore` 提供通配排除规则，该目录目前不在 Git 仓库中，此文件也不属于本次 Git 提交。
+
+实际 `--deny-history` 为 125 个唯一声明、0 内容错误、0 条历史声明，exit 0。另解析这 125 条声明的顶层真实路径，0 条位于任何 `out` 路径中，其中 35 条位于上述仓外实体；该检查不追踪目录内链接或构建时的间接读取。保留的历史准备源和构建产物仍在其他 `out/` 路径，例如 `out/headers-20261202/regen.py`，未修改快照；首次准备仍依赖旧来源，不能声称完整构建闭包无历史依赖。
+
+`headers` 归档各成员的 mtime、uid、gid 归零，所有者名称置空；Python `tarfile` 的目录遍历按名称排序，source 仍排除 `.git`。归一化前最终归档 SHA-256 为 `ce9238a4f015218da53b878f25a60a3a14a88f7c2f32d87432ffa31ba616164b`。从本次第一次构建的同一生成树连续归档两次，两个 `sha256sum` 均为 `e785d74e9c4896e3c26fb252df0777be265f261cd7b39197ef92ce6c87d532bb`，且与第一次构建归档 `cmp` 相同。不同 mtime 的小样本归档单测也相同。
+
+**独立头生成仍不满足归档哈希相等**：在两个新目录分别无缓存生成的 tar 为 `e785d74e9c4896e3c26fb252df0777be265f261cd7b39197ef92ce6c87d532bb` 和 `82a86a86b44db9c2dda660c56b68a2b801c5cd51f3739513b4f876bde43c63af`。两者均有 7,173 个同名成员，所有 mtime、所有者元数据相同，但 36 个成员内容不同；第一个是 `build/ios-obj/DEVELOPMENT_ARM64_BCM2837/bsd/DEVELOPMENT/Makefile`。历史归档比较显示这些差异还包括私有构建路径和宿主工具二进制。仅归一化 tar 元数据不消除这些内容差异；跨独立头生成的可复现性尚未闭合。
+
+第一次在 `out/enuma-core-outside-normalize-20261202-r1/` 运行 `PYTHONPATH=/mnt/d/Code/PortingiOS/buildkit python3 -B -m bk build --profile=../../profiles/enuma-core --to=kernel-objects --cache=off`，执行 `headers` 和 `kernel-objects`，无复用、exit 0。两个对象与 `out/enuma-core-deps-baseline-20261202/out/current/` 对应对象 `cmp` 相同：`kern_exec.o` SHA-256 `f1de13e32991ebfe3b2e780ce6f73bc011dab8417651e80287759370434e43de`，`video_console.o` SHA-256 `9feb21a9d5524c170b35a7a03f32a57d61a36004db9f4b72107a41c110a6348a`。第二次在同级 `out/enuma-core-outside-normalize-20261202-r2/` 执行 `--to=headers --cache=off`，执行 `headers`、无复用、exit 0。两类准备器、头输入与内核输入单测均为 `self-checked`。
+
+构建前后固定 UniXNU HEAD 均为 `693f5d9cae8a408dd18b39f3f9fdc4228c934241`；两次网络查询上游 HEAD 均为 `137740473de6ce9026484f69eb3c5d1703cf77ee`，未更新基座。未接设备；独立 verifier 尚未复跑。
