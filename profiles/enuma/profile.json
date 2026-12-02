@@ -1,0 +1,61 @@
+{
+  "root": "../..",
+  "board": "board.toml",
+  "status": "blocked",
+  "blocked_reason": "live.py 仍读取未闭合的历史输出与 XNU 工作树",
+  "capabilities": {"images": ["boot"]},
+  "inputs": [
+    {
+      "path": "board.toml",
+      "sha256": "ff9d1bec8c75f91c510845500b2110ed1c7790a4fec660a6bb067db6afa5540b",
+      "bytes": 9189
+    },
+    {
+      "inventory": "inputs/enuma-legacy/inventory.json",
+      "sha256": "cd6b3847f6ed6afa14640fb0c297c80a90b5763a824f278ace18f5b76d573f00",
+      "bytes": 284989
+    },
+    {
+      "path": "candidates/shengufs-r64-source-20261129/Source/native/NativeUfs.cpp",
+      "sha256": "7ec57752896a57621ba02a14449a8b81fd15a79a8e0b5a92576c8b2548dfab6b",
+      "bytes": 141789
+    },
+    {
+      "path": "out/ufs-sm8250-ustack-20261124-r64/objects/libShengUfs.a",
+      "sha256": "cef82e0a3093f5e5dd563b328cc140c5a66847183a2ca3c90d1b22282a098b89",
+      "bytes": 526528
+    },
+    {
+      "path": "out/ufs-sm8250-launchd-data-20261119-r1/self-check/libRamBlock.a",
+      "sha256": "6f4fda373f69e8b2ba557bbc5a1381784da149e3d4646ac82a6938d2be507395",
+      "bytes": 305832
+    },
+    {
+      "path": "out/bootprogress-lsw-exact-20261201-c/boot.img",
+      "sha256": "de489be86efa6e8e385a07d33c1ea8198efd6e40f492651058fba0051d69936e",
+      "bytes": 169951232
+    },
+    {
+      "path": "out/keystore-panel-20261127-r1/commands.json",
+      "sha256": "fb7fa42d142b4fa4c915430fd2897a7a0d3d5ff32d67659ffe0c81f700cc6265",
+      "bytes": 80558
+    }
+  ],
+  "tools": {
+    "definition": {
+      "path": "scripts/build-kernel-local.sh",
+      "prerequisites": "WSL, UniXNU checkout, configured toolchain and device inputs; this is a kernel build entry, not a buildkit adapter",
+      "history_dependencies": "UniXNU out tree and locally configured build inputs"
+    },
+    "payload": {
+      "path": "candidates/enuma-data-store-20261201/build.py",
+      "prerequisites": "live.py and the pinned candidate inputs, toolchain and XNU work tree; not a standalone buildkit adapter",
+      "history_dependencies": "live.py imports the live-banner recipe and reads historical out archives, objects and reference boot image"
+    },
+    "bootimg": {
+      "path": "candidates/bootprogress-live-banner-20261128/build.py",
+      "prerequisites": "WSL toolchain, packaging helper, pinned XNU work tree and candidate inputs; not a standalone buildkit adapter",
+      "history_dependencies": "historical bb-kdebug and display outputs, reference boot image and XNU work tree"
+    }
+  }
+}
