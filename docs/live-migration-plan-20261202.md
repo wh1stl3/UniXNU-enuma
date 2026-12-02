@@ -261,3 +261,165 @@ mkdir "$RUN/objects" "$RUN/definition" "$RUN/payload" "$RUN/bootimg"
 - **高风险边界**：UFS/store 源中存在 DMA、传输锁和窗口语义，live display 有并发与启动钩子。迁移只允许保持既有字节/行为，不扩大开关、owner binding 或持久化主张；实际触及相关代码/接线须有具体任务 brief 和 `deep_reviewer` 审查。core PASS、旧设备观察及本方案均不能替代最终候选审查。
 
 建议独立 `verifier` 在实现完成后复跑步骤 1–6、检查实际文件访问和三个 fixture，再核验完整 profile 的真实 R1–R4；此前状态仍为 `self-checked`。
+
+## 990 个旧 XNU 对象的复核（2026-12-02）
+
+状态：`self-checked`。本轮只读已有源码、Makefile 和对象，未构建、未接设备。**990 项都是历史 XNU 构建树内的对象，且现存历史 Makefile 对 990 项均有对应生成规则；这不等于已证明干净 `make build` 能重建相同字节，也不等于只剩 13 个对象和三个节点需要迁移。** XNU pin 为 `d8b80295118ef25ac3a784134bcf95cd8e88109f`。本次核对的 `out/data-arkv-rebuild-20261201-on1/link.filelist` 有 1,008 行、SHA-256 为 `bd9aa3ea59093fa7da7da6620bf76fe4460524093f7074f85758ce7a253b663a`；按 `/tree/build/xnu/ios-obj/` 分出 990 行，其原始路径目前均可读取。其余 18 行是上文 13 个旧候选替换对象和 5 个本轮对象；13 项及行号以“旧清单以外的链接与编译输入”表为准。
+
+### 随机样本与来源
+
+按 filelist 顺序组成 990 项，用 Python `random.Random(20261202).sample(items, 30)` 无放回抽样，再按原行号排序。30 项均有历史 Makefile 的对象生成规则；中断构建生成的 Makefile 对这 30 项也有相同规则。下表中的路径是规则依赖，源路径相对 XNU 根；`生成`表示先由构建过程产生的源码，并非候选对象。**这 30 项在两棵对照输出树中均未生成，因此没有同名同哈希样本。**
+
+| filelist 行 | 对象 | 规则的源或生成输入 |
+|---:|---|---|
+| 9 | `kdp_udp.o` | `osfmk/kdp/kdp_udp.c` |
+| 12 | `out_buffer.o` | `osfmk/kdp/output_stages/out_buffer.c` |
+| 38 | `mach_debug.o` | `osfmk/ipc/mach_debug.c` |
+| 72 | `exclaves_upcalls.o` | `osfmk/kern/exclaves_upcalls.c` |
+| 80 | `ipc_misc.o` | `osfmk/kern/ipc_misc.c` |
+| 139 | `remote_time.o` | `osfmk/kern/remote_time.c` |
+| 158 | `memory_entry_server.o` | 生成 `mach/memory_entry_server.c` |
+| 163 | `corpse.o` | `osfmk/corpses/corpse.c` |
+| 175 | `telemetry_notification_user.o` | 生成 `mach/telemetry_notification_user.c` |
+| 247 | `ccdrbg_nisthmac.o` | `osfmk/corecrypto/ccdrbg_nisthmac.c` |
+| 248 | `ccdigest_init.o` | `osfmk/corecrypto/ccdigest_init.c` |
+| 314 | `pal_routines.o` | `osfmk/arm/pal_routines.c` |
+| 323 | `status_shared.o` | `osfmk/arm/status_shared.c` |
+| 324 | `commpage.o` | `osfmk/arm/commpage/commpage.c` |
+| 347 | `dtrace_ptss.o` | `bsd/dev/dtrace/dtrace_ptss.c` |
+| 386 | `vfs_xattr.o` | `bsd/vfs/vfs_xattr.c` |
+| 491 | `tcp_sack.o` | `bsd/netinet/tcp_sack.c` |
+| 524 | `esp_chachapoly.o` | `bsd/netinet6/esp_chachapoly.c` |
+| 566 | `init_sysent.o` | 生成 `init_sysent.c` |
+| 579 | `kern_debug.o` | `bsd/kern/kern_debug.c` |
+| 583 | `kern_event.o` | `bsd/kern/kern_event.c` |
+| 636 | `sys_persona.o` | `bsd/kern/sys_persona.c` |
+| 683 | `kern_ecc.o` | `bsd/kern/kern_ecc.c` |
+| 695 | `bind_vnops.o` | `bsd/miscfs/bindfs/bind_vnops.c` |
+| 705 | `netns.o` | `bsd/skywalk/namespace/netns.c` |
+| 717 | `cuckoo_hashtable_test.o` | `bsd/skywalk/lib/cuckoo_hashtable_test.c` |
+| 762 | `nx_netif_filter_native.o` | `bsd/skywalk/nexus/netif/nx_netif_filter_native.c` |
+| 890 | `IODMACommand.iig.cpo` | 生成 `DriverKit/IODMACommand.iig.cpp` |
+| 913 | `IOCommandQueue.cpo` | `iokit/Kernel/IOCommandQueue.cpp` |
+| 941 | `Tests.cpo` | `iokit/Tests/Tests.cpp` |
+
+26 个直接源在当前干净 series 树和当前历史源码树中逐字节相同；其中 24 个与 pin 的 Git blob 相同，`commpage.c` 和 `bind_vnops.c` 与原始 pin 不同、两棵当前树相同。series 已修改源码，因此“标准 make 规则”不能理解为“未打补丁的原版 XNU”。当前历史源码树的文件可在对象构建后变化，上述源比较不单独证明历史对象当时的全部输入。其余四个样本使用构建生成源，规则可见于对应 `DEVELOPMENT/Makefile`。
+
+### 现存对象逐项覆盖及差异
+
+下表把 990 条逐项映射到各 `ios-obj`，同时按整个该目录树的 `.o`/`.cpo` 基名搜索；同名项比较 SHA-256。它是**现存不完整树的覆盖率，不是完整干净构建的成功率**。
+
+| 输出树 | 同名且同哈希 | 同名但哈希不同 | 无同名对象 |
+|---|---:|---:|---:|
+| `out/clean-xnu-20261202/tree/build/xnu/ios-obj/` | 0 | 0 | 990 |
+| `out/headers-20261202/experiment/build/ios-obj/` | 1 | 63 | 926 |
+
+干净树仅做源码、fakeroot 与头准备，不是完整对象构建；中断树来自复制的历史源码和 fakeroot，并非干净 series 树。中断构建的 Makefile 当前覆盖 900 项规则，另外 90 项对应的 Makefile 当时未生成；历史树的 990 项规则均存在。唯一整对象相等的是行 301 `osfmk/DEVELOPMENT/iofilter.o`，SHA-256 `b33f76ece5cbfcc26e38488e977fe0ec0d93be3496055726db78be30c0d84819`。现存的 64 个同名项均在相同相对路径，没有在其他路径发现同名同哈希的额外匹配。
+
+63 个实际存在但哈希不同的对象中，按 filelist 顺序前 20 个如下；摘要为旧对象和中断树对象的 SHA-256 前 12 位：
+
+| 行 | 对象 | 旧 → 中断树 |
+|---:|---|---|
+| 284 | `caches.o` | `7769d83dc657` → `cb45fdb7a04f` |
+| 286 | `copyio.o` | `4a8b3f218c0b` → `8b94ede7dc09` |
+| 287 | `cpu.o` | `aa4d5a2f56fe` → `2512fc6d68e0` |
+| 288 | `cpu_common.o` | `6aeb0cf9a4bf` → `5d7b142d0f5e` |
+| 289 | `cpuid.o` | `762ed5ba68f7` → `4183244ca324` |
+| 291 | `dbgwrap.o` | `d1472a7ab0f9` → `cee7952961ab` |
+| 292 | `arm_timer.o` | `94cb6fea8bc5` → `937c26a32a38` |
+| 293 | `arm_init.o` | `743a1304c4e8` → `bf7fcaf7a1c2` |
+| 294 | `arm_vm_init.o` | `a861e81d86d1` → `27fffcd03ffa` |
+| 295 | `arm64_hypercall.o` | `485a7e6aebb3` → `c0358ce93467` |
+| 296 | `io_map.o` | `939ce00967be` → `46e9347fc79e` |
+| 297 | `loose_ends.o` | `7751e912584c` → `cb8f9ad547a3` |
+| 298 | `locks_arm.o` | `9df7bc8a5911` → `6669ae29893f` |
+| 303 | `lowmem_vectors.o` | `25d31d8f2b3d` → `0347dbab9381` |
+| 304 | `sleh.o` | `79c5b2a8cd36` → `7e2db8a31b85` |
+| 308 | `machine_cpuid.o` | `81bc26ecd5d0` → `5c4662b223f0` |
+| 309 | `machine_routines_common.o` | `eed4ea382243` → `46f03d4a71b6` |
+| 360 | `randomdev.o` | `5d9bbf3acd9b` → `ef8d532e0759` |
+| 361 | `memdev.o` | `5f234e796ec7` → `4d8376d0a987` |
+| 362 | `mem.o` | `583b6f5694b6` → `07bec2f9f6f7` |
+
+- `caches.o` 的 DWARF `DW_AT_name` 和 `DW_AT_comp_dir` 分别包含旧源/旧构建绝对路径与实验源/实验构建绝对路径；其 `__TEXT,__text` 相同，整对象不同。故路径差异已证实，但不能仅凭此认定所有不同均只在调试数据。
+- 64 个对象的 `__TEXT,__text` 原始字节中，62 对相同、2 对不同；这只比较一个节，**不证明其余节、重定位、符号或链接行为等价**。不同的 `copyio.o` 旧节 1,816 B、新节 1,532 B；`arm_init.o` 旧节 5,832 B、新节 5,820 B。反汇编显示旧两对象含 PAN 指令，而中断构建对象不含相应 PAN 指令。`configs/enuma_defconfig:8` 选中 `CONFIG_XNU_NATIVE_PAN=y`；固定 UniXNU 的 `scripts/build-xnu-4k-baseline.sh:573-585` 传入该宏及 `copyio.o` 的 `-march=armv8.1-a`，而该实验直接运行的 make 与正式 wrapper 并不等同。实验源码 `pexpert/pexpert/arm64/BCM2837.h:22-25` 按该宏定义 `__ARM_PAN_AVAILABLE__`，`copyio.c:90-105` 使用它控制 PAN 指令。两棵当前源中的 `copyio.c` 与原 pin 相同；该证据表明至少存在生效配置差异，不得把这两个差异归为路径。
+- `osfmk`、`bsd`、`iokit`、`security` 四份生成 Makefile 的 `CONFIG_DEFINES` 逐项相同，但它不包含全部命令行 `CFLAGS_EXTRA` 和单对象选项。其余不同对象的具体根因尚未逐项确认，不能推断优化级别、所有宏或代码均相同。
+
+### 后续完整对照命令（未执行）
+
+此前的全量尝试在约 1,943.8 秒时被 SIGTERM 中断，并无成功的完整构建耗时。要取得完整覆盖率，需在 WSL root 使用新的私有输出目录，从固定输入重新跑完整构建并保留 exit status、编译命令和对象；不要复用或重写上述两棵实验树。下面是官方驱动入口，内部执行 `make build`，不是已经验证成功的免准备配方；先准备所需固定源码、组件归档、工具链和本地 donor，禁止将私有材料提交或上传：
+
+```sh
+D=/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma
+U=/mnt/d/Code/PortingiOS/UniXNU
+S=/mnt/d/Code/PortingiOS/enuma/UniXNU-sm8250-common
+O="$D/out/live-xnu-full-verify-20261202"
+test ! -e "$O" &&
+test "$(git -C "$U" rev-parse HEAD)" = 693f5d9cae8a408dd18b39f3f9fdc4228c934241 &&
+test "$(git -C "$S" rev-parse HEAD)" = 166235ec2480ff0992627b7aafa15c65ce6b4efa &&
+(
+  cd "$U" &&
+  ./unixnu defconfig enuma_defconfig -D "$D" --out "$O" \
+    --local-module "soc:sm8250=$S" &&
+  ./unixnu build kernel -D "$D" --out "$O" -j 8 \
+    --local-module "soc:sm8250=$S"
+)
+```
+
+若缺少固定输入或发生构建错误，停在首个阻塞；不要把已生成的部分对象称作完整成功。即使 `make build` 成功，也须重新逐项核对生成的 990 个相对路径及 SHA-256、对应配置和参数，处理路径映射及真实代码差异，再验证原有 13 个替换对象与全部直接链接输入。
+
+以下只读命令可复跑目前两棵树的相对路径覆盖、前 20 个现存但不同的对象和 30 项抽样；全量构建后在路径元组中增加新树的 `tree/build/xnu/ios-obj` 即可增加对照。它不运行构建，也不独立证明按其他路径存在的同名文件。
+
+```sh
+cd /mnt/d/Code/PortingiOS/enuma/UniXNU-enuma
+python3 -B - <<'PY'
+from collections import Counter
+from pathlib import Path
+import hashlib, random
+
+marker = "/tree/build/xnu/ios-obj/"
+lines = Path("out/data-arkv-rebuild-20261201-on1/link.filelist").read_text().splitlines()
+old = [(i, Path(s), s.split(marker, 1)[1])
+       for i, s in enumerate(lines, 1) if marker in s]
+assert len(lines) == 1008 and len(old) == 990
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+for root in (Path("out/clean-xnu-20261202/tree/build/xnu/ios-obj"),
+             Path("out/headers-20261202/experiment/build/ios-obj")):
+    counts, different = Counter(), []
+    for number, original, relative in old:
+        target = root / relative
+        if not original.is_file():
+            counts["old missing"] += 1
+        elif not target.is_file():
+            counts["new missing"] += 1
+        else:
+            a, b = digest(original), digest(target)
+            counts["equal" if a == b else "different"] += 1
+            if a != b:
+                different.append((number, relative, a, b))
+    print(root, dict(counts))
+    for row in different[:20]:
+        print(*row)
+print("sample", [(i, str(p), r) for i, p, r in
+                 sorted(random.Random(20261202).sample(old, 30))])
+PY
+```
+
+### 修正工时（有条件，单人工程日）
+
+以下按每天 8 小时估算，均不含构建等待、审查等待或未知阻塞；仅在 990 项经过同配置完整重建且差异可闭合、13 项前态可取得的条件下成立。**不能凭当前 1/990 现存匹配就确认这组乐观前提。**
+
+| 工作 | 估计 |
+|---|---:|
+| 990 个标准规则对象：接入独立 XNU build、固定配置、路径与输入，比较及消解常见差异 | 2–6 日 |
+| 13 个旧候选对象：固定前态、转补丁、重编及比较 | 3–10 日 |
+| 生成有序 1,008 项清单及输入 manifest | 0.5–1 日 |
+| native 链接及 `definition`/prelink 节点 | 2–4 日 |
+| payload 节点与 FAT 重建 | 1–3 日 |
+| bootimg 节点与回读 | 0.5–1.5 日 |
+| 5 个本轮对象、直接库/绑定、输入闭包、变体及真实 R1–R4 验收 | 4–9 日 |
+| 合计 | **13–34.5 日** |
+
+若完整匹配与输入闭包的前提成立，990 项应作为一次构建集成而非 990 次独立迁移；但 13 项并不包含 UFS/RamBlock 归档、display bindings、其他 force-load 库、ADT/FAT 及验收。实测 PAN 差异和调试路径已显示还有配置与字节复现工作，故现在不能将总工作量压缩为“13 项 + 清单 + 三节点”，也不能承诺显著低于原 15–36 日。若差异无法按固定输入解释，额外调查与重新估时不包含在此范围内。
