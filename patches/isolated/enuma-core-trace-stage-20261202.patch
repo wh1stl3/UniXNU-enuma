@@ -1,0 +1,38 @@
+--- a/trace-stage.py
++++ b/trace-stage.py
+@@ -1,5 +1,6 @@
+ # SPDX-License-Identifier: BSD-2-Clause-Patent
+ """Stage the exact same-donor blobs, extracting only the paths enuma uses."""
++import hashlib
+ import re
+ import subprocess
+ 
+@@ -13,17 +14,22 @@
+ }
+ 
+ 
+-def stage(dev, out, need, one):
++def stage(dev, out, need, one, source_dir=None):
+     repo = dev / ".cache/bootprogress-sheng-c8f92b.git"
+     originals = out / "sheng-21H461"
+     originals.mkdir(exist_ok=True)
+     source = {}
+     for name, blob in BLOBS.items():
+-        ref = f"{PIN}:package/{name}"
+-        git = ["git", "--git-dir", str(repo)]
+-        oid = subprocess.check_output(git + ["rev-parse", ref], text=True).strip()
+-        need(oid == blob, "sheng 21H461 source drift: " + name)
+-        raw = subprocess.check_output(git + ["cat-file", "blob", oid])
++        if source_dir is None:
++            ref = f"{PIN}:package/{name}"
++            git = ["git", "--git-dir", str(repo)]
++            oid = subprocess.check_output(git + ["rev-parse", ref], text=True).strip()
++            need(oid == blob, "sheng 21H461 source drift: " + name)
++            raw = subprocess.check_output(git + ["cat-file", "blob", oid])
++        else:
++            raw = (source_dir / name).read_bytes()
++            oid = hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest()
++            need(oid == blob, "sheng 21H461 source drift: " + name)
+         (originals / name).write_bytes(raw)
+         source[name] = raw.decode().replace("\r\n", "\n")
+     for name, end in (

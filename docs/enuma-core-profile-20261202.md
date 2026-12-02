@@ -2,7 +2,7 @@
 
 状态：`self-checked`；没有设备操作、完整内核或镜像构建。此 profile 复现历史候选，不是默认生产 recipe；现有启动链及并发补丁仍待 deep review。
 
-以下 46 项为迁移前基线；本轮受控输入及 16 项声明计数见文末。
+以下 46 项为迁移前基线；30 项头输入与其余 16 项内核输入的处置及声明计数见文末。
 
 ## 节点和检查口径
 
@@ -14,7 +14,7 @@
 | `shengufs` | `headers`、固定 r64 组件源码、IOStorageFamily 源头、固定 UniXNU 头、工具和 `rebuild-sheng-ufs-generated-20261202.py`。 | `libShengUfs.a` |
 | `ramblock` | `headers`、固定 RamBlock 源、隔离补丁、IOStorageFamily 源头、工具和 `rebuild-ramblock-patched-20261202.py`。 | `NativeRamBlock.o` |
 | `ramblock-bindings` | `headers`、`ramblock`、官方绑定脚本、静态审核输入和工具；调用 `rebuild-ramblock-bindings-20261202.py`。 | `original-bindings.o`、`libRamBlock.a` |
-| `kernel-objects` | `headers`、固定 XNU 原始源、两个隔离补丁、各辅助文件及工具；调用 `rebuild-kernel-objects-20261202.py`。 | `kern_exec.o`、`video_console.o` |
+| `kernel-objects` | `headers`、固定 XNU 原始源、两个主源隔离补丁、辅助文件源码及其隔离补丁和生成器、工具；调用 `rebuild-kernel-objects-20261202.py`。 | `kern_exec.o`、`video_console.o` |
 
 buildkit 固定本地仓 `86e4c556f74648a5b6f9a63ea8d2a95db6834950`（MIT），XNU 固定 `d8b80295118ef25ac3a784134bcf95cd8e88109f`，UniXNU `693f5d9cae8a408dd18b39f3f9fdc4228c934241`，RamBlock `4be2d7eb05ef5a98126c91e0302c149140c0e3e1`；六个 IOStorageFamily 头来自 `apple-oss-distributions/IOStorageFamily@e45fbe30a7879e0b16e26dddb78538f1b00e0bff`（APSL 2.0）。各输入的 `kind`、完整路径和 SHA-256 以 profile 为准；目录摘要覆盖相对路径、文件内容、权限和符号链接文本，不追踪链接指向的外部内容。
 
@@ -170,3 +170,36 @@ buildkit 单测 14 项、设备仓显式重建脚本单测 13 项均 exit 0；`r
 WSL root 下的声明检查为 120 项、0 内容失败、16 个历史依赖；`--deny-history` 仍以 exit 1 拒绝。buildkit 按声明路径分类而不解析此链接；上述实体实际上在 `out/`，所以 46→16 是声明计数变化，不代表输入来源或整个构建闭包不再依赖历史。其余 16 项仍是上面的九个辅助文件与七个临时文件。
 
 在新的隔离工作目录 `out/enuma-core-ext-verification-20261202/`，以 `PYTHONPATH=/mnt/d/Code/PortingiOS/buildkit python3 -B -m bk build --profile=../../profiles/enuma-core --to=shengufs --cache=off` 实际执行 `headers` 和 `shengufs`，未复用节点、exit 0。归档 SHA-256 `cef82e0a3093f5e5dd563b328cc140c5a66847183a2ca3c90d1b22282a098b89`，与旧归档 `cmp` exit 0。`strace -f -e trace=open,openat,openat2` 显示 30 个新入口均被打开，未发现旧生成器或旧 `.cache/sources/` 的打开调用；仅覆盖本次追踪范围，不等于完整输入闭包。此隔离目录避免替换仓根 `out/current`。准备器单测 7 项和 ShengUfs 重建单测 13 项 exit 0。构建前后 UniXNU HEAD 均为 `693f5d9cae8a408dd18b39f3f9fdc4228c934241`，本地 `origin/main` 为 `47657585ad2b357de7d544e7bd94057d0cef6c13`，未更新网络。
+
+## 内核对象辅助输入迁移（2026-12-02）
+
+固定的旧目标 SHA-256 列于上面的九项表、profile 旧版和 `scripts/enuma-core-node-20261202.py` 的生成结果闸门。`package/` 或 `candidates/` 中同名文件只有哈希一致时才直接替代；不同的内容明确保留为从固定源重建的候选差异。
+
+| 原历史文件 | 处置 |
+|---|---|
+| `EnumaProcExecReport.inc` | `package/` 副本不同（`12c24d55…`）；`enuma-core-exec-includes` 补丁重建历史值（`f16f584c…`）。 |
+| `EnumaBootProgress2.inc` | `package/` 副本不同（`f67b60bd…`）；同一补丁及历史制表符重建（`665f4e9b…`）。 |
+| `renderer.inc` | `candidates/bootprogress-20261125/` 副本不同（`266388ce…`）；`enuma-core-renderer` 补丁重建（`8a7017e4…`）。 |
+| `sheng-pixels.inc` | 现有 `trace-stage.py` 从固定的 `BootProgress.c` 生成。 |
+| `display-page.inc` | `candidates/bootprogress-display-events-20261126/` 副本不同（`f3f57d2c…`）；现有 `display_page()` 生成（`e42afdb7…`）。 |
+| `BootUiTraceCore.h` | 现有 `trace-stage.py` 从固定的同名上游头截取生成。 |
+| `BootUiTraceDetails.h` | 同上。 |
+| `sheng-proc.inc` | 现有 `trace-stage.py` 从固定的 `BootProcessProbe.c` 生成。 |
+| `sheng-trace.inc` | 现有 `trace-stage.py` 从固定的 `BootUiTraceProbe.c` 生成。 |
+| `kern_exec_internal.h` | 固定 XNU `d8b80295118ef25ac3a784134bcf95cd8e88109f` 源文件，SHA-256 `d045528a…` 与旧文件相同。 |
+| `EnumaMatchCount2.inc` | `package/` 同名文件 SHA-256 相同。 |
+| `EnumaBootProgress62Cpu.inc` | `package/` 同名文件 SHA-256 相同。 |
+| `EnumaControl.inc` | `package/` 同名文件 SHA-256 相同。 |
+| `EnumaAttempt.inc` | `package/` 同名文件 SHA-256 相同。 |
+| `EnumaIpc.inc` | 当前 `package/` 副本不同（`bb2e4707…`），同一 exec 补丁恢复旧版本（`df1a0d2b…`）；该值也等于仓库 `2d8080e9593c78a711bef4df037b323c7e7450e8` 的同名文件。 |
+| `owner-data-volume.h` | 使用固定 UniXNU 官方生成器和候选三个 UUID 在私有工作目录生成；目标 SHA-256 `eb84a4f9…`。 |
+
+五个上游源文件暂为本地受控外部输入，置于 `inputs/enuma-core-ext/sheng-21H461/`（实体位于忽略的 `out/enuma-core-ext/`），不入 Git。来源为 `UniXNU/UniXNU-sheng@da9fab96aea0b5dcdb3bef730b10397276514dac`：`BootProcessProbe.c` 为 BSD-2-Clause-Patent，`BootUiTraceProbe.c`、两个 `BootUiTrace*.h` 和 `BootProgress.c` 为 MIT；文件 SHA-256 见 profile，Git blob ID 见 `trace-stage.py`。`scripts/prepare-enuma-core-kernel-inputs-20261202.py` 从固定本地 Git 对象库准备，先校验 revision、Git blob SHA-1 和声明的 SHA-256，拒绝覆盖不匹配文件；已准备好后可脱离该对象库复用，不代表首次准备摆脱该历史来源。构建时对生成片段再核对历史 SHA-256。固定上游源与原始 `trace-stage.py` 的适配仅在私有目录应用隔离补丁，不改历史候选或默认 series。
+
+WSL root 下 `PYTHONPATH=/mnt/d/Code/PortingiOS/buildkit python3 -B -m bk check inputs --profile=profiles/enuma-core/profile.json --deny-history` 为 125 个唯一声明、0 个内容错误、0 个按声明路径识别的历史依赖，exit 0（`self-checked`）。这仍是词法计数，不追踪实际文件打开；本地受控输入的实体位于 `out/`，头输入首次准备还依赖旧缓存，不能据此宣称整个构建闭包没有历史来源。
+
+迁移前基线、仓库源码及补丁一类、控制台生成一类分别在 `out/enuma-core-deps-baseline-20261202/`、`out/enuma-core-deps-source-20261202/`、`out/enuma-core-deps-generated-20261202/` 以 `--to=kernel-objects --cache=off` 执行，均实际运行 `headers` 与 `kernel-objects`、exit 0。三个 `kern_exec.o` SHA-256 均为 `f1de13e32991ebfe3b2e780ce6f73bc011dab8417651e80287759370434e43de`，三个 `video_console.o` 均为 `9feb21a9d5524c170b35a7a03f32a57d61a36004db9f4b72107a41c110a6348a`。**中间 `headers.tar` 不同**：基线与源码类 SHA-256 分别为 `3862e715d9522219f209425e48fed32ca548c976520e387b58fc85d639f91152` 和 `d36245a475100c2581fefa6d39f722a113bee9d414094eeb3ac440506cb3b4d4`；两者均有 7173 个成员，首个成员 `source` 的 mtime 不同。未逐项比较 tar 内容，不能把全部差异归因于时间戳。结果均为 `self-checked`，不代表独立复核。
+
+最终 profile 另在新目录 `out/enuma-core-deps-final-20261202/` 以同一命令无缓存执行了 `headers` 和 `kernel-objects`，exit 0；两个最终对象分别与基线 `cmp` exit 0，SHA-256 与上一段相同。最终 `headers.tar` SHA-256 为 `ce9238a4f015218da53b878f25a60a3a14a88f7c2f32d87432ffa31ba616164b`，不是基线归档。新增输入及生成器单测 11 项、原头输入单测 7 项、重建脚本单测 13 项和 buildkit 单测 14 项 exit 0；两种本地输入准备器重复执行 exit 0。构建前后 UniXNU HEAD 均为 `693f5d9cae8a408dd18b39f3f9fdc4228c934241`，本地 `origin/HEAD` 为 `47657585ad2b357de7d544e7bd94057d0cef6c13`；没有联网刷新。没有执行内核链接、打包或设备操作。
+
+独立 verifier 应在 WSL root 下重新准备两类输入，运行上述 `--deny-history` 检查和 `python3 -B -m unittest discover -s scripts/tests -p 'test_enuma_core_kernel_inputs.py' -v`，并在新目录运行 `PYTHONPATH=/mnt/d/Code/PortingiOS/buildkit python3 -B -m bk build --profile=../../profiles/enuma-core --to=kernel-objects --cache=off`，对 `out/current/kernel-objects-{0,1}.bin` 与上述基线逐个 `cmp`。独立 verifier 与启动链/并发内容的 deep review 均尚未执行；此记录不授权部署。

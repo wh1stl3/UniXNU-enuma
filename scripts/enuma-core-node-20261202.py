@@ -2,6 +2,7 @@
 """Run the isolated core rebuild nodes using pinned local inputs."""
 
 import argparse
+import hashlib
 import importlib.util
 import os
 from pathlib import Path
@@ -17,13 +18,11 @@ BASE = DEVICE.parent.parent / "UniXNU"
 OFFLINE = Path("/root/enuma-step10/offline-sources")
 OLD_TREE = Path("/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree")
 OLD_VERSION_TREE = Path("/root/enuma-step10/UniXNU/out/enuma-ufs-version-diagnostic-20261112-python311/out/enuma/ipados-17.7.11-21H461/enuma/tree")
-TEMP = Path("/mnt/c/Users/Administrator/AppData/Local/Temp/opencode/enuma-core-impl-irnm04rt")
 CLANG = Path("/opt/unixnu-linux/llvm/bin/clang-24")
 AR = Path("/usr/bin/llvm-ar")
 STORAGE = OFFLINE / "IOStorageFamily-67f9003c"
 UFS = DEVICE / "candidates/shengufs-r64-source-20261129/Source"
 LEGACY_EXEC = DEVICE / "out/keystore-panel-20261127-r1"
-LEGACY_CONSOLE = DEVICE / "out/bootprogress-lsw-exact-20261201-c"
 REGEN = DEVICE / "inputs/enuma-core-ext/headers-20261202/regen.py"
 
 STORAGE_FILES = (
@@ -34,23 +33,18 @@ STORAGE_FILES = (
 
 EXEC_INCLUDES = (
     "candidates/keystore-panel-20261127/EnumaBbScan.inc",
-    "out/keystore-panel-20261127-r1/EnumaProcExecReport.inc",
     "candidates/crash-observe-20261127/proc-events.h",
     "candidates/crash-observe-20261127/proc-recorder.inc",
     "candidates/bootprogress-legacy-open-20261126/record.inc",
     "candidates/bootprogress-legacy-open-20261126/open.h",
     "candidates/bootprogress-run-state-20261126/run-state.inc",
     "candidates/bootprogress-run-state-20261126/run-state-result.h",
-    "out/keystore-panel-20261127-r1/EnumaBootProgress2.inc",
 )
 CONSOLE_INCLUDES = (
-    "out/bootprogress-lsw-exact-20261201-c/renderer.inc",
     "candidates/bootprogress-live-banner-20261128/live-banner.inc",
     "candidates/bootprogress-live-banner-20261128/boot-panel.h",
-    "out/bootprogress-lsw-exact-20261201-c/sheng-pixels.inc",
     "candidates/crash-observe-20261127/proc-events.h",
     "candidates/crash-observe-20261127/proc-page.inc",
-    "out/bootprogress-lsw-exact-20261201-c/display-page.inc",
     "candidates/bootprogress-display-events-20261126/display-events.h",
     "candidates/bootprogress-run-state-20261126/run-state-page.inc",
     "candidates/bootprogress-run-state-20261126/run-state-result.h",
@@ -63,19 +57,29 @@ CONSOLE_INCLUDES = (
     "candidates/bb-kdebug-trace-20261128/bb-trace.h",
     "candidates/bootprogress-live-banner-20261128/wait-probe.inc",
     "candidates/bootprogress-live-banner-20261128/wait-chain.h",
-    "out/bootprogress-lsw-exact-20261201-c/BootUiTraceCore.h",
-    "out/bootprogress-lsw-exact-20261201-c/BootUiTraceDetails.h",
     "candidates/bootprogress-live-banner-20261128/wait-owner.h",
-    "out/bootprogress-lsw-exact-20261201-c/sheng-proc.inc",
-    "out/bootprogress-lsw-exact-20261201-c/sheng-trace.inc",
     "candidates/bootprogress-live-banner-20261128/live-gate.h",
     "candidates/bootprogress-live-banner-20261128/live-raster.h",
     "candidates/bootprogress-wrap-20261126/refresh.inc",
 )
 EXEC_STOCK = (
-    "kern_exec_internal.h", "EnumaMatchCount2.inc", "EnumaBootProgress62Cpu.inc",
-    "EnumaControl.inc", "EnumaAttempt.inc", "EnumaIpc.inc",
+    "EnumaMatchCount2.inc", "EnumaBootProgress62Cpu.inc",
+    "EnumaControl.inc", "EnumaAttempt.inc",
 )
+EXEC_PATCHED = {
+    "EnumaProcExecReport.inc": "f16f584ca8e3e1ff8f75985411db06abb99ae279ff4099a8680403df5f3815ee",
+    "EnumaBootProgress2.inc": "665f4e9b910a4fc2ac2324a9460ad59008fa3a78feb57e5d6faa81ae3148d2d2",
+    "EnumaIpc.inc": "df1a0d2bb315fa39fa8d792c389ce46dedb1bf0ca573ec9b4f8a49a1adb68924",
+}
+CONSOLE_GENERATED = {
+    "renderer.inc": "8a7017e479e96357b48d89a1de3c0c9b73de2c2b793d94698cf107213320797a",
+    "sheng-pixels.inc": "e9408d9f92b3d8c51ae5e2abca8357f95cd4fc6a9c0ac27641829ebd19526edb",
+    "display-page.inc": "e42afdb71903464c7d559cf619e3300424ebf296ed7a221700c22056d281c774",
+    "BootUiTraceCore.h": "eba992018c51bb378c97dc2eaa003367901f3a70f0b5f5c4f0e556459b29a816",
+    "BootUiTraceDetails.h": "1ab9286fb21177f7f2c1b65f0f59eaccdf5a00ba4bc5a1b8251e336a51bebf8b",
+    "sheng-proc.inc": "708e73933acf54f1be463f99e1b5f7f34605e497e9139b0eb00d21c646a24c88",
+    "sheng-trace.inc": "33a327d9ac9db5ced35f996c6fe484dc43ab168eea669ccfea8bb8d04e509610",
+}
 
 
 def run(argv, **kwargs):
@@ -202,16 +206,98 @@ def bindings(archive, native, output):
          "--output-dir", output])
 
 
+def exec_inputs(work):
+    patched = work / "exec-patched"
+    patched.mkdir()
+    for name in EXEC_PATCHED:
+        shutil.copyfile(DEVICE / "package" / name, patched / name)
+    run(["/usr/bin/patch", "--batch", "--forward", "--fuzz=0", "-p1", "-i",
+         DEVICE / "patches/isolated/enuma-core-exec-includes-20261202.patch"], cwd=patched)
+    progress = patched / "EnumaBootProgress2.inc"
+    data = progress.read_bytes()
+    before = b"\n\n\tenuma_matchcnt_dump();"
+    if data.count(before) != 1:
+        raise ValueError("boot progress whitespace anchor mismatch")
+    progress.write_bytes(data.replace(before, b"\n\t\n\tenuma_matchcnt_dump();"))
+    for name, expected in EXEC_PATCHED.items():
+        if hashlib.sha256((patched / name).read_bytes()).hexdigest() != expected:
+            raise ValueError(f"exec include SHA-256 mismatch: {name}")
+    stock = work / "exec-stock"
+    stock.mkdir()
+    shutil.copyfile(OFFLINE / "xnu-b7545ced/bsd/kern/kern_exec_internal.h",
+                    stock / "kern_exec_internal.h")
+    for name in EXEC_STOCK:
+        shutil.copyfile(DEVICE / "package" / name, stock / name)
+    shutil.copyfile(patched / "EnumaIpc.inc", stock / "EnumaIpc.inc")
+    return patched, stock
+
+
+def trace_stage(work):
+    source = work / "trace-stage"
+    source.mkdir()
+    trace_path = source / "trace-stage.py"
+    shutil.copyfile(DEVICE / "candidates/bootprogress-live-banner-20261128/trace-stage.py",
+                    trace_path)
+    run(["/usr/bin/patch", "--batch", "--forward", "--fuzz=0", "-p1", "-i",
+         DEVICE / "patches/isolated/enuma-core-trace-stage-20261202.patch"], cwd=source)
+    if hashlib.sha256(trace_path.read_bytes()).hexdigest() != \
+            "6aeb6a7271c1ee2efb691cf46fcf78555ae08b67933c54dae0f6d1ef0e192db6":
+        raise ValueError("patched trace generator SHA-256 mismatch")
+    spec = importlib.util.spec_from_file_location("core_trace_stage", trace_path)
+    trace = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(trace)
+    return trace
+
+
+def console_inputs(work):
+    generated = work / "console-generated"
+    generated.mkdir()
+    shutil.copyfile(DEVICE / "candidates/bootprogress-20261125/renderer.inc",
+                    generated / "renderer.inc")
+    run(["/usr/bin/patch", "--batch", "--forward", "--fuzz=0", "-p1", "-i",
+         DEVICE / "patches/isolated/enuma-core-renderer-20261202.patch"], cwd=generated)
+    page_path = DEVICE / "candidates/bootprogress-legacy-open-20261126/build.py"
+    spec = importlib.util.spec_from_file_location("core_display_page", page_path)
+    page = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(page)
+    original = DEVICE / "candidates/bootprogress-display-events-20261126/display-page.inc"
+    (generated / "display-page.inc").write_text(page.display_page(original.read_text()))
+    trace = trace_stage(work)
+    trace.stage(DEVICE, generated, page.need, page.one,
+                DEVICE / "inputs/enuma-core-ext/sheng-21H461")
+    for name, expected in CONSOLE_GENERATED.items():
+        if hashlib.sha256((generated / name).read_bytes()).hexdigest() != expected:
+            raise ValueError(f"console include SHA-256 mismatch: {name}")
+    return generated
+
+
+def owner_header(work):
+    official = (BASE / "scripts/build-xnu-4k-baseline.sh").read_text()
+    generator = official.split("<<'PY_DATA_UUID'\n", 1)[1].split("\nPY_DATA_UUID", 1)[0]
+    header = work / "owner-data-volume.h"
+    run([sys.executable, "-c", generator, header, "1", "1",
+         "62F1BC9E-4868-4CFF-BF7E-59AFCD474B4F",
+         "8846FE78-2910-4297-AF97-D59BB6F8FC16",
+         "04769D26-2CA0-4825-B443-E2E5F88300F2", "1"])
+    if hashlib.sha256(header.read_bytes()).hexdigest() != \
+            "eb84a4f930f092498af381f6d0ee79781a85c27a802f656c2135808914a48f13":
+        raise ValueError("owner Data header SHA-256 mismatch")
+    return header
+
+
 def kernel_objects(archive, output):
     work = output.parent / "kernel-work"
     work.mkdir()
     header_dir = work / "headers"
     unpack_headers(archive, header_dir)
+    patched, stock = exec_inputs(work)
+    console = console_inputs(work)
+    owner = owner_header(work)
     flags_exec = [
         f"-fmacro-prefix-map={{source}}={DEVICE}/out/bootprogress-run-state-20261126-r9",
         f"-fdebug-prefix-map={{source}}={LEGACY_EXEC}",
         f"-fdebug-prefix-map={{stock}}={DEVICE}/out/bootprogress-proc-events-20261126-r3/stock",
-        f"-fdebug-prefix-map={TEMP}/owner-data-volume.h={DEVICE}/out/ufs-sm8250-launchd-data-20261119-r1/self-check/owner-data-volume.h",
+        f"-fdebug-prefix-map={owner}={DEVICE}/out/ufs-sm8250-launchd-data-20261119-r1/self-check/owner-data-volume.h",
         f"-fdebug-prefix-map={{objroot}}={OLD_VERSION_TREE}/build/xnu/ios-obj",
         f"-fdebug-prefix-map={{xnu}}={OLD_VERSION_TREE}/.cache/xnu-work",
         f"-fdebug-prefix-map={{fakeroot}}={OLD_VERSION_TREE}/.cache/fakeroot",
@@ -229,16 +315,20 @@ def kernel_objects(archive, output):
         "--headers", header_dir, "--exec-patch",
         DEVICE / "patches/isolated/kern-exec-keystore-20261202.patch",
         "--console-patch", DEVICE / "patches/isolated/video-console-lsw-20261202.patch",
-        "--patch-tool", "/usr/bin/patch", "--exec-stock", TEMP / "exec-stock",
+        "--patch-tool", "/usr/bin/patch", "--exec-stock", stock,
         "--console-support", DEVICE / "candidates/bootprogress-20261125",
         "--font-headers", DEVICE.parent / "uefi-enuma/Silicon/Silicium/SiliciumPkg/Library/FrameBufferSerialPortLib",
-        "--owner-header", TEMP / "owner-data-volume.h", "--toolchain", CLANG,
+        "--owner-header", owner, "--toolchain", CLANG,
         "--exec-cflags", shlex.join(flags_exec), "--console-cflags", shlex.join(flags_console),
         "--output-dir", output]
     for path in EXEC_INCLUDES:
         command.extend(("--exec-include", DEVICE / path))
+    for name in ("EnumaProcExecReport.inc", "EnumaBootProgress2.inc"):
+        command.extend(("--exec-include", patched / name))
     for path in CONSOLE_INCLUDES:
         command.extend(("--console-include", DEVICE / path))
+    for name in CONSOLE_GENERATED:
+        command.extend(("--console-include", console / name))
     run(command)
 
 
