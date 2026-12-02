@@ -1,10 +1,22 @@
 --- a/NativeUfs.cpp
 +++ b/NativeUfs.cpp
-@@ -136,1 +136,3 @@
+@@ -133,7 +133,9 @@
+ extern "C" {
+ // Optional passive observer; absent in ordinary builds. It may run while a
+ // window lock is held, so its contract forbids blocking or transport access.
 +#if defined(XNU_BOOT_PROGRESS) && XNU_BOOT_PROGRESS
  void boot_progress_poll (void) __attribute__((weak));
 +#endif
-@@ -1968,1 +1970,3 @@
+ volatile uint32_t native_ufs_probe_calls = 0;
+ volatile uint32_t native_ufs_matched = 0;
+ volatile uint32_t native_ufs_probe_requested = 0;
+@@ -1965,7 +1967,9 @@
+         return kIOReturnNotPrivileged;
+       }
+       __atomic_fetch_add (&native_ufs_verified_blocks, 1, __ATOMIC_RELAXED);
 +#if defined(XNU_BOOT_PROGRESS) && XNU_BOOT_PROGRESS
        if (boot_progress_poll) boot_progress_poll ();
 +#endif
+ #else
+       (void) index; (void) data; (void) length;
+ #endif

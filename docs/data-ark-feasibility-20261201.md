@@ -432,7 +432,7 @@ identifier keys. These host tests do not use an actual MCM fixture.
 The following records the previous candidate, which the parent reports as
 deep **FAIL**. It is historical only and is not the read-only candidate above.
 
-`patches/xnu/enuma-data-ark.patch:3-12` adds one
+`patches/xnu/enuma-data-ark.patch:3-9` adds one
 `XNU_ENUMA_DATA_ARK`-guarded call in `load_init_program`, immediately after
 `native_owner_data_prepare` returns and only if it succeeds. In the generated
 candidate source the call is at `bsd/kern/kern_exec.c:8339-8344`. The guard

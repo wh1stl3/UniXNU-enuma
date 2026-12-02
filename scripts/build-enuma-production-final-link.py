@@ -111,8 +111,8 @@ def main():
                 record(p)
                 shutil.copy2(p, snapshot / p.name)
         patch = record(ROOT / 'patches/isolated/sheng-ufs-boot-progress-guard.patch')
-        require(sha(patch) == '31f5e2c2dba7f803b9ba71ebaa5de86ad1992e2749bcf63e4853b8b097838eb5',
-                'patch differs from exact deep-approved two hunks')
+        require(sha(patch) == '4c89e6b1e4e78eed4ace1c1bd477f09d331423de47493e301c9fc3282b657cff',
+                'patch differs from the context-normalized two hunks')
         report['consumer_patch_sha256'] = sha(patch)
         run(['patch', '--batch', '--fuzz=0', '-p1', '-i', patch], snapshot)
         report['patched_source_sha256'] = sha(snapshot / 'NativeUfs.cpp')
