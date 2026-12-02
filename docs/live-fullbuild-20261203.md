@@ -1,6 +1,6 @@
 # enuma 全量内核构建尝试（2026-12-03）
 
-状态：`self-checked`。指定的干净输出目录构建在 XNU 头文件安装阶段失败，未编译目标内核对象，不能据此判定新旧内核对象或镜像等价。未接设备、未重试构建、未修改 pin、官方基座或已有历史产物；独立 verifier 尚未复跑。
+下方 r1 记录状态：`self-checked`。指定的干净输出目录构建在 XNU 头文件安装阶段失败，未编译目标内核对象，不能据此判定新旧内核对象或镜像等价。该轮未接设备、未重试构建、未修改 pin、官方基座或已有历史产物；独立 verifier 尚未复跑。后续 r2 另见文末。
 
 ## 输入和命令
 
@@ -116,3 +116,109 @@ PY
 ```
 
 独立 verifier 还应在解决首个阻塞后，从新的不存在的输出目录重跑上方两条 `unixnu` 命令，并重新逐项比对实际生成的目标对象及 5–10 个不同对象的指令、源码和编译参数；本次记录不替代该复跑。
+
+## r2 PMGR 输入补齐与增量构建（2026-12-03）
+
+状态：`self-checked`，独立 verifier 尚未复跑。r2 首次 `build kernel -j 8` 耗时 9591.292 秒、exit 1；`board.toml:44` 的归档调用在 `scripts/build-enuma-platform-power.py:193` 读取不存在的 `build/sheng-platform-power/inputs.json` 时失败。首轮外层日志和结果保留在 r2 输出根目录；17 个会被增量构建覆盖的日志另存于 `first-run-archive-logs-20261203/`，bootstrap 日志未覆盖。
+
+生成者是忽略目录里的历史主机 runner `.cache/build-pmgr.py:61-69`：它先组装 `tree`、`base`、`source`、`compile_record` 及带 SHA-256 的 `donor`、`candidate`、`manifest`，再写入构建树的 `build/sheng-platform-power/inputs.json`。不能直接执行整个历史 runner：它还会复制文件到旧检出、改旧 `.config` 并运行旧树构建。固定基座 `scripts/unixnu/cli.py:50-64` 没有 `preflight` 子命令；`[firmware].preflight` 由 `scripts/unixnu/firmware.py:33-37` 在固件构建时执行，与此内核清单无关。`board.toml` 的 `[kernel].archives` 只声明该清单为构建器的命令行输入，不生成它。
+
+本次复用上述 runner 的清单生成逻辑，但把 `tree`、`source` 和 `IOPlatformExpert.cpo.json` 指向 r2 当前树，`base` 指向固定基座 `693f5d9cae8a408dd18b39f3f9fdc4228c934241`。donor 和参考内核/清单均来自历史 host checkpoint，并在写入前重新计算 SHA-256、核对清单的 donor 和 PMGR 组件约束：
+
+| 输入 | 本地路径 | SHA-256 |
+|---|---|---|
+| donor | `/root/enuma-step10/UniXNU/out/ipsw/21H461/kernelcache.decompressed` | `f18b4df865405f2a287b84977d7aca745e056d656d9fc9df1662970ce2969de7` |
+| 冻结参考内核 | `/root/enuma-step10/UniXNU/out/enuma/pmgr-selfcheck/reference-22r.macho` | `48da518122894ba21344c016f09cbc62238848d83dd0ac32f97246c76795cb4d` |
+| 冻结参考清单 | `/root/enuma-step10/UniXNU/out/enuma/pmgr-selfcheck/reference-22r.json` | `de2dfc7da3ebb7d7f1f82304d8ded0b5360c4063baad1baf2e2a490f378b0253` |
+
+生成文件为 `out/live-fullbuild-20261203-r2/enuma/ipados-17.7.11-21H461/enuma/tree/build/sheng-platform-power/inputs.json`，SHA-256 `0fe9a5056c571494758fad3cc55706c7c9e273262c78f77683d76c98edae7554`。参考内核是归档审计输入，不是本轮最终内核，也不证明本轮全量构建不依赖历史产物。
+
+本次用 WSL Python 执行了上述 runner 的清单片段，而不是直接调用旧 runner。以下是等价的显式构造命令；`open("x")` 拒绝覆盖已存在的文件，复现时须把 `t` 改为新的对应构建树：
+
+```sh
+/home/wh1stl3/.local/bin/python3.11 -B - <<'PY'
+import hashlib, json
+from pathlib import Path
+
+d = Path("/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma")
+t = d / "out/live-fullbuild-20261203-r2/enuma/ipados-17.7.11-21H461/enuma/tree"
+r = json.loads((d / ".cache/pmgr-contract/report.json").read_text())["enuma_dependency"]["inputs"]
+r["candidate"]["path"] = "/root/enuma-step10/UniXNU/out/enuma/pmgr-selfcheck/reference-22r.macho"
+r["manifest"]["path"] = "/root/enuma-step10/UniXNU/out/enuma/pmgr-selfcheck/reference-22r.json"
+pins = {
+    "donor": "f18b4df865405f2a287b84977d7aca745e056d656d9fc9df1662970ce2969de7",
+    "candidate": "48da518122894ba21344c016f09cbc62238848d83dd0ac32f97246c76795cb4d",
+    "manifest": "de2dfc7da3ebb7d7f1f82304d8ded0b5360c4063baad1baf2e2a490f378b0253",
+}
+for name, pin in pins.items():
+    with Path(r[name]["path"]).open("rb") as f:
+        assert r[name]["sha256"] == pin == hashlib.file_digest(f, "sha256").hexdigest()
+m = json.loads(Path(r["manifest"]["path"]).read_text())
+assert m["original_sha256"] == pins["donor"]
+assert "com.apple.driver.ApplePMGR" in m["components"]
+assert "com.apple.driver.AppleT8011PMGR" not in m["components"]
+v = {"tree": str(t), "base": "/mnt/d/Code/PortingiOS/UniXNU",
+     "source": str(t / "kits/enuma/ShengPlatformPower.cpp"),
+     "compile_record": str(t / "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json")}
+assert Path(v["source"]).is_file() and Path(v["compile_record"]).is_file()
+for name, item in r.items():
+    v[name], v[name + "_sha256"] = item["path"], item["sha256"]
+p = t / "build/sheng-platform-power/inputs.json"
+p.parent.mkdir(parents=True, exist_ok=True)
+with p.open("x") as f:
+    json.dump(v, f, indent=2)
+    f.write("\n")
+PY
+```
+
+增量构建在 WSL root 的 `/mnt/d/Code/PortingiOS/UniXNU` 下执行一次，等价命令为：
+
+```sh
+D=/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma
+S=/mnt/d/Code/PortingiOS/enuma/UniXNU-sm8250-common
+O="$D/out/live-fullbuild-20261203-r2"
+env -u UNIFDEF PATH="/home/wh1stl3/.local/bin:$PATH" \
+  PYTHONDONTWRITEBYTECODE=1 GIT_TERMINAL_PROMPT=0 \
+  ./unixnu build kernel -D "$D" --out "$O" -j 8 --local-module "soc:sm8250=$S"
+```
+
+开始前确认 63 个补丁的源与哈希戳匹配，避免重建 XNU 工作树；开始和结束后的基座、SoC 上游 HEAD 分别为 `137740473de6ce9026484f69eb3c5d1703cf77ee`、`a67a9bf33e44b29c275d13225633ec3475c38461`，未改变 pin。增量使用 `/home/wh1stl3/.local/bin/unifdef`；它与首轮记录的 `/usr/local/bin/unifdef` 的 SHA-256 均为 `e1fb72e41d56a51890f44c8d3972d0499ce251ab36e01dade9c3d8b45869da35`。
+
+增量构建耗时 **2256.377 秒**、exit **1**，没有继续重试；外层日志和单调计时结果分别为 `build-kernel-incremental-pmgr.log`、`build-kernel-incremental-pmgr.json`。PMGR 构建器与 r64 重建均返回成功，但最终 native 链接失败；`kernel.log` 还显示重新编译了 `mac_base.o` 等对象，不能声称全部对象被跳过。
+
+首个新错误在 `enuma/ipados-17.7.11-21H461/enuma/logs/kernel.log:194539-194540`：`libShengUfs.a(NativeUfs.o)` 的 `NativeUfsBlock::configureVerification` 引用 `_verified_root_key`，而链接未找到定义。r64 源码 `candidates/shengufs-r64-source-20261129/Source/native/NativeUfs.cpp:11-17` 声明该外部符号；本次 `board.toml` 归档配方未提供相应 verified-root provider，且生成配置未设置 `CONFIG_XNU_VERIFIED_ROOT_PROBE`，基座 `scripts/build-xnu-4k-baseline.sh:274,755-759` 对该开关默认为 0 并条件链接其归档。这是链接输入缺失的观察，不证明单独打开开关就能闭合 provider 或允许任何设备操作。
+
+失败日志尾部节录（长路径及其余未定义符号以 `...` 省略，完整原文在上述日志）：
+
+```text
+Undefined symbols for architecture arm64:
+  "_verified_root_key", referenced from:
+      __ZN14NativeUfsBlock21configureVerificationEv in libShengUfs.a(NativeUfs.o)
+  ...
+ld: symbol(s) not found for architecture arm64
+clang: error: linker command failed with exit code 1 (use -v to see invocation)
+make[3]: *** [.../makedefs/MakeInc.kernel:238: .../mach.development.bcm2837.unstripped.noctf] Error 1
+...
+make: *** [Makefile:234: build] Error 2
+unixnu: bash failed (2); full log: .../enuma/logs/kernel.log
+```
+
+以构建树 `tree/build/` 中不含符号链接的常规文件统计，现有 **1994 个 `*.o`** 和 **123 个 `*.cpo`**；前者包含宿主、目标及归档中间对象，不等同于成功链接的目标对象数。现有 11 个常规归档如下，另有四个 `native-*` 兼容符号链接：
+
+```text
+build/armcpu/libArmCpu.a
+build/armdt-platform/libArmDTPlatform.a
+build/corecrypto-2023/libcorecrypto_kernel_noasm-namespaced.a
+build/corecrypto-2023/libcorecrypto_kernel_noasm.a
+build/libpthread-kernel/libpthread_kernel.a
+build/mockfs-fixture/libmockfs_fixture.a
+build/ram-block/libRamBlock.a
+build/sheng-platform-power/libShengPlatformPower.a
+build/sheng-ufs/libShengUfs.a
+build/software-aes/libSoftwareAES.a
+build/virtio-mmio-block/libVirtioMmioBlock.a
+```
+
+其中 PMGR 归档 SHA-256 `1bd9d01b9de623931fe4b1f827b22f71de0ab0335ad126b15f5fcda980f377b8`，r64 UFS 归档为 `cef82e0a3093f5e5dd563b328cc140c5a66847183a2ca3c90d1b22282a098b89`。本轮不存在 `mach.development.bcm2837.unstripped.noctf`、`native.macho` 或 `kernel/kernel.macho`；prelink 未运行，内核不完整，不声明本轮镜像等价或可部署。
+
+独立 verifier 应先只读核对 `build-kernel-incremental-pmgr.json`、两个归档日志和 `kernel.log:194538-194562`。隔离复跑时先在新输出目录执行 `defconfig` 和首次 `build kernel` 以生成当前树的编译记录；若首次构建在其他错误处停止则报告，不补造记录。随后把上述 Python 命令的 `t` 设为新树生成清单，再把增量命令的 `O` 设为同一新输出目录执行一次。不得把失败复跑称为完整构建通过。
