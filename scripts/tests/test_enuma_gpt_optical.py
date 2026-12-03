@@ -53,13 +53,21 @@ class OpticalTests(unittest.TestCase):
         cls.addClassCleanup(store.StoreV1Tests.doClassCleanups)
         store.StoreV1Tests.setUpClass()
         base = store.StoreV1Tests()
-        historical, inputs = base.historical_gpt_bundle()
+        if not FIXTURE.is_file():
+            base.skipTest('historical optical package unavailable; restore the original '
+                          'out/enu-gpt-raw-v1-historical-fixture.bin to re-enable')
         cls.historical = FIXTURE.read_bytes()
         if hashlib.sha256(cls.historical).hexdigest() != '2645edd6ca4e60e0a5fe7ebe3bc5c4404c320b1f3ccd3185920a2d0901326a53':
             raise ValueError('historical sample hash')
-        if gb.encode(historical) != cls.historical:
-            raise ValueError('historical fixture inputs differ')
-        cls.historical_inputs = inputs
+        try:
+            historical, cls.historical_inputs = base.historical_gpt_bundle()
+        except unittest.SkipTest as error:
+            cls.historical_skip = str(error)
+            historical = gb.decode(cls.historical)
+        else:
+            cls.historical_skip = None
+            if gb.encode(historical) != cls.historical:
+                raise ValueError('historical fixture inputs differ')
 
         disk = store.fixture(base.root)
         table = bytearray(b''.join(disk[i] for i in range(2, 6)))
@@ -88,8 +96,20 @@ class OpticalTests(unittest.TestCase):
             raise ValueError('synthetic package is not maximum length')
         gb.verify(cls.maximum, **cls.maximum_inputs)
 
+    def historical_case(self):
+        if self.historical_skip:
+            self.skipTest(self.historical_skip)
+        return self.historical, self.historical_inputs, True
+
     def cases(self):
-        return ((self.historical, self.historical_inputs, True), (self.maximum, self.maximum_inputs, False))
+        try:
+            historical = self.historical_case()
+        except unittest.SkipTest as error:
+            with self.subTest(source='historical'):
+                self.skipTest(str(error))
+        else:
+            yield historical
+        yield self.maximum, self.maximum_inputs, False
 
     def check_result(self, asm, blob, inputs, historical):
         print(f'{len(blob)}B {asm.report()}', flush=True)
@@ -239,7 +259,7 @@ int main(void) {
                 self.check_result(asm, data, inputs, historical)
 
     def test_cli_image_sequence(self):
-        blob, inputs, historical = self.cases()[0]
+        blob, inputs, historical = self.historical_case()
         expected = receipt(blob)
         with tempfile.TemporaryDirectory() as temp:
             temp = Path(temp)
@@ -268,7 +288,7 @@ int main(void) {
             self.assertEqual(json.loads(bad_report.read_text())['rejected'], {'foreign_run': expected.count})
 
     def test_fail_closed(self):
-        blob, inputs, historical = self.cases()[0]
+        blob, inputs, historical = self.historical_case()
         asm = opt.Assembly(receipt(blob))
         for i in range(asm.receipt.count):
             asm.add_image(camera(opt.encode(blob, i), i, cell=3, sigma=1.5, jpeg=20))

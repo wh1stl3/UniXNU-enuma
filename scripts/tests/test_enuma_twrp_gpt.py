@@ -64,7 +64,9 @@ class TwrpTests(unittest.TestCase):
         cache = SCRIPTS.parent / ".cache/android-ufs-identity-gpt-20261114-201917"
         missing = missing_historical_gpt_files(cache)
         if missing:
-            self.skipTest("historical GPT raw missing: " + ", ".join(missing))
+            paths = [str((cache / name).relative_to(SCRIPTS.parent)) for name in missing]
+            self.skipTest("historical GPT raw unavailable; original bytes cannot be recovered from summaries; "
+                          "restore original files at: " + ", ".join(paths))
         self.rows = self.rows_for(61880320, 2686976, 61880315)
         blocks = {(1, 1): (cache / "gpt-primary-lba0-1.bin").read_bytes()[BLOCK:],
                   (2, 2): (cache / "gpt-primary-entries-lba2-3.bin").read_bytes(),

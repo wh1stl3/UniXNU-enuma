@@ -144,6 +144,13 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(result['summary']['ufs_lun_candidate'], 'UNKNOWN')
 
     def test_real_historical_reference_has_no_circular_parent(self):
+        capture = identity.ROOT / '.cache/live-capture/20261107T141941555586Z'
+        required = [capture / name for name in ('sda_first_32768.bin', 'sda_logical_block_size.txt',
+                                                 'sda_sectors.txt')]
+        missing = [str(path.relative_to(identity.ROOT)) for path in required if not path.is_file()]
+        if missing:
+            self.skipTest('historical capture incomplete; the original observation cannot be recovered from '
+                          'summaries; restore original files at: ' + ', '.join(missing))
         reference = identity.historical_gpt_reference()
         self.assertEqual(reference['partition_name'], 'userdata')
         self.assertEqual(reference['partition_number'], 34)

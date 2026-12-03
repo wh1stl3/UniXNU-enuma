@@ -200,13 +200,22 @@ class StoreV1Tests(unittest.TestCase):
     def historical_gpt_bundle(self):
         repo = SCRIPTS.parent
         cache = repo / '.cache/android-ufs-identity-gpt-20261114-201917'
+        owners = repo / 'out/owner-sign-20261113'
+        required = [cache / name for name in HISTORICAL_GPT_FILES] + [
+            repo / 'out/userdata-prepare-20261112-b/run-1/userdata/userdata-root.img',
+            owners / 'os/manifest.bin', owners / 'systemos/manifest.bin', owners / 'os/anchor.bin',
+            repo / 'out/data-seed-systemgroup-r3-20261127/data.systemgroup-r3.dbr',
+        ]
+        missing = [str(path.relative_to(repo)) for path in required if not path.is_file()]
+        if missing:
+            self.skipTest('historical GPT inputs unavailable; original bytes cannot be recovered from summaries; '
+                          'restore original files at: ' + ', '.join(missing))
         ph = (cache / 'gpt-primary-lba0-1.bin').read_bytes()[BLOCK:]
         pe = (cache / 'gpt-primary-entries-lba2-3.bin').read_bytes()
         bh = (cache / 'gpt-backup-head-lba61880319.bin').read_bytes()
         be = (cache / 'gpt-backup-entries-lba61880315-16.bin').read_bytes()
         with (repo / 'out/userdata-prepare-20261112-b/run-1/userdata/userdata-root.img').open('rb') as stream:
             root = stream.read(BLOCK)
-        owners = repo / 'out/owner-sign-20261113'
         packed = (repo / 'out/data-seed-systemgroup-r3-20261127/data.systemgroup-r3.dbr').read_bytes()
         return self.bundle_fixture(
             gb.Source.HISTORICAL_FIXTURE, 61880319, ((1, ph[:92]), (2, pe), (61880319, bh[:92]), (61880315, be)),
@@ -215,10 +224,6 @@ class StoreV1Tests(unittest.TestCase):
             self.crypto, h(b'fixture-only-media-id'))
 
     def test_gpt_bundle_historical_raw(self):
-        cache = SCRIPTS.parent / '.cache/android-ufs-identity-gpt-20261114-201917'
-        missing = missing_historical_gpt_files(cache)
-        if missing:
-            self.skipTest('historical GPT raw missing: ' + ', '.join(missing))
         bundle, inputs = self.historical_gpt_bundle()
         raw = gb.encode(bundle)
         self.assertEqual(len(raw), 17080)

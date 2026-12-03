@@ -18,8 +18,22 @@ class GptTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.capture = ufs.ROOT / '.cache/live-capture/20261107T141941555586Z'
-        cls.original = (cls.capture / 'sda_first_32768.bin').read_bytes()
-        cls.sectors = int((cls.capture / 'sda_sectors.txt').read_text())
+        required = (cls.capture / 'sda_first_32768.bin', cls.capture / 'sda_sectors.txt')
+        cls.missing = [str(path.relative_to(ufs.ROOT)) for path in required if not path.is_file()]
+        if not cls.missing:
+            cls.original = required[0].read_bytes()
+            cls.sectors = int(required[1].read_text())
+
+    def setUp(self):
+        missing = list(self.missing)
+        if self._testMethodName == 'test_earlier_original':
+            earlier = self.capture.parent / '20261107T141806Z'
+            required = [earlier / name for name in ('sda_first_32768.bin', 'sda_logical_block_size.txt',
+                                                     'sda_sectors.txt')]
+            missing += [str(path.relative_to(ufs.ROOT)) for path in required if not path.is_file()]
+        if missing:
+            self.skipTest('historical capture incomplete; the original observation cannot be recovered from '
+                          'summaries; restore original files at: ' + ', '.join(missing))
 
     def check(self, data=None, block=4096, sectors=None):
         return ufs.gpt_evidence(self.original if data is None else data, block,
