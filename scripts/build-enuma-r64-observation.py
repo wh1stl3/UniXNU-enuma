@@ -11,8 +11,10 @@ from pathlib import Path
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import tomllib
+from types import SimpleNamespace
 
 
 DEVICE = Path(__file__).resolve().parents[1]
@@ -83,8 +85,16 @@ def build(output, mode, tree=None):
     if mode == "observation":
         for define in DEFINES:
             command.extend(("-U" + define, "-D" + define + "=1"))
-    (output / "command.json").write_text(json.dumps({"cwd": record["cwd"], "argv": command}, indent=2) + "\n")
     env = REBUILD.clean_environment()
+    if tree is not None:
+        sys.path.insert(0, str(DEVICE.parent.parent / "UniXNU/scripts"))
+        from unixnu.kernel import linux_env
+        expected_override = linux_env(SimpleNamespace(tree=tree.resolve()))["CCC_OVERRIDE_OPTIONS"]
+        if os.environ.get("CCC_OVERRIDE_OPTIONS") != expected_override:
+            raise ValueError("current-tree r64 build requires the unchanged official Linux compiler environment")
+        env["CCC_OVERRIDE_OPTIONS"] = expected_override
+        command.remove("-Wno-error=missing-designated-field-initializers")
+    (output / "command.json").write_text(json.dumps({"cwd": record["cwd"], "argv": command}, indent=2) + "\n")
     REBUILD.run_checked(command, record["cwd"], env)
 
     text = depfile.read_text().replace("\\\n", " ")
@@ -126,12 +136,12 @@ def main():
     destination.add_argument("--install-to", type=Path)
     args = parser.parse_args()
     if args.install_to:
-        if args.mode != "observation":
-            parser.error("--install-to requires observation mode")
         board_device = Path(os.environ.get("UNIXNU_DEVICE", str(DEVICE)))
         with (board_device / "board.toml").open("rb") as stream:
-            if tomllib.load(stream)["kernel"]["store_provider"] != "stub":
-                raise ValueError("observation installation requires the stub store provider")
+            provider = tomllib.load(stream)["kernel"]["store_provider"]
+        expected = "stub" if args.mode == "observation" else "r64"
+        if provider != expected:
+            raise ValueError(f"{args.mode} installation requires the {expected} store provider")
         target = args.install_to.absolute()
         if not target.is_file() or target.is_symlink():
             raise ValueError(f"existing regular destination archive required: {target}")

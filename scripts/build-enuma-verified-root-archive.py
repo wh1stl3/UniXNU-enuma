@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Bind verified owner policies and the pinned VerifiedRoot implementation to ShengUfs."""
 
+import argparse
 import ctypes
 import hashlib
 import importlib.util
@@ -24,8 +25,10 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def main():
+def main(with_probe=False):
     if selected() == "stub":
+        if with_probe:
+            raise ValueError("verified-root probe requires the r64 store provider")
         print("stub store provider selected; skipping r64 VerifiedRoot archive")
         return
     device = Path(os.environ["UNIXNU_DEVICE"]).resolve()
@@ -95,16 +98,25 @@ def main():
 
     output = work / "provider"
     record = tree / "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/bsd/DEVELOPMENT/bsd_init.o.json"
-    subprocess.run([
+    command = [
         sys.executable, str(device / "scripts/build-enuma-verified-root-provider.py"),
         "production", "--output", str(output), "--compile-record", str(record),
         "--candidate", str(candidate), "--anchor", inputs[0]["anchor"],
         "--os-policy", inputs[0]["policy"], "--systemos-policy", inputs[1]["policy"],
-    ], check=True)
+    ]
+    if with_probe:
+        command += ["--probe-samples", os.environ["ENUMA_VERIFIED_ROOT_OS_SAMPLES"]]
+    subprocess.run(command, check=True)
     merged = work / "libShengUfs.a"
     subprocess.run(["llvm-ar", "rcsD", str(merged), str(candidate),
-                    *(str(output / name) for name in
-                      ("verified_root.o", "xnu_crypto.o", "provider.o"))], check=True)
+                     *(str(output / name) for name in
+                       ("verified_root.o", "xnu_crypto.o", "provider.o"))], check=True)
+    if with_probe:
+        probe = work / "libVerifiedRootProbe.a"
+        subprocess.run(["llvm-ar", "rcsD", str(probe), str(output / "verified-root-probe.o")], check=True)
+        probe_destination = tree / "build/verified-root-xnu/libVerifiedRootProbe.a"
+        probe_destination.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(probe, probe_destination)
     result = {"inputs": inputs, "original_archive_sha256": sha256(original),
               "archive_sha256": sha256(merged), "provider_audit": str(output / "result.json"),
               "signature_check": "vr_host_open; full-block verification inherited from reports"}
@@ -116,7 +128,9 @@ def main():
 
 if __name__ == "__main__":
     try:
-        main()
+        parser = argparse.ArgumentParser(description=__doc__)
+        parser.add_argument("--with-probe", action="store_true")
+        main(parser.parse_args().with_probe)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
         print(f"VerifiedRoot archive stopped: {exc}", file=sys.stderr)
         raise SystemExit(1)

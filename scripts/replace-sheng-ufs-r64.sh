@@ -12,5 +12,5 @@ if [ "$provider" = stub ]; then
   exit 0
 fi
 python3 "$UNIXNU_DEVICE/scripts/enuma_store_provider.py" --check-ram
-exec python3 "$UNIXNU_DEVICE/scripts/rebuild-sheng-ufs-r64.py" \
-  --device "$UNIXNU_DEVICE" --output build/sheng-ufs/libShengUfs.a
+exec python3 "$UNIXNU_DEVICE/scripts/build-enuma-r64-observation.py" \
+  --mode default --tree . --install-to build/sheng-ufs/libShengUfs.a

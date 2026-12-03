@@ -23,12 +23,21 @@ int native_verified_block_volume_device(const char *, dev_t *, char *, size_t);
 int native_verified_block_manifest_sha384(dev_t, const char *, uint8_t[48]);
 // Existing ABI: -1 not a UFS window, else signed-volume authentication 1/0.
 int native_ufs_block_authenticates(IOService *, const char *, uint8_t *) __attribute__((weak));
+#if defined(ENUMA_SHARED_VERIFIED_BLOCK_DIAGNOSTICS) && ENUMA_SHARED_VERIFIED_BLOCK_DIAGNOSTICS
+extern volatile uint32_t native_verified_block_root_device;
+extern volatile uint32_t native_verified_block_root_media_matches;
+extern volatile uint32_t native_verified_block_root_provider_depth;
+extern volatile uint32_t native_verified_block_root_uuid_match;
+extern volatile uint32_t native_verified_block_wrong_uuid_refused;
+extern char native_verified_block_root_uuid[37];
+#else
 volatile uint32_t native_verified_block_root_device = 0;
 volatile uint32_t native_verified_block_root_media_matches = 0;
 volatile uint32_t native_verified_block_root_provider_depth = 0;
 volatile uint32_t native_verified_block_root_uuid_match = 0;
 volatile uint32_t native_verified_block_wrong_uuid_refused = 0;
 char native_verified_block_root_uuid[37] = {};
+#endif
 }
 
 static int verifiedVolumeQuery(dev_t device, const char *expectedUUID, uint8_t *manifestDigest)

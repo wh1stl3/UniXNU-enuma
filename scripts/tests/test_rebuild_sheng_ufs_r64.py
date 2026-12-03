@@ -227,6 +227,25 @@ class ObservationGuards(unittest.TestCase):
             run.assert_not_called()
             self.assertEqual(target.read_bytes(), b"existing")
 
+    def test_default_install_requires_r64_provider(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "board.toml").write_text('[kernel]\nstore_provider = "r64"\n')
+            target = root / "libShengUfs.a"
+            target.write_bytes(b"existing")
+            def built(output, mode, tree):
+                self.assertEqual(mode, "default")
+                archive = output / "libShengUfs.a"
+                archive.write_bytes(b"r64")
+                return archive, "digest"
+            with mock.patch.object(observation, "DEVICE", root), \
+                 mock.patch.dict(os.environ, {"UNIXNU_DEVICE": str(root)}), \
+                 mock.patch.object(sys, "argv", ["build", "--mode", "default",
+                                                 "--install-to", str(target)]), \
+                 mock.patch.object(observation, "build", side_effect=built):
+                observation.main()
+            self.assertEqual(target.read_bytes(), b"r64")
+
 
 class GeneratedRebuildGuards(unittest.TestCase):
     def run_rebuild(self, root, extra):

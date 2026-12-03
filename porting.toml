@@ -40,6 +40,20 @@ next_action = ["Wire and test the provider build using the official environment 
 evidence = [{ kind = "host", reference = "docs/live-migration-plan-20261202.md", revision = "693f5d9cae8a408dd18b39f3f9fdc4228c934241", command = "Compile observation Virtio and EnumaUfsOwnerQuery with and without verified-block macros and CCC_OVERRIDE_OPTIONS.", result = "Self-checked the existing upstream warning and official global override; after removing the temporary pragma, observation Virtio and query both compiled with the official environment and no warnings. Final integration, final link and device operation were not checked." }]
 
 [[area]]
+id = "verified-block-dispatch-20261203"
+status = "planned"
+components = ["ShengUfs", "VirtioMmioBlock", "VerifiedRoot"]
+paths = ["package/EnumaUfsOwnerQuery.cpp", "package/EnumaVirtioBlockWrapper.cpp", "package/EnumaVerifiedBlockDispatch.cpp", "scripts/build-enuma-verified-block-dispatch.py", "scripts/build-enuma-r64-observation.py", "scripts/replace-sheng-ufs-r64.sh", "scripts/build-enuma-verified-root-archive.py", "scripts/build-enuma-verified-root-provider.py", "scripts/tests/test_enuma_store_provider.py", "scripts/tests/test_rebuild_sheng_ufs_r64.py", "scripts/tests/enuma_verified_block_dispatch_host.cpp", "scripts/tests/test_enuma_verified_block_dispatch.py", "docs/live-migration-plan-20261202.md"]
+inputs = ["Pinned official VirtioMmioBlock and VerifiedRoot sources, r64 ShengUfs source and independently verified local owner policies and public anchor."]
+configuration = ["Board-local dispatcher selects the nearest verified Virtio or ShengUfs provider without changing the official script or kernel patches; the configured full build is not yet wired."]
+procedure = ["Compile the actual dispatcher with host IOKit mocks; compile the target objects and audit archive symbols and original storage ABI bindings."]
+findings = ["This board uses its ShengUfs verified-block chain to meet the storage contract represented by official Virtio; it is not the official script's original combination.", "A true wrong-UUID refusal was tested using the actual board UFS query body and signed policies, not the hard-coded diagnostic flag."]
+completion = ["Independently review the provider and concurrency semantics, link a final kernel and verify all three strong symbol owners and their callers."]
+limits = ["Host mocks do not prove real IOKit concurrency or device behavior; the final link, early rootauth reachability and complete definition build remain unverified."]
+next_action = ["Connect the board configuration and signed provider inputs, then perform the requested final-link checks before any full build."]
+evidence = [{ kind = "host", reference = "docs/live-migration-plan-20261202.md", revision = "693f5d9cae8a408dd18b39f3f9fdc4228c934241", command = "python3 -B -m unittest discover -s scripts/tests -p test_enuma_verified_block_dispatch.py; python3 -B scripts/check-enuma-ufs-owner-query.py --build-output out/ownerdata-20261125 --output out/owner-query-dispatch-negative-20261203-r2", result = "Self-checked actual dispatcher host branches and actual UFS query wrong-UUID rejection; a separate private ARM64 archive build checked the three public strong definitions and 190 original storage ABI slots. No final kernel link or device operation." }]
+
+[[area]]
 id = "configuration"
 status = "planned"
 components = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "XnuPrelink", "DarwinBoot", "RamBlock"]

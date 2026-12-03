@@ -503,6 +503,16 @@ mdir -i "$D/out/ufs-sm8250-launchd-data-20261119-r1/payload.img" -/ ::/EFI/UniXN
 
 `native_verified_block_wrong_uuid_refused = 1` 沿用官方 VirtioMmioBlock 根提交 `5f5881dd58ba039edaff5b1d850dd308bd93f89a` 的 UFS hook 分支；该数值不是一次错误 UUID 调用的结果，不能作为 UFS 负测证据。真实负测应以错误 UUID 调用认证并检查拒绝，本轮不改变该诊断值。
 
+### verified-block 分派器主机子阶段（2026-12-03）
+
+本板替代的性质是：用 ShengUfs verified-block 链履行官方以 Virtio 为代表的存储契约，非官方脚本原组合。设备侧包装单元通过预处理重命名官方 Virtio 三个查询入口，板级 UFS 查询在该构建中重命名为独立入口；三个原公开名称只由分派器定义。分派器先按实际 IOMedia 匹配及最近的已识别 provider 分类，再调用对应查询；双方的过滤器在重新查询期间遇到另一类 provider 时拒绝。共享诊断全局变量仅在新构建中引用官方定义，UFS-only 原构建仍保留自己的定义；`wrong_uuid_refused = 1` 没有改。
+
+实际分派源码配 IOKit host 模型测试了三类 provider、最近祖先、嵌套链拒绝、重复媒体和错误 UUID；原板级 query/UFS 实际函数体另以真实已签名 policy 和 host IOKit 模型测试了错误预期 UUID、错误签名 UUID、非 UFS、重复媒体和 SHA-384，返回值与拒绝后的零 digest 均检查（`out/owner-query-dispatch-negative-20261203-r2/result.json`）。这不是设备 I/O 或真实 IOKit 并发验证。私有临时树使用官方 `linux_env()` 编译三个 ARM64 单元，调用官方绑定器检查 190 个 storage ABI 槽，并用 `llvm-nm -m` 确认归档内三个公开名称各有一个分派器强定义；无最终内核链接或调用方归属证据。源码分派要经历分类及后端再次查找，provider 注册变化与共享诊断并发语义须 deep review；不得以 host 模型放行设备。
+
+已从原有独立验证报告指定的 OS/SystemOS policy 和公共 anchor 在 ignored `external/enuma-full-ext/owner-verified-block-20261203/` 创建本机副本。四个 OS probe 块在原始镜像中读取后，使用官方 `vr_host_open` 和 `vr_host_block` 实际验证；索引为 `0,1,741892,1483784`，长度为 `4096,4096,4096,1536`，补零样本 SHA-256 为 `854713cdd9059822d0c9541d579677696b39c1f5c99378919ee8b63f3b544b7b`。完整块验证沿用原报告，不声称本轮重新验证全部块。设备侧 provider 构建器可选编译未修改的官方 probe，并让现有 UFS provider 一次提供 policy/crypto 和 probe 所需输入；target 对象编译及符号集合自检 exit 0，尚未验证完整归档构建或最终链接。
+
+当前私有 observation 树以官方 `CCC_OVERRIDE_OPTIONS` 重编 r64 `NativeUfs.o`，与原编译对象均为 SHA-256 `c7acc3659d54138c6eb2a2fec3f421b165fc2909a612ade0bbebee4ae7f4ee32`，反汇编与重定位一致；当前树 default archive 为 `cef82e0a3093f5e5dd563b328cc140c5a66847183a2ca3c90d1b22282a098b89`（`self-checked`）。r64 安装入口已改用当前树和官方编译环境，仍须完整构建接线。
+
 ## 990 个旧 XNU 对象的复核（2026-12-02）
 
 状态：`self-checked`。本轮只读已有源码、Makefile 和对象，未构建、未接设备。**990 项都是历史 XNU 构建树内的对象，且现存历史 Makefile 对 990 项均有对应生成规则；这不等于已证明干净 `make build` 能重建相同字节，也不等于只剩 13 个对象和三个节点需要迁移。** XNU pin 为 `d8b80295118ef25ac3a784134bcf95cd8e88109f`。本次核对的 `out/data-arkv-rebuild-20261201-on1/link.filelist` 有 1,008 行、SHA-256 为 `bd9aa3ea59093fa7da7da6620bf76fe4460524093f7074f85758ce7a253b663a`；按 `/tree/build/xnu/ios-obj/` 分出 990 行，其原始路径目前均可读取。其余 18 行是上文 13 个旧候选替换对象和 5 个本轮对象；13 项及行号以“旧清单以外的链接与编译输入”表为准。

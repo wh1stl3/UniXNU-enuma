@@ -86,7 +86,7 @@ class StoreProviderTests(unittest.TestCase):
                 'import os\nprint(os.environ["TEST_PROVIDER"])\n')
             (scripts / 'check-enuma-ufs-store-symbols.py').write_text(
                 'from pathlib import Path\nPath("stub-audited").touch()\n')
-            (scripts / 'rebuild-sheng-ufs-r64.py').write_text(
+            (scripts / 'build-enuma-r64-observation.py').write_text(
                 'from pathlib import Path\nPath("r64-built").touch()\n')
             script = SCRIPTS / 'replace-sheng-ufs-r64.sh'
             for provider, expected in (('stub', 'stub-audited'), ('r64', 'r64-built')):

@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -25,13 +26,14 @@ def main():
     p.add_argument('--anchor', type=Path)
     p.add_argument('--os-policy', type=Path)
     p.add_argument('--systemos-policy', type=Path)
+    p.add_argument('--probe-samples', type=Path)
     a = p.parse_args()
     out = a.output.resolve()
     if not out.is_relative_to((ROOT / 'out').resolve()) or out == (ROOT / 'out').resolve():
         p.error('output must be a new directory under device out/')
     if a.mode == 'production' and not all((a.anchor, a.os_policy, a.systemos_policy)):
         p.error('production requires explicit --anchor, --os-policy and --systemos-policy')
-    if a.mode == 'test-only' and any((a.anchor, a.os_policy, a.systemos_policy)):
+    if a.mode == 'test-only' and any((a.anchor, a.os_policy, a.systemos_policy, a.probe_samples)):
         p.error('test-only does not accept production inputs')
     head = subprocess.check_output(['git', '-C', str(BASE), 'rev-parse', 'HEAD'], text=True).strip()
     if head != PIN:
@@ -60,14 +62,43 @@ def main():
             raise ValueError('anchor must be 395 bytes and policies must be nonempty')
         report['inputs'] = [{'path': str(x), 'size': x.stat().st_size, 'sha256': digest(x)} for x in inputs]
         sources = [BASE / 'kits/VerifiedRoot/src/verified_root.c', BASE / 'kits/VerifiedRoot/adapters/xnu_crypto.c', BASE / 'kits/VerifiedRoot/include/verified_root.h', BASE / 'drivers/VirtioMmioBlock/VerifiedBlockPolicy.h', a.candidate, a.compile_record]
+        sample_assembly = ''
+        manifest_export = ''
+        if a.probe_samples:
+            samples = a.probe_samples.resolve()
+            sample_data = samples.read_bytes()
+            policy = inputs[1].read_bytes()
+            image_bytes, count = struct.unpack_from('<QQ', policy, 24)
+            indices = [0, 1, count // 2, count - 1]
+            lengths = [min(4096, image_bytes - index * 4096) for index in indices]
+            if count < 2 or len(policy) != 544 + count * 32 or len(sample_data) != 4 * 4096:
+                raise ValueError('invalid probe policy or sample dimensions')
+            for offset, (index, length) in enumerate(zip(indices, lengths)):
+                block = sample_data[offset * 4096:(offset + 1) * 4096]
+                if (length <= 0 or any(block[length:]) or
+                        hashlib.sha256(block[:length]).digest() != policy[544 + index * 32:576 + index * 32]):
+                    raise ValueError(f'probe sample {index} does not match the signed hash table')
+            report['probe_samples'] = {'path': str(samples), 'sha256': digest(samples),
+                                       'indices': indices, 'lengths': lengths}
+            sources.append(BASE / 'scripts/qemu-entry/verified-root-probe.c')
+            manifest_export = '.globl _verified_root_manifest\n_verified_root_manifest:\n'
+            sample_assembly = ('\n.p2align 3\n.globl _verified_root_manifest_bytes\n'
+                               '_verified_root_manifest_bytes: .quad ' + str(len(policy)) +
+                               '\n.globl _verified_root_sample_indices\n_verified_root_sample_indices: .quad ' +
+                               ','.join(map(str, indices)) +
+                               '\n.globl _verified_root_sample_lengths\n_verified_root_sample_lengths: .quad ' +
+                               ','.join(map(str, lengths)) +
+                               '\n.globl _verified_root_samples\n_verified_root_samples:\n.incbin "' +
+                               str(samples).replace('\\', '\\\\').replace('"', '\\"') + '"\n')
         report['source_sha256'] = {str(x): digest(x) for x in sources}
         asm = out / 'provider.S'
         def inc(path):
             return str(path).replace('\\', '\\\\').replace('"', '\\"')
-        asm.write_text('.section __TEXT,__const\n.p2align 3\npolicy0:\n.incbin "' + inc(inputs[1]) + '"\npolicy1:\n.incbin "' + inc(inputs[2]) + '"\n.globl _verified_root_key\n_verified_root_key:\n.incbin "' + inc(inputs[0]) + '"\n.p2align 3\n.globl _verified_root_policy_count\n_verified_root_policy_count: .quad 2\n.section __DATA_CONST,__const\n.p2align 3\n.globl _verified_root_policies\n_verified_root_policies:\n.quad policy0\n.quad ' + str(inputs[1].stat().st_size) + '\n.quad policy1\n.quad ' + str(inputs[2].stat().st_size) + '\n')
+        asm.write_text('.section __TEXT,__const\n.p2align 3\n' + manifest_export + 'policy0:\n.incbin "' + inc(inputs[1]) + '"\npolicy1:\n.incbin "' + inc(inputs[2]) + '"\n.globl _verified_root_key\n_verified_root_key:\n.incbin "' + inc(inputs[0]) + '"\n.p2align 3\n.globl _verified_root_policy_count\n_verified_root_policy_count: .quad 2' + sample_assembly + '\n.section __DATA_CONST,__const\n.p2align 3\n.globl _verified_root_policies\n_verified_root_policies:\n.quad policy0\n.quad ' + str(inputs[1].stat().st_size) + '\n.quad policy1\n.quad ' + str(inputs[2].stat().st_size) + '\n')
         rec = json.loads(a.compile_record.read_text().strip().rstrip(','))
         objs = []
-        for source in sources[:2]:
+        compiled_sources = sources[:2] + ([sources[-1]] if a.probe_samples else [])
+        for source in compiled_sources:
             obj = out / (source.stem + '.o')
             args, raw, i = [], rec['arguments'], 0
             while i < len(raw):
@@ -113,6 +144,10 @@ def main():
         all_defs = set().union(*map(set, definitions.values()))
         all_undefs = set().union(*map(set, undefined.values()))
         provider_names = {'_verified_root_key', '_verified_root_policies', '_verified_root_policy_count', '_vr_open', '_vr_verify_block', '_vr_xnu_crypto'}
+        if a.probe_samples:
+            provider_names.update({'_verified_root_manifest', '_verified_root_manifest_bytes',
+                                   '_verified_root_sample_indices', '_verified_root_sample_lengths',
+                                   '_verified_root_samples', '_native_verified_root_probe'})
         report.update(definitions=definitions, undefined_by_object=undefined,
                       unresolved_after_set_resolution=sorted(all_undefs - all_defs),
                       unresolved_provider=sorted((all_undefs - all_defs) & provider_names),
