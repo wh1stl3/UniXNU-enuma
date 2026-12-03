@@ -7,6 +7,20 @@ os_profile = "ipados-17.7.11-21H461"
 summary = "Xiaomi Pad 5 Pro 5G (SM8250-AC) iPadOS 17.7.11 bring-up. Format 2 migration started 2026-11-06: device repo + UniXNU-sm8250-common + uefi-enuma. Every area is planned until hardware evidence is recorded."
 
 [[area]]
+id = "buildkit-definition-20261203"
+status = "planned"
+components = ["XnuPrelink"]
+paths = ["profiles/enuma-full/**", "scripts/build-enuma-definition.py", "scripts/tests/test_enuma_definition.py", "docs/buildkit-definition-blocker-20261203.md"]
+inputs = ["Pinned UniXNU and SoC sources, observation configuration, toolchain, historical r64 dependencies and PMGR reference inputs."]
+configuration = ["One experimental definition node declares only the native and prelinked images as cache outputs; object directories are not cached."]
+procedure = ["After binding the source-header inputs, run a real build, a warm-cache build and a single-input change in an isolated working directory."]
+findings = ["The first build stopped during XNU source preparation on an HTTPS connection reset; no kernel image or cache entry was produced. The adapter now refuses to run while network header inputs are unbound."]
+completion = ["Bind all actual inputs and independently verify a full build, warm cache hit, single-input invalidation and both output hashes."]
+limits = ["Seven declared historical dependencies and additional legacy ABI inputs remain; complete input closure, R1, safe caching, kernel equivalence and device operation are unverified."]
+next_action = ["Bind the omitted XNU headers to the action key and eliminate or explicitly address historical dependencies before enabling the node."]
+evidence = [{ kind = "host", reference = "docs/buildkit-definition-blocker-20261203.md", revision = "aa759f9b26fcb472b068be816fc6fc95aaf6d47d", command = "python3 -B -m bk build --profile=profiles/enuma-full/profile.json --to=definition --json", result = "Self-checked first attempt exit 1 in 333.584 seconds; defconfig succeeded but the source-header HTTPS request failed before compilation. No cache, native image or prelink was produced; no device operation or pin change." }]
+
+[[area]]
 id = "configuration"
 status = "planned"
 components = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "XnuPrelink", "DarwinBoot", "RamBlock"]
@@ -18,7 +32,8 @@ findings = ["2026-11-23 offline cleanup inventory and manual dry-run script; no 
 completion = ["All source pins resolve; every selected component has a record; status shows the intended overrides and patch order."]
 limits = ["Board DTS has no verified memory or peripheral wiring; shared kona resources do not establish enuma reservations or AC power policy."]
 next_action = ["Extract enuma vendor DTS and reconcile board memory and wiring before extending dts/enuma.dts."]
-evidence = [{ kind = "source", reference = "docs/ufs-observation-external-provider-20261203.md", result = "Conditional r64 observation rebuild and opt-in archive wiring are recorded in area ufs-observation-guard-20261203; default pins and recipe unchanged." },
+evidence = [{ kind = "host", reference = "docs/buildkit-definition-blocker-20261203.md", revision = "aa759f9b26fcb472b068be816fc6fc95aaf6d47d", command = "python3 -B -m bk check inputs --profile=profiles/enuma-full/profile.json; python3 -B -m bk build --profile=profiles/enuma-full/profile.json --to=definition --json", result = "Self-checked one experimental definition build: defconfig succeeded but XNU source preparation failed at an HTTPS connection reset after 333.584 seconds; no images or cache entry. Unbound header downloads now block the adapter; warm-cache and input-change tests remain unrun. Seven declared historical inputs, complete closure unproven; default board and pins unchanged." },
+ { kind = "source", reference = "docs/ufs-observation-external-provider-20261203.md", result = "Conditional r64 observation rebuild and opt-in archive wiring are recorded in area ufs-observation-guard-20261203; default pins and recipe unchanged." },
  { kind = "source", reference = "scripts/tests/test_enuma_production_recipe.py", result = "Missing historical test inputs produce explicit skips instead of errors; checks resume when the original files are restored. Current source is not a substitute for the historical snapshot; no runtime or device claim." },
  { kind = "host", reference = "docs/live-observation-20261203.md", revision = "d802cd2f94179ea8efecbc27251d31f62043defe", command = "./unixnu build kernel -D OBSERVATION_DEVICE --out OBSERVATION_OUTPUT -j 8 --local-module soc:sm8250=SOC --kernelcache CACHE without extra LDFLAGS; llvm-nm -A -g --defined-only on final link inputs and images", result = "Self-checked incremental build exited 0 after 515.401 seconds; 1044 of 2122 existing object files retained mtime and size, and the 1078 changed include 1058 corecrypto objects. Six store symbols each have one strong definition in the force-loaded EnumaRamBlockStore.o and one nonweak definition in both images. Native SHA-256 28779cf9a4e4d7af9a9c50e7e647021d3fcd655194955cfdaaebadddf2bbf3ca; prelink 83671180b98e8567bf263fe0a9b99c225f2d7dc16cc69ef8ef5e2cf3efd63726. No native linker map, device operation or pin change; independent verification pending." },
  { kind = "host", reference = "docs/ufs-store-provider-selection-20261203.md", revision = "1aa4190bd5190c41b891cb11daa7a35675adb260", command = "./unixnu build kernel -D DEVICE --out r2 -j 8 --local-module soc:sm8250=SOC --kernelcache CACHE; llvm-nm -A -g --defined-only on the rebuilt provider archives; python3.11 -B -m unittest discover -s scripts/tests -p test_enuma_store_provider.py -v", result = "Self-checked stub/r64 selection and stale-member guard with five unit tests; r2 stub build exited 1 after 485.663 seconds at duplicate _native_ufs_store_gpt_check before linking. Actual ShengUfs 99d8bcd ignores the observation/external-provider defines and contributes the same six store symbols, so final provider uniqueness, link, map and prelink remain unverified. No device operation, pin or driver source change; independent verification pending." },

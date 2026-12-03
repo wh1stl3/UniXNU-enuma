@@ -21,3 +21,19 @@
 本地 buildkit 工作树新增可变 `source` / `patched-source` 文件或目录声明：每次按实际内容计算动作键并把实际摘要写入交付清单，固定摘要输入仍校验。`python3 -B -m unittest discover -s tests -t . -p 'test*.py'` 在 WSL root 下对当前含并行改动的工作树运行 21 项、exit 0；fixture 覆盖冷构建、热复用、单个源码和目录变化仅重算受影响节点，以及固定输入变化拒绝。现有 `enuma-core` 的声明检查也返回 126 个唯一输入、0 内容错误、0 按声明路径识别的历史依赖；不证明其完整闭包。真实内核输入闭包尚未证明，未更新设备仓现有 buildkit pin；独立 verifier 尚未复跑。
 
 建议独立 verifier 在 buildkit 仓复跑上述单测，再在真实节点接入后核验输入闭包、执行冷/热构建和单输入变更，并校验对象归档与原生内核摘要。
+
+## 双产物 definition 尝试（2026-12-03）
+
+状态：`self-checked`，首次真实构建失败，缓存命中与输入变更测试未执行，独立 verifier 尚未复跑。`profiles/enuma-full/profile.json` 声明单个 `definition` 节点，调用 `scripts/build-enuma-definition.py`：创建独立设备 overlay、复制既有 feed 检出、从 `profiles/enuma-full/pmgr-inputs.json` 生成本次私有构建树的 PMGR `inputs.json`，再运行 `./unixnu defconfig` 和 `./unixnu build kernel -j 8 --local-module soc:sm8250=... --kernelcache ...`。默认 `board.toml` 和所有 pin 未更改；构建前检查本地基座和 SoC revision，并拒绝可能触发基座子模块更新的状态。
+
+节点只声明 `mach.development.bcm2837.unstripped.noctf` 和 `kernel/kernel.macho` 两个输出。对象和构建树留在本次 `.bk-work`，不进入动作缓存；下游只需两个镜像时，这是有意的空间换时间选择，命中后不能从缓存直接重链，清理工作目录或在其他机器上重链必须重编对象。相较上文要求归档对象的旧判断，本次是显式选择双产物实验，不证明对象级增量、完整候选或 R4 验收。
+
+使用本机 buildkit `5b74f100ffde5a274515b5b9f06c586b6a9b9212` 工作树（该版本支持未固定内容的源码输入；设备记录原有 buildkit pin 未改），在新目录 `out/bk-definition-20261203/` 运行一次 `python3 -B -m bk build --profile=profiles/enuma-full/profile.json --to=definition --json`；绝对 profile 路径和构建结果见日志所在工作目录。总耗时 **333.584 秒**、exit **1**。`defconfig.log:2` 记录配置成功；`build-kernel.log:118-142` 首个实际错误来自固定基座 `scripts/prepare-xnu-source.py:52`，获取 DriverKit 清单的 HTTPS 连接在 TLS 握手时被重置。适配器使用固定环境且未传代理；本轮没有重试或改用其他网络通道。未进入内核对象编译、链接或 prelink，没有生成两件节点产物，缓存目录无条目；因而没有第二次 `executed`/`reused` 或输入变更结果。
+
+该源码准备步骤的网络返回内容没有进入动作键，现已在适配器入口加入阻断，避免以后网络恢复时产生不安全的缓存条目；先将相关清单和所有实际读取的头文件固定并纳入键，再移除阻断和重新进行首次构建。现有 `enuma-core` 使用本地 Git blob 校验材料可供后续调查，但本轮没有接入或据此声称闭包完成。
+
+第一次运行前的声明检查为 50 个唯一输入、0 个内容错误、7 个按路径或类型识别的历史依赖；还包括 `.cache` 下的历史 ABI 文件，声明检查不追踪间接读取。当前配方仍依赖历史 r64 编译记录及其头，且未证明所有工具或网络输入已声明，因此不是可交付的安全缓存，也不满足 R1。此前成功的增量构建输出仍分别为 native `28779cf9a4e4d7af9a9c50e7e647021d3fcd655194955cfdaaebadddf2bbf3ca`、prelink `83671180b98e8567bf263fe0a9b99c225f2d7dc16cc69ef8ef5e2cf3efd63726`；本轮只读重新核对了这两项，它们不是本次节点输出。原配置 SHA-256 分别为 `board.toml` `15e18f8023c60d4f99b62370b9bde6e88e61e4cda3477ae2637e0cdb9b57c1f5`、observation `1e43efcad10d3b51c0056fb65f80c15876a53dd4487c7c8ceb9dfbe629940b65`，核对未变。
+
+最终版显式增加 observation 文件及 device series 两项声明，输入检查为 52 个唯一输入、0 个内容错误、7 个按路径或类型识别的历史依赖。新增适配器单测 4 项、buildkit 单测 21 项和设备记录检查 62 areas 均为 `self-checked`；最终代码含入口阻断，未再次启动 `bk build`。首次构建之前实时检查上游 UniXNU HEAD `137740473de6ce9026484f69eb3c5d1703cf77ee`、SoC HEAD `a67a9bf33e44b29c275d13225633ec3475c38461`；失败后只核对本地 pin，未再请求网络。
+
+下一步先闭合输入并处理入口阻断，再在新目录按本任务要求完整执行冷构建、热命中和单输入变化；之后由独立 verifier 对最终版本复跑。未接设备，不提升阶段。
