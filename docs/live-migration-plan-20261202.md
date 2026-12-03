@@ -509,9 +509,15 @@ mdir -i "$D/out/ufs-sm8250-launchd-data-20261119-r1/payload.img" -/ ::/EFI/UniXN
 
 实际分派源码配 IOKit host 模型测试了三类 provider、最近祖先、嵌套链拒绝、重复媒体和错误 UUID；原板级 query/UFS 实际函数体另以真实已签名 policy 和 host IOKit 模型测试了错误预期 UUID、错误签名 UUID、非 UFS、重复媒体和 SHA-384，返回值与拒绝后的零 digest 均检查（`out/owner-query-dispatch-negative-20261203-r2/result.json`）。这不是设备 I/O 或真实 IOKit 并发验证。私有临时树使用官方 `linux_env()` 编译三个 ARM64 单元，调用官方绑定器检查 190 个 storage ABI 槽，并用 `llvm-nm -m` 确认归档内三个公开名称各有一个分派器强定义；无最终内核链接或调用方归属证据。源码分派要经历分类及后端再次查找，provider 注册变化与共享诊断并发语义须 deep review；不得以 host 模型放行设备。
 
-已从原有独立验证报告指定的 OS/SystemOS policy 和公共 anchor 在 ignored `external/enuma-full-ext/owner-verified-block-20261203/` 创建本机副本。四个 OS probe 块在原始镜像中读取后，使用官方 `vr_host_open` 和 `vr_host_block` 实际验证；索引为 `0,1,741892,1483784`，长度为 `4096,4096,4096,1536`，补零样本 SHA-256 为 `854713cdd9059822d0c9541d579677696b39c1f5c99378919ee8b63f3b544b7b`。完整块验证沿用原报告，不声称本轮重新验证全部块。设备侧 provider 构建器可选编译未修改的官方 probe，并让现有 UFS provider 一次提供 policy/crypto 和 probe 所需输入；target 对象编译及符号集合自检 exit 0，尚未验证完整归档构建或最终链接。
+已从原有独立验证报告指定的 OS/SystemOS policy 和公共 anchor 在 ignored `external/enuma-full-ext/owner-verified-block-20261203/` 创建本机副本。四个 OS probe 块在原始镜像中读取后，使用官方 `vr_host_open` 和 `vr_host_block` 实际验证；索引为 `0,1,741892,1483784`，长度为 `4096,4096,4096,1536`，补零样本 SHA-256 为 `854713cdd9059822d0c9541d579677696b39c1f5c99378919ee8b63f3b544b7b`。样本现移至 `out/owner-verified-block-20261203/os-probe-samples.bin`，不把 Apple 镜像块留在外部输入目录。完整块验证沿用原报告，不声称本轮重新验证全部块。设备侧 provider 构建器可选编译未修改的官方 probe，并让现有 UFS provider 一次提供 policy/crypto 和 probe 所需输入；target 对象及 UFS/probe 两归档构建自检 exit 0，尚未验证最终链接。
 
 当前私有 observation 树以官方 `CCC_OVERRIDE_OPTIONS` 重编 r64 `NativeUfs.o`，与原编译对象均为 SHA-256 `c7acc3659d54138c6eb2a2fec3f421b165fc2909a612ade0bbebee4ae7f4ee32`，反汇编与重定位一致；当前树 default archive 为 `cef82e0a3093f5e5dd563b328cc140c5a66847183a2ca3c90d1b22282a098b89`（`self-checked`）。r64 安装入口已改用当前树和官方编译环境，仍须完整构建接线。
+
+### UFS definition 接线与门禁（2026-12-03）
+
+设备侧新增 format-2 UFS 配置及独立 defconfig，选择 r64、真实 OS/SystemOS policy 和 anchor、probe、audit/trust/cache 及所需的原始 crypto 配置；OS 和 SystemOS 的 UUID 对照签名报告，payload 不设 `rd`，指定的 OS root UUID 与报告一致。原 observation 配置及默认 board 未改。官方 defconfig、archive 计划顺序和 16 个 definition 测试、2 个 dispatcher 测试均 `self-checked`。官方双存储 gate 根据归档名读取 `VirtioMmioBlock.o`/`RamBlock.o`，设备侧在私有树创建与 `NativeVirtioBlock.o`/`NativeRamBlock.o` 字节相同的副本；使用新编 dispatcher 和旧私有树的 RamBlock 对象运行该原始 gate 成功，不能据此证明未来最终链接。以旧私有树的源码、头和编译记录重新编译 `bsd_init.c`（audit/trust/probe 为 1）后，观察到 `VNOP_IOCTL`、root 授权和 probe 的未定义引用；编译产生 549 个 warning。源码显示非 macOS 且 `rd` 非 `md0` 时走该检查，这不证明设备可到达它或最终链接的调用边正确。
+
+输入门禁 `bk check inputs --profile=profiles/enuma-full/profile.json --deny-history`：88 个声明内容均匹配，但样本位于 `out/` 被 buildkit 判为 1 项历史依赖，命令 exit 1。此规则也适用于实际已验证的原始 OS 数据块；未改 buildkit 或通过路径伪装绕过。无当轮最终完整链接、prelink、调用方解析和设备证据；deep reviewer 此前调用失败，按用户决定不重试或换通道。所有结果仅 `self-checked`，后台 definition 构建未启动。
 
 ## 990 个旧 XNU 对象的复核（2026-12-02）
 

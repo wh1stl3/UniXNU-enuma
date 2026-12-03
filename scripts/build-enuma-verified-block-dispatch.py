@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -21,6 +22,14 @@ NAMES = ("root_authorized", "volume_device", "manifest_sha384")
 
 def run(args, cwd):
     subprocess.run(list(map(str, args)), cwd=cwd, check=True)
+
+
+def copy_storage_aliases(tree):
+    for directory, canonical, native in (
+        (tree / "build/virtio-mmio-block", "VirtioMmioBlock.o", "NativeVirtioBlock.o"),
+        (tree / "build/ram-block", "RamBlock.o", "NativeRamBlock.o"),
+    ):
+        shutil.copyfile(directory / native, directory / canonical)
 
 
 def main():
@@ -68,6 +77,7 @@ def main():
         lines = [line for line in text.splitlines() if line.split() and line.split()[-1] == symbol]
         if len(lines) != 1 or "EnumaVerifiedBlockDispatch.o:" not in lines[0] or "weak external" in lines[0]:
             raise ValueError(f"nonunique or non-strong dispatcher symbol {symbol}: {lines}")
+    copy_storage_aliases(tree)
     result = {"commands": commands, "compiler_override": expected,
               "archive_sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
               "validation": "self-checked object/archive symbols; final link and runtime unverified"}

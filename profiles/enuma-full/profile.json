@@ -94,7 +94,13 @@
         {"path": "/usr/bin/xcrun", "sha256": "8da8a494abd47a6d484c217ac074c1759792732f048ffce3f65c114c5d641576", "kind": "external"},
         {"path": "/mnt/d/Code/PortingiOS/enuma/external/enuma-full-ext/kernelcache.decompressed", "sha256": "f18b4df865405f2a287b84977d7aca745e056d656d9fc9df1662970ce2969de7", "kind": "external"},
         {"path": "/mnt/d/Code/PortingiOS/enuma/external/enuma-full-ext/reference-22r.macho", "sha256": "48da518122894ba21344c016f09cbc62238848d83dd0ac32f97246c76795cb4d", "kind": "external"},
-        {"path": "/mnt/d/Code/PortingiOS/enuma/external/enuma-full-ext/reference-22r.json", "sha256": "de2dfc7da3ebb7d7f1f82304d8ded0b5360c4063baad1baf2e2a490f378b0253", "kind": "external"}
+        {"path": "/mnt/d/Code/PortingiOS/enuma/external/enuma-full-ext/reference-22r.json", "sha256": "de2dfc7da3ebb7d7f1f82304d8ded0b5360c4063baad1baf2e2a490f378b0253", "kind": "external"},
+        {"path": "/mnt/d/Code/PortingiOS/enuma/external/enuma-full-ext/owner-verified-block-20261203/os-policy.bin", "sha256": "c76939057540e3eddb9a41064a074fa7356998420745130e73d7ff1ea60cc81a", "kind": "external"},
+        {"path": "/mnt/d/Code/PortingiOS/enuma/external/enuma-full-ext/owner-verified-block-20261203/systemos-policy.bin", "sha256": "bfb863f37feda15162b3ff871c3115964b9316b642b5362ef4779843d323ad1b", "kind": "external"},
+        {"path": "/mnt/d/Code/PortingiOS/enuma/external/enuma-full-ext/owner-verified-block-20261203/anchor.bin", "sha256": "44a5f2f40f4102fd20c2d8f855a662e87acb5c760f2f12d79e6e21e746375f3d", "kind": "external"},
+        {"path": "/mnt/d/Code/PortingiOS/enuma/external/enuma-full-ext/owner-verified-block-20261203/os-report.json", "sha256": "17980defb3deaccc823d55eb4530533f92acf206202186398f5f352deaa7bfe6", "kind": "external"},
+        {"path": "/mnt/d/Code/PortingiOS/enuma/external/enuma-full-ext/owner-verified-block-20261203/systemos-report.json", "sha256": "5cb7a4d5f5a233aff8e5c6175165347382636cc0281bc836cc3c872abc0c5a98", "kind": "external"},
+        {"path": "out/owner-verified-block-20261203/os-probe-samples.bin", "sha256": "854713cdd9059822d0c9541d579677696b39c1f5c99378919ee8b63f3b544b7b", "kind": "external"}
       ],
       "outputs": ["{out}/mach.development.bcm2837.unstripped.noctf", "{out}/kernel/kernel.macho"]
     }

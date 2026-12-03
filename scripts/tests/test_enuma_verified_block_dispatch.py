@@ -1,3 +1,4 @@
+import importlib.util
 import os
 from pathlib import Path
 import subprocess
@@ -10,6 +11,28 @@ BASE = ROOT.parent.parent / "UniXNU"
 
 
 class DispatchTests(unittest.TestCase):
+    def test_official_link_names_are_byte_identical(self):
+        spec = importlib.util.spec_from_file_location(
+            "dispatch_builder", ROOT / "scripts/build-enuma-verified-block-dispatch.py")
+        builder = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(builder)
+        with tempfile.TemporaryDirectory() as temp:
+            tree = Path(temp)
+            for directory, native, alias in (
+                ("virtio-mmio-block", "NativeVirtioBlock.o", "VirtioMmioBlock.o"),
+                ("ram-block", "NativeRamBlock.o", "RamBlock.o"),
+            ):
+                output = tree / "build" / directory
+                output.mkdir(parents=True)
+                (output / native).write_bytes(native.encode())
+            builder.copy_storage_aliases(tree)
+            for directory, native, alias in (
+                ("virtio-mmio-block", "NativeVirtioBlock.o", "VirtioMmioBlock.o"),
+                ("ram-block", "NativeRamBlock.o", "RamBlock.o"),
+            ):
+                output = tree / "build" / directory
+                self.assertEqual((output / native).read_bytes(), (output / alias).read_bytes())
+
     def test_actual_dispatch_and_provider_filter(self):
         mocks = (ROOT / "scripts/tests/enuma_ufs_owner_query_host.cpp").read_text()
         mocks = mocks[:mocks.index("static bool IOGetBootManifestHash")]

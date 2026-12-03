@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from unittest import mock
 
@@ -42,10 +43,12 @@ class DefinitionTests(unittest.TestCase):
             device = Path(tmp) / "device"
             out = device / "out" / "node"
             out.mkdir(parents=True)
+            config = device / "evidence.toml"
+            config.write_text("buildable = false\n")
             with mock.patch.object(definition, "DEVICE", device), \
                     mock.patch.object(definition, "check_repositories") as check:
                 with self.assertRaisesRegex(ValueError, "expected a UniXNU format-2 board"):
-                    definition.build(out, DEVICE / "configs/enuma_ufs_boot.toml")
+                    definition.build(out, config)
             check.assert_not_called()
 
     def test_build_forwards_observation_config(self):
@@ -62,7 +65,7 @@ class DefinitionTests(unittest.TestCase):
                     mock.patch.object(definition, "run", return_value={}) as run, \
                     mock.patch.object(definition.shutil, "copyfile"):
                 definition.build(out, config)
-            prepare.assert_called_once_with(out, config)
+            prepare.assert_called_once_with(out, config, "enuma_defconfig")
             self.assertEqual(run.call_args_list[0].args[1][2], "enuma_defconfig")
 
     def test_build_uses_selected_board_defconfig(self):
@@ -80,8 +83,38 @@ class DefinitionTests(unittest.TestCase):
                     mock.patch.object(definition, "run", return_value={}) as run, \
                     mock.patch.object(definition.shutil, "copyfile"):
                 definition.build(out, config)
-            prepare.assert_called_once_with(out, config)
+            prepare.assert_called_once_with(out, config, "chosen_defconfig")
             self.assertEqual(run.call_args_list[0].args[1][2], "chosen_defconfig")
+            self.assertEqual(run.call_args_list[1].args[1][0:3], ["./unixnu", "build", "kernel"])
+            self.assertEqual(definition.work_path("chosen_defconfig"), definition.WORK.parent / "chosen")
+
+    def test_ufs_board_and_policy_inputs(self):
+        sys.path.insert(0, str(definition.BASE / "scripts"))
+        from unixnu.config import parse_config
+        board = tomllib.loads((DEVICE / "configs/enuma_ufs_boot.toml").read_text())
+        config = parse_config((DEVICE / "configs/enuma_ufs_boot_defconfig").read_text())
+        self.assertEqual(board["schema_version"], 2)
+        self.assertEqual(board["kernel"]["store_provider"], "r64")
+        self.assertEqual(board["kernel"]["defconfig"], "enuma_ufs_boot_defconfig")
+        for key in ("XNU_NATIVE_UFS", "XNU_NATIVE_VIRTIO_BLOCK", "XNU_NATIVE_RAM_BLOCK",
+                    "XNU_SOURCE_CORECRYPTO14", "XNU_VERIFIED_ROOT_PROBE", "XNU_OWNER_ROOT_AUDIT",
+                    "XNU_OWNER_ROOT_TRUST", "XNU_OWNER_CACHE_MOUNT", "XNU_OWNER_CACHE_STARTUP",
+                    "XNU_OWNER_BOOT_MANIFEST", "XNU_OWNER_DATA_MOUNT", "XNU_OWNER_UNION_SYSTEMOS"):
+            self.assertIs(config[key], True, key)
+        self.assertEqual(config["XNU_CRYPTO_BOOTSTRAP"], "prelinked")
+        args = board["payload"]["kernel_args"]
+        self.assertIn("native-ufs-root=1", args)
+        self.assertIn("offline-owner-root-check=1", args)
+        self.assertFalse(any(arg == "rd=md0" or arg.startswith("rd=md0-") for arg in args))
+        archives = board["kernel"]["archives"]
+        self.assertTrue(any(entry.endswith("build-enuma-verified-block-dispatch.py") for entry in archives))
+        self.assertTrue(any(entry.endswith("build-enuma-verified-root-archive.py --with-probe") for entry in archives))
+        self.assertFalse(any("--mode observation" in entry for entry in archives))
+        env = definition.owner_environment(board)
+        self.assertEqual(env["ENUMA_VERIFIED_ROOT_OS_SAMPLES"], str(definition.OWNER_SAMPLES))
+        board["payload"]["adt"]["root_match_volume_uuid"] = "00000000-0000-0000-0000-000000000000"
+        with self.assertRaisesRegex(ValueError, "policy UUIDs do not match"):
+            definition.owner_environment(board)
 
     def test_profile_exposes_only_two_outputs(self):
         profile = json.loads((DEVICE / "profiles/enuma-full/profile.json").read_text())
@@ -115,7 +148,7 @@ class DefinitionTests(unittest.TestCase):
                     mock.patch.object(definition, "HEADER_SOURCE", headers), \
                     mock.patch.object(definition, "stage_source") as stage_source:
                 selected = device / "configs" / "chosen-by-profile.toml"
-                overlay, output, inputs = definition.prepare_output(out, selected)
+                overlay, output, inputs = definition.prepare_output(out, selected, "enuma_defconfig")
             tree = output / definition.WORK / "tree"
             self.assertEqual(stage_source.call_args_list, [
                 mock.call(tree, definition.LLVM_SOURCE, definition.LLVM_COMMIT, "llvm-project"),

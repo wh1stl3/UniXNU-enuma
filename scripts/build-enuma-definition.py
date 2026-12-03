@@ -32,6 +32,8 @@ HEADER_MANIFESTS = (
 )
 PYTHON = Path("/home/wh1stl3/.local/bin/python3")
 WORK = Path("enuma/ipados-17.7.11-21H461/enuma")
+OWNER_INPUTS = DEVICE.parent / "external/enuma-full-ext/owner-verified-block-20261203"
+OWNER_SAMPLES = DEVICE / "out/owner-verified-block-20261203/os-probe-samples.bin"
 NATIVE = Path("build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf")
 REVISIONS = {
     BASE: "693f5d9cae8a408dd18b39f3f9fdc4228c934241",
@@ -72,7 +74,30 @@ def check_repositories(env):
             raise ValueError(f"{path}: refusing a build that could update a clean or unavailable submodule")
 
 
-def prepare_output(out, board_config):
+def work_path(defconfig):
+    if Path(defconfig).name != defconfig or not defconfig.endswith("_defconfig"):
+        raise ValueError(f"invalid defconfig name: {defconfig}")
+    return WORK.parent / defconfig.removesuffix("_defconfig")
+
+
+def owner_environment(board):
+    os_report = OWNER_INPUTS / "os-report.json"
+    systemos_report = OWNER_INPUTS / "systemos-report.json"
+    os_uuid = json.loads(os_report.read_text())["volume_uuid"]
+    systemos_uuid = json.loads(systemos_report.read_text())["volume_uuid"]
+    with (BASE / "profiles/os/ipados-17.7.11-21H461/profile.toml").open("rb") as stream:
+        profile_uuid = tomllib.load(stream)["root"]["os_volume_uuid"]
+    if (os_uuid != profile_uuid or board["payload"]["adt"]["root_match_volume_uuid"] != os_uuid
+            or board["root"]["systemos_volume_uuid"] != systemos_uuid):
+        raise ValueError("board and signed OS/SystemOS policy UUIDs do not match")
+    return {
+        "ENUMA_VERIFIED_ROOT_OS_REPORT": str(os_report),
+        "ENUMA_VERIFIED_ROOT_SYSTEMOS_REPORT": str(systemos_report),
+        "ENUMA_VERIFIED_ROOT_OS_SAMPLES": str(OWNER_SAMPLES),
+    }
+
+
+def prepare_output(out, board_config, defconfig):
     overlay = out / "device"
     overlay.mkdir()
     for name in ("configs", "dts", "package", "patches", "scripts", "candidates",
@@ -82,7 +107,7 @@ def prepare_output(out, board_config):
     build = out / "unixnu-output"
     shutil.copytree(FEEDS, build / "feeds", symlinks=True)
     shutil.copytree(CORECRYPTO, build / "feeds/corecrypto-2023-c0651bae", symlinks=True)
-    tree = build / WORK / "tree"
+    tree = build / work_path(defconfig) / "tree"
     source_cache = tree / ".cache/sources"
     source_cache.mkdir(parents=True)
     for manifest, _ in HEADER_MANIFESTS:
@@ -185,8 +210,10 @@ def build(out, board_config):
     defconfig = board["kernel"]["defconfig"]
     env = environment()
     check_repositories(env)
-    overlay, output, inputs = prepare_output(out, board_config)
-    tree = output / WORK / "tree"
+    if board["kernel"].get("store_provider") == "r64":
+        env.update(owner_environment(board))
+    overlay, output, inputs = prepare_output(out, board_config, defconfig)
+    tree = output / work_path(defconfig) / "tree"
     env["PATH"] = f"{python_wrapper(out, tree)}:{env['PATH']}"
     common = ["-D", str(overlay), "--out", str(output), "--local-module", f"soc:sm8250={SOC}"]
     runs = [
@@ -194,7 +221,7 @@ def build(out, board_config):
         run("build-kernel", ["./unixnu", "build", "kernel", *common, "-j", "8",
                              "--kernelcache", inputs["donor"]], out, env),
     ]
-    root = output / WORK
+    root = output / work_path(defconfig)
     destination = out / "kernel/kernel.macho"
     destination.parent.mkdir()
     shutil.copyfile(root / "tree" / NATIVE, out / NATIVE.name)
