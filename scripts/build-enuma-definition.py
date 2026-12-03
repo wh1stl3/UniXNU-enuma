@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Build the observation kernel and prelink in a private buildkit node."""
 
+import hashlib
 import json
 from pathlib import Path
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -14,6 +17,13 @@ BASE = DEVICE.parent.parent / "UniXNU"
 SOC = DEVICE.parent / "UniXNU-sm8250-common"
 FEEDS = DEVICE / "out/live-observation-20261203/feeds"
 TEMPLATE = DEVICE / "profiles/enuma-full/pmgr-inputs.json"
+HEADER_SOURCE = DEVICE / "inputs/enuma-core-ext/.cache/sources"
+HEADER_MANIFESTS = (
+    ("xnu-driverkit-10063.121.3.json", "iokit/DriverKit"),
+    ("xnu-driverkit-crypto-10063.121.3.json", "iokit/DriverKit/crypto"),
+    ("xnu-trustcache-8796.101.5.json", "EXTERNAL_HEADERS/TrustCache"),
+)
+PYTHON = Path("/home/wh1stl3/.local/bin/python3")
 WORK = Path("enuma/ipados-17.7.11-21H461/enuma")
 NATIVE = Path("build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf")
 REVISIONS = {
@@ -65,6 +75,10 @@ def prepare_output(out):
     build = out / "unixnu-output"
     shutil.copytree(FEEDS, build / "feeds", symlinks=True)
     tree = build / WORK / "tree"
+    source_cache = tree / ".cache/sources"
+    source_cache.mkdir(parents=True)
+    for manifest, _ in HEADER_MANIFESTS:
+        shutil.copyfile(HEADER_SOURCE / manifest, source_cache / manifest)
     inputs = {
         "tree": str(tree),
         "base": str(BASE),
@@ -76,6 +90,47 @@ def prepare_output(out):
     manifest.parent.mkdir(parents=True)
     manifest.write_text(json.dumps(inputs, indent=2) + "\n")
     return overlay, build, inputs
+
+
+def stage_headers(tree):
+    source_cache = tree / ".cache/sources"
+    xnu = tree / ".cache/xnu-work"
+    for manifest, directory in HEADER_MANIFESTS:
+        for entry in json.loads((source_cache / manifest).read_text()):
+            name = entry["name"]
+            if entry["type"] != "file" or not name.endswith(".h"):
+                continue
+            blob = entry["sha"]
+            if not re.fullmatch(r"[A-Za-z0-9_.+-]+\.h", name) or not re.fullmatch(r"[0-9a-f]{40}", blob):
+                raise ValueError(f"invalid header entry: {name}")
+            data = (HEADER_SOURCE / "verified-git-blobs" / blob).read_bytes()
+            digest = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
+            if digest != blob:
+                raise ValueError(f"Git blob hash mismatch: {name}")
+            target = xnu / directory / name
+            if not target.exists():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+
+
+def python_wrapper(out, tree):
+    directory = out / "bin"
+    directory.mkdir()
+    wrapper = directory / "python3"
+    python = shlex.quote(str(PYTHON))
+    script = shlex.quote(str(Path(__file__).resolve()))
+    tree_path = shlex.quote(str(tree))
+    prepare_script = shlex.quote(str(tree / "scripts/prepare-xnu-source.py"))
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        f"if [ \"${{1-}}\" = {prepare_script} ] || "
+        f"{{ [ \"${{1-}}\" = scripts/prepare-xnu-source.py ] && [ \"$PWD\" = {tree_path} ]; }}; then\n"
+        f"  {python} -B {script} --stage-headers {tree_path} || exit $?\n"
+        "fi\n"
+        f"exec {python} \"$@\"\n"
+    )
+    wrapper.chmod(0o755)
+    return directory
 
 
 def run(label, command, out, env):
@@ -92,10 +147,12 @@ def run(label, command, out, env):
 
 
 def build(out):
-    raise_if_unbound_header_inputs()
+    raise_if_unbound_libs()
     env = environment()
     check_repositories(env)
     overlay, output, inputs = prepare_output(out)
+    tree = output / WORK / "tree"
+    env["PATH"] = f"{python_wrapper(out, tree)}:{env['PATH']}"
     common = ["-D", str(overlay), "--out", str(output), "--local-module", f"soc:sm8250={SOC}"]
     runs = [
         run("defconfig", ["./unixnu", "defconfig", "enuma_defconfig", *common], out, env),
@@ -110,12 +167,15 @@ def build(out):
     (out / "runs.json").write_text(json.dumps(runs, indent=2) + "\n")
 
 
-def raise_if_unbound_header_inputs():
-    raise RuntimeError("definition cache blocked: XNU header downloads are not bound to the action key")
+def raise_if_unbound_libs():
+    raise RuntimeError("definition cache blocked: LLVM compiler-rt source is not bound to the action key")
 
 
 if __name__ == "__main__":
     try:
-        build(Path(sys.argv[1]).resolve())
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        if len(sys.argv) == 3 and sys.argv[1] == "--stage-headers":
+            stage_headers(Path(sys.argv[2]).resolve())
+        else:
+            build(Path(sys.argv[1]).resolve())
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as exc:
         raise SystemExit(str(exc))

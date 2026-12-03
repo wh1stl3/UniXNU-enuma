@@ -11,14 +11,15 @@ id = "buildkit-definition-20261203"
 status = "planned"
 components = ["XnuPrelink"]
 paths = ["profiles/enuma-full/**", "scripts/build-enuma-definition.py", "scripts/tests/test_enuma_definition.py", "docs/buildkit-definition-blocker-20261203.md"]
-inputs = ["Pinned UniXNU and SoC sources, observation configuration, toolchain, historical r64 dependencies and PMGR reference inputs."]
-configuration = ["One experimental definition node declares only the native and prelinked images as cache outputs; object directories are not cached."]
-procedure = ["After binding the source-header inputs, run a real build, a warm-cache build and a single-input change in an isolated working directory."]
-findings = ["The first build stopped during XNU source preparation on an HTTPS connection reset; no kernel image or cache entry was produced. The adapter now refuses to run while network header inputs are unbound."]
+inputs = ["Pinned UniXNU and SoC sources, observation configuration, toolchain, historical r64 dependencies and PMGR reference inputs.", "Three local DriverKit/TrustCache manifests and 26 Git blobs, each declared with SHA-256 in the definition profile."]
+configuration = ["One experimental definition node declares only the native and prelinked images as cache outputs; object directories are not cached.", "The private node stages unchanged local manifests and Git-blob-verified headers before invoking the unchanged XNU source preparation script; an unbound LLVM source blocks the node."]
+procedure = ["After binding the remaining network inputs, run a real build, a warm-cache build and a single-input change in an isolated working directory."]
+findings = ["The first build stopped during XNU source preparation on an HTTPS connection reset; no kernel image or cache entry was produced.", "A second, separately authorized build passed local header preparation but failed at the unbound LLVM compiler-rt fetch; no final images were produced, and the adapter now blocks at entry."]
 completion = ["Bind all actual inputs and independently verify a full build, warm cache hit, single-input invalidation and both output hashes."]
-limits = ["Seven declared historical dependencies and additional legacy ABI inputs remain; complete input closure, R1, safe caching, kernel equivalence and device operation are unverified."]
-next_action = ["Bind the omitted XNU headers to the action key and eliminate or explicitly address historical dependencies before enabling the node."]
-evidence = [{ kind = "host", reference = "docs/buildkit-definition-blocker-20261203.md", revision = "aa759f9b26fcb472b068be816fc6fc95aaf6d47d", command = "python3 -B -m bk build --profile=profiles/enuma-full/profile.json --to=definition --json", result = "Self-checked first attempt exit 1 in 333.584 seconds; defconfig succeeded but the source-header HTTPS request failed before compilation. No cache, native image or prelink was produced; no device operation or pin change." }]
+limits = ["LLVM and other indirect inputs are not fully bound; seven declared historical dependencies and additional legacy ABI inputs remain. Complete input closure, R1, safe caching, kernel equivalence and device operation are unverified."]
+next_action = ["Bind the LLVM source and address other actual indirect and historical inputs before enabling the node or claiming a cache hit."]
+evidence = [{ kind = "host", reference = "docs/buildkit-definition-blocker-20261203.md", revision = "aa759f9b26fcb472b068be816fc6fc95aaf6d47d", command = "python3 -B -m bk build --profile=profiles/enuma-full/profile.json --to=definition --json", result = "Self-checked first attempt exit 1 in 333.584 seconds; defconfig succeeded but the source-header HTTPS request failed before compilation. No cache, native image or prelink was produced; no device operation or pin change." },
+ { kind = "host", reference = "docs/buildkit-definition-blocker-20261203.md", revision = "4a63052ff7c718e8c3ca3653ccb6eb9ecb27409f", command = "python3 -B -m bk build --profile=profiles/enuma-full/profile.json --to=definition --json", result = "Self-checked local header binding and one build attempt exit 1 in 356.162 seconds: source-header preparation completed, then the locally forbidden LLVM HTTPS fetch stopped bootstrap. No final images or cache-hit test; the final adapter blocks while LLVM is unbound. No device operation or pin change." }]
 
 [[area]]
 id = "configuration"

@@ -1,6 +1,11 @@
 import importlib.util
+import hashlib
 import json
+import os
 from pathlib import Path
+import runpy
+import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -31,9 +36,14 @@ class DefinitionTests(unittest.TestCase):
             (feeds / "marker").write_text("source")
             template = root / "pmgr.json"
             template.write_text(json.dumps({"donor": "/donor", "donor_sha256": "hash"}))
+            headers = root / "headers"
+            headers.mkdir()
+            for name, _ in definition.HEADER_MANIFESTS:
+                (headers / name).write_text("[]")
             with mock.patch.object(definition, "DEVICE", device), \
                     mock.patch.object(definition, "FEEDS", feeds), \
-                    mock.patch.object(definition, "TEMPLATE", template):
+                    mock.patch.object(definition, "TEMPLATE", template), \
+                    mock.patch.object(definition, "HEADER_SOURCE", headers):
                 overlay, output, inputs = definition.prepare_output(out)
             tree = output / definition.WORK / "tree"
             manifest = json.loads((tree / "build/sheng-platform-power/inputs.json").read_text())
@@ -42,6 +52,9 @@ class DefinitionTests(unittest.TestCase):
             self.assertEqual(manifest["donor"], "/donor")
             self.assertEqual((overlay / "board.toml").readlink(), device / "configs/enuma_observation.toml")
             self.assertEqual((output / "feeds/marker").read_text(), "source")
+            for name, _ in definition.HEADER_MANIFESTS:
+                self.assertEqual((tree / ".cache/sources" / name).read_bytes(),
+                                 (headers / name).read_bytes())
 
     def test_environment_discards_inherited_linker_flags(self):
         with mock.patch.dict("os.environ", {"LDFLAGS_KERNEL_ONLY": "bad", "UNIFDEF": "bad"}):
@@ -49,8 +62,76 @@ class DefinitionTests(unittest.TestCase):
         self.assertNotIn("LDFLAGS_KERNEL_ONLY", env)
         self.assertNotIn("UNIFDEF", env)
 
-    def test_unbound_header_downloads_block_build(self):
-        with self.assertRaisesRegex(RuntimeError, "header downloads are not bound"):
+    def test_header_inputs_cover_all_manifest_blobs(self):
+        profile = json.loads((DEVICE / "profiles/enuma-full/profile.json").read_text())
+        inputs = profile["nodes"]["definition"]["inputs"]
+        prefix = "inputs/enuma-core-ext/.cache/sources/"
+        declared = {item["path"][len(prefix):]: item for item in inputs
+                    if item.get("path", "").startswith(prefix)}
+        expected = set()
+        for name, _ in definition.HEADER_MANIFESTS:
+            expected.add(name)
+            for entry in json.loads((definition.HEADER_SOURCE / name).read_text()):
+                if entry["type"] == "file" and entry["name"].endswith(".h"):
+                    expected.add("verified-git-blobs/" + entry["sha"])
+        self.assertEqual(len(expected), 29)
+        self.assertEqual(set(declared), expected)
+        for name in expected:
+            self.assertEqual(declared[name]["kind"], "external")
+            self.assertEqual(declared[name]["sha256"],
+                             hashlib.sha256((definition.HEADER_SOURCE / name).read_bytes()).hexdigest())
+
+    def test_offline_header_staging_and_both_wrapper_forms(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            tree = out / "tree"
+            cache = tree / ".cache/sources"
+            cache.mkdir(parents=True)
+            (tree / ".cache/xnu-work/iokit/DriverKit").mkdir(parents=True)
+            (tree / "scripts").mkdir()
+            script = tree / "scripts/prepare-xnu-source.py"
+            shutil.copyfile(definition.BASE / "scripts/prepare-xnu-source.py", script)
+            for name, _ in definition.HEADER_MANIFESTS:
+                shutil.copyfile(definition.HEADER_SOURCE / name, cache / name)
+            wrapper = definition.python_wrapper(out, tree) / "python3"
+            for command in (str(script), "scripts/prepare-xnu-source.py"):
+                result = subprocess.run([str(wrapper), command], cwd=tree, text=True,
+                                        capture_output=True, check=True)
+                self.assertIn("Restored 0 omitted public headers", result.stdout)
+            previous = os.getcwd()
+            try:
+                os.chdir(tree)
+                with mock.patch("urllib.request.urlopen", side_effect=AssertionError("unexpected fetch")):
+                    runpy.run_path(str(script), run_name="__main__")
+            finally:
+                os.chdir(previous)
+            for manifest, directory in definition.HEADER_MANIFESTS:
+                for entry in json.loads((cache / manifest).read_text()):
+                    if entry["type"] == "file" and entry["name"].endswith(".h"):
+                        target = tree / ".cache/xnu-work" / directory / entry["name"]
+                        blob = definition.HEADER_SOURCE / "verified-git-blobs" / entry["sha"]
+                        self.assertEqual(target.read_bytes(), blob.read_bytes())
+
+    def test_missing_or_corrupt_blob_stops_before_fetch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / "tree/.cache/sources"
+            cache.mkdir(parents=True)
+            source = root / "headers"
+            (source / "verified-git-blobs").mkdir(parents=True)
+            blob = "a" * 40
+            for index, (name, _) in enumerate(definition.HEADER_MANIFESTS):
+                entries = [{"name": "test.h", "type": "file", "sha": blob}] if index == 0 else []
+                (cache / name).write_text(json.dumps(entries))
+            with mock.patch.object(definition, "HEADER_SOURCE", source):
+                with self.assertRaises(FileNotFoundError):
+                    definition.stage_headers(root / "tree")
+                (source / "verified-git-blobs" / blob).write_bytes(b"corrupt")
+                with self.assertRaisesRegex(ValueError, "Git blob hash mismatch: test.h"):
+                    definition.stage_headers(root / "tree")
+
+    def test_unbound_llvm_source_blocks_build(self):
+        with self.assertRaisesRegex(RuntimeError, "LLVM compiler-rt source is not bound"):
             definition.build(Path("/unused"))
 
 

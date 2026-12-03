@@ -37,3 +37,25 @@
 最终版显式增加 observation 文件及 device series 两项声明，输入检查为 52 个唯一输入、0 个内容错误、7 个按路径或类型识别的历史依赖。新增适配器单测 4 项、buildkit 单测 21 项和设备记录检查 62 areas 均为 `self-checked`；最终代码含入口阻断，未再次启动 `bk build`。首次构建之前实时检查上游 UniXNU HEAD `137740473de6ce9026484f69eb3c5d1703cf77ee`、SoC HEAD `a67a9bf33e44b29c275d13225633ec3475c38461`；失败后只核对本地 pin，未再请求网络。
 
 下一步先闭合输入并处理入口阻断，再在新目录按本任务要求完整执行冷构建、热命中和单输入变化；之后由独立 verifier 对最终版本复跑。未接设备，不提升阶段。
+
+## 本地头文件绑定和 LLVM 阻塞（2026-12-03）
+
+状态：`self-checked`。DriverKit/TrustCache 输入已绑定并在本次构建中越过原下载失败点；本次完整构建仍失败，最终代码重新封闭节点入口，未产出内核或预链接镜像，也未测试缓存命中。未接设备、未修改基座或任何 pin，独立 verifier 尚未复跑。
+
+固定基座 `scripts/prepare-xnu-source.py:12-16,47-73` 在构建树下使用 `.cache/sources/`，默认 DriverKit tag 为 `xnu-10063.121.3`、TrustCache tag 为 `xnu-8796.101.5`；`UNIXNU_DRIVERKIT_TAG` 和 `UNIXNU_TRUSTCACHE_TAG` 只能改变 tag，`GITHUB_TOKEN`/`GH_TOKEN` 用于认证，没有本地清单路径参数。缺清单时分别访问：
+
+- `https://api.github.com/repos/apple-oss-distributions/xnu/contents/iokit/DriverKit?ref=xnu-10063.121.3`
+- `https://api.github.com/repos/apple-oss-distributions/xnu/contents/iokit/DriverKit/crypto?ref=xnu-10063.121.3`
+- `https://api.github.com/repos/apple-oss-distributions/xnu/contents/EXTERNAL_HEADERS/TrustCache?ref=xnu-8796.101.5`
+
+头文件使用清单内 `download_url`，获取后按清单 `sha` 校验 Git blob SHA-1。脚本对已存在目标直接跳过下载和校验。本地三份清单是先前保存的输入，其头文件 `download_url` 已含旧工作树的 `file://` 地址，并非未经改写的 GitHub API 原文；本次按既有 SHA-256 原样复制，不再修改清单。输入溯源为 `apple-oss-distributions/xnu` 的上述两个 tag（APSL 2.0；各文件许可见原文件）。
+
+`profiles/enuma-full/profile.json` 对三份清单与其全部 26 个头文件 blob 逐一声明 SHA-256，沿用已验证的 `inputs/enuma-core-ext` 外部输入。适配器先将清单复制到节点私有树的 `.cache/sources/`。由于官方 `patches.prepare` 每次新建并打补丁的 XNU 源码树后立即运行准备脚本，预先放入树内的头会被删，故节点私有 `bin/python3` 仅在两种官方脚本调用形式执行前恢复对应头；每个 blob 按清单 SHA-1 校验，缺失或不符即停止，原有文件保持官方跳过行为。包装器随后执行未改动的官方脚本，不改全局缓存或基座。测试将官方脚本的 `urlopen` 设为报错，确认预置后不调用它；缺失和损坏 blob 测试也拒绝继续。输入检查报告 81 项、0 不匹配、7 项历史依赖，不证明完整闭包。
+
+在 `out/bk-definition-offline-20261203-r1/`，使用本地 buildkit `df4682173d687f517e044175ec01008fb12c7408`，一次运行 `PYTHONPATH=/mnt/d/Code/PortingiOS/buildkit /home/wh1stl3/.local/bin/python3 -B -m bk build --profile=/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/profiles/enuma-full/profile.json --to=definition --json`，总耗时 **356.162 秒**、exit **1**。`defconfig.log:2` 成功；`build-kernel.log:90-93` 中头文件准备完成并进入 bootstrap，`kernel-bootstrap.log:66` 显示后续脚本再次完成头文件准备。
+
+首个实际错误是 `fatal: transport 'https' not allowed`：`build-xnu-4k-baseline.sh:150` → `scripts/linux/prepare-xnu.py:138` → `build_cc_kext:115` → `fetch:103`，尝试 `git fetch --depth 1 --filter=blob:none https://github.com/llvm/llvm-project 58c46bae21181fb4240cf964461bea738d96d50e`。`GIT_ALLOW_PROTOCOL=file` 在本机拒绝 HTTPS，不表述为服务器已收到请求；调用栈保留在 `build-kernel.log:112-124` 和 `kernel-bootstrap.log:5390-5401`。本次没有改协议限制、绕过校验或重试。
+
+两个节点输出均不存在，故没有本次 SHA-256，也未运行命中测试；原有 `28779cf9…` / `83671180…` 只是先前增量构建产物，不是本次输出。由于 LLVM 输入仍未绑定，本次尝试后重新在适配器入口阻断节点，防止形成未声明输入的缓存；**最终加回阻断的代码没有重跑完整构建**。下一步须先闭合实际需要的 LLVM 输入及其后续依赖，再单独进行冷构建、输出对照和热命中；七项历史输入、全部工具及其余间接读取仍未证明闭合。构建前后实时 HEAD 分别保持 UniXNU `137740473de6ce9026484f69eb3c5d1703cf77ee`、SoC `a67a9bf33e44b29c275d13225633ec3475c38461`；活动 pin 不变。
+
+最终代码的 `python3 -B -m unittest discover -s scripts/tests -p test_enuma_definition.py -v` 为 7 项、exit 0；`bk check inputs --profile=profiles/enuma-full/profile.json` exit 0；`python3 -B scripts/porting-record.py check --device <device> --base origin/main` 为 62 areas、exit 0，均为 `self-checked`。请独立 verifier 在相同 WSL 依赖与本地输入上复跑这些检查；完整构建须等解除阻断后另行复跑。
