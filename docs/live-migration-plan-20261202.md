@@ -1,10 +1,10 @@
 # enuma `live.py` 全量候选迁移方案（2026-12-02）
 
-状态：`self-checked`，本轮只读源码、构建记录和清单，未实现、未构建、未接设备。完整候选尚未迁移；下文命令是后续实现的验收规格，不是本轮已执行的构建。
+状态：`self-checked`，本文记录离线分析和后续验收规格；完整候选尚未迁移。2026-12-03 调整全量迁移判据：功能等价加一次另获授权的上机验证，不要求历史对象或镜像逐字节相同。此前的中断构建和已完成的局部字节对照仍是历史事实，不代表全量构建成功；未接设备。
 
 ## 结论与基线
 
-推荐以 `--enable --arkv` 为首个完整复现目标：其 `boot.img` SHA-256 为 `1d804bd9100b07ba69908e46615ec2f8758109479b871a7ae5e6d7f1bf718194`，是 `docs/enuma-data-store-20261201.md` 记录的两轮跨断电观察所用镜像；观察范围不等于 GUI 或正式阶段通过。基线文件为本地 `out/data-arkv-rebuild-20261201-on1/`，`result.json` 记有关键对象、归档和镜像摘要，并非完整链接输入清单；构建过程不得读取该目录，验收过程可只读比较。保留关闭、启用但无 ARKV、启用并 reset 三种合法模式，不把它们混同为同一产物。
+推荐以 `--enable --arkv` 为首个完整迁移目标：其历史 `boot.img` SHA-256 为 `1d804bd9100b07ba69908e46615ec2f8758109479b871a7ae5e6d7f1bf718194`，是 `docs/enuma-data-store-20261201.md` 记录的两轮跨断电观察所用镜像；观察范围不等于 GUI 或正式阶段通过。历史参考为本地 `out/data-arkv-rebuild-20261201-on1/`，`result.json` 记有关键对象、归档和镜像摘要，并非完整链接输入清单；构建过程不得读取该目录，离线审计可只读参考。旧对象编译后源码已经演进，旧哈希不是新产物验收门禁。保留关闭、启用但无 ARKV、启用并 reset 三种合法模式，不把它们混同为同一产物。
 
 设备仓分析基线 `a01b7bbcbf86e3156c850b0469b06ff392312c9e`；活动 UniXNU `693f5d9cae8a408dd18b39f3f9fdc4228c934241`，本轮只读远程 HEAD 为 `137740473de6ce9026484f69eb3c5d1703cf77ee`，不升级活动 pin；buildkit `86e4c556f74648a5b6f9a63ea8d2a95db6834950`（MIT）；XNU `d8b80295118ef25ac3a784134bcf95cd8e88109f`。core 五节点独立 verifier PASS 由主控提供，范围见 `docs/build-refactor-status-20261202.md`；不外推至全内核。
 
@@ -39,7 +39,7 @@
 | 节点 | 依赖与输出 | 与现有 core 的关系 |
 |---|---|---|
 | `headers` | 固定源码/series/外部源和工具 → `headers.tar` | 原节点；只复用头及配置，补齐首次准备来源、间接依赖 |
-| `shengufs` | headers + 冻结 r64 源 → disabled `libShengUfs.a` | 原节点；enabled 需 `stage` + `stage_commands` + `stage_ufs` 和 `XNU_ENUMA_DATA_STORE=1`，另产开启版对象/归档，不改 core 旧哈希门禁 |
+| `shengufs` | headers + 冻结 r64 源 → disabled `libShengUfs.a` | 原节点；enabled 需 `stage` + `stage_commands` + `stage_ufs` 和 `XNU_ENUMA_DATA_STORE=1`，另产开启版对象/归档；历史哈希只用于审计，不作为全量迁移门禁 |
 | `ramblock` → `ramblock-bindings` | 固定组件、隔离补丁、头和绑定审核 → 基线对象、bindings、基线归档 | 原节点；enabled 再按 `stage_ram` 重编并使用新生成的 bindings 重归档，保留原成员顺序，不能原样使用基线库 |
 | `kernel-objects` | 固定 XNU 和候选补丁 → 基线 `kern_exec.o`、关闭版 `video_console.o` | 原节点；enabled 再应用 `stage_exec`、panel/raster 改动并按原 flags 重编；ARKV 另编两个 package 对象，不能把关闭版对象直接送入开启链接 |
 | `live-objects`、`live-storage`、`display` | 上述前态、候选 transforms/flags、头、绑定审核 → 本轮启用对象/库、`sys_ulock.o`、late display 及 GOP 库；host fixtures 为门禁 | 新增；可按真正输入变更拆节点，但不复制机制或改变候选源码语义 |
@@ -119,7 +119,7 @@ PY
 
 ### 旧清单以外的链接与编译输入
 
-下面 13 行是 ARKV 实际 filelist 中**仍由其他旧候选提供**的全部对象；每项均 **需重建**，其私有差异先按固定源码**转补丁**，核对实际编译 flags、include、源与对象摘要。每项 2–6h，具体前态或许可缺失时停下，不以同名文件替换。行号为 `out/data-arkv-rebuild-20261201-on1/link.filelist`：
+下面 13 行是 ARKV 实际 filelist 中**仍由其他旧候选提供**的全部对象；每项均 **需重建**，其私有差异先按固定源码**转补丁**，核对实际编译 flags、include、源并记录新对象摘要。每项 2–6h，具体前态或许可缺失时停下，不以同名文件替换。行号为 `out/data-arkv-rebuild-20261201-on1/link.filelist`：
 
 | 行 | 相对 `out/` 的输入 |
 |---:|---|
@@ -137,11 +137,21 @@ PY
 | 958 | `ufs-sm8250-ustack-20261124-r64/objects/IOKitBSDInit.cpo` |
 | 978 | `bootprogress-full-link-20261125-r6/pe_init.o` |
 
-其余 990 条旧 XNU 对象 **需重建**：从同版本 XNU、匹配的配置和完整 patch series 生成含所有对象的私有 XNU 树；每条都以最终 filelist 为顺序和旧对象摘要对照，不能只编 345 头或五个 core 节点。估 16–40h 加构建时间，前提是所有源和工具可用。五个当轮新对象是 `video_console.o`、`kern_exec.o`、`EnumaDataArkv.o`、`EnumaDataArkMetadata.o`、`sys_ulock.o`。在 WSL 可逐条核对 1,008 项：
+其余 990 条旧 XNU 对象是覆盖审计的参考：从当前固定 XNU、配置和完整 patch series 生成私有 XNU 树，再核查历史对象缺失、路径映射和宏生效；同名不同哈希只统计数量，不作为异常。不能只编 345 头或五个 core 节点。估 16–40h 加构建时间，前提是所有源和工具可用。五个当轮新对象是 `video_console.o`、`kern_exec.o`、`EnumaDataArkv.o`、`EnumaDataArkMetadata.o`、`sys_ulock.o`。在 WSL 可只读核对历史 1,008 项：
 
 ```sh
 nl -ba out/data-arkv-rebuild-20261201-on1/link.filelist
 ```
+
+### 新链接清单的组成
+
+以**本次 XNU 构建**在目标构建目录生成的 `link.filelist` 为基础，不读历史 `link.filelist`。当前固定 XNU 的 `makedefs/MakeInc.kernel:193,235-238` 将本次各组件 `*.filelist` 按 `COMPONENT_LIST` 拼成该清单；`makedefs/MakeInc.def:55` 的顺序是 `osfmk bsd libkern iokit pexpert libsa security san`。如构建未走到生成总清单的步骤，应先取得本次各组件生成的清单及其真实配置，再按该构建实际使用的顺序组合，不以扫描目录或文件名排序代替链接器输入。
+
+对基础清单以**组件相对路径**定位并原位替换上表的 13 个新编候选补丁对象，各项必须恰好命中一次；再原位替换本轮 `video_console.o`、`kern_exec.o` 和 `sys_ulock.o`。ARKV 变体按 `candidates/enuma-data-store-20261201/live.py:284-287` 将 `EnumaDataArkv.o`、`EnumaDataArkMetadata.o` 依次插在 `kern_exec.o` 后。五个对象亦须从声明的当前输入生成；重复、缺项或映射不唯一即停止。保留生成清单的对象顺序，记录每个替换的源路径、目标路径和摘要用于完整性核验；新清单的实际数量以本次构建和变体为准，不假定等于历史 1,008。
+
+现有 `DEVELOPMENT` 配置的映射键为 `osfmk/DEVELOPMENT/` 下的 `ipc_kmsg.o`、`mach_msg.o`、`debug.o`、`vm_fault.o`，`bsd/DEVELOPMENT/` 下的 `bsd_init.o`、`kdebug.o`、`kern_exit.o`、`ubc_subr.o`、`vm_unix.o`，以及 `libkern/DEVELOPMENT/OSKext.cpo`、`iokit/DEVELOPMENT/IOUserClient.cpo`、`iokit/DEVELOPMENT/IOKitBSDInit.cpo`、`pexpert/DEVELOPMENT/pe_init.o`。另三个替换键是 `osfmk/DEVELOPMENT/video_console.o`、`bsd/DEVELOPMENT/kern_exec.o` 和 `bsd/DEVELOPMENT/sys_ulock.o`。这些键须与本次构建生成的清单核对；若路径发生变化，先查明并显式更新映射，不按基名猜测。
+
+清单之外还需分别提供新生成的 `version.o`、`lastkerneldataconst.o`、`lastkernelconstructor.o`、`all-alias.exp`、`symbolsets.plist`、直接对象、所有链接库及 prelink 输入，并保留正确的链接选项和 `-force_load` 次序。新 XNU 原生链接规则还列有 `nonlto.o`；目标候选是否需单独传入应按实际链接命令核对，不应凭历史 filelist 推断。仅文件齐全不等于链接通过；需执行链接、预链接、符号及调用边检查。
 
 `B:390-434` 与最终命令另有以下逐项依赖，均不在上面的 13 对象中：
 
@@ -170,7 +180,7 @@ nl -ba out/data-arkv-rebuild-20261201-on1/link.filelist
 
 | 输入 | 判断及估时 |
 |---|---|
-| 旧 presenter-skip `boot.img` 中的 FAT、FAT 目录次序、空闲簇与时间戳 | **需重建**：按固定大小、FAT 类型、卷标/序列号、目录创建顺序、mtools 版本与时间重建；旧镜像仅验收比较，不能复制重命名当原始输入；4–12h，精确复现尚未证明 |
+| 旧 presenter-skip `boot.img` 中的 FAT、FAT 目录次序、空闲簇与时间戳 | **需重建**：按所需大小、FAT 类型、目录和文件内容及 mtools 参数新建；旧镜像仅供离线审计，不能复制重命名当原始输入；4–12h，新 FAT 的功能尚未验证 |
 | `unixnu.toml` | **声明输入/生成**：从受控配置及现有 `stage_args` 生成；固定 trace/fixup、各模式参数；2–4h |
 | `kernel.macho.adt` | **需重建**：固定 board/ADT 输入及生成器；先追踪 256 B random-seed 的来源并物化为明确输入、入 action key。不得把不同 seed 的 ADT 直接当字节相等；4–8h |
 | `kernel.macho.trustcache` | **声明输入/生成**：固定本地 donor 的原始 trust-cache 来源、版本及合成方式；只留本地；2–4h |
@@ -180,49 +190,37 @@ nl -ba out/data-arkv-rebuild-20261201-on1/link.filelist
 
 ## 分步实施及验收
 
-每步先完成对应真实输入闭包；以下具体文件名和新增节点是实施时应提供的接口。耗时粗估共 **15–36 人日**，不含构建时间、deep review、独立 verifier、外部材料及故障修复；全量 XNU/链接复现是最大未知。所有命令在 WSL、设备仓内，下面仅创建私有验证目录，不替换仓根当前交付。参考目录只供 `cmp`，不传给 buildkit 或被构建的进程。
+每步先完成对应真实输入闭包；以下具体文件名和新增节点是实施时应提供的接口。耗时粗估共 **15–36 人日**，不含构建时间、deep review、独立 verifier、外部材料及故障修复；全量 XNU/链接闭包是最大未知。所有命令在 WSL、设备仓内，下面仅创建私有验证目录，不替换仓根当前交付。历史参考只用于离线审计，不传给 buildkit 或被构建的进程。
 
 ```sh
 export D=/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma
 export PYTHONPATH=/mnt/d/Code/PortingiOS/buildkit
-export REF="$D/out/data-arkv-rebuild-20261201-on1"
 export RUN="$(mktemp -d "$D/out/live-migration-verify.XXXXXX")"
 mkdir "$RUN/objects" "$RUN/definition" "$RUN/payload" "$RUN/bootimg"
 ```
 
-1. **候选对象与基础闭包（8–20 人日）**。以 core 前态构建 enable/ARKV 变体，重建 13 个替换对象、基础 XNU 对象及每个直接库/绑定。冻结每个同序输入的内容摘要和实际命令，关闭 wildcard 与历史记录读取，保留所有 host fixture。计划 `live-objects` 依次输出 ARKV `kern_exec.o` 和 `video_console.o`；`link-support` 依赖这些节点，并输出含全部 1,008 个有序对象、直接库和链接元数据的 manifest 与 bundle。新增的 `scripts/check-live-link-inputs-20261202.py` 是**待实现**的只读验收器：将新 manifest/bundle 逐项与旧 filelist、commands 指向的现存对照件及 `REF/result.json` 比较，检查顺序、哈希、直接库和参数；参考缺失时报告阻塞，不代填或把参考路径交给构建节点。
+1. **候选对象与基础闭包（8–20 人日）**。以 core 前态构建 enable/ARKV 变体，重建 13 个替换对象、基础 XNU 对象及每个直接库/绑定。记录每个输入的摘要和实际命令用于完整性核验，关闭 wildcard 与历史记录读取，保留所有 host fixture。计划 `live-objects` 依次输出 ARKV `kern_exec.o` 和 `video_console.o`；`link-support` 依赖这些节点，按上节方法输出本次有序对象、直接库和链接元数据的 manifest 与 bundle。验收器尚待实现：检查本次清单的替换唯一性、每项存在、manifest 摘要与实物一致、直接库和参数齐全；不得要求同名历史对象哈希一致。
 
    ```sh
-   (cd "$RUN/objects" && python3 -B -m bk build --profile="$D/profiles/enuma" --to=link-support --cache=off) &&
-   cmp "$RUN/objects/out/current/live-objects-0.bin" "$REF/kern_exec.o" &&
-   cmp "$RUN/objects/out/current/live-objects-1.bin" "$REF/video_console.o" &&
-   python3 -B "$D/scripts/check-live-link-inputs-20261202.py" \
-     --manifest "$RUN/objects/out/current/link-support-0.bin" \
-     --bundle "$RUN/objects/out/current/link-support-1.bin" \
-     --reference-filelist "$REF/link.filelist" --reference-commands "$REF/commands.json" \
-     --reference-result "$REF/result.json"
+   (cd "$RUN/objects" && python3 -B -m bk build --profile="$D/profiles/enuma" --to=link-support --cache=off)
    ```
 
 2. **`definition`（2–5 人日）**。把完整基础对象、候选对象、直接库和 donor 接成显式节点；一次产出 native、prelink，按原顺序与参数链接并执行现有 358 槽、零 undefined、符号和调用边检查。`native.macho` 是链接输出，**不是** boot 内嵌内核；FAT 中的是 `prelink.macho`。
 
    ```sh
-   (cd "$RUN/definition" && python3 -B -m bk build --profile="$D/profiles/enuma" --to=definition --cache=off) &&
-   cmp "$RUN/definition/out/current/definition-0.bin" "$REF/native.macho" &&
-   cmp "$RUN/definition/out/current/definition-1.bin" "$REF/prelink.macho"
+   (cd "$RUN/definition" && python3 -B -m bk build --profile="$D/profiles/enuma" --to=definition --cache=off)
    ```
 
-3. **`payload`（1–3 人日）**。固定真实原始输入与 FAT 生成参数，从头生成五成员；逐项回读内容、目录树和 `unixnu.toml`。先要求与同一 ARKV 历史 payload 全字节相等，不满足时按下节差异流程处理，不能仅比较文件数量。
+3. **`payload`（1–3 人日）**。固定真实原始输入与 FAT 生成参数，从头生成五成员；逐项回读内容、目录树和 `unixnu.toml`，核对预期运行配置和所嵌入的新 prelink，不以历史 payload 字节相等为门禁。
 
    ```sh
-   (cd "$RUN/payload" && python3 -B -m bk build --profile="$D/profiles/enuma" --to=payload --cache=off) &&
-   cmp "$RUN/payload/out/current/payload-0.bin" "$REF/payload.img"
+   (cd "$RUN/payload" && python3 -B -m bk build --profile="$D/profiles/enuma" --to=payload --cache=off)
    ```
 
-4. **`bootimg`（1–2 人日）**。从受控 shim、FD、DTB、参数和新 payload 组装；检查 Android v1 header、shim/DTB/FD、ramdisk 内容和预算，再与同一实机观察镜像比较。
+4. **`bootimg`（1–2 人日）**。从受控 shim、FD、DTB、参数和新 payload 组装；检查 Android v1 header、shim/DTB/FD、ramdisk 内容和预算，不以历史镜像字节相等为门禁。
 
    ```sh
-   (cd "$RUN/bootimg" && python3 -B -m bk build --profile="$D/profiles/enuma" --to=bootimg --cache=off) &&
-   cmp "$RUN/bootimg/out/current/bootimg-0.bin" "$REF/boot.img"
+   (cd "$RUN/bootimg" && python3 -B -m bk build --profile="$D/profiles/enuma" --to=bootimg --cache=off)
    ```
 
 5. **全量 profile 和 R1–R4（2–4 人日）**。在 `profiles/enuma/profile.json` 的 `nodes` 中逐节点声明实际输入、工具、参数及其摘要，最后节点为 `bootimg`；更新或退役旧 inventory，并确保读取已实际迁移而非只删声明。以下是**声明层**验收：
@@ -243,7 +241,7 @@ mkdir "$RUN/objects" "$RUN/definition" "$RUN/payload" "$RUN/bootimg"
 
    实施时另增加受版本管理的真实 profile 验收器：A/B 成功、C 故障后 current 仍为 B 且逐项摘要匹配；无改动 warm run 检查 `--json` 的 executed/reused；叶子输入变化只重建其后继；私有 cache 故障注入不得交付坏条目；空缓存可整编。不要在真实共享缓存中做破坏性注入。
 
-6. **变体与空间回收门禁（1–2 人日）**。保持同一机制，通过分别固定的 profile 数据表达 off、PC-only、reset、ARKV 四种合法输入；不能假定现有 `bk` 有运行时参数切换。off 对照 `out/data-arkv-rebuild-20261201-off/`，PC-only 对照 `out/enuma-pc-20261201-r3-on1/`，ARKV 对照本节 `REF`；分别比较 native、prelink、payload、boot 及对象。当前找到的 reset 参考是较早的 DS-only 构建 `out/enuma-data-store-first-install-20261201-reset1/`，它不含后加的 PC，**不是当前 reset 代码的等价基线**；迁移时先在固定旧配方与环境下单独建立可审计的当前 reset 参考，再对比。参数规则的现有测试也需保留：
+6. **变体与空间回收门禁（1–2 人日）**。保持同一机制，通过分别固定的 profile 数据表达 off、PC-only、reset、ARKV 四种合法输入；不能假定现有 `bk` 有运行时参数切换。分别核对各变体的配置、符号、调用边及实际打包内容；历史 off、PC-only、ARKV 结果只供离线审计。当前找到的 reset 参考是较早的 DS-only 构建 `out/enuma-data-store-first-install-20261201-reset1/`，它不含后加的 PC，**不是当前 reset 代码的等价基线**；应按当前 reset 语义检查，不以旧件替代。参数规则的现有测试也需保留：
 
    ```sh
    cd "$D" && python3 -B scripts/tests/test_enuma_data_store.py -v && python3 -B scripts/tests/test_enuma_data_ark_metadata.py -v
@@ -253,12 +251,12 @@ mkdir "$RUN/objects" "$RUN/definition" "$RUN/payload" "$RUN/bootimg"
 
 ## 等价性与风险判据
 
-- **逐字节优先**：同一 ARKV 参考的记录值：`native.macho` `c2dd595b75e71298b2172421829caf6e1f51602c50763e16cce180be961c170a`、嵌入的 `prelink.macho` `a29f98b9d388d9804a1860e5ef2423806a604c034247b45238a9c2db499011ec`、`payload.img` `1d0033f0d48515d5b7b35c635198198fe952a3d9282000f9dde05a164a3718c7`、`boot.img` `1d804bd9100b07ba69908e46615ec2f8758109479b871a7ae5e6d7f1bf718194`。本轮读取的是历史 `result.json`，未重新计算这些大文件哈希。
-- **链接顺序/路径/工具链**：990 个基础对象、13 个替换对象、force-load 顺序、debug prefix、`-oso_prefix`、工具版本和 generated version 均可改变 Mach-O。若 native 不相等，先逐项核对对象、链接参数、load command、映射、重定位、段及符号；不能仅凭符号名相同宣称等价。预链接的 donor、root、slide、AMFI 地址及最终可加载内容也必须完全核对。
-- **FAT/boot**：原脚本是原 FAT 原位覆盖，而非从零新建。FAT 卷 ID、目录布局、时间戳、簇分配、空闲区、工具版本和 mkbootimg image ID 可能导致字节差异。须逐项映射差异、证明非运行时使用的元数据/未使用区域及正确的派生 image ID，并核对完整五成员、文件树、大小、boot header、shim/FD/DTB、嵌入 payload 与参数；不允许笼统忽略整个区域。
-- **随机 ADT**：为精确比较可在隔离重建中使用同一已物化输入；真实生成如需新随机值，必须纳入缓存键或禁用该节点缓存。若 ADT 仅 random-seed 属性不同，也要证明唯一差异及各自来源，不能声称 ADT 字节相等或擅自固定生产随机种子。
-- **等价判定**：仅当差异在构建前已声明为非确定项、逐字节定位并解释、确认不改变被消费的语义，且适用的审查和独立复核完成，才可按项目规则视为镜像等价；无法证明的差异视为行为变化，需另获当轮授权后实机验证，不在本方案内操作设备。
-- **高风险边界**：UFS/store 源中存在 DMA、传输锁和窗口语义，live display 有并发与启动钩子。迁移只允许保持既有字节/行为，不扩大开关、owner binding 或持久化主张；实际触及相关代码/接线须有具体任务 brief 和 `deep_reviewer` 审查。core PASS、旧设备观察及本方案均不能替代最终候选审查。
+- **功能目标**：历史对象由较早源码编出，源码已演进；不要求新旧对象、native、prelink、payload 或 boot 哈希一致。新产物仍须记录摘要并与其 manifest 对上，作为自身完整性检查。
+- **链接顺序/配置**：审计历史 990 个基础对象的缺失、路径映射及明显未生效的宏；同名不同哈希只统计数量。核对 13 个候选替换、当前变体对象、真实编译参数、链接器选项、直接库和 force-load 顺序；链接和预链接必须真实成功，不能仅凭对象名或符号名相同宣称等价。donor、root、slide、AMFI 地址及最终可加载内容须核对。
+- **FAT/boot**：核对完整五成员、文件树、大小、boot header、shim/FD/DTB、嵌入 payload 与参数；新 FAT 的布局或时间戳不同无需逐字节解释，但不得忽略运行时消费的内容。
+- **随机 ADT**：真实生成如需新随机值，必须纳入缓存键或禁用该节点缓存；不得擅自固定生产随机种子。
+- **等价判定**：主机检查及适用审查完成后，还须在另获当轮授权后进行一次上机验证并记录实际观察；未经上机不得声称运行时功能等价。本方案不操作设备。
+- **高风险边界**：UFS/store 源中存在 DMA、传输锁和窗口语义，live display 有并发与启动钩子。迁移应保持既有候选的目标行为，不扩大开关、owner binding 或持久化主张；实际触及相关代码/接线须有具体任务 brief 和 `deep_reviewer` 审查。core PASS、旧设备观察及本方案均不能替代最终候选审查。
 
 建议独立 `verifier` 在实现完成后复跑步骤 1–6、检查实际文件访问和三个 fixture，再核验完整 profile 的真实 R1–R4；此前状态仍为 `self-checked`。
 
@@ -316,33 +314,9 @@ mkdir "$RUN/objects" "$RUN/definition" "$RUN/payload" "$RUN/bootimg"
 
 干净树仅做源码、fakeroot 与头准备，不是完整对象构建；中断树来自复制的历史源码和 fakeroot，并非干净 series 树。中断构建的 Makefile 当前覆盖 900 项规则，另外 90 项对应的 Makefile 当时未生成；历史树的 990 项规则均存在。唯一整对象相等的是行 301 `osfmk/DEVELOPMENT/iofilter.o`，SHA-256 `b33f76ece5cbfcc26e38488e977fe0ec0d93be3496055726db78be30c0d84819`。现存的 64 个同名项均在相同相对路径，没有在其他路径发现同名同哈希的额外匹配。
 
-63 个实际存在但哈希不同的对象中，按 filelist 顺序前 20 个如下；摘要为旧对象和中断树对象的 SHA-256 前 12 位：
+上述 63 个同名不同哈希仅作数量记录，不列为异常，也不据此推断差异的具体原因。
 
-| 行 | 对象 | 旧 → 中断树 |
-|---:|---|---|
-| 284 | `caches.o` | `7769d83dc657` → `cb45fdb7a04f` |
-| 286 | `copyio.o` | `4a8b3f218c0b` → `8b94ede7dc09` |
-| 287 | `cpu.o` | `aa4d5a2f56fe` → `2512fc6d68e0` |
-| 288 | `cpu_common.o` | `6aeb0cf9a4bf` → `5d7b142d0f5e` |
-| 289 | `cpuid.o` | `762ed5ba68f7` → `4183244ca324` |
-| 291 | `dbgwrap.o` | `d1472a7ab0f9` → `cee7952961ab` |
-| 292 | `arm_timer.o` | `94cb6fea8bc5` → `937c26a32a38` |
-| 293 | `arm_init.o` | `743a1304c4e8` → `bf7fcaf7a1c2` |
-| 294 | `arm_vm_init.o` | `a861e81d86d1` → `27fffcd03ffa` |
-| 295 | `arm64_hypercall.o` | `485a7e6aebb3` → `c0358ce93467` |
-| 296 | `io_map.o` | `939ce00967be` → `46e9347fc79e` |
-| 297 | `loose_ends.o` | `7751e912584c` → `cb8f9ad547a3` |
-| 298 | `locks_arm.o` | `9df7bc8a5911` → `6669ae29893f` |
-| 303 | `lowmem_vectors.o` | `25d31d8f2b3d` → `0347dbab9381` |
-| 304 | `sleh.o` | `79c5b2a8cd36` → `7e2db8a31b85` |
-| 308 | `machine_cpuid.o` | `81bc26ecd5d0` → `5c4662b223f0` |
-| 309 | `machine_routines_common.o` | `eed4ea382243` → `46f03d4a71b6` |
-| 360 | `randomdev.o` | `5d9bbf3acd9b` → `ef8d532e0759` |
-| 361 | `memdev.o` | `5f234e796ec7` → `4d8376d0a987` |
-| 362 | `mem.o` | `583b6f5694b6` → `07bec2f9f6f7` |
-
-- `caches.o` 的 DWARF `DW_AT_name` 和 `DW_AT_comp_dir` 分别包含旧源/旧构建绝对路径与实验源/实验构建绝对路径；其 `__TEXT,__text` 相同，整对象不同。故路径差异已证实，但不能仅凭此认定所有不同均只在调试数据。
-- 64 个对象的 `__TEXT,__text` 原始字节中，62 对相同、2 对不同；这只比较一个节，**不证明其余节、重定位、符号或链接行为等价**。不同的 `copyio.o` 旧节 1,816 B、新节 1,532 B；`arm_init.o` 旧节 5,832 B、新节 5,820 B。反汇编显示旧两对象含 PAN 指令，而中断构建对象不含相应 PAN 指令。`configs/enuma_defconfig:8` 选中 `CONFIG_XNU_NATIVE_PAN=y`；固定 UniXNU 的 `scripts/build-xnu-4k-baseline.sh:573-585` 传入该宏及 `copyio.o` 的 `-march=armv8.1-a`，而该实验直接运行的 make 与正式 wrapper 并不等同。实验源码 `pexpert/pexpert/arm64/BCM2837.h:22-25` 按该宏定义 `__ARM_PAN_AVAILABLE__`，`copyio.c:90-105` 使用它控制 PAN 指令。两棵当前源中的 `copyio.c` 与原 pin 相同；该证据表明至少存在生效配置差异，不得把这两个差异归为路径。
+- `copyio.o` 和 `arm_init.o` 的旧中断实验对象均未见 PAN 指令，历史对象分别有 24 和 3 条（2026-12-03 使用 `/usr/bin/llvm-objdump -d --mattr=+pan` 自检）；实验中 `copyio.o.json`、`arm_init.o.json` 的参数均没有 `XNU_NATIVE_PAN`，`copyio.o.json` 也没有 `-march=armv8.1-a`。`configs/enuma_defconfig:8` 选中 `CONFIG_XNU_NATIVE_PAN=y`；固定 UniXNU 的 `scripts/build-xnu-4k-baseline.sh:573-585` 传入该宏及 `copyio.o` 的架构参数，而旧实验直接运行的 make 与正式 wrapper 并不等同。实验源码 `pexpert/pexpert/arm64/BCM2837.h:22-25` 按该宏定义 `__ARM_PAN_AVAILABLE__`，`copyio.c:90-105` 使用它控制 PAN 指令。此证据只证明旧实验的配置遗漏，不证明新一轮发生同样问题，也不单独证明历史对象编译时源码内容。
 - `osfmk`、`bsd`、`iokit`、`security` 四份生成 Makefile 的 `CONFIG_DEFINES` 逐项相同，但它不包含全部命令行 `CFLAGS_EXTRA` 和单对象选项。其余不同对象的具体根因尚未逐项确认，不能推断优化级别、所有宏或代码均相同。
 
 ### 后续完整对照命令（未执行）
@@ -366,60 +340,72 @@ test "$(git -C "$S" rev-parse HEAD)" = 166235ec2480ff0992627b7aafa15c65ce6b4efa 
 )
 ```
 
-若缺少固定输入或发生构建错误，停在首个阻塞；不要把已生成的部分对象称作完整成功。即使 `make build` 成功，也须重新逐项核对生成的 990 个相对路径及 SHA-256、对应配置和参数，处理路径映射及真实代码差异，再验证原有 13 个替换对象与全部直接链接输入。
+若缺少固定输入或发生构建错误，停在首个阻塞；不要把已生成的部分对象称作完整成功。即使 `make build` 成功，也须逐项核对历史 990 项的覆盖与路径、对应配置和参数，另统计同路径但哈希不同的数量，再验证新生成的 13 个替换对象与全部直接链接输入。
 
-以下只读命令可复跑目前两棵树的相对路径覆盖、前 20 个现存但不同的对象和 30 项抽样；全量构建后在路径元组中增加新树的 `tree/build/xnu/ios-obj` 即可增加对照。它不运行构建，也不独立证明按其他路径存在的同名文件。
+2026-12-03 本轮干净输出 `out/live-fullbuild-20261203/` 的 `defconfig` 退出 0、`build kernel` 退出 1。首个阻塞是 `pfvar.h:148` 的无消息 `#error` 导致本机 `unifdef-2.10` 在头安装阶段解析失败；`kernel-bootstrap.log:1-2` 和 `makedefs/MakeInc.rule:89-92` 给出实际失败路径。本轮尚未开始目标对象编译，完整记录见 [live-fullbuild-20261203.md](live-fullbuild-20261203.md)。
+
+按本轮输出审计，历史 1,008 个链接对象全部尚未生成：990 个基础对象、13 个旧候选替换对象及 5 个候选变体对象；完整缺失清单在 `out/live-fullbuild-20261203/link-comparison.tsv`，其中 990 个基础对象可用下方命令复核。未发现异路径同名候选，但因目标对象为 0，**路径映射尚无法判定**；同名不同哈希为 0 对亦只因为没有可比对象。输出中的 14 个对象仅是宿主工具，不是目标内核对象。当前 defconfig 选中 PAN，但本轮对象及实际目标编译参数不存在，**宏是否生效尚无法判定**；上文 PAN 缺失仅属于旧中断实验。链接、预链接及直接库尚未验证，因此当前构建不能支撑目标链接。以上为 `self-checked`，不将未生成归因于源码或规则缺失。
+
+以下只读命令在取得本轮 `ios-obj` 路径后，打印无同名对象清单、异路径同名候选及同路径哈希数量。异路径同名只是候选，须核对组件、生成规则和编译输入，不能自动认定映射成功；改名对象也须人工查规则。它不运行构建、不检查宏、不验证 13 个替换对象或直接库。
 
 ```sh
 cd /mnt/d/Code/PortingiOS/enuma/UniXNU-enuma
+export NEW_ROOT=/absolute/path/to/this/build/tree/build/xnu/ios-obj
 python3 -B - <<'PY'
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
-import hashlib, random
+import hashlib, os
 
 marker = "/tree/build/xnu/ios-obj/"
 lines = Path("out/data-arkv-rebuild-20261201-on1/link.filelist").read_text().splitlines()
 old = [(i, Path(s), s.split(marker, 1)[1])
        for i, s in enumerate(lines, 1) if marker in s]
 assert len(lines) == 1008 and len(old) == 990
+root = Path(os.environ["NEW_ROOT"]).resolve(strict=True)
+assert root.is_dir()
+by_name = defaultdict(list)
+for p in root.rglob("*"):
+    if p.is_file() and p.suffix in (".o", ".cpo"):
+        by_name[p.name].append(p.relative_to(root).as_posix())
 def digest(path):
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
-for root in (Path("out/clean-xnu-20261202/tree/build/xnu/ios-obj"),
-             Path("out/headers-20261202/experiment/build/ios-obj")):
-    counts, different = Counter(), []
-    for number, original, relative in old:
-        target = root / relative
-        if not original.is_file():
-            counts["old missing"] += 1
-        elif not target.is_file():
-            counts["new missing"] += 1
-        else:
-            a, b = digest(original), digest(target)
-            counts["equal" if a == b else "different"] += 1
-            if a != b:
-                different.append((number, relative, a, b))
-    print(root, dict(counts))
-    for row in different[:20]:
-        print(*row)
-print("sample", [(i, str(p), r) for i, p, r in
-                 sorted(random.Random(20261202).sample(old, 30))])
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.digest()
+counts = Counter()
+for number, original, relative in old:
+    if not original.is_file():
+        raise FileNotFoundError(f"historical audit input missing: {original}")
+    target = root / relative
+    if target.is_file():
+        counts["same_hash" if digest(original) == digest(target) else "different_hash"] += 1
+    elif by_name[original.name]:
+        counts["path_candidates"] += 1
+        print("PATH_CANDIDATE", number, relative, sorted(by_name[original.name]))
+    else:
+        counts["missing_same_name"] += 1
+        print("MISSING", number, relative)
+print("COUNTS", {k: counts[k] for k in
+      ("missing_same_name", "path_candidates", "same_hash", "different_hash")})
 PY
 ```
 
+宏核对另读本轮 `configs/enuma_defconfig`、实际 `copyio.o.json` / `arm_init.o.json` 和 wrapper 参数，并用 `llvm-objdump -d --mattr=+pan` 对本轮两对象反汇编。若预期启用却无对应指令，先确认当前源码确有受宏控制的指令路径，再核查实际配置和编译参数；反汇编器不启用 PAN 解码不能作为缺失证据。
+
 ### 修正工时（有条件，单人工程日）
 
-以下按每天 8 小时估算，均不含构建等待、审查等待或未知阻塞；仅在 990 项经过同配置完整重建且差异可闭合、13 项前态可取得的条件下成立。**不能凭当前 1/990 现存匹配就确认这组乐观前提。**
+以下按每天 8 小时估算，均不含构建等待、审查等待或未知阻塞；以完整构建的对象覆盖、宏配置和 13 项前态可取得为条件。旧对象哈希不同不影响该条件。
 
 | 工作 | 估计 |
 |---|---:|
-| 990 个标准规则对象：接入独立 XNU build、固定配置、路径与输入，比较及消解常见差异 | 2–6 日 |
+| 990 个参考对象：接入独立 XNU build，核对缺失、路径、配置与输入 | 2–6 日 |
 | 13 个旧候选对象：固定前态、转补丁、重编及比较 | 3–10 日 |
-| 生成有序 1,008 项清单及输入 manifest | 0.5–1 日 |
+| 从本次构建和候选对象生成有序清单及输入 manifest | 0.5–1 日 |
 | native 链接及 `definition`/prelink 节点 | 2–4 日 |
 | payload 节点与 FAT 重建 | 1–3 日 |
 | bootimg 节点与回读 | 0.5–1.5 日 |
 | 5 个本轮对象、直接库/绑定、输入闭包、变体及真实 R1–R4 验收 | 4–9 日 |
 | 合计 | **13–34.5 日** |
 
-若完整匹配与输入闭包的前提成立，990 项应作为一次构建集成而非 990 次独立迁移；但 13 项并不包含 UFS/RamBlock 归档、display bindings、其他 force-load 库、ADT/FAT 及验收。实测 PAN 差异和调试路径已显示还有配置与字节复现工作，故现在不能将总工作量压缩为“13 项 + 清单 + 三节点”，也不能承诺显著低于原 15–36 日。若差异无法按固定输入解释，额外调查与重新估时不包含在此范围内。
+若对象覆盖与输入闭包的前提成立，990 项应作为一次构建集成而非 990 次独立迁移；但 13 项并不包含 UFS/RamBlock 归档、display bindings、其他 force-load 库、ADT/FAT 及验收。旧中断构建的 PAN 证据表明实际宏配置仍须核对；完整构建结果和最终链接尚未取得，不能据此压缩估时或承诺功能等价。

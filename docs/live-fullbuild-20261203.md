@@ -117,6 +117,19 @@ PY
 
 独立 verifier 还应在解决首个阻塞后，从新的不存在的输出目录重跑上方两条 `unixnu` 命令，并重新逐项比对实际生成的目标对象及 5–10 个不同对象的指令、源码和编译参数；本次记录不替代该复跑。
 
+## r2 宿主 unifdef 兼容性（2026-12-03）
+
+状态：`self-checked`。以下工具定位独立于 r2 构建结果；独立 verifier 尚未复跑。
+
+- 固定基座的 `scripts/linux/setup-toolchain.py:35-36` 将 `unifdef` 列为系统包，但未指定版本；`kernel.py:95-97` 将工具链目录及宿主 `PATH` 传入 XNU 构建。`scripts/linux/xcrun:33-40` 先查工具链目录，再查 `PATH`；XNU 的 `makedefs/MakeInc.cmd:250-251` 以 `xcrun` 选择 `UNIFDEF`，`MakeInc.rule:89-92` 将返回码 2 视为解析失败。`/opt/unixnu-linux` 中没有 `unifdef`；Ubuntu 22.04 已配置的 apt 源候选为 `2.10-1.1build0.2`。
+- 原版 2.10 把无消息的 `#error` 后一行 `#endif` 误判，实际头文件最后报告 `Premature EOF (#if line 63 depth 1)`；对最小输入加 `-k`、`-n` 或二者仍返回 2。上游 2.12 自带 `tests/error.c` 回归样本正覆盖这一结构；上游 Changelog 记录 2014-10-20 修复跳过非条件指令时的换行状态。使用该样本的 `-DFOO=1` 参数，2.10 返回 2 且输出不符，2.12 返回预期的 1，标准输出与错误输出均符合上游预期。
+- 从上游 `fanf2/unifdef` 的 2.12 发行包构建，来源 `https://dotat.at/prog/unifdef/unifdef-2.12.tar.gz`，SHA-256 `fba564a24db7b97ebe9329713ac970627b902e5e9e8b14e19e024eb6e278d10b`；上游对应版本标签 `unifdef-2.12` 指向 commit `99d17074b9ba66cc9da2ce60fb29c6b1beb0370a`，许可 BSD-2-Clause（手册与 FreeBSD 兼容代码为 BSD-3-Clause，见发行包 `COPYING`）。用 `gcc -O2 -o unifdef unifdef.c` 构建；`/usr/local/bin/unifdef` SHA-256 `e1fb72e41d56a51890f44c8d3972d0499ce251ab36e01dade9c3d8b45869da35`，原 `/usr/bin/unifdef` 未替换。源码与发行包保存在忽略目录 `.cache/host-unifdef-2.12-20261203/`。
+- 用 r1 `.UNIFDEF_FLAGS` 中原有参数直接处理同一 `pfvar.h`，2.10 返回 2，2.12 返回 1 且无错误输出；按基座 Linux 环境设置 `XNU_TOOLCHAIN_BIN` 和 `PATH` 后，`xcrun -sdk macosx -find unifdef` 选择 `/usr/local/bin/unifdef`。未设置 `UNIFDEF`、未增加预处理参数、未屏蔽源代码行。
+
+本轮对象对照只统计路径，不比对象哈希或反汇编：1,008 条历史清单中 990 条按 `ios-obj/` 后相对路径精确匹配，18 条为候选外置对象；找不到精确路径时仅报告同名候选或缺失，不把同名视为内容相同。所有历史基名唯一；符号链接不计作生成对象。忽略目录中的 `compare-objects.py` 已在 r1 输出上复现 1,008 条缺失、14 个宿主对象和零个目标对象。
+
+指定的 `out/live-fullbuild-20261203-r2/` 在运行前不存在。本节记录时 `defconfig` 已退出 0、耗时 0.244 秒，`build kernel -j 8` 尚未完成；最终结果见下节。
+
 ## r2 PMGR 输入补齐与增量构建（2026-12-03）
 
 状态：`self-checked`，独立 verifier 尚未复跑。r2 首次 `build kernel -j 8` 耗时 9591.292 秒、exit 1；`board.toml:44` 的归档调用在 `scripts/build-enuma-platform-power.py:193` 读取不存在的 `build/sheng-platform-power/inputs.json` 时失败。首轮外层日志和结果保留在 r2 输出根目录；17 个会被增量构建覆盖的日志另存于 `first-run-archive-logs-20261203/`，bootstrap 日志未覆盖。
