@@ -519,6 +519,121 @@ mdir -i "$D/out/ufs-sm8250-launchd-data-20261119-r1/payload.img" -/ ::/EFI/UniXN
 
 输入门禁 `bk check inputs --profile=profiles/enuma-full/profile.json --deny-history`：88 个声明内容均匹配，但样本位于 `out/` 被 buildkit 判为 1 项历史依赖，命令 exit 1。此规则也适用于实际已验证的原始 OS 数据块；未改 buildkit 或通过路径伪装绕过。无当轮最终完整链接、prelink、调用方解析和设备证据；deep reviewer 此前调用失败，按用户决定不重试或换通道。所有结果仅 `self-checked`，后台 definition 构建未启动。
 
+### 历史路径扫描与当前处理（2026-12-04）
+
+扫描 `profiles/enuma-full/profile.json`、`pmgr-inputs.json`、4 个配置文件及全部 49 个 `scripts/build-enuma-*.py`。profile 原有 88 条声明，其中 `target2/tree` 的 3 条是真实使用的旧 ABI 头输入，现改从本次私有树生成/选取并删除冗余声明；7 个 storage ABI 头及两个组件头与旧输入的 SHA-256 全部相同。r64 的 401 个旧 XNU 路径原已重定位，另外 9 个旧 ABI 文件现一并重定位；旧路径仅保留为 debug 前缀映射，不作为读取路径。用上轮私有树为前态重编，depfile 不含旧 `target2` 或旧 `/root/enuma-step10/UniXNU/out`，归档 SHA-256 仍为 `cef82e0a3093f5e5dd563b328cc140c5a66847183a2ca3c90d1b22282a098b89`；这不是新完整构建证据。
+
+9 个已对齐输入依次为 `IOBlockStorageDevice.h` `afe6609327355c84a70f764c55291d41931e47dedbfb49dc9a2b3601902cdd9c`、`IOStorageDeviceCharacteristics.h` `eb054c1ac78d6d893b1c60221aeedad4edddec735836a76924aef722469b2be4`、`TargetConditionals.h` `2dbd9a6885bd6ece5195c2f67c75e29c63bd7519cbbe8b6bcc6ebd279de118b2`、`IOStorageProtocolCharacteristics.h` `704a61da21588227bda6e0fdacadf24e763fe36ff2e215da47b7d922cd619649`、`IOStorageControllerCharacteristics.h` `5a187d3e33b5a45d1a55b798d80b2973ea5da1b55735f7a6bef5acec024fc844`、`IOMedia.h` `f8d96b002ec37bdc32e8b715394b8324e399f73ede88ac5d2d9770780e7a3bab`、`IOStorage.h` `9f8125d6b4fc3915185960f571ba5007ff59bbad362199dddd67c005b294f540`、`verified_root.h` `fef4bdbd541734041c1bd6456cb5aeccb1a1b1fa5912eecf1b8f61bf03d954d4`、`VerifiedBlockPolicy.h` `61788332a5548eb32c9b6f78a30c2a52ac9ea1c2763e979cfd8d9c82f73fc9bf`。
+
+唯一仍声明的历史输入是 `out/owner-verified-block-20261203/os-probe-samples.bin`。它是 iPadOS 17.7.11 / 21H461 签名 OS 卷 `04769D26-2CA0-4825-B443-E2E5F88300F2` 的四块数据，由 `build-enuma-verified-root-provider.py` 检查并嵌入，官方 `verified-root-probe.c` 对其执行四次真实 `vr_verify_block`；`offline-owner-root-check=1` 使该 probe 在启动时有调用条件。本轮逐块核对原始镜像偏移及 `vr_host_open`/`vr_host_block`，hash 为 `854713cdd9059822d0c9541d579677696b39c1f5c99378919ee8b63f3b544b7b`。`external/enuma-full-ext` 现有文件无 16,384 字节同 hash 文件，亦无 `.img`、`.dmg` 或 `.ipsw`；未找到等价输入。该样本含 Apple 镜像字节，项目规则要求留在 `out/`，不能移入 external、删除或伪装路径。最终 `--deny-history` 对 85 条声明返回 1 项历史依赖、exit 1，后台全编未启动。
+
+四块有效数据总计 13,824 B，文件含补零共 16,384 B；对有效字节逐块取 SHA-256 的结果为：
+
+| 卷块索引 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| 0 | 4096 | `9952a0411f72b72a46f1cb396742dd10b9ccaa6307f2bff22d970fcb0f1bf97c` |
+| 1 | 4096 | `ad7facb2586fc6e966c004d7d1d16b024f5805ff7cb47c7a85dabd8b48892ca7` |
+| 741892 | 4096 | `3addfc38cb1c3997b9161f93228b525bed6681ea494df2cefd2bdd00606d79e7` |
+| 1483784 | 1536 | `9e8f051bd3f94e354a2338b459c38befce0184a0c1df0e331df33be60a243558` |
+
+静态扫描 49 个脚本中的字符串常量，发现 156 次、76 个不同的 `out/` 或 `/root/enuma-step10/` 路径片段；其中 `out/`、`out/.` 是提示或输出边界，样本是当前真实输入，其余为旧重放/诊断脚本中的历史输入、输出或内嵌重写模板，未全部迁移。部分脚本还从历史 `link.filelist`、JSON 和其他脚本动态取路径，以下是字面片段清单而非动态闭包；不把旧脚本说成当前 definition 的实际消费，也不把输出路径当输入删除。配置文件另有 2 处历史路径注释，`pmgr-inputs.json` 无旧路径。
+
+已确认的运行期动态历史输入包括：`build-enuma-r23-hid-standin.py:23,328` 从 r21 名称拼出 r19 归档；`build-enuma-r25-census.py:23,147-160` 从旧输出的 filelist 和链接参数解析对象及库；`build-enuma-owner-data.py:407-409` 从旧 recipe JSON 取旧 `out/userdata-prepare-20261112-b/` 的报告和镜像路径；`build-enuma-production-final-link.py:220-232` 从旧 filelist 和链接 map 解析输入。这些脚本在各自运行时确实读取历史输入，但不在当前 definition 的 `enuma_ufs_boot.toml` 执行列表；profile 把整个 `scripts/` 声明为输入并不等于执行它们。`build-enuma-definition.py` 动态生成的私有工作树属于本次构建输出，不是历史输入；其中直接声明的 probe 样本仍是活动历史输入。
+
+在设备仓运行以下只读命令可重新列出每个脚本的源文件与行号；它不打开所列的历史文件或 claim。
+
+```sh
+python3 -B - <<'PY'
+import ast, re
+from pathlib import Path
+pattern = re.compile(r"""/root/enuma-step10/[^\s"'<>]*|(?<![A-Za-z0-9_./])out/[^\s"'<>]*""")
+for file in sorted(Path("scripts").glob("build-enuma-*.py")):
+    for node in ast.walk(ast.parse(file.read_text(), filename=str(file))):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            for path in pattern.findall(node.value):
+                print(f"{file}:{node.lineno}\t{path}")
+PY
+```
+
+```text
+/root/enuma-step10/UniXNU-enuma
+/root/enuma-step10/UniXNU-enuma/.cache/sheng-ufs-reuse-diagnostic-fix1-20261111
+/root/enuma-step10/UniXNU/out/enuma-ufs-version-diagnostic-20261112-python311
+/root/enuma-step10/UniXNU/out/enuma-ufs-version-diagnostic-20261112-python311/out/enuma/ipados-17.7.11-21H461/enuma/tree
+/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree
+/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work
+/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json
+/root/enuma-step10/UniXNU/out/ipsw/21H461/kernelcache.decompressed
+/root/enuma-step10/inputs/enuma.dtb
+out/
+out/.
+out/data-seed-transfer-20261113/received-43379610501
+out/enuma-gop-production-20261114-r5/display
+out/enuma/ipados-17.7.11-21H461/enuma/device-tree/hardware.dtb
+out/enuma/ipados-17.7.11-21H461/enuma/tree
+out/owner-verified-block-20261203/os-probe-samples.bin
+out/production-final-link-guard-20261113-r4
+out/production-os-trust-20261113/original-static-system.bundle
+out/production-recipe-r3/inputs.json
+out/provider-rebuild-20261113
+out/r23-upstream/ShengHidInput
+out/ufs-sm8250-bp-20261123-r46
+out/ufs-sm8250-bp-20261123-r46-initial/source/iokit/Kernel/IOUserClient.cpp
+out/ufs-sm8250-bp2-20261123-r49
+out/ufs-sm8250-dk0-20261123-r55
+out/ufs-sm8250-fbfill-20261123-r52
+out/ufs-sm8250-fbfill2-20261123-r53
+out/ufs-sm8250-fbfill3-20261123-r54
+out/ufs-sm8250-fp-20261124-r65
+out/ufs-sm8250-fxdiag-20261123-r47
+out/ufs-sm8250-fxdiag-20261123-r47/boot.json
+out/ufs-sm8250-fxdiagbp-20261123-r48
+out/ufs-sm8250-launchd-aksid-20261123-r39
+out/ufs-sm8250-launchd-attempt-20261123-r32/link.filelist
+out/ufs-sm8250-launchd-data-20261119-r1/self-check
+out/ufs-sm8250-launchd-data-20261119-r1/self-check/packaging/local-build.toml
+out/ufs-sm8250-launchd-display-20261119-r6/self-check/extracted/kernel.macho.adt
+out/ufs-sm8250-launchd-display-20261121-r10
+out/ufs-sm8250-launchd-display-20261121-r10/self-check/build-final
+out/ufs-sm8250-launchd-display-20261121-r10/self-check/build-final/display/libEnumaGopLegacy.a
+out/ufs-sm8250-launchd-display-20261121-r10/self-check/build-final/objects
+out/ufs-sm8250-launchd-hid-20261122-r23/objects/libShengHidInputStandin.a
+out/ufs-sm8250-launchd-ipc-20261123-r34
+out/ufs-sm8250-launchd-ipc-20261123-r34/candidate-manifest.json
+out/ufs-sm8250-launchd-ipc-20261123-r34/source/osfmk/ipc/mach_msg.c
+out/ufs-sm8250-launchd-keystore-20261121-r11
+out/ufs-sm8250-launchd-keystore-20261121-r11/self-check/build-final
+out/ufs-sm8250-launchd-keystore-20261122-r13
+out/ufs-sm8250-launchd-keystore-20261122-r13-audit-first
+out/ufs-sm8250-launchd-keystore-20261122-r21
+out/ufs-sm8250-launchd-keystore-20261122-r21/self-check-package/packaging
+out/ufs-sm8250-launchd-keystore-20261122-r21/self-check-package/packaging/local-build.toml
+out/ufs-sm8250-launchd-keystore-20261122-r21/self-check/build-final
+out/ufs-sm8250-launchd-keystore-20261122-r22
+out/ufs-sm8250-launchd-scale-20261123-r35
+out/ufs-sm8250-lite4-20261123-r50
+out/ufs-sm8250-matchcnt-20261123-r42
+out/ufs-sm8250-matchcnt2-20261123-r43
+out/ufs-sm8250-matchcnt2fx-20261123-r44
+out/ufs-sm8250-ps-20261123-r45
+out/ufs-sm8250-rx-20261123-r51
+out/ufs-sm8250-rxpid-20261123-r58
+out/ufs-sm8250-smp2-20261124-r61
+out/ufs-sm8250-smp3-20261124-r63
+out/ufs-sm8250-smpobs-20261124-r62
+out/ufs-sm8250-startroot-mode0-20261118-r1/self-check/ram-merged
+out/ufs-sm8250-startroot-wip-20261118/self-check
+out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11
+out/ufs-sm8250-storegeom-20261123-r40
+out/ufs-sm8250-th7-20261123-r60
+out/ufs-sm8250-thsnap-20261123-r56
+out/ufs-sm8250-txpeer-20261123-r57
+out/ufs-sm8250-ustack-20261124-r64
+out/verify-data-seed-receipt-20261113/result.json
+out/verify-fresh-20261113/
+out/verify-fresh-20261113/systemos/result.json
+```
+
 ## 990 个旧 XNU 对象的复核（2026-12-02）
 
 状态：`self-checked`。本轮只读已有源码、Makefile 和对象，未构建、未接设备。**990 项都是历史 XNU 构建树内的对象，且现存历史 Makefile 对 990 项均有对应生成规则；这不等于已证明干净 `make build` 能重建相同字节，也不等于只剩 13 个对象和三个节点需要迁移。** XNU pin 为 `d8b80295118ef25ac3a784134bcf95cd8e88109f`。本次核对的 `out/data-arkv-rebuild-20261201-on1/link.filelist` 有 1,008 行、SHA-256 为 `bd9aa3ea59093fa7da7da6620bf76fe4460524093f7074f85758ce7a253b663a`；按 `/tree/build/xnu/ios-obj/` 分出 990 行，其原始路径目前均可读取。其余 18 行是上文 13 个旧候选替换对象和 5 个本轮对象；13 项及行号以“旧清单以外的链接与编译输入”表为准。

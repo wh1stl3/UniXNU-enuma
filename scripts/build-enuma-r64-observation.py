@@ -26,6 +26,9 @@ DEFINES = ("NATIVE_UFS_REUSE_DIAGNOSTIC", "NATIVE_UFS_EXTERNAL_STORE_PROVIDER",
 STORE = {"_native_ufs_store_" + name for name in ("mode", "open", "read", "write", "sync", "gpt_check")}
 CWD_SUFFIX = "/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT"
 IGNORELIST = "build/xnu/ios-obj/san/kasan-blacklist-arm64"
+ABI_INCLUDE = "build/storage-abi/include"
+ABI_PATHS = (".cache/xnu-work/osfmk", ABI_INCLUDE, "kits/VerifiedRoot/include",
+             "drivers/VirtioMmioBlock")
 
 
 def relocate_tree(record, pins, tree):
@@ -33,6 +36,12 @@ def relocate_tree(record, pins, tree):
     if not record["cwd"].endswith(CWD_SUFFIX):
         raise ValueError("unexpected recorded compiler working directory")
     old = record["cwd"][:-len(CWD_SUFFIX)]
+    matches = [arg for arg in record["argv"] if arg.endswith("/" + ABI_INCLUDE)]
+    if len(matches) != 1:
+        raise ValueError("unexpected recorded storage ABI include")
+    old_abi = matches[0][:-len("/" + ABI_INCLUDE)]
+    if any(record["argv"].count(f"{old_abi}/{path}") != 1 for path in ABI_PATHS):
+        raise ValueError("unexpected recorded storage ABI paths")
     tree = str(tree.resolve())
     ignorelist = next(item for item in pins["dependencies"]
                       if item["root"] == "external" and item["path"] == f"{old}/{IGNORELIST}")
@@ -41,11 +50,15 @@ def relocate_tree(record, pins, tree):
     if hashlib.sha256(data).hexdigest() != ignorelist["sha256"]:
         raise ValueError("generated KASAN ignorelist differs from pinned input")
     for item in pins["dependencies"]:
-        if item["root"] == "external" and item["path"].startswith(old + "/"):
-            item["path"] = tree + item["path"][len(old):]
+        if item["root"] == "external":
+            for previous in (old, old_abi):
+                if item["path"].startswith(previous + "/"):
+                    item["path"] = tree + item["path"][len(previous):]
+                    break
     record["cwd"] = tree + CWD_SUFFIX
-    record["argv"] = [arg.replace(old + "/", tree + "/") for arg in record["argv"]]
-    return record, pins, old
+    record["argv"] = [arg.replace(old + "/", tree + "/").replace(old_abi + "/", tree + "/")
+                      for arg in record["argv"]]
+    return record, pins, old, old_abi
 
 
 def build(output, mode, tree=None):
@@ -56,7 +69,7 @@ def build(output, mode, tree=None):
     if tree is None:
         REBUILD.validate_inputs(snapshot, pins)
     else:
-        record, pins, old_tree = relocate_tree(record, pins, tree)
+        record, pins, old_tree, old_abi_tree = relocate_tree(record, pins, tree)
         validated = copy.deepcopy(pins)
         validated["dependencies"] = [
             item for item in validated["dependencies"]
@@ -82,6 +95,8 @@ def build(output, mode, tree=None):
     command.append(f"-ffile-prefix-map={native}={pins['original_dirs']['native']}")
     if tree is not None:
         command.append(f"-ffile-prefix-map={tree.resolve()}={old_tree}")
+        for path in ABI_PATHS:
+            command.append(f"-ffile-prefix-map={tree.resolve() / path}={old_abi_tree}/{path}")
     if mode == "observation":
         for define in DEFINES:
             command.extend(("-U" + define, "-D" + define + "=1"))

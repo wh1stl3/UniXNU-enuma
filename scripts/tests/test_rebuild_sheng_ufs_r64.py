@@ -136,6 +136,7 @@ class ObservationGuards(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tree = Path(tmp)
             old = "/historical/tree"
+            old_abi = "/historical/storage-tree"
             ignorelist = tree / observation.IGNORELIST
             ignorelist.parent.mkdir(parents=True)
             original = f"src:{old}/.cache/xnu-work/osfmk/example.c\n".encode()
@@ -145,19 +146,32 @@ class ObservationGuards(unittest.TestCase):
                  "sha256": hashlib.sha256(original).hexdigest()},
                 {"root": "external", "path": f"{old}/.cache/fakeroot/a.h",
                  "sha256": "a" * 64},
+                {"root": "external", "path": f"{old_abi}/{observation.ABI_INCLUDE}/IOKit/storage/a.h",
+                 "sha256": "c" * 64},
                 {"root": "source", "path": "native/NativeUfs.cpp", "sha256": "b" * 64},
             ]}
             record = {"cwd": old + observation.CWD_SUFFIX,
                       "argv": [f"-fsanitize-ignorelist={old}/{observation.IGNORELIST}",
-                               f"{old}/.cache/xnu-work/iokit"]}
-            mapped_record, mapped_pins, original_tree = observation.relocate_tree(record, pins, tree)
+                               f"{old}/.cache/xnu-work/iokit",
+                               *(f"{old_abi}/{path}" for path in observation.ABI_PATHS)]}
+            mapped_record, mapped_pins, original_tree, original_abi = observation.relocate_tree(record, pins, tree)
             self.assertEqual(original_tree, old)
+            self.assertEqual(original_abi, old_abi)
             self.assertEqual(mapped_record["cwd"], str(tree) + observation.CWD_SUFFIX)
             self.assertEqual(mapped_record["argv"][0],
                              f"-fsanitize-ignorelist={tree}/{observation.IGNORELIST}")
             self.assertEqual(mapped_record["argv"][1], f"{tree}/.cache/xnu-work/iokit")
             self.assertEqual(mapped_pins["dependencies"][1]["path"], f"{tree}/.cache/fakeroot/a.h")
+            self.assertEqual(mapped_pins["dependencies"][2]["path"],
+                             f"{tree}/{observation.ABI_INCLUDE}/IOKit/storage/a.h")
+            self.assertEqual(mapped_record["argv"][2:],
+                             [f"{tree}/{path}" for path in observation.ABI_PATHS])
             self.assertEqual(pins["dependencies"][1]["path"], f"{old}/.cache/fakeroot/a.h")
+            self.assertEqual(pins["dependencies"][2]["path"],
+                             f"{old_abi}/{observation.ABI_INCLUDE}/IOKit/storage/a.h")
+            missing_abi = dict(record, argv=record["argv"][:-1])
+            with self.assertRaisesRegex(ValueError, "unexpected recorded storage ABI paths"):
+                observation.relocate_tree(missing_abi, pins, tree)
             ignorelist.write_bytes(b"unexpected\n")
             with self.assertRaisesRegex(ValueError, "KASAN ignorelist differs"):
                 observation.relocate_tree(record, pins, tree)
