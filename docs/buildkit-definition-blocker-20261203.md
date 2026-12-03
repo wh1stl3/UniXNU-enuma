@@ -75,3 +75,31 @@
 两个节点输出均不存在，没有本轮产物 SHA-256，亦未运行命中测试；先前的 `28779cf9…` / `83671180…` 不是本轮产物。`--cache=off` 不读取或写入节点缓存。输入检查为 82 项、0 不匹配、8 项历史依赖，不证明全部间接输入闭合。构建后本地 UniXNU/SoC HEAD 仍为 `693f5d9c…` / `166235ec…`；按本轮网络限制未检查实时上游 HEAD。下一步先将 Libc 内容及其实际读取路径绑定，再由独立 verifier 对最终版本复跑适用检查与构建。
 
 最终入口阻断版的自检为 9 项单测、82 项声明检查及 62 个 porting areas，exit 均为 0（`self-checked`）。独立 verifier 可在 WSL 使用 `python3 -B -m unittest discover -s scripts/tests -p test_enuma_definition.py -v`、`PYTHONPATH=/mnt/d/Code/PortingiOS/buildkit python3 -B -m bk check inputs --profile=profiles/enuma-full/profile.json`，以及在 UniXNU 基座运行 `python3 -B scripts/porting-record.py check --device /mnt/d/Code/PortingiOS/enuma/UniXNU-enuma --base origin/main` 复跑；真实构建及热缓存须待 Libc 绑定后复跑。
+
+## prepare-xnu.py 全量源码绑定（2026-12-03）
+
+状态：`self-checked`。完整读取固定基座 `scripts/linux/prepare-xnu.py` 的 140 行：`source` 模式没有网络获取，`libs` 模式在 `libcc_kext.a` 不存在时恰有下列两次 `fetch`；这不代表其他构建脚本的输入已闭合。DriverKit/TrustCache 由另一个准备脚本获取，不计入此表。
+
+| 源 | 固定 commit | 构建树相对目标 | 稀疏路径 |
+| --- | --- | --- | --- |
+| `https://github.com/llvm/llvm-project` | `58c46bae21181fb4240cf964461bea738d96d50e` | `.cache/linux/llvm-project` | `compiler-rt/lib/profile`、`compiler-rt/include/profile` |
+| `https://github.com/apple-oss-distributions/Libc.git` | `899a3b2d52d95d75e05fb286a5e64975ec3de757` | `.cache/linux/Libc` | `include` |
+
+官方 `fetch` 对已有检出只比较 `git rev-parse HEAD`，不校验工作树内容；不匹配时会移除目标并执行浅层、无 blob 的稀疏获取。设备侧适配器额外拒绝包含未跟踪及忽略文件的脏检出，禁止惰性获取，并将包含 `.git` 的完整检出作为独立内容摘要输入，复制到本次私有构建树。buildkit 目录摘要覆盖相对路径、目录和文件模式、文件内容及符号链接目标，随 `.git` 内容一起固定；不是 Git tree 对象的 SHA-1。无网络、无 pin 修改。
+
+| 本机源（前缀 `/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/linux/`） | HEAD / 状态 | `du -sb` 含 `.git` / 不含 `.git` | buildkit 整树 SHA-256 |
+| --- | --- | --- | --- |
+| `llvm-project` | `58c46bae21181fb4240cf964461bea738d96d50e` / 干净 | 30,004,158 / 402,186 B | `fe8bf0dbeba2a4d59d8bed7ce6fb36871adf4b95c87097f5cd2b0317e6530a3b` |
+| `Libc` | `899a3b2d52d95d75e05fb286a5e64975ec3de757` / 干净 | 1,020,579 / 597,543 B | `33d587f2b33e718fba904273ae1d7a2b50814dcfd58dde3f85c2adf58c5ee7f9` |
+
+LLVM 两个路径下 35 个跟踪文件与 Libc `include` 下 132 个跟踪文件均有本地副本，逐文件计算 Git blob SHA-1 与 index 一致；两个检出均无符号链接。LLVM 来源 `llvm/llvm-project@58c46bae21181fb4240cf964461bea738d96d50e`（Apache-2.0 WITH LLVM-exception）；Libc 来源 `apple-oss-distributions/Libc@899a3b2d52d95d75e05fb286a5e64975ec3de757`（各文件原许可声明，`include/stdio.h` 包含 APSL 2.0 与 Berkeley 许可）。两项均可本地取得，无需下载；`out/*/feeds` 与 `/home/wh1stl3/.cache` 的相关 `Libc/include/stdio.h` 搜索没有命中。适配器和 profile 均已绑定这两项；没有把 Apple 源码加入 Git。
+
+此外搜索到各四个 LLVM 和 Libc 副本，均位于 `/root/enuma-step10/UniXNU/out/<名称>/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/linux/<源码>`：`enuma-ufs-version-diagnostic-20261111`、`enuma-24r-ufs-observe-only-resume2`、`enuma-24r-ufs-observe-build-resume1`、`enuma-ufs-version-diagnostic-20261112-python311`。逐一核对 HEAD、含忽略文件的干净状态、大小和整树摘要均与上表各自主选一致；LLVM 状态检查警告禁用惰性获取时部分对象可能不可用。实际只绑定上表中的主选路径。
+
+对两份真实检出直接调用官方 `fetch` 并跟踪其子进程，每项均仅执行一次 `rev-parse HEAD` 后返回，没有执行获取或 checkout。适配器测试 8 项、profile 声明检查 83 项、0 项不匹配、9 项按声明路径或类型识别的历史依赖，均为 `self-checked`。`--cache=off` 禁止读取和写入缓存；因此一次无缓存成功不能自动预热下一次缓存。
+
+唯一一次无缓存构建在 `out/bk-definition-all-sources-20261203-r1/` 执行，命令为 `PYTHONPATH=/mnt/d/Code/PortingiOS/buildkit /home/wh1stl3/.local/bin/python3 -B -m bk build --profile=/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/profiles/enuma-full/profile.json --to=definition --cache=off --json`。外层工具等待 **3600 秒**后报告超时、exit **143**（SIGTERM）；这不是 `bk` 的退出码：随后检查发现同一次 WSL `bk` 进程 PID 421581 与其构建子进程仍在运行，没有另起构建或终止它们。由于外层结束前 `bk` 尚未返回，`run.log` 尚未创建，最终耗时与退出码未知。
+
+本次私有目录为 `.bk-work/build-804zpqjg/definition-ni3_d3h7/`。其中 `defconfig.log:2` 已生成配置；`build-kernel.log:90-93` 已完成本地头文件准备并进入 bootstrap；`kernel-bootstrap.log:5508` 记录生成 `libcc_kext.a`（SHA-256 `d2b6efb83657cd32619b86355dcdfcac79f894847b0e9f9b113e3be93acd18a1`），之后已进入内核对象编译。构建树内两份源码的 HEAD 与上表一致，整树摘要亦与输入 pin 一致，因此前两次所见的 LLVM/Libc 获取阻塞已越过。当前首个阻断是**外层等待超时，不是遗漏的 `prepare-xnu.py` 获取项**；本次观察未发现导致停止的编译错误。
+
+截至该观察，两份最终节点输出尚不存在，不能报告其本次哈希，也没有运行缓存命中测试。流程仍依赖九项按声明路径或类型识别的历史输入及其他未闭合的间接输入，不能据此宣称缓存安全、镜像等价或设备通过。构建后本地 UniXNU、SoC 与 buildkit HEAD 分别仍为 `693f5d9cae8a408dd18b39f3f9fdc4228c934241`、`166235ec2480ff0992627b7aafa15c65ce6b4efa`、`df4682173d687f517e044175ec01008fb12c7408`；按本轮禁止联网的要求未检查远端 HEAD。

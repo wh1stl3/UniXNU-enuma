@@ -20,6 +20,8 @@ TEMPLATE = DEVICE / "profiles/enuma-full/pmgr-inputs.json"
 HEADER_SOURCE = DEVICE / "inputs/enuma-core-ext/.cache/sources"
 LLVM_SOURCE = Path("/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/linux/llvm-project")
 LLVM_COMMIT = "58c46bae21181fb4240cf964461bea738d96d50e"
+LIBC_SOURCE = Path("/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/linux/Libc")
+LIBC_COMMIT = "899a3b2d52d95d75e05fb286a5e64975ec3de757"
 HEADER_MANIFESTS = (
     ("xnu-driverkit-10063.121.3.json", "iokit/DriverKit"),
     ("xnu-driverkit-crypto-10063.121.3.json", "iokit/DriverKit/crypto"),
@@ -81,7 +83,8 @@ def prepare_output(out):
     source_cache.mkdir(parents=True)
     for manifest, _ in HEADER_MANIFESTS:
         shutil.copyfile(HEADER_SOURCE / manifest, source_cache / manifest)
-    stage_llvm(tree)
+    stage_source(tree, LLVM_SOURCE, LLVM_COMMIT, "llvm-project")
+    stage_source(tree, LIBC_SOURCE, LIBC_COMMIT, "Libc")
     inputs = {
         "tree": str(tree),
         "base": str(BASE),
@@ -95,23 +98,23 @@ def prepare_output(out):
     return overlay, build, inputs
 
 
-def stage_llvm(tree):
+def stage_source(tree, source, commit, name):
     env = environment()
     env["GIT_NO_LAZY_FETCH"] = "1"
     head = subprocess.check_output(
-        ["git", "-C", str(LLVM_SOURCE), "rev-parse", "HEAD"], env=env, text=True
+        ["git", "-C", str(source), "rev-parse", "HEAD"], env=env, text=True
     ).strip()
-    if head != LLVM_COMMIT:
-        raise ValueError(f"{LLVM_SOURCE}: expected {LLVM_COMMIT}, got {head}")
+    if head != commit:
+        raise ValueError(f"{source}: expected {commit}, got {head}")
     status = subprocess.check_output(
-        ["git", "-C", str(LLVM_SOURCE), "status", "--porcelain=v1", "--ignored", "--untracked-files=all"],
+        ["git", "-C", str(source), "status", "--porcelain=v1", "--ignored", "--untracked-files=all"],
         env=env, text=True
     )
     if status:
-        raise ValueError(f"{LLVM_SOURCE}: LLVM checkout is not clean")
-    target = tree / ".cache/linux/llvm-project"
-    target.parent.mkdir(parents=True)
-    shutil.copytree(LLVM_SOURCE, target, symlinks=True)
+        raise ValueError(f"{source}: checkout is not clean")
+    target = tree / ".cache/linux" / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(source, target, symlinks=True)
 
 
 def stage_headers(tree):
@@ -169,7 +172,6 @@ def run(label, command, out, env):
 
 
 def build(out):
-    raise_if_unbound_libs()
     env = environment()
     check_repositories(env)
     overlay, output, inputs = prepare_output(out)
@@ -187,10 +189,6 @@ def build(out):
     shutil.copyfile(root / "tree" / NATIVE, out / NATIVE.name)
     shutil.copyfile(root / "kernel/kernel.macho", destination)
     (out / "runs.json").write_text(json.dumps(runs, indent=2) + "\n")
-
-
-def raise_if_unbound_libs():
-    raise RuntimeError("definition cache blocked: Libc source is not bound to the action key")
 
 
 if __name__ == "__main__":

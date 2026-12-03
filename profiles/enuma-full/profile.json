@@ -49,6 +49,7 @@
         {"path": ".cache/ufs-observation-output-20261112/target2/tree/kits/VerifiedRoot/include/verified_root.h", "kind": "source"},
         {"path": ".cache/ufs-observation-output-20261112/target2/tree/drivers/VirtioMmioBlock/VerifiedBlockPolicy.h", "kind": "source"},
         {"path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/linux/llvm-project", "sha256": "fe8bf0dbeba2a4d59d8bed7ce6fb36871adf4b95c87097f5cd2b0317e6530a3b", "kind": "external"},
+        {"path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/linux/Libc", "sha256": "33d587f2b33e718fba904273ae1d7a2b50814dcfd58dde3f85c2adf58c5ee7f9", "kind": "external"},
         {"path": "inputs/enuma-core-ext/.cache/sources/xnu-driverkit-10063.121.3.json", "sha256": "2ccb2705ea689165d1bc93cfc5b08be705f0b0cd740bf44caf45416489fe7aa1", "kind": "external"},
         {"path": "inputs/enuma-core-ext/.cache/sources/xnu-driverkit-crypto-10063.121.3.json", "sha256": "993573f2d25772d3200237e2755525b5e0c7b721294028546cafdf7e54a242e1", "kind": "external"},
         {"path": "inputs/enuma-core-ext/.cache/sources/xnu-trustcache-8796.101.5.json", "sha256": "e2f64e0ab0110a4db00be63640017baaea7b20c191d6cbc672dd50db9f230a62", "kind": "external"},
