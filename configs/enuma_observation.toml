@@ -42,7 +42,7 @@ archives = [
   "build-virtio-mmio-bindings.py --component RamBlock --directory build/ram-block",
   "build-enuma-ram-block-store.py",
   "component:ShengUfs",
-  "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/scripts/build-enuma-r64-observation.py --mode observation --install-to build/sheng-ufs/libShengUfs.a",
+  "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/scripts/build-enuma-r64-observation.py --mode observation --tree . --install-to build/sheng-ufs/libShengUfs.a",
   # Explicit local donor/reference/manifest hashes; absent inputs fail closed.
   "build-enuma-platform-power.py --inputs build/sheng-platform-power/inputs.json",
   "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/scripts/replace-sheng-ufs-r64.sh",

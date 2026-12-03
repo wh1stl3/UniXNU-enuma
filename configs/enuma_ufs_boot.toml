@@ -1,0 +1,58 @@
+# r4 compile evidence only; this is not a UniXNU board configuration.
+# The definition adapter rejects it until a real format-2 board is supplied.
+buildable = false
+
+[personality]
+CONFIG_XNU_NATIVE_UFS = "y"
+XNU_NATIVE_UFS = 1
+CONFIG_XNU_NATIVE_RAM_BLOCK = "y"
+XNU_NATIVE_RAM_BLOCK = 1
+
+[native_ufs]
+NATIVE_VERIFIED_BLOCK = 1
+NATIVE_VERIFIED_BLOCK_MULTI_POLICY = 1
+NATIVE_UFS_ENUMA_READ_DIAGNOSTIC = 0
+NATIVE_UFS_SMMU_REVIEW_CANDIDATE = 0
+NATIVE_UFS_REUSE_DIAGNOSTIC = 0
+NATIVE_UFS_EXTERNAL_STORE_PROVIDER = 0
+NATIVE_UFS_OBSERVATION_ONLY = 0
+NATIVE_UFS_VERSION_DIAGNOSTIC = 0
+NATIVE_UFS_ENUMA_THREE_ID_DIAGNOSTIC = 0
+NATIVE_UFS_ENUMA_VISIBLE_ROUTES_DIAGNOSTIC = 0
+
+[bsd_init]
+XNU_SHENG_PMGR = 1
+XNU_OWNER_ROOT_AUDIT = 1
+XNU_OWNER_ROOT_TRUST = 0
+XNU_VERIFIED_ROOT_PROBE = 0
+XNU_NATIVE_LEGACY_DISPLAY = 0
+
+[iokit_bsd_init]
+XNU_OWNER_BOOT_MANIFEST = 1
+
+[kern_exec]
+XNU_NATIVE_AIR_INIT = 0
+XNU_NATIVE_RAM_BLOCK = 1
+XNU_OWNER_CACHE_MOUNT = 1
+XNU_OWNER_CACHE_STARTUP = 1
+XNU_OWNER_BOOT_MANIFEST = 1
+XNU_OWNER_UNION_SYSTEMOS = 1
+XNU_OWNER_DATA_MOUNT = 1
+XNU_OWNER_CRYPTEX_FILES = 0
+CONFIG_UNION_MOUNTS = 1
+XNU_OWNER_DATA_VOLUME_UUID = "62F1BC9E-4868-4CFF-BF7E-59AFCD474B4F"
+XNU_OWNER_CACHE_VOLUME_UUID = "8846FE78-2910-4297-AF97-D59BB6F8FC16"
+XNU_OWNER_ROOT_VOLUME_UUID = "04769D26-2CA0-4825-B443-E2E5F88300F2"
+
+[boot]
+arguments = "-v serial=3 rd=md0-ramblock pmgr=2 native-ufs-root=1 sheng-pmgr=2"
+store_mode = 0
+native_ufs_observe_reuse = "absent"
+data_seed = "RAM-backed initrd"
+
+[provenance]
+ufs_command = "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/result.json:compile-target-arm64"
+owner_units = "out/ufs-sm8250-launchd-data-20261119-r1/self-check/kernel-build-result.json:macros"
+personality = "out/ufs-sm8250-launchd-data-20261119-r1/self-check/link.filelist:955"
+owner_policy = "out/ufs-sm8250-launchd-data-20261119-r1/self-check/build_kernel.py:268-275"
+unknown = "The complete effective switches of the other reused XNU objects have not been individually verified."

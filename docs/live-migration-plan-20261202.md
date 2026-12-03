@@ -254,11 +254,254 @@ mkdir "$RUN/objects" "$RUN/definition" "$RUN/payload" "$RUN/bootimg"
 - **功能目标**：历史对象由较早源码编出，源码已演进；不要求新旧对象、native、prelink、payload 或 boot 哈希一致。新产物仍须记录摘要并与其 manifest 对上，作为自身完整性检查。
 - **链接顺序/配置**：审计历史 990 个基础对象的缺失、路径映射及明显未生效的宏；同名不同哈希只统计数量。核对 13 个候选替换、当前变体对象、真实编译参数、链接器选项、直接库和 force-load 顺序；链接和预链接必须真实成功，不能仅凭对象名或符号名相同宣称等价。donor、root、slide、AMFI 地址及最终可加载内容须核对。
 - **FAT/boot**：核对完整五成员、文件树、大小、boot header、shim/FD/DTB、嵌入 payload 与参数；新 FAT 的布局或时间戳不同无需逐字节解释，但不得忽略运行时消费的内容。
-- **随机 ADT**：真实生成如需新随机值，必须纳入缓存键或禁用该节点缓存；不得擅自固定生产随机种子。
+- **随机 ADT**：用户决定三个节点均使用默认缓存。官方生成器在 `payload` 缓存未命中时生成 256 B 随机种子，缓存命中后固定；在相同输入且缓存保留的情况下，`payload` 与 `bootimg` 哈希应保持稳定。缓存清除或失效后的重新构建仍会生成新种子，不能把这一跨冷构建的哈希相等当作保证。两个打包节点尚未接入。
 - **等价判定**：主机检查及适用审查完成后，还须在另获当轮授权后进行一次上机验证并记录实际观察；未经上机不得声称运行时功能等价。本方案不操作设备。
 - **高风险边界**：UFS/store 源中存在 DMA、传输锁和窗口语义，live display 有并发与启动钩子。迁移应保持既有候选的目标行为，不扩大开关、owner binding 或持久化主张；实际触及相关代码/接线须有具体任务 brief 和 `deep_reviewer` 审查。core PASS、旧设备观察及本方案均不能替代最终候选审查。
 
 建议独立 `verifier` 在实现完成后复跑步骤 1–6、检查实际文件访问和三个 fixture，再核验完整 profile 的真实 R1–R4；此前状态仍为 `self-checked`。
+
+## full profile 打包输入核查（2026-12-03）
+
+状态：`self-checked`，未接设备或修改共享机制。最初 `bk check inputs --deny-history` 为 83 项、9 个历史依赖、exit 1。下表的 `R` 是 `/root/enuma-step10/UniXNU/out`，`T` 是 `R/enuma/ipados-17.7.11-21H461/enuma/tree`；“已有替代”表示有现成生成方案，尚未接入 full profile。
+
+| 历史输入 | 分类及依据 |
+|---|---|
+| `out/live-observation-20261203/feeds` | 八个干净检出的完整副本先逐树校验后分开：七个检出位于 `external/enuma-full-ext/feeds`，整树 SHA-256 `a2ad36d3b73fd65025b0ed56758d12cf149edb3a9081eea5e6d9e8a739395d04`；`ONLYA/corecrypto-2023@11fba65b12d8830630e248dfa8344caf8b065f26` 受 Apple Corecrypto Internal Use License 约束，原副本留在 `out/enuma-full-corecrypto-20261203`，整树 SHA-256 `3971f4c6aea4f5a0a56e348382a82864421f08603281ec2d1a719cdd3153a398`；后续复制及引用见下文。两个目录会在私有构建中组合；原目录未改。 |
+| `T/build/xnu/ios-obj` | `enuma_observation.toml` 现将本次构建的私有树传给 observation 重建器；345 个头逐项比对原 pin。KASAN ignorelist 将私有源码路径归一化后比对原 pin，实际编译使用私有副本。 |
+| `T/.cache/xnu-work` | 同上，54 个源头逐项比对原 pin；使用本次私有树，而非读取历史树。 |
+| `T/.cache/fakeroot` | 同上，一个依赖头逐项比对原 pin；使用本次私有树。 |
+| `T/.cache/linux/llvm-project` | 已复制到 `external/enuma-full-ext/llvm-project`，原树与副本均为 `fe8bf0dbeba2a4d59d8bed7ce6fb36871adf4b95c87097f5cd2b0317e6530a3b`；30,004,158 B。来源 `llvm/llvm-project@58c46bae21181fb4240cf964461bea738d96d50e`，Apache-2.0 WITH LLVM-exception，由 `prepare-xnu.py` 构建 `libcc_kext.a` 消费。 |
+| `T/.cache/linux/Libc` | 已复制到 `external/enuma-full-ext/Libc`，原树与副本均为 `33d587f2b33e718fba904273ae1d7a2b50814dcfd58dde3f85c2adf58c5ee7f9`；1,020,579 B。来源 `apple-oss-distributions/Libc@899a3b2d52d95d75e05fb286a5e64975ec3de757`，保留文件内原许可，由 `prepare-xnu.py` 提供 `libcc_kext.a` 的头。 |
+| `R/ipsw/21H461/kernelcache.decompressed` | IPSW donor，`unixnu.kernel.prelink` 与 PMGR 审核消费，SHA-256 `f18b4df865405f2a287b84977d7aca745e056d656d9fc9df1662970ce2969de7`；后续本地复制见下文。 |
+| `R/enuma/pmgr-selfcheck/reference-22r.macho` | 已预链接的 PMGR 参考内核，由 PMGR 审核与 `build-enuma-platform-power.py` 消费，SHA-256 `48da518122894ba21344c016f09cbc62238848d83dd0ac32f97246c76795cb4d`；后续本地复制见下文。 |
+| `R/enuma/pmgr-selfcheck/reference-22r.json` | PMGR 审核用的参考内核报告，核验 donor 关联与组件列表；已复制到 `external/enuma-full-ext/reference-22r.json`，原件与副本 SHA-256 均为 `de2dfc7da3ebb7d7f1f82304d8ded0b5360c4063baad1baf2e2a490f378b0253`。 |
+
+`external/enuma-core-ext` 的 TrustCache 内容是源码头和清单，不是启动 trustcache。生产 OS bundle 已在 `out/production-os-trust-20261113/original-static-system.bundle`，61,356 B，SHA-256 `7416ca4f8377146626bb284e2133c76bee6cb4e3ee0af5d648b186235a7323a7`，命中 board allow-list。此值、两个原始 IM4P、两个模块和 BuildManifest 的哈希均与同目录 provenance 一致；两个模块与 bundle 内对应偏移的字节相同。provenance 的 manifest Digest 算法及对象仍未核实，且此检查不证明运行时信任覆盖。此前 restore 根使用的是 `/root/enuma-step10/UniXNU/out/ipsw/21H461/restore-trust.bundle`，6,440 B，SHA-256 `750b5d8ac5f5b52b8fd02d261caf96dd318db0904b3651ca05d9ae4939de488a`；该值与 `docs/ramblock-host-build.md` 及 board allow-list 一致。生产 OS bundle 不因此证明覆盖 restore 根。
+
+Android `boot.img` 的 ramdisk 是 FAT payload；当前 `rd=md0-ramblock` 的根是 payload 内 `scratch-data.img` 文件中承载的 restore ramdisk，而不是另一个独立的 scratch Data seed。现有 `/root/enuma-step10/UniXNU/out/ipsw/21H461/044-75545-038.restore.dbr` 为 137,445,888 B，SHA-256 `fab7639b00c9683403c0e4a0a3641b04d04d4fcffadb38319d3e237c7d96c841`，与 `docs/ramblock-host-build.md` 的 donor 提取及打包记录一致；其记录的 UUID 证据是原始 APFS 中含该字节序列，未独立遍历 APFS。`out/data-seed-macos-20261119/data.dbr` 是另一用途的 Data seed，不能替代 restore 根。
+
+已构建的 prelink 为 51,351,552 B，仅加上述 restore 根与 restore trustcache 即为 188,803,880 B，超过当前 160 MiB payload 的 95% 门槛 159,383,552 B 达 29,420,328 B，不含 ADT 和配置。按已记录的 2,179,072 B boot 开销估算，189 MiB payload 仍比 95% 门槛至少超 532,060 B，190 MiB 的 boot.img 又比 201,326,592 B 分区超 81,920 B；新构建开销未实测。
+
+固件 FD 已在 `uefi-enuma/Build/enumaPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd`，板级 DTB 已在 `.cache/firmware/dtb/sm8250-xiaomi-enuma.dtb`，其 SHA-256 分别为 `e524988b8a05f15847ffc991170de8a5e0ead607400421e0835084497a71bf1e` 和 `42d36a005024e1a7c55cb5da077a13bb17e9fb9a79dc9dfac8a61cf1e182f698`；两者不是缺失项。
+
+`bk/pipeline.py` 的动作键包含输入路径、摘要和调用脚本；迁移输入后不可能命中旧的 `definition` 键，须重新构建并建立新缓存。不能通过删除真实依赖或伪造缓存来宣称历史输入清零和旧缓存命中。
+
+私有头树接线的局部验证使用前一次成功的 `definition` 私有构建树，不是新全量构建：400 个头的 SHA-256 逐项匹配，KASAN 路径归一化后匹配；`build-enuma-r64-observation.py --mode observation --tree TREE --output-dir OUT` exit 0，产生的 `libShengUfs.a` SHA-256 `a0ec29ba15078517c78a699774181bf65f7727c153fd0654b1454b6c989e6b83`，与前次同配置归档 `cmp` exit 0。编译依赖文件没有旧树路径，旧路径仅留在调试前缀映射。18 项重建脚本单测 exit 0。新 profile 的完整冷构建及独立 verifier 尚未运行。
+
+其余七个 feeds 的仓库和 commit 以固定 UniXNU `feeds.toml`、`components.toml` 与设备 `unixnu.lock` 为准：`apple-oss-distributions/xnu@d8b80295118ef25ac3a784134bcf95cd8e88109f`（APSL 2.0）、`IOStorageFamily@e45fbe30a7879e0b16e26dddb78538f1b00e0bff`（APSL 2.0）、`AvailabilityVersions@933f9360f1b70dfbda5548386a3d65e0358b4f7d`（文件内许可）、`libdispatch@30fe6a7d945340ce69cef121132f049e810089a5`（Apache 2.0）、`libplatform@a00a4cc36da2110578bcf3b8eeeeb93dcc7f4e11`（Apache 2.0）、`libpthread@c0e60fb5ecfc54cf379c261d3f9572cc22ded891`（文件内许可），以及 `UniXNU/ShengUfs@99d8bcd3e43dd24fc3c8437c67b5d4cc71ab94d0`（BSD 2-Clause）。保留各源文件和原许可，不把这些源码放进设备仓。
+
+按 buildkit 的目录摘要规则虚拟组合上述七个 feeds 与受限 corecrypto，得到原始整树 SHA-256 `04297b9f2be55ef48fbfe06044b68fe7d649edd078e7bfca94eccd2ccb561381`。当时 `bk check inputs --deny-history` 为 81 个唯一声明、0 内容失败、3 个历史依赖、exit 1：`out/enuma-full-corecrypto-20261203`（受限源）、`R/ipsw/21H461/kernelcache.decompressed`（donor）、`R/enuma/pmgr-selfcheck/reference-22r.macho`（参考内核）；后续迁移与重测见下文。两个打包节点、最终 payload 和 boot.img 未生成；没有绕过 95% 门槛或修改共享构建器。
+
+`definition` 构建输出必须位于设备仓 `out/`，以免 Apple 组件复制到仓库根的 `.bk-work`。`test_enuma_definition.py` 的 9 项检查和 `porting-record.py check` 均为 `self-checked`；新 profile 的完整构建与独立复跑仍未执行。
+
+## r4 UFS 根与 Data seed 行为基线（2026-12-03）
+
+状态 `self-checked`：依据 `docs/ufs-launchd-data-20261119-observation.md` 的单次设备观察和 `out/ufs-sm8250-launchd-data-20261119-r1/` 已有候选；本轮没有设备操作或构建。设备观察是主控转录，不证明持久 Data 或交互目标完成。
+
+| 项 | r4 基线 |
+|---|---|
+| UFS OS 根卷 UUID | `04769D26-2CA0-4825-B443-E2E5F88300F2`；ADT `/chosen/root-matching` 指向此 UUID |
+| 临时 Data 卷 UUID | `62F1BC9E-4868-4CFF-BF7E-59AFCD474B4F`；内核启用 `XNU_OWNER_DATA_MOUNT=1` 并绑定此卷 |
+| Data / store 模式 | Data seed 是 RAM 临时卷；store mode 0，无 `sheng-data-persist` |
+| boot-args | `-v serial=3 rd=md0-ramblock pmgr=2 native-ufs-root=1 sheng-pmgr=2` |
+| trust 输入 | `out/production-os-trust-20261113/original-static-system.bundle`，61,356 B，SHA-256 `7416ca4f8377146626bb284e2133c76bee6cb4e3ee0af5d648b186235a7323a7` |
+| Data seed 输入 | `out/data-seed-macos-20261119/data.dbr`，1,142,976 B，SHA-256 `c89592f808326f7c7c831e23238050efd2f92cdb73d24c78e62190053d8e0470` |
+
+本轮用 `mdir -i PAYLOAD -/ ::/EFI/UniXNU` 和 `mtype -i PAYLOAD MEMBER` 只读枚举并计算每个成员的 SHA-256，结果与输入及候选记录一致；`PAYLOAD` 是上述 r4 目录的 `payload.img`。用候选 `check-r4.py` 的 `parse_adt` 只读解析现存 ADT，核得上述根 UUID、`ephemeral-storage=1`、16 B `PackedRAMDisk` 属性和 `vmm-present=1`。文件大小合计 **125,843,769 B**，FAT payload 为 167,772,160 B，`boot.img` 为 169,951,232 B。
+
+| `EFI/UniXNU/` 下成员 | B | SHA-256 |
+|---|---:|---|
+| `Payloads/kernel.macho` | 124,624,896 | `3ba758425282ff99777b66baf6f283f811c6b0a9d327bdefe5aacc27d9179746` |
+| `Payloads/kernel.macho.adt` | 14,048 | `91c0815d8a0bfb6ac03f4dbd6270f244407f2c2ff15aea48af99135f071afdf6` |
+| `Payloads/kernel.macho.trustcache` | 61,356 | `7416ca4f8377146626bb284e2133c76bee6cb4e3ee0af5d648b186235a7323a7` |
+| `Payloads/scratch-data.img` | 1,142,976 | `c89592f808326f7c7c831e23238050efd2f92cdb73d24c78e62190053d8e0470` |
+| `unixnu.toml` | 493 | `9ca3084af44555ff8c129aac196613b0b62f2427e58fae97803302d3d01e3e6a` |
+
+现有 full `definition` 不满足此基线：`configs/enuma_observation.toml:45` 选择 observation 归档，`scripts/build-enuma-r64-observation.py:22-23,83-85` 开启 `NATIVE_UFS_OBSERVATION_ONLY=1`；该模式下 `NativeUfs.cpp:2534-2555,2857-2861` 不进入正常 root 且 `startRoot` 返回 false。上次已构建的 `out/bk-definition-all-sources-20261203-r1/out/current/definition-1.bin` 中，`llvm-nm --defined-only` 找到 `__ZN9NativeUfs9startRootEP9IOService` 地址 `fffffff0079e0210`；其机器字节 `00008052c0035fd6` 经 `llvm-mc --disassemble --triple=arm64-apple-ios` 解码为 `mov w0, #0; ret`。同一 prelink 的 `_native_owner_data_` 定义为 0，r4 为 8；该对照不是新 profile 的完整构建结果。仅更换 boot-args、ADT 或 seed 不能恢复 UFS 根和 Data 挂载，不能据此交付 r4 等价镜像。
+
+纠正此前对本地路径限制的解释：用户明确指定本机仓外 `external/` 可保存这些受限输入，仍不得上传。目标不在设备仓或其父目录的 Git 工作树内；`external/.gitignore` 为 `*`，以 `git --git-dir=<设备仓.git> --work-tree=<external> check-ignore --no-index -v` 验证三个目标均匹配该规则。这是对该规则的模拟 worktree 检查，不把仓外目录声称为某个现有工作树的 ignored 路径。三个副本的原件保留：
+
+| 来源 | `external/enuma-full-ext/` 下副本 | SHA-256 |
+|---|---|---|
+| `out/enuma-full-corecrypto-20261203`，`ONLYA/corecrypto-2023@11fba65b12d8830630e248dfa8344caf8b065f26`，Apple Corecrypto Internal Use License | `corecrypto/` | `3971f4c6aea4f5a0a56e348382a82864421f08603281ec2d1a719cdd3153a398`（buildkit 树摘要） |
+| `/root/enuma-step10/UniXNU/out/ipsw/21H461/kernelcache.decompressed` | `kernelcache.decompressed` | `f18b4df865405f2a287b84977d7aca745e056d656d9fc9df1662970ce2969de7` |
+| `/root/enuma-step10/UniXNU/out/enuma/pmgr-selfcheck/reference-22r.macho` | `reference-22r.macho` | `48da518122894ba21344c016f09cbc62238848d83dd0ac32f97246c76795cb4d` |
+
+副本与原件均逐项校验上述摘要，复制时无 EIO 重试；`profile.json`、`pmgr-inputs.json` 和 definition 适配器均已改用副本。本轮 `bk check inputs --deny-history`：81 项、0 内容失败、0 声明历史依赖、exit 0（`self-checked`；不证明所有未声明的传递依赖均已迁移）。
+
+按 `bk/pipeline.py:81-107` 对迁移前 profile 和已校验输入重算的 definition action key 为 `0326ea63c285c4faf7fbe235fbbf14ff019a025a8a617db45ef95e4dd439c2f3`，不在此前 `out/bk-definition-all-sources-20261203-r1/.bk-cache/profile-nodes/`；原键 `278bc5bfa8fd936ff4b14d7b789335841133eea330e20722707e9b86623de95f` 仍在。迁移输入后旧键已失效；调整 UFS 根接线还会再次改变 action key。后者涉及启动链和 DMA，须 `deep_reviewer` 审查。
+
+### r4 编译开关与静态验证（2026-12-03）
+
+`configs/enuma_ufs_boot.toml` 是已证实开关的**取证清单，不是可执行的 UniXNU board 配置**；definition profile 现已显式传入和声明该路径，但适配器会在构建前拒绝该非 board 文件。其他被复用 XNU 对象的完整有效开关未逐一证实。r4 的 `KernelConfigTables.cpo` 配方有 `XNU_NATIVE_UFS=1`、`XNU_NATIVE_RAM_BLOCK=1`；UFS 采用 WIP r11 真实 ARM64 命令，owner 单元采用 r4 的 `kernel-build-result.json:macros` 与 `-dM` 输出。下表中的差异不是声称现有适配器能表达这些值：
+
+| 项 | observation → r4 | 原因 / 控制范围 |
+|---|---|---|
+| `CONFIG_XNU_NATIVE_UFS` / `XNU_NATIVE_UFS` | `y` / 1 → `y` / 1 | 编入 UFS personality；不决定 observation 归档是否允许根路径 |
+| `NATIVE_UFS_OBSERVATION_ONLY` | 1 → 0 | 去掉 `startRoot` 的直接拒绝分支 |
+| `NATIVE_UFS_EXTERNAL_STORE_PROVIDER` | 1 → 0 | store 六符号由 `NativeUfs.o` 提供，而不是 RamBlock stub |
+| `NATIVE_UFS_REUSE_DIAGNOSTIC` | 1 → 0 | 关闭 observation/reuse 诊断分支 |
+| `NATIVE_VERIFIED_BLOCK` / `NATIVE_VERIFIED_BLOCK_MULTI_POLICY` | 1 / 1 → 1 / 1 | 保留签名多 policy 的块验证支持 |
+| `XNU_OWNER_ROOT_AUDIT` / `XNU_OWNER_ROOT_TRUST` / `XNU_VERIFIED_ROOT_PROBE` | 0 / 0 / 0 → 1 / 0 / 0 | `bsd_init.o` 单元的 root 审计、root trust、probe 开关；不是 store 模式 |
+| `XNU_OWNER_CACHE_MOUNT` / `XNU_OWNER_CACHE_STARTUP` / `XNU_OWNER_UNION_SYSTEMOS` | 0 / 0 / 0 → 1 / 1 / 1 | `kern_exec.o` 中 SystemOS 挂载、启动和 union 路径 |
+| `XNU_OWNER_BOOT_MANIFEST` / `XNU_OWNER_DATA_MOUNT` | 0 / 0 → 1 / 1 | 分别启用 manifest 发布和 RAM Data 挂载；manifest 同时需重编 `IOKitBSDInit.cpo` |
+| Data / SystemOS / OS UUID | Data 未定义 → `62F1BC9E-4868-4CFF-BF7E-59AFCD474B4F`；后两项在两者的生成头均为 `8846FE78-2910-4297-AF97-D59BB6F8FC16` / `04769D26-2CA0-4825-B443-E2E5F88300F2` | `kern_exec.o` 使用生成头，UUID 必须对应 seed 和签名窗口；observation 的 ADT 根仍是 restore UUID |
+| store provider / policy | `stub`、跳过 VerifiedRoot → WIP r11 内建 store、链接原签名 owner-policy 归档 | r4 没有使用当前新配置中名为 `r64` 的选择器；mode 仍为 0 |
+| `native-ufs-observe-reuse` | boot-arg `=1` → 未传 | 运行时参数，r4 改用 `native-ufs-root=1`；不是编译宏 |
+
+其余相关取值见 TOML。原 r4 先有准备树，再对 `bsd_init.o`、`IOKitBSDInit.cpo`、`kern_exec.o` 分别重编并链接三个历史归档，不是从单一 defconfig 冷构建。definition 此前固定选择 observation board，现由 profile 传参；官方 `scripts/build-xnu-4k-baseline.sh:389-391` 仍拒绝 r4 的 `ROOT_TRUST=0` + `CACHE_MOUNT=1` 全局组合。不能通过标记 profile 输入或改变已知宏假装重现；需要另做分单元构建接线并经审查。
+
+本轮在临时目录以 `resume-20261118-r11/result.json` 的 `compile-target-arm64` 原 argv、cwd 和官方 `linux_env` 重编历史 `NativeUfs.cpp`，只替换 `-o`；编译 exit 0，`llvm-objdump -d --demangle` 显示 `NativeUfs::startRoot` 有 591 条指令。`llvm-nm -A -g --defined-only` 检查该临时对象及 r4 原 RamBlock、VerifiedRoot 归档，六个 `_native_ufs_store_*` 各唯一归属于临时 `NativeUfs.o`；另检查 r4 最终链接记录的全部 9 个 force-loaded 归档，六者均唯一归属历史 `libShengUfs.a:NativeUfs.o`。历史 r4 `kern_exec.o` 有 8 个 Data 全局符号。该检查只证明历史单元组合可编，不验证新清单的构建接线或新最终链接；静态门禁未通过，未启动后台 definition 构建。
+
+静态复跑命令（只在本机临时目录写重编对象，不改旧候选或设备）：
+
+```sh
+cd /mnt/d/Code/PortingiOS/enuma/UniXNU-enuma
+/home/wh1stl3/.local/bin/python3 -B - <<'PY'
+import json, os, re, subprocess, sys, tempfile
+from pathlib import Path
+from types import SimpleNamespace
+D = Path.cwd()
+sys.path.insert(0, "/mnt/d/Code/PortingiOS/UniXNU/scripts")
+from unixnu.kernel import linux_env
+tree = Path("/root/enuma-step10/UniXNU/out/enuma-ufs-version-diagnostic-20261112-python311/out/enuma/ipados-17.7.11-21H461/enuma/tree")
+env = dict(os.environ, **linux_env(SimpleNamespace(tree=tree)))
+env["PATH"] = "/home/wh1stl3/.local/bin:" + env["PATH"]
+env["PYTHONDONTWRITEBYTECODE"] = "1"
+r = json.loads((D / "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/result.json").read_text())
+c = next(x for x in r["commands"] if x["tag"] == "compile-target-arm64")
+final = D / "out/ufs-sm8250-launchd-data-20261119-r1/self-check"
+link = json.loads((final / "kernel-build-result.json").read_text())
+argv = next(x["argv"] for x in link["commands"] if x["tag"] == "link-native-macho")
+archives = [Path(x.split(",", 2)[-1]) for x in argv if x.startswith("-Wl,-force_load,")]
+names = ["_native_ufs_store_" + x for x in ("mode", "open", "read", "write", "sync", "gpt_check")]
+with tempfile.TemporaryDirectory(prefix="r4-ufs-static-", dir="/mnt/c/Users/Administrator/AppData/Local/Temp/opencode") as tmp:
+    obj = Path(tmp) / "NativeUfs.o"
+    cmd = c["argv"][:]
+    cmd[cmd.index("-o") + 1] = str(obj)
+    subprocess.run(cmd, cwd=c["cwd"], env=env, check=True)
+    text = subprocess.check_output(["/usr/bin/llvm-objdump", "-d", "--demangle", str(obj)], text=True)
+    body = re.search(r"(?m)^[0-9a-f]+ <(?:_+)?(?:NativeUfs::startRoot\(IOService\*\)|_?ZN9NativeUfs9startRootEP9IOService)>:\n(.*?)(?=^[0-9a-f]+ <|\Z)", text, re.S)
+    assert body
+    instructions = [x for x in body[1].splitlines() if re.match(r"^\s*[0-9a-f]+:", x)]
+    assert len(instructions) > 2
+    print("startRoot instructions:", len(instructions))
+    for inputs in ([obj, final / "libRamBlock.a", final / "libVerifiedRootDependencies.a"], archives):
+        owners = {name: [] for name in names}
+        for path in inputs:
+            text = subprocess.check_output(["/usr/bin/llvm-nm", "-A", "-g", "--defined-only", str(path)], text=True)
+            for line in text.splitlines():
+                parts = line.split()
+                if parts and parts[-1] in owners:
+                    owners[parts[-1]].append(parts[0])
+        assert all(len(v) == 1 and "NativeUfs.o:" in v[0] for v in owners.values()), owners
+        print("unique store owners:", owners)
+    text = subprocess.check_output(["/usr/bin/llvm-nm", "-g", "--defined-only", str(final / "objects/kern_exec.o")], text=True)
+    data = {x.split()[-1] for x in text.splitlines() if x.split() and x.split()[-1].startswith("_native_owner_data_")}
+    assert len(data) == 8, data
+    print("historical Data symbols:", len(data))
+PY
+```
+
+### owner-root 门禁与当前 UFS 单元（2026-12-03）
+
+`UniXNU/scripts/build-xnu-4k-baseline.sh:389-391` 原文：
+
+```sh
+if [ "$OWNER_CACHE_MOUNT" = 1 ] && [ "$OWNER_ROOT_TRUST" != 1 ]; then
+  echo 'The offline SystemOS mount requires real independent owner root enforcement' >&2
+  exit 1
+fi
+```
+
+`git blame -L 384,392` 和 `git log --all -S` 均追到仓库根提交 `dec4c7b5b64f35c8a95a828fb0f8375d91eae6a5`（2026-10-19，提交信息 `Initial import`）；该提交无父提交，无法据此确定最初编写时间或关联 issue。`docs/zh/concepts/security.md:40-57` 描述 owner root 和 signed verified block，但本地未找到该门禁的专项 issue 记录。门禁要求在启用 SystemOS mount 前启用独立 owner root 接受路径，不是已证明该宏组合必然不能启动的证据。
+
+`offline-owner-root-binding-audit.patch:9-33` 中 audit 只记录 owner 判定；`ROOT_TRUST=1` 才把它用于接受，否则 Apple rootauth 失败会 panic。r4 重放准备树的编译记录，分别编译 `bsd_init.o`（audit/trust/probe = 1/0/0）和 `kern_exec.o`（cache/startup/manifest/union/Data = 1），再替换 filelist 并链接 UFS、RamBlock、VerifiedRoot 和 owner query；没有重新调用顶层门禁（`out/ufs-sm8250-launchd-data-20261119-r1/self-check/build_kernel.py:280-355,410-454`）。此外 r4 传 `rd=md0-ramblock`；XNU `bsd_rooted_ramdisk()` 仅检查 `rd` 的 `md0` 前缀，而 `bsd_init` 以其结果跳过整个 rootauth 分支，不能把它当作早期独立根接受已执行的证据。后续 `native_owner_cache_prepare` 另检查实际只读 root 和 SystemOS 的 verified-block 授权，失败返回错误并走 panic；这不等于早期 rootauth。
+
+供主控选择，均未实施：
+
+1. 使用官方允许的 `ROOT_TRUST=1`、`ROOT_AUDIT=1`、`VERIFIED_ROOT_PROBE=1`、`NATIVE_VIRTIO_BLOCK=1`，并满足 AES、crypto prelink 和实际 provider/归档依赖，同时启用 cache/manifest/Data。代价是 root trust 和额外 Virtio/crypto 接线与 r4 不同，须检查重复符号和实际 owner provider；官方 guard 可接受不等于本板可构建或可启动。`SOURCE_STORAGE=1` 是 guard 的另一条件，但当前官方 source-storage 构建器限定 arm64e/iPadOS 26+，不是本板 arm64/iPadOS 17 的现成替代。
+2. 在设备侧编排中按 r4 重放分单元编译及最终链接，不修改官方脚本。这实际绕过了官方全局门禁，须审查编译输入、依赖、owner policy 和最终调用链；若 `rd` 仍保持 r4 值，早期 Apple rootauth 仍被跳过，错误或失效的 provider 可能失去该早期保护，后续校验拒绝则会 panic。当前没有官方允许的跳过环境变量；给官方脚本新增覆盖开关会改变其语义，本轮不做。
+
+当前 r64 候选源码 `candidates/shengufs-r64-source-20261129/Source/native/NativeUfs.cpp` 的 SHA-256 为 `7ec57752896a57621ba02a14449a8b81fd15a79a8e0b5a92576c8b2548dfab6b`；上轮 591 条指令来自历史 r11 `out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source/NativeUfs.cpp`，SHA-256 `6ee5fb866c9bcdc5b1c50268ede8dc86f3eef1526c3784b3e8f0664da27ccb69`。两条记录的 10 个显式 `native_ufs` 宏与新 TOML 完全一致，两个源码预处理所得 `NATIVE_UFS_*` / `NATIVE_VERIFIED_BLOCK*` 宏也无差异；其他历史内核单元的完整宏仍未知。
+
+用当前 r64 源码和 TOML 的 10 个宏单独编译 exit 0（12 条 `missing-designated-field-initializers` 警告，该现有构建器将此警告降级），`NativeUfs::startRoot` 有 **615 条指令**，新对象与 r4 其余 8 个 force-loaded 归档合查时六个 store 符号各唯一归属该新对象。此为单元级 `self-checked`，不是新配置的最终链接或设备验证。复跑：
+
+```sh
+cd /mnt/d/Code/PortingiOS/enuma/UniXNU-enuma
+/home/wh1stl3/.local/bin/python3 -B - <<'PY'
+import importlib.util, json, re, subprocess, tempfile, tomllib
+from pathlib import Path
+D = Path.cwd()
+S = D / "candidates/shengufs-r64-source-20261129"
+pins = json.loads((S / "input-pins.json").read_text())
+rec = json.loads((S / "compile-command.json").read_text())
+config = tomllib.loads((D / "configs/enuma_ufs_boot.toml").read_text())
+assert not any("claim" in x["path"].lower() for x in pins["dependencies"])
+spec = importlib.util.spec_from_file_location("rebuild", D / "scripts/rebuild-sheng-ufs-r64.py")
+builder = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(builder)
+builder.validate_inputs(S, pins)
+final = D / "out/ufs-sm8250-launchd-data-20261119-r1/self-check"
+result = json.loads((final / "kernel-build-result.json").read_text())
+link = next(x["argv"] for x in result["commands"] if x["tag"] == "link-native-macho")
+archives = [Path(x.split(",", 2)[-1]) for x in link if x.startswith("-Wl,-force_load,") and not x.endswith("/libShengUfs.a")]
+assert len(archives) == 8
+names = ["_native_ufs_store_" + x for x in ("mode", "open", "read", "write", "sync", "gpt_check")]
+with tempfile.TemporaryDirectory(prefix="current-ufs-config-", dir="/mnt/c/Users/Administrator/AppData/Local/Temp/opencode") as tmp:
+    obj, dep = Path(tmp) / "NativeUfs.o", Path(tmp) / "NativeUfs.d"
+    cmd = builder.compiler_command(rec, pins, S / "Source", obj, dep)
+    for name, value in config["native_ufs"].items():
+        prefix = "-D" + name + "="
+        matches = [i for i, arg in enumerate(cmd) if arg.startswith(prefix)]
+        assert len(matches) == 1
+        cmd[matches[0]] = prefix + str(value)
+    subprocess.run(cmd, cwd=rec["cwd"], env=builder.clean_environment(), check=True)
+    builder.check_dependencies(dep, rec["cwd"], pins, S / "Source")
+    text = subprocess.check_output(["/usr/bin/llvm-objdump", "-d", "--demangle", str(obj)], text=True)
+    body = re.search(r"(?m)^[0-9a-f]+ <(?:_+)?(?:NativeUfs::startRoot\(IOService\*\)|_?ZN9NativeUfs9startRootEP9IOService)>:\n(.*?)(?=^[0-9a-f]+ <|\Z)", text, re.S)
+    assert body
+    count = sum(bool(re.match(r"^\s*[0-9a-f]+:", line)) for line in body[1].splitlines())
+    assert count > 2
+    print("startRoot instructions:", count)
+    owners = {name: [] for name in names}
+    for path in [obj, *archives]:
+        text = subprocess.check_output(["/usr/bin/llvm-nm", "-A", "-g", "--defined-only", str(path)], text=True)
+        for line in text.splitlines():
+            parts = line.split()
+            if parts and parts[-1] in owners:
+                owners[parts[-1]].append(parts[0])
+    assert all(len(v) == 1 and "NativeUfs.o:" in v[0] for v in owners.values()), owners
+    print("unique store owners:", owners)
+PY
+```
+
+definition 现由 profile 的 `--config` 参数选择 board，适配器同时读取该 board 的 `[kernel].defconfig`；所选路径也单独声明为 source 输入，buildkit 的 action key 包含命令和文件摘要。当前 profile 指向证据 TOML，适配器因其缺少 `schema_version = 2` 而在准备构建树前明确拒绝；切换参数为已声明的 `configs/enuma_observation.toml` 可选择原诊断路径。本轮对 observation 只实际运行了 `unixnu defconfig`（exit 0），未重建整颗内核；单测还用隔离缓存验证配置内容变化导致新 action key 和重执行。
+
+独立 verifier 可先只读复跑以下检查；`--deny-history` 的当前预期结果为 0 项、exit 0。完整构建和两次缓存测试须待上述阻塞解除后再执行。
+
+```sh
+D=/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma
+PYTHONPATH=/mnt/d/Code/PortingiOS/buildkit /home/wh1stl3/.local/bin/python3 -B -m bk check inputs --profile="$D/profiles/enuma-full/profile.json" --deny-history
+llvm-nm --defined-only "$D/out/bk-definition-all-sources-20261203-r1/out/current/definition-1.bin"
+mdir -i "$D/out/ufs-sm8250-launchd-data-20261119-r1/payload.img" -/ ::/EFI/UniXNU
+```
+
+### owner query 头文件初始化告警（2026-12-03）
+
+本轮未改 XNU、官方构建器或 patch。`EnumaUfsOwnerQuery.cpp` 用 observation 树的 `NativeVirtioBlock` 编译记录、移除 `CCC_OVERRIDE_OPTIONS` 后，首个完整诊断为：
+
+```text
+.../build/xnu/ios-obj/EXPORT_HDRS/osfmk/vm/vm_kern.h:629:2: error: missing field 'kmg_type_hash' initializer [-Werror,-Wmissing-designated-field-initializers]
+  629 |         };
+      |         ^
+```
+
+该记录的告警选项为 `-Wall -Wextra -Werror -Wno-unused-parameter -Wno-c99-designator -Wno-reorder-init-list -Wno-deprecated-enum-enum-conversion -Wno-unnecessary-virtual-specifier`。同一记录编译 observation 原 `NativeVirtioBlock.cpp`，不设 verified 宏时也出现相同首错；分别开启两个 verified 宏再编译 Virtio 和 query，首错不变。两个源单元分别有 11、10 个同类错误，不是初始化顺序告警或本轮宏引入。
+
+官方 `scripts/unixnu/kernel.py:79-102,170-185` 的 `linux_env()` 在 Linux 构建时用 `CCC_OVERRIDE_OPTIONS` 追加 `-Wno-missing-designated-field-initializers` 和 `-Wno-unused-but-set-global`；保留这一原环境时 observation Virtio 与 query 均编译 exit 0、无告警。之前的单元实验清除了这一环境变量；`scripts/rebuild-sheng-ufs-r64.py:97-104` 的 `clean_environment()` 也明确移除它，并在该 r64 编译命令里对缺字段告警局部降级。这不是已经完成的 definition 构建丢失环境的证据。XNU 聚合初始化未列字段按 C++ 规则零初始化；直接修复需改多个上游 XNU 头文件及宏，超出本轮禁止修改内核与 patch 的边界。此前 query 头文件上的局部 pragma 已按用户决定撤销；撤销后按 observation 编译记录和官方 `linux_env()` 重编 observation Virtio 与 query 均 exit 0、无告警（`self-checked`）。后续板级 query 和 Virtio 包装编译须透传官方环境，不新增全局抑制项或覆盖其值；最终接线尚未验证。
+
+`native_verified_block_wrong_uuid_refused = 1` 沿用官方 VirtioMmioBlock 根提交 `5f5881dd58ba039edaff5b1d850dd308bd93f89a` 的 UFS hook 分支；该数值不是一次错误 UUID 调用的结果，不能作为 UFS 负测证据。真实负测应以错误 UUID 调用认证并检查拒绝，本轮不改变该诊断值。
 
 ## 990 个旧 XNU 对象的复核（2026-12-02）
 

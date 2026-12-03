@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Build the observation kernel and prelink in a private buildkit node."""
+"""Build a configured kernel and prelink in a private buildkit node."""
 
+import argparse
 import hashlib
 import json
 from pathlib import Path
@@ -10,17 +11,19 @@ import shutil
 import subprocess
 import sys
 import time
+import tomllib
 
 
 DEVICE = Path(__file__).resolve().parents[1]
 BASE = DEVICE.parent.parent / "UniXNU"
 SOC = DEVICE.parent / "UniXNU-sm8250-common"
-FEEDS = DEVICE / "out/live-observation-20261203/feeds"
+FEEDS = DEVICE.parent / "external/enuma-full-ext/feeds"
+CORECRYPTO = DEVICE.parent / "external/enuma-full-ext/corecrypto"
 TEMPLATE = DEVICE / "profiles/enuma-full/pmgr-inputs.json"
 HEADER_SOURCE = DEVICE / "inputs/enuma-core-ext/.cache/sources"
-LLVM_SOURCE = Path("/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/linux/llvm-project")
+LLVM_SOURCE = DEVICE.parent / "external/enuma-full-ext/llvm-project"
 LLVM_COMMIT = "58c46bae21181fb4240cf964461bea738d96d50e"
-LIBC_SOURCE = Path("/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/linux/Libc")
+LIBC_SOURCE = DEVICE.parent / "external/enuma-full-ext/Libc"
 LIBC_COMMIT = "899a3b2d52d95d75e05fb286a5e64975ec3de757"
 HEADER_MANIFESTS = (
     ("xnu-driverkit-10063.121.3.json", "iokit/DriverKit"),
@@ -69,15 +72,16 @@ def check_repositories(env):
             raise ValueError(f"{path}: refusing a build that could update a clean or unavailable submodule")
 
 
-def prepare_output(out):
+def prepare_output(out, board_config):
     overlay = out / "device"
     overlay.mkdir()
     for name in ("configs", "dts", "package", "patches", "scripts", "candidates",
                  "feeds.toml", "unixnu.lock"):
         (overlay / name).symlink_to(DEVICE / name, target_is_directory=(DEVICE / name).is_dir())
-    (overlay / "board.toml").symlink_to(DEVICE / "configs/enuma_observation.toml")
+    (overlay / "board.toml").symlink_to(board_config)
     build = out / "unixnu-output"
     shutil.copytree(FEEDS, build / "feeds", symlinks=True)
+    shutil.copytree(CORECRYPTO, build / "feeds/corecrypto-2023-c0651bae", symlinks=True)
     tree = build / WORK / "tree"
     source_cache = tree / ".cache/sources"
     source_cache.mkdir(parents=True)
@@ -171,15 +175,22 @@ def run(label, command, out, env):
     return {"command": command, "exit": result.returncode, "seconds": elapsed}
 
 
-def build(out):
+def build(out, board_config):
+    if not out.resolve().is_relative_to((DEVICE / "out").resolve()):
+        raise ValueError("definition build output must remain under the device out directory")
+    with board_config.open("rb") as stream:
+        board = tomllib.load(stream)
+    if board.get("schema_version") != 2:
+        raise ValueError(f"{board_config}: expected a UniXNU format-2 board configuration")
+    defconfig = board["kernel"]["defconfig"]
     env = environment()
     check_repositories(env)
-    overlay, output, inputs = prepare_output(out)
+    overlay, output, inputs = prepare_output(out, board_config)
     tree = output / WORK / "tree"
     env["PATH"] = f"{python_wrapper(out, tree)}:{env['PATH']}"
     common = ["-D", str(overlay), "--out", str(output), "--local-module", f"soc:sm8250={SOC}"]
     runs = [
-        run("defconfig", ["./unixnu", "defconfig", "enuma_defconfig", *common], out, env),
+        run("defconfig", ["./unixnu", "defconfig", defconfig, *common], out, env),
         run("build-kernel", ["./unixnu", "build", "kernel", *common, "-j", "8",
                              "--kernelcache", inputs["donor"]], out, env),
     ]
@@ -196,6 +207,10 @@ if __name__ == "__main__":
         if len(sys.argv) == 3 and sys.argv[1] == "--stage-headers":
             stage_headers(Path(sys.argv[2]).resolve())
         else:
-            build(Path(sys.argv[1]).resolve())
+            parser = argparse.ArgumentParser(description=__doc__)
+            parser.add_argument("--config", type=Path, required=True)
+            parser.add_argument("out", type=Path)
+            args = parser.parse_args()
+            build(args.out.resolve(), args.config.resolve())
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as exc:
         raise SystemExit(str(exc))

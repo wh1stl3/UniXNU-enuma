@@ -2,6 +2,8 @@
 """Build an opt-in observation archive without modifying the frozen r64 snapshot."""
 
 import argparse
+import copy
+import hashlib
 import importlib.util
 import json
 import os
@@ -20,14 +22,45 @@ SPEC.loader.exec_module(REBUILD)
 DEFINES = ("NATIVE_UFS_REUSE_DIAGNOSTIC", "NATIVE_UFS_EXTERNAL_STORE_PROVIDER",
            "NATIVE_UFS_OBSERVATION_ONLY")
 STORE = {"_native_ufs_store_" + name for name in ("mode", "open", "read", "write", "sync", "gpt_check")}
+CWD_SUFFIX = "/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT"
+IGNORELIST = "build/xnu/ios-obj/san/kasan-blacklist-arm64"
 
 
-def build(output, mode):
+def relocate_tree(record, pins, tree):
+    record, pins = copy.deepcopy(record), copy.deepcopy(pins)
+    if not record["cwd"].endswith(CWD_SUFFIX):
+        raise ValueError("unexpected recorded compiler working directory")
+    old = record["cwd"][:-len(CWD_SUFFIX)]
+    tree = str(tree.resolve())
+    ignorelist = next(item for item in pins["dependencies"]
+                      if item["root"] == "external" and item["path"] == f"{old}/{IGNORELIST}")
+    data = (Path(tree) / IGNORELIST).read_bytes()
+    data = data.replace(f"{tree}/.cache/xnu-work/".encode(), f"{old}/.cache/xnu-work/".encode())
+    if hashlib.sha256(data).hexdigest() != ignorelist["sha256"]:
+        raise ValueError("generated KASAN ignorelist differs from pinned input")
+    for item in pins["dependencies"]:
+        if item["root"] == "external" and item["path"].startswith(old + "/"):
+            item["path"] = tree + item["path"][len(old):]
+    record["cwd"] = tree + CWD_SUFFIX
+    record["argv"] = [arg.replace(old + "/", tree + "/") for arg in record["argv"]]
+    return record, pins, old
+
+
+def build(output, mode, tree=None):
     snapshot = DEVICE / REBUILD.SNAPSHOT
     pins = json.loads((snapshot / "input-pins.json").read_text())
     record = json.loads((snapshot / "compile-command.json").read_text())
     source = snapshot / "Source"
-    REBUILD.validate_inputs(snapshot, pins)
+    if tree is None:
+        REBUILD.validate_inputs(snapshot, pins)
+    else:
+        record, pins, old_tree = relocate_tree(record, pins, tree)
+        validated = copy.deepcopy(pins)
+        validated["dependencies"] = [
+            item for item in validated["dependencies"]
+            if item["root"] != "external" or item["path"] != str(tree.resolve() / IGNORELIST)
+        ]
+        REBUILD.validate_inputs(snapshot, validated)
 
     native = output / "source/native"
     native.mkdir(parents=True)
@@ -45,6 +78,8 @@ def build(output, mode):
         raise ValueError("unexpected device include argument")
     command[index:index] = ["-I", str(DEVICE / "package")]
     command.append(f"-ffile-prefix-map={native}={pins['original_dirs']['native']}")
+    if tree is not None:
+        command.append(f"-ffile-prefix-map={tree.resolve()}={old_tree}")
     if mode == "observation":
         for define in DEFINES:
             command.extend(("-U" + define, "-D" + define + "=1"))
@@ -85,6 +120,7 @@ def build(output, mode):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("default", "observation"), required=True)
+    parser.add_argument("--tree", type=Path)
     destination = parser.add_mutually_exclusive_group(required=True)
     destination.add_argument("--output-dir", type=Path)
     destination.add_argument("--install-to", type=Path)
@@ -103,7 +139,7 @@ def main():
     else:
         output = args.output_dir.absolute()
         output.mkdir(parents=True, exist_ok=False)
-    archive, digest = build(output, args.mode)
+    archive, digest = build(output, args.mode, args.tree)
     if args.install_to:
         os.replace(archive, target)
     print(f"self-checked {args.mode}: {digest}; evidence {output}")

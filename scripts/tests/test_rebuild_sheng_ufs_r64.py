@@ -132,6 +132,36 @@ class RebuildGuards(unittest.TestCase):
 
 
 class ObservationGuards(unittest.TestCase):
+    def test_relocates_tree_and_checks_ignorelist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp)
+            old = "/historical/tree"
+            ignorelist = tree / observation.IGNORELIST
+            ignorelist.parent.mkdir(parents=True)
+            original = f"src:{old}/.cache/xnu-work/osfmk/example.c\n".encode()
+            ignorelist.write_bytes(original.replace(old.encode(), str(tree).encode()))
+            pins = {"dependencies": [
+                {"root": "external", "path": f"{old}/{observation.IGNORELIST}",
+                 "sha256": hashlib.sha256(original).hexdigest()},
+                {"root": "external", "path": f"{old}/.cache/fakeroot/a.h",
+                 "sha256": "a" * 64},
+                {"root": "source", "path": "native/NativeUfs.cpp", "sha256": "b" * 64},
+            ]}
+            record = {"cwd": old + observation.CWD_SUFFIX,
+                      "argv": [f"-fsanitize-ignorelist={old}/{observation.IGNORELIST}",
+                               f"{old}/.cache/xnu-work/iokit"]}
+            mapped_record, mapped_pins, original_tree = observation.relocate_tree(record, pins, tree)
+            self.assertEqual(original_tree, old)
+            self.assertEqual(mapped_record["cwd"], str(tree) + observation.CWD_SUFFIX)
+            self.assertEqual(mapped_record["argv"][0],
+                             f"-fsanitize-ignorelist={tree}/{observation.IGNORELIST}")
+            self.assertEqual(mapped_record["argv"][1], f"{tree}/.cache/xnu-work/iokit")
+            self.assertEqual(mapped_pins["dependencies"][1]["path"], f"{tree}/.cache/fakeroot/a.h")
+            self.assertEqual(pins["dependencies"][1]["path"], f"{old}/.cache/fakeroot/a.h")
+            ignorelist.write_bytes(b"unexpected\n")
+            with self.assertRaisesRegex(ValueError, "KASAN ignorelist differs"):
+                observation.relocate_tree(record, pins, tree)
+
     def test_geometry_overlay_only_adds_condition_and_line_directives(self):
         device = SCRIPT.parent.parent
         original = (device / builder.SNAPSHOT / "Source/device/EnumaStoreGeometry.inc").read_text()

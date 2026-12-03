@@ -6,6 +6,7 @@ from pathlib import Path
 import runpy
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -18,6 +19,70 @@ SPEC.loader.exec_module(definition)
 
 
 class DefinitionTests(unittest.TestCase):
+    def test_build_rejects_output_outside_device_out(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            device = Path(tmp) / "device"
+            with mock.patch.object(definition, "DEVICE", device), \
+                    mock.patch.object(definition, "prepare_output") as prepare:
+                with self.assertRaisesRegex(ValueError, "must remain under the device out"):
+                    definition.build(Path(tmp) / "elsewhere", device / "board.toml")
+            prepare.assert_not_called()
+
+    def test_profile_selects_declared_config(self):
+        profile = json.loads((DEVICE / "profiles/enuma-full/profile.json").read_text())
+        node = profile["nodes"]["definition"]
+        selected = node["command"][node["command"].index("--config") + 1]
+        self.assertEqual(selected, "configs/enuma_ufs_boot.toml")
+        self.assertIn({"path": selected, "kind": "source"}, node["inputs"])
+        self.assertIn({"path": "configs/enuma_observation.toml", "kind": "source"},
+                      node["inputs"])
+
+    def test_build_rejects_evidence_only_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            device = Path(tmp) / "device"
+            out = device / "out" / "node"
+            out.mkdir(parents=True)
+            with mock.patch.object(definition, "DEVICE", device), \
+                    mock.patch.object(definition, "check_repositories") as check:
+                with self.assertRaisesRegex(ValueError, "expected a UniXNU format-2 board"):
+                    definition.build(out, DEVICE / "configs/enuma_ufs_boot.toml")
+            check.assert_not_called()
+
+    def test_build_forwards_observation_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            device = Path(tmp) / "device"
+            out = device / "out" / "node"
+            out.mkdir(parents=True)
+            config = DEVICE / "configs/enuma_observation.toml"
+            prepared = (out / "device", out / "unixnu-output", {"donor": "/donor"})
+            with mock.patch.object(definition, "DEVICE", device), \
+                    mock.patch.object(definition, "check_repositories"), \
+                    mock.patch.object(definition, "prepare_output", return_value=prepared) as prepare, \
+                    mock.patch.object(definition, "python_wrapper", return_value=out / "bin"), \
+                    mock.patch.object(definition, "run", return_value={}) as run, \
+                    mock.patch.object(definition.shutil, "copyfile"):
+                definition.build(out, config)
+            prepare.assert_called_once_with(out, config)
+            self.assertEqual(run.call_args_list[0].args[1][2], "enuma_defconfig")
+
+    def test_build_uses_selected_board_defconfig(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            device = Path(tmp) / "device"
+            out = device / "out" / "node"
+            out.mkdir(parents=True)
+            config = device / "chosen.toml"
+            config.write_text('schema_version = 2\n[kernel]\ndefconfig = "chosen_defconfig"\n')
+            prepared = (out / "device", out / "unixnu-output", {"donor": "/donor"})
+            with mock.patch.object(definition, "DEVICE", device), \
+                    mock.patch.object(definition, "check_repositories"), \
+                    mock.patch.object(definition, "prepare_output", return_value=prepared) as prepare, \
+                    mock.patch.object(definition, "python_wrapper", return_value=out / "bin"), \
+                    mock.patch.object(definition, "run", return_value={}) as run, \
+                    mock.patch.object(definition.shutil, "copyfile"):
+                definition.build(out, config)
+            prepare.assert_called_once_with(out, config)
+            self.assertEqual(run.call_args_list[0].args[1][2], "chosen_defconfig")
+
     def test_profile_exposes_only_two_outputs(self):
         profile = json.loads((DEVICE / "profiles/enuma-full/profile.json").read_text())
         self.assertEqual(list(profile["nodes"]), ["definition"])
@@ -29,11 +94,14 @@ class DefinitionTests(unittest.TestCase):
     def test_pmgr_manifest_uses_private_tree(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            device, feeds, out = root / "device", root / "feeds", root / "out"
+            device, feeds, corecrypto, out = (root / "device", root / "feeds",
+                                             root / "corecrypto", root / "out")
             device.mkdir()
             feeds.mkdir()
+            corecrypto.mkdir()
             out.mkdir()
             (feeds / "marker").write_text("source")
+            (corecrypto / "marker").write_text("restricted source")
             template = root / "pmgr.json"
             template.write_text(json.dumps({"donor": "/donor", "donor_sha256": "hash"}))
             headers = root / "headers"
@@ -42,10 +110,12 @@ class DefinitionTests(unittest.TestCase):
                 (headers / name).write_text("[]")
             with mock.patch.object(definition, "DEVICE", device), \
                     mock.patch.object(definition, "FEEDS", feeds), \
+                    mock.patch.object(definition, "CORECRYPTO", corecrypto), \
                     mock.patch.object(definition, "TEMPLATE", template), \
                     mock.patch.object(definition, "HEADER_SOURCE", headers), \
                     mock.patch.object(definition, "stage_source") as stage_source:
-                overlay, output, inputs = definition.prepare_output(out)
+                selected = device / "configs" / "chosen-by-profile.toml"
+                overlay, output, inputs = definition.prepare_output(out, selected)
             tree = output / definition.WORK / "tree"
             self.assertEqual(stage_source.call_args_list, [
                 mock.call(tree, definition.LLVM_SOURCE, definition.LLVM_COMMIT, "llvm-project"),
@@ -55,8 +125,10 @@ class DefinitionTests(unittest.TestCase):
             self.assertEqual(manifest, inputs)
             self.assertEqual(manifest["tree"], str(tree))
             self.assertEqual(manifest["donor"], "/donor")
-            self.assertEqual((overlay / "board.toml").readlink(), device / "configs/enuma_observation.toml")
+            self.assertEqual((overlay / "board.toml").readlink(), selected)
             self.assertEqual((output / "feeds/marker").read_text(), "source")
+            self.assertEqual((output / "feeds/corecrypto-2023-c0651bae/marker").read_text(),
+                             "restricted source")
             for name, _ in definition.HEADER_MANIFESTS:
                 self.assertEqual((tree / ".cache/sources" / name).read_bytes(),
                                  (headers / name).read_bytes())
@@ -149,6 +221,47 @@ class DefinitionTests(unittest.TestCase):
                 self.assertEqual(entries[0]["kind"], "external")
                 self.assertRegex(entries[0]["sha256"], r"^[0-9a-f]{64}$")
                 self.assertEqual(commit, official[constant])
+
+    def test_migrated_inputs_match_definition_and_pmgr(self):
+        profile = json.loads((DEVICE / "profiles/enuma-full/profile.json").read_text())
+        pmgr = json.loads(definition.TEMPLATE.read_text())
+        declared = {item["path"]: item for item in profile["nodes"]["definition"]["inputs"]}
+        corecrypto = declared[str(definition.CORECRYPTO)]
+        self.assertEqual(corecrypto["kind"], "external")
+        self.assertEqual(corecrypto["sha256"],
+                         "3971f4c6aea4f5a0a56e348382a82864421f08603281ec2d1a719cdd3153a398")
+        for name in ("donor", "candidate"):
+            item = declared[pmgr[name]]
+            self.assertEqual(item["kind"], "external")
+            self.assertEqual(item["sha256"], pmgr[name + "_sha256"])
+
+    def test_config_contents_invalidate_buildkit_cache(self):
+        with mock.patch.object(sys, "path", [str(DEVICE.parent.parent / "buildkit"), *sys.path]):
+            from bk.pipeline import build_nodes
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = root / "board.toml"
+            config.write_text("first")
+            node = {
+                "command": [sys.executable, "-c",
+                            "from pathlib import Path; import sys; "
+                            "(Path(sys.argv[1]) / 'result').write_bytes(Path(sys.argv[2]).read_bytes())",
+                            "{out}", "board.toml"],
+                "inputs": [{"path": "board.toml", "kind": "source"}],
+                "outputs": ["{out}/result"],
+            }
+            profile = {"root": ".", "nodes": {"definition": node}}
+            args = (root / "profile.json", profile, root / "work", root / "cache")
+            _, executed, first = build_nodes(*args, to="definition", cache_enabled=True)
+            self.assertEqual(executed, ["definition"])
+            _, executed, reused = build_nodes(*args, to="definition", cache_enabled=True)
+            self.assertEqual(executed, [])
+            self.assertEqual(first, reused)
+            config.write_text("second")
+            outputs, executed, changed = build_nodes(*args, to="definition", cache_enabled=True)
+            self.assertEqual(executed, ["definition"])
+            self.assertNotEqual(first, changed)
+            self.assertEqual(outputs["definition"][0].read_text(), "second")
 
     def test_source_staging_and_rejections(self):
         with tempfile.TemporaryDirectory() as tmp:

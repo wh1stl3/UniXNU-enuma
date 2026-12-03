@@ -1,6 +1,7 @@
 {
   "root": "../..",
   "status": "experimental-historical-inputs",
+  "_comment": "Planned definition, payload and bootimg use normal caching. The official ADT generator creates its 256-byte seed on a payload cache miss; a cache hit retains that seed and stabilizes payload and boot image hashes. These packaging nodes are not yet implemented.",
   "toolchain": "WSL Linux; unixnu-linux LLVM 24; unifdef 2.12",
   "parameters": {
     "unixnu_revision": "693f5d9cae8a408dd18b39f3f9fdc4228c934241",
@@ -10,13 +11,14 @@
   },
   "nodes": {
     "definition": {
-      "command": ["/home/wh1stl3/.local/bin/python3", "-B", "scripts/build-enuma-definition.py", "{out}"],
+      "command": ["/home/wh1stl3/.local/bin/python3", "-B", "scripts/build-enuma-definition.py", "--config", "configs/enuma_ufs_boot.toml", "{out}"],
       "inputs": [
         {"path": "scripts/build-enuma-definition.py", "kind": "source"},
         {"path": "profiles/enuma-full/pmgr-inputs.json", "kind": "source"},
         {"path": "board.toml", "kind": "source"},
         {"path": "configs", "kind": "source"},
         {"path": "configs/enuma_observation.toml", "kind": "source"},
+        {"path": "configs/enuma_ufs_boot.toml", "kind": "source"},
         {"path": "feeds.toml", "kind": "source"},
         {"path": "unixnu.lock", "kind": "source"},
         {"path": "dts", "kind": "source"},
@@ -41,15 +43,13 @@
         {"path": "../../UniXNU/kits", "kind": "source"},
         {"path": "../../UniXNU/package", "kind": "source"},
         {"path": "../UniXNU-sm8250-common", "kind": "source"},
-        {"path": "out/live-observation-20261203/feeds", "kind": "source"},
-        {"path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/build/xnu/ios-obj", "kind": "source"},
-        {"path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/xnu-work", "kind": "source"},
-        {"path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/fakeroot", "kind": "source"},
+        {"path": "/mnt/d/Code/PortingiOS/enuma/external/enuma-full-ext/feeds", "sha256": "a2ad36d3b73fd65025b0ed56758d12cf149edb3a9081eea5e6d9e8a739395d04", "kind": "external"},
+        {"path": "/mnt/d/Code/PortingiOS/enuma/external/enuma-full-ext/corecrypto", "sha256": "3971f4c6aea4f5a0a56e348382a82864421f08603281ec2d1a719cdd3153a398", "kind": "external"},
         {"path": ".cache/ufs-observation-output-20261112/target2/tree/build/storage-abi/include", "kind": "source"},
         {"path": ".cache/ufs-observation-output-20261112/target2/tree/kits/VerifiedRoot/include/verified_root.h", "kind": "source"},
         {"path": ".cache/ufs-observation-output-20261112/target2/tree/drivers/VirtioMmioBlock/VerifiedBlockPolicy.h", "kind": "source"},
-        {"path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/linux/llvm-project", "sha256": "fe8bf0dbeba2a4d59d8bed7ce6fb36871adf4b95c87097f5cd2b0317e6530a3b", "kind": "external"},
-        {"path": "/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/linux/Libc", "sha256": "33d587f2b33e718fba904273ae1d7a2b50814dcfd58dde3f85c2adf58c5ee7f9", "kind": "external"},
+        {"path": "/mnt/d/Code/PortingiOS/enuma/external/enuma-full-ext/llvm-project", "sha256": "fe8bf0dbeba2a4d59d8bed7ce6fb36871adf4b95c87097f5cd2b0317e6530a3b", "kind": "external"},
+        {"path": "/mnt/d/Code/PortingiOS/enuma/external/enuma-full-ext/Libc", "sha256": "33d587f2b33e718fba904273ae1d7a2b50814dcfd58dde3f85c2adf58c5ee7f9", "kind": "external"},
         {"path": "inputs/enuma-core-ext/.cache/sources/xnu-driverkit-10063.121.3.json", "sha256": "2ccb2705ea689165d1bc93cfc5b08be705f0b0cd740bf44caf45416489fe7aa1", "kind": "external"},
         {"path": "inputs/enuma-core-ext/.cache/sources/xnu-driverkit-crypto-10063.121.3.json", "sha256": "993573f2d25772d3200237e2755525b5e0c7b721294028546cafdf7e54a242e1", "kind": "external"},
         {"path": "inputs/enuma-core-ext/.cache/sources/xnu-trustcache-8796.101.5.json", "sha256": "e2f64e0ab0110a4db00be63640017baaea7b20c191d6cbc672dd50db9f230a62", "kind": "external"},
@@ -92,9 +92,9 @@
         {"path": "/usr/bin/llvm-objcopy", "sha256": "b130d3059c778edbbdbc8933ccb55a35096f1419606ddde8f179a556c4530384", "kind": "external"},
         {"path": "/usr/bin/patch", "sha256": "4eeeadd2ad2b18e977b63440ef2be720a82c68f43f843f68fc7e89e6f77deb3d", "kind": "external"},
         {"path": "/usr/bin/xcrun", "sha256": "8da8a494abd47a6d484c217ac074c1759792732f048ffce3f65c114c5d641576", "kind": "external"},
-        {"path": "/root/enuma-step10/UniXNU/out/ipsw/21H461/kernelcache.decompressed", "sha256": "f18b4df865405f2a287b84977d7aca745e056d656d9fc9df1662970ce2969de7", "kind": "legacy"},
-        {"path": "/root/enuma-step10/UniXNU/out/enuma/pmgr-selfcheck/reference-22r.macho", "sha256": "48da518122894ba21344c016f09cbc62238848d83dd0ac32f97246c76795cb4d", "kind": "legacy"},
-        {"path": "/root/enuma-step10/UniXNU/out/enuma/pmgr-selfcheck/reference-22r.json", "sha256": "de2dfc7da3ebb7d7f1f82304d8ded0b5360c4063baad1baf2e2a490f378b0253", "kind": "legacy"}
+        {"path": "/mnt/d/Code/PortingiOS/enuma/external/enuma-full-ext/kernelcache.decompressed", "sha256": "f18b4df865405f2a287b84977d7aca745e056d656d9fc9df1662970ce2969de7", "kind": "external"},
+        {"path": "/mnt/d/Code/PortingiOS/enuma/external/enuma-full-ext/reference-22r.macho", "sha256": "48da518122894ba21344c016f09cbc62238848d83dd0ac32f97246c76795cb4d", "kind": "external"},
+        {"path": "/mnt/d/Code/PortingiOS/enuma/external/enuma-full-ext/reference-22r.json", "sha256": "de2dfc7da3ebb7d7f1f82304d8ded0b5360c4063baad1baf2e2a490f378b0253", "kind": "external"}
       ],
       "outputs": ["{out}/mach.development.bcm2837.unstripped.noctf", "{out}/kernel/kernel.macho"]
     }
