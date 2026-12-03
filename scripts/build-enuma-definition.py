@@ -18,6 +18,8 @@ SOC = DEVICE.parent / "UniXNU-sm8250-common"
 FEEDS = DEVICE / "out/live-observation-20261203/feeds"
 TEMPLATE = DEVICE / "profiles/enuma-full/pmgr-inputs.json"
 HEADER_SOURCE = DEVICE / "inputs/enuma-core-ext/.cache/sources"
+LLVM_SOURCE = Path("/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/linux/llvm-project")
+LLVM_COMMIT = "58c46bae21181fb4240cf964461bea738d96d50e"
 HEADER_MANIFESTS = (
     ("xnu-driverkit-10063.121.3.json", "iokit/DriverKit"),
     ("xnu-driverkit-crypto-10063.121.3.json", "iokit/DriverKit/crypto"),
@@ -79,6 +81,7 @@ def prepare_output(out):
     source_cache.mkdir(parents=True)
     for manifest, _ in HEADER_MANIFESTS:
         shutil.copyfile(HEADER_SOURCE / manifest, source_cache / manifest)
+    stage_llvm(tree)
     inputs = {
         "tree": str(tree),
         "base": str(BASE),
@@ -90,6 +93,25 @@ def prepare_output(out):
     manifest.parent.mkdir(parents=True)
     manifest.write_text(json.dumps(inputs, indent=2) + "\n")
     return overlay, build, inputs
+
+
+def stage_llvm(tree):
+    env = environment()
+    env["GIT_NO_LAZY_FETCH"] = "1"
+    head = subprocess.check_output(
+        ["git", "-C", str(LLVM_SOURCE), "rev-parse", "HEAD"], env=env, text=True
+    ).strip()
+    if head != LLVM_COMMIT:
+        raise ValueError(f"{LLVM_SOURCE}: expected {LLVM_COMMIT}, got {head}")
+    status = subprocess.check_output(
+        ["git", "-C", str(LLVM_SOURCE), "status", "--porcelain=v1", "--ignored", "--untracked-files=all"],
+        env=env, text=True
+    )
+    if status:
+        raise ValueError(f"{LLVM_SOURCE}: LLVM checkout is not clean")
+    target = tree / ".cache/linux/llvm-project"
+    target.parent.mkdir(parents=True)
+    shutil.copytree(LLVM_SOURCE, target, symlinks=True)
 
 
 def stage_headers(tree):
@@ -168,7 +190,7 @@ def build(out):
 
 
 def raise_if_unbound_libs():
-    raise RuntimeError("definition cache blocked: LLVM compiler-rt source is not bound to the action key")
+    raise RuntimeError("definition cache blocked: Libc source is not bound to the action key")
 
 
 if __name__ == "__main__":

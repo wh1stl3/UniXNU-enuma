@@ -59,3 +59,19 @@
 两个节点输出均不存在，故没有本次 SHA-256，也未运行命中测试；原有 `28779cf9…` / `83671180…` 只是先前增量构建产物，不是本次输出。由于 LLVM 输入仍未绑定，本次尝试后重新在适配器入口阻断节点，防止形成未声明输入的缓存；**最终加回阻断的代码没有重跑完整构建**。下一步须先闭合实际需要的 LLVM 输入及其后续依赖，再单独进行冷构建、输出对照和热命中；七项历史输入、全部工具及其余间接读取仍未证明闭合。构建前后实时 HEAD 分别保持 UniXNU `137740473de6ce9026484f69eb3c5d1703cf77ee`、SoC `a67a9bf33e44b29c275d13225633ec3475c38461`；活动 pin 不变。
 
 最终代码的 `python3 -B -m unittest discover -s scripts/tests -p test_enuma_definition.py -v` 为 7 项、exit 0；`bk check inputs --profile=profiles/enuma-full/profile.json` exit 0；`python3 -B scripts/porting-record.py check --device <device> --base origin/main` 为 62 areas、exit 0，均为 `self-checked`。请独立 verifier 在相同 WSL 依赖与本地输入上复跑这些检查；完整构建须等解除阻断后另行复跑。
+
+## 本地 LLVM 绑定和 Libc 阻塞（2026-12-03）
+
+状态：`self-checked`。本轮只绑定 LLVM，不绑定后续 Libc；未接设备、未改官方基座或既有 pin，也未放宽 `GIT_ALLOW_PROTOCOL=file`。
+
+本地副本为 `/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/linux/llvm-project`，Git HEAD 为 `58c46bae21181fb4240cf964461bea738d96d50e`；含忽略文件的 `git status --porcelain=v1 --ignored --untracked-files=all` 无输出。此浅层部分克隆含 `.git` 的 `du -sb` 为 30,004,158 B，不含 `.git` 为 402,186 B；两个指定稀疏路径的 35 个 Git 跟踪文件均存在，整棵检出没有符号链接。来源：`llvm/llvm-project@58c46bae21181fb4240cf964461bea738d96d50e`，Apache-2.0 WITH LLVM-exception。另有四份 enuma 历史构建树中的副本经 `rev-parse` 和 `git status` 核对为相同 HEAD、干净；本轮使用上述路径。
+
+官方 `scripts/linux/prepare-xnu.py:94-103,114-117` 仅要求源码位于私有树 `.cache/linux/llvm-project`，以 `git rev-parse HEAD` 匹配 commit 后直接返回；没有指定本地路径的环境变量，也不检查文件内容或工作树脏状态。`profiles/enuma-full/profile.json` 新增上述目录的 buildkit 整树 SHA-256 `fe8bf0dbeba2a4d59d8bed7ce6fb36871adf4b95c87097f5cd2b0317e6530a3b`，包括源码和 `.git`；它是 buildkit `input_digest` 对目录项类型、模式和文件内容的摘要，不是 commit 字符串。该目录被输入检查计为历史依赖。适配器检查 HEAD 及包含忽略文件的状态后复制到节点私有树，使用 `GIT_NO_LAZY_FETCH=1` 防止检查触发惰性获取；不改源树。实际构建后核对私有副本 HEAD，35 个跟踪源码文件逐字节 SHA-256 均与源相同。
+
+在新目录 `out/bk-definition-llvm-20261203-r1/` 运行 `PYTHONPATH=/mnt/d/Code/PortingiOS/buildkit /home/wh1stl3/.local/bin/python3 -B -m bk build --profile=/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/profiles/enuma-full/profile.json --to=definition --cache=off --json`，总耗时 **358.462 秒**，exit **1**。`defconfig.log:2` 显示配置完成；首个实际错误为 `build-kernel.log:112` 的 `fatal: transport 'https' not allowed`，调用点是 `prepare-xnu.py:117` 对 `apple-oss-distributions/Libc@899a3b2d52d95d75e05fb286a5e64975ec3de757` 的获取，而非 LLVM；完整调用栈见该日志 `:112-124`。未尝试其他协议或网络通道。
+
+该 Libc 本机候选位于所选 LLVM 的同级 `Libc`，HEAD 恰为上述 commit、`git status --porcelain=v1 --untracked-files=all` 无输出；含 `.git` 为 1,020,579 B，不含 `.git` 为 597,543 B。本轮未将它加入输入或复制到节点。构建后适配器入口重新阻断未绑定 Libc 的执行，避免日后产生遗漏输入的缓存；**最终加回阻断后的版本未重跑完整构建**。
+
+两个节点输出均不存在，没有本轮产物 SHA-256，亦未运行命中测试；先前的 `28779cf9…` / `83671180…` 不是本轮产物。`--cache=off` 不读取或写入节点缓存。输入检查为 82 项、0 不匹配、8 项历史依赖，不证明全部间接输入闭合。构建后本地 UniXNU/SoC HEAD 仍为 `693f5d9c…` / `166235ec…`；按本轮网络限制未检查实时上游 HEAD。下一步先将 Libc 内容及其实际读取路径绑定，再由独立 verifier 对最终版本复跑适用检查与构建。
+
+最终入口阻断版的自检为 9 项单测、82 项声明检查及 62 个 porting areas，exit 均为 0（`self-checked`）。独立 verifier 可在 WSL 使用 `python3 -B -m unittest discover -s scripts/tests -p test_enuma_definition.py -v`、`PYTHONPATH=/mnt/d/Code/PortingiOS/buildkit python3 -B -m bk check inputs --profile=profiles/enuma-full/profile.json`，以及在 UniXNU 基座运行 `python3 -B scripts/porting-record.py check --device /mnt/d/Code/PortingiOS/enuma/UniXNU-enuma --base origin/main` 复跑；真实构建及热缓存须待 Libc 绑定后复跑。

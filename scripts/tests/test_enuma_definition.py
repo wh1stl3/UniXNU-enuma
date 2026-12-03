@@ -43,9 +43,11 @@ class DefinitionTests(unittest.TestCase):
             with mock.patch.object(definition, "DEVICE", device), \
                     mock.patch.object(definition, "FEEDS", feeds), \
                     mock.patch.object(definition, "TEMPLATE", template), \
-                    mock.patch.object(definition, "HEADER_SOURCE", headers):
+                    mock.patch.object(definition, "HEADER_SOURCE", headers), \
+                    mock.patch.object(definition, "stage_llvm") as stage_llvm:
                 overlay, output, inputs = definition.prepare_output(out)
             tree = output / definition.WORK / "tree"
+            stage_llvm.assert_called_once_with(tree)
             manifest = json.loads((tree / "build/sheng-platform-power/inputs.json").read_text())
             self.assertEqual(manifest, inputs)
             self.assertEqual(manifest["tree"], str(tree))
@@ -130,8 +132,68 @@ class DefinitionTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Git blob hash mismatch: test.h"):
                     definition.stage_headers(root / "tree")
 
-    def test_unbound_llvm_source_blocks_build(self):
-        with self.assertRaisesRegex(RuntimeError, "LLVM compiler-rt source is not bound"):
+    def test_llvm_input_is_pinned_by_tree_digest(self):
+        profile = json.loads((DEVICE / "profiles/enuma-full/profile.json").read_text())
+        entries = [item for item in profile["nodes"]["definition"]["inputs"]
+                   if item.get("path") == str(definition.LLVM_SOURCE)]
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["kind"], "external")
+        self.assertRegex(entries[0]["sha256"], r"^[0-9a-f]{64}$")
+        self.assertNotEqual(entries[0]["sha256"], definition.LLVM_COMMIT)
+
+    def test_llvm_staging_and_rejections(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "llvm-project"
+            source.mkdir()
+            env = definition.environment()
+            subprocess.run(["git", "init", "-q", str(source)], env=env, check=True)
+            subprocess.run(["git", "-C", str(source), "config", "user.name", "test"], env=env, check=True)
+            subprocess.run(["git", "-C", str(source), "config", "user.email", "test@example.invalid"], env=env, check=True)
+            profile = source / "compiler-rt/lib/profile"
+            profile.mkdir(parents=True)
+            (profile / "InstrProfiling.c").write_text("source\n")
+            subprocess.run(["git", "-C", str(source), "add", "."], env=env, check=True)
+            subprocess.run(["git", "-C", str(source), "commit", "-qm", "fixture"], env=env, check=True)
+            commit = subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"],
+                                             env=env, text=True).strip()
+            tree = root / "tree"
+            with mock.patch.object(definition, "LLVM_SOURCE", source), \
+                    mock.patch.object(definition, "LLVM_COMMIT", commit):
+                definition.stage_llvm(tree)
+                staged = tree / ".cache/linux/llvm-project"
+                self.assertEqual((staged / "compiler-rt/lib/profile/InstrProfiling.c").read_text(),
+                                 "source\n")
+                self.assertEqual(subprocess.check_output(
+                    ["git", "-C", str(staged), "rev-parse", "HEAD"], env=env, text=True
+                ).strip(), commit)
+                fetch = runpy.run_path(str(definition.BASE / "scripts/linux/prepare-xnu.py"))["fetch"]
+                with mock.patch("subprocess.run", wraps=subprocess.run) as git:
+                    fetch(staged, "https://github.com/llvm/llvm-project", commit,
+                          "compiler-rt/lib/profile", "compiler-rt/include/profile")
+                git.assert_called_once_with(
+                    ["git", "-C", staged, "rev-parse", "HEAD"], capture_output=True, text=True
+                )
+                key_spec = importlib.util.spec_from_file_location(
+                    "buildkit_key", DEVICE.parent.parent / "buildkit/bk/key.py"
+                )
+                buildkit_key = importlib.util.module_from_spec(key_spec)
+                key_spec.loader.exec_module(buildkit_key)
+                digest = buildkit_key.input_digest(source)
+                (profile / "InstrProfiling.c").write_text("changed\n")
+                self.assertNotEqual(buildkit_key.input_digest(source), digest)
+                self.assertEqual(subprocess.check_output(
+                    ["git", "-C", str(source), "rev-parse", "HEAD"], env=env, text=True
+                ).strip(), commit)
+                with self.assertRaisesRegex(ValueError, "LLVM checkout is not clean"):
+                    definition.stage_llvm(root / "dirty")
+            with mock.patch.object(definition, "LLVM_SOURCE", source), \
+                    mock.patch.object(definition, "LLVM_COMMIT", "0" * 40):
+                with self.assertRaisesRegex(ValueError, "expected"):
+                    definition.stage_llvm(root / "wrong")
+
+    def test_unbound_libc_source_blocks_build(self):
+        with self.assertRaisesRegex(RuntimeError, "Libc source is not bound"):
             definition.build(Path("/unused"))
 
 
