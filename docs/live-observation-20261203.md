@@ -1,6 +1,6 @@
 # enuma observation 隔离链接尝试（2026-12-03）
 
-状态：`self-checked`，最终链接失败；未重试，独立 verifier 尚未复跑。没有设备操作、pin 变更或 r64 `NativeUfs.cpp` 语义变更。
+状态：`self-checked`。首次最终链接失败；同一输出目录去掉额外链接参数后的增量构建已完成，结果见文末。独立 verifier 尚未复跑；没有设备操作、pin 变更或 r64 `NativeUfs.cpp` 语义变更。
 
 ## 配置与输入
 
@@ -45,9 +45,9 @@ LDFLAGS_KERNEL_ONLY="-Wl,-map,$O/native.link.map" \
 
 ## 首个错误与原因
 
-`logs/kernel.log:1435259-1435260` 首个链接错误为 `duplicate symbol '_IOMallocData'`，列出的目标是新树的 `iokit/DEVELOPMENT/IOLib.cpo`；最终 `ld` 报告 85 个重复符号。`MakeInc.def:880-884` 对环境继承的 `LDFLAGS_KERNEL_ONLY` 追加 alias 和 LINKINFO 参数；本次最终 `.LDFLAGS` 中相同 `-Wl,-alias_list,.../all-alias.exp` 和相同 LINKINFO 参数各出现两次，r2 原 `.LDFLAGS` 中各一次。`all-alias.exp:1` 的 alias 目标恰为 `_IOMallocData`，本次 85 个重复符号全部与该文件的 alias 目标相符。这个由本次 map 标志注入引出的重复 alias 是首个阻塞；没有去掉标志后的控制构建，因此不能据此声称其余链接问题已解决。
+首次 `pre-relink-logs-20261203/kernel.log:1435259-1435260` 首个链接错误为 `duplicate symbol '_IOMallocData'`，列出的目标是新树的 `iokit/DEVELOPMENT/IOLib.cpo`；最终 `ld` 报告 85 个重复符号。`MakeInc.def:880-884` 对环境继承的 `LDFLAGS_KERNEL_ONLY` 追加 alias 和 LINKINFO 参数；首次最终 `.LDFLAGS` 中相同 `-Wl,-alias_list,.../all-alias.exp` 和相同 LINKINFO 参数各出现两次，r2 原 `.LDFLAGS` 中各一次。`all-alias.exp:1` 的 alias 目标恰为 `_IOMallocData`，首次 85 个重复符号全部与该文件的 alias 目标相符。首次 `.LDFLAGS` 未另行备份，重链时已被更新，首次数量为原记录；去掉注入后的结果见文末。
 
-日志尾部摘要如下，完整原文为 `out/live-observation-20261203/build-kernel.log:83-94` 和 `enuma/ipados-17.7.11-21H461/enuma/logs/kernel.log:1435429-1435439`：
+首次日志尾部摘要如下，完整原文为 `out/live-observation-20261203/build-kernel.log:83-94` 和 `out/live-observation-20261203/pre-relink-logs-20261203/kernel.log:1435429-1435439`：
 
 ```text
 ld: 85 duplicate symbols for architecture arm64
@@ -60,7 +60,7 @@ build-xnu-4k-baseline.sh: line 820: make ... failed
 unixnu: bash failed (2); full log: .../enuma/logs/kernel.log
 ```
 
-实际没有生成 `native.link.map`、`mach.development.bcm2837.unstripped.noctf` 或 `kernel/kernel.macho`；没有最终产物哈希、最终六符号归属或 observation 进入最终 link map 的证据，prelink 未运行。独立 verifier 应先复核配置差异、上述日志与 `.LDFLAGS`；后续需改用不重复追加 alias 的 map 采集方式，在新输出目录重新执行最终构建，再检查全部实际链接输入和 map。不得将本次失败称为链接通过或设备验收。
+首次没有生成 `native.link.map`、`mach.development.bcm2837.unstripped.noctf` 或 `kernel/kernel.macho`，prelink 未运行。重链前已把当时的 `logs/` 备份到 `out/live-observation-20261203/pre-relink-logs-20261203/`；下文记录后续增量构建，不改变首次失败的事实。
 
 ## 自检与独立复核
 
@@ -74,4 +74,103 @@ cd /mnt/d/Code/PortingiOS/UniXNU
 python3.11 -B scripts/porting-record.py check --device /mnt/d/Code/PortingiOS/enuma/UniXNU-enuma --base origin/main
 ```
 
-最终构建复跑须在修正 map 采集后另行安排；使用上节相同的 `defconfig` 和 `build kernel` 参数，设备目录及输出均改为新的隔离目录，不沿用本次 `LDFLAGS_KERNEL_ONLY` 环境设置。成功后再对最终实际输入用 `llvm-nm -A -g --defined-only` 核对六个 store 定义和 link map，并计算 native、prelink 哈希。
+后续实际增量构建和复核方式如下；这不替代独立 verifier 的最终复跑。
+
+## 去除额外链接参数后的增量构建（2026-12-03）
+
+状态：`self-checked`。使用同一个 `out/live-observation-20261203/` 和其中指向 `configs/enuma_observation.toml` 的隔离设备目录，未重跑 `defconfig`。构建前有 1,999 个常规 `.o` 和 123 个 `.cpo`，其中 `ios-obj` 有 902 个 `.o`。构建前后比较这 2,122 个文件的时间戳及大小：1,044 个不变、1,078 个有变化；另新建一个 `.o`，没有原对象消失。不变仅指这两个元数据相同，并非哈希逐项相同。变化的 1,078 个中有 1,058 个位于 `corecrypto-2023`；XNU 目录只有一个 `.cpo` 变化，`logs/kernel.log:527` 记录重编了 `KernelConfigTables.cpo`。因此多数 XNU 对象复用，但整个构建不仅是链接。
+
+WSL root 下从 `/mnt/d/Code/PortingiOS/UniXNU` 执行一次以下命令，沿用上次 donor kernelcache；进程环境未含 `LDFLAGS*`，也未添加任何额外链接参数。另排除 `UNIFDEF`，将 `/home/wh1stl3/.local/bin` 加到 `PATH` 首位，并设置 `PYTHONDONTWRITEBYTECODE=1`、`GIT_TERMINAL_PROMPT=0` 和 `GIT_ALLOW_PROTOCOL=file`：
+
+```bash
+unset UNIFDEF "${!LDFLAGS@}"
+export PATH="/home/wh1stl3/.local/bin:$PATH"
+export PYTHONDONTWRITEBYTECODE=1 GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=file
+D=/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma
+S=/mnt/d/Code/PortingiOS/enuma/UniXNU-sm8250-common
+O="$D/out/live-observation-20261203"
+./unixnu build kernel -D "$O/device" --out "$O" -j 8 \
+  --local-module "soc:sm8250=$S" \
+  --kernelcache /root/enuma-step10/UniXNU/out/ipsw/21H461/kernelcache.decompressed
+```
+
+耗时 **515.401 秒**，exit **0**。外层日志和单调计时、对象变化列表在 `relink-no-extra-ldflags-20261203.log` / `.json`；`logs/kernel.log:549-555` 记录实际链接和编译器警告，`logs/prelink.log:1` 标记生成物为 experimental、运行时未验证。构建前后默认 `board.toml` SHA-256 均为 `15e18f8023c60d4f99b62370b9bde6e88e61e4cda3477ae2637e0cdb9b57c1f5`，observation 配置均为 `1e43efcad10d3b51c0056fb65f80c15876a53dd4487c7c8ceb9dfbe629940b65`。
+
+以下路径均相对于 `out/live-observation-20261203/enuma/ipados-17.7.11-21H461/enuma/`；构建系统没有生成名为 `native.macho` 的文件，首行是实际送入 prelink 的未剥离 native：
+
+| 产物 | 字节 | SHA-256 |
+| --- | ---: | --- |
+| `tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf` | 18,415,544 | `28779cf9a4e4d7af9a9c50e7e647021d3fcd655194955cfdaaebadddf2bbf3ca` |
+| `kernel/kernel.macho`（prelink） | 51,257,344 | `83671180b98e8567bf263fe0a9b99c225f2d7dc16cc69ef8ef5e2cf3efd63726` |
+
+`/usr/bin/llvm-nm`（Ubuntu LLVM 14）对 `link.filelist` 的 1,006 个对象、`MakeInc.kernel:193,238` 的四个附加对象，以及 `mach.development.bcm2837.linkarchives` / `.linkarguments` 所列的 11 个归档执行 `-A -g --defined-only`。`_native_ufs_store_{mode,open,read,write,sync,gpt_check}` 各有且仅有一个 `T` 强定义，均为 `libRamBlock.a:EnumaRamBlockStore.o`；该归档被 `-force_load`。native 和 prelink 中六个符号也各有一个非弱定义。输入唯一性加 force-load 支持该归属，但没有实际 linker map，不能把归属称为 map 直接证实。stub 的 mode 为 0，其他回调拒绝持久 store。
+
+最终 `.LDFLAGS` 的 `-alias_list` 出现一次，`-map` 为零；去掉注入后链接成功，与首次重复 alias 判断一致。检查本板 `board.toml`、XNU `makedefs/MakeInc*` 和固定基座 kernel CLI，未发现生成 native linker map 的内建开关。`kernel.py:286-308` 的 `.map.json` 属于 prelink 记录，不能当作 native linker map。本轮没有尝试添加任何 map 链接参数。符号检查首次误指定不存在的 `/opt/unixnu-linux/llvm/bin/llvm-nm`，随后使用实际存在的 `/usr/bin/llvm-nm` 完成。
+
+本次开始前及结束后本地 UniXNU HEAD 为 `693f5d9cae8a408dd18b39f3f9fdc4228c934241`，SoC HEAD 为 `166235ec2480ff0992627b7aafa15c65ce6b4efa`。开始前查询两仓远端 HEAD 均因 TLS 失败，未重试；本地 remote-tracking refs 分别为 `47657585ad2b357de7d544e7bd94057d0cef6c13` 和 `a67a9bf33e44b29c275d13225633ec3475c38461`，不能视为本次实时上游 HEAD。
+
+独立 verifier 可在保全当前输出和日志后，以相同环境重跑上述单条构建，再重核产物和全部最终输入；不要添加 map 标志。以下只读符号/哈希检查复现本轮扫描（独立重建后如哈希变化应记录而非覆盖本轮结论）：
+
+```sh
+cd /mnt/d/Code/PortingiOS/enuma/UniXNU-enuma
+python3 -B - <<'PY'
+from collections import defaultdict
+from pathlib import Path
+import hashlib, re, shlex, subprocess
+
+root = Path("out/live-observation-20261203/enuma/ipados-17.7.11-21H461/enuma").resolve()
+target = root / "tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837"
+linkdir = target / "mach.development.bcm2837.link"
+args = shlex.split((linkdir / "mach.development.bcm2837.linkarchives").read_text())
+args += shlex.split((linkdir / "mach.development.bcm2837.linkarguments").read_text())
+paths = [Path(s) for s in (target / "link.filelist").read_text().splitlines() if s]
+assert len(paths) == 1006
+paths += [target / s for s in ("lastkerneldataconst.o", "lastkernelconstructor.o", "nonlto.o", "version.o")]
+search = [Path(s[2:]) for s in args if s.startswith("-L")]
+for arg in args:
+    if arg.startswith("-Wl,-force_load,"):
+        paths.append(Path(arg[len("-Wl,-force_load,"):]))
+    elif arg.startswith("-l") and len(arg) > 2:
+        paths.append(next(d / ("lib" + arg[2:] + ".a") for d in search
+                          if (d / ("lib" + arg[2:] + ".a")).is_file()))
+    elif not arg.startswith("-") and arg.endswith(".a"):
+        paths.append(Path(arg))
+paths = list(dict.fromkeys(paths))
+assert len(paths) == 1021 and all(p.is_file() for p in paths)
+names = {"_native_ufs_store_" + s for s in ("mode", "open", "read", "write", "sync", "gpt_check")}
+pattern = re.compile(r"^(.+):\s*(?:[0-9A-Fa-f]+\s+)?([A-Za-z])\s+(\S+)$")
+
+def scan(files):
+    found = defaultdict(list)
+    for offset in range(0, len(files), 35):
+        run = subprocess.run(["/usr/bin/llvm-nm", "-A", "-g", "--defined-only",
+                              *(str(p) for p in files[offset:offset + 35])],
+                             capture_output=True, text=True, check=True)
+        for line in run.stdout.splitlines():
+            match = pattern.fullmatch(line)
+            if match and match.group(3) in names:
+                found[match.group(3)].append((match.group(1), match.group(2)))
+    return found
+
+found = scan(paths)
+for name in sorted(names):
+    print(name, found[name])
+    assert len(found[name]) == 1 and found[name][0][1] == "T"
+    assert found[name][0][0].endswith("libRamBlock.a:EnumaRamBlockStore.o")
+for image in (target / "mach.development.bcm2837.unstripped.noctf", root / "kernel/kernel.macho"):
+    symbols = scan([image])
+    assert all(len(symbols[s]) == 1 and symbols[s][0][1] not in ("U", "V", "W") for s in names)
+    with image.open("rb") as f:
+        print(image, hashlib.file_digest(f, "sha256").hexdigest())
+flags = (target / ".LDFLAGS").read_bytes()
+assert flags.count(b"-alias_list") == 1 and flags.count(b"-map") == 0
+PY
+python3 -B -m unittest discover -s scripts/tests -p test_enuma_store_provider.py -v
+cd /mnt/d/Code/PortingiOS/UniXNU
+python3 -B scripts/porting-record.py check \
+  --device /mnt/d/Code/PortingiOS/enuma/UniXNU-enuma --base origin/main
+```
+
+上述符号/哈希扫描、五项单元测试及 61 areas 的设备记录检查均已执行，exit 0；首次调用 `python3.11` 时不在默认 PATH，现改为本机 3.11.18 的 `python3`。
+
+没有设备访问、刷写或阶段提升；对象复用及成功链接不证明历史镜像等价、持续运行、持久化或可部署。
