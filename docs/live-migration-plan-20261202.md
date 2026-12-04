@@ -533,6 +533,22 @@ mdir -i "$D/out/ufs-sm8250-launchd-data-20261119-r1/payload.img" -/ ::/EFI/UniXN
 
 2026-12-04 10:02:10 +08:00 从设备仓的 `out/bk-definition-full-20261204-r1/` 以 `nohup` 启动 `PYTHONPATH=/mnt/d/Code/PortingiOS/buildkit /home/wh1stl3/.local/bin/python3 -B -m bk build --profile=/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/profiles/enuma-full/profile.json --to=definition --cache=off --json`；PID `533757`，日志 `out/bk-definition-full-20261204-r1/nohup.log`。启动时进程存在；实际构建完成状态、最终链接和 prelink 尚未验证，不据此证明可上机。
 
+2026-12-04 后续更正：上述 PID 已消失，原目录仅有空日志；第二次 systemd 构建在日志转发器读取日志时报 `ENODATA`、单元 exit 1。`out/bk-definition-restart-20261204-r1/` 为本轮失败遗留，保留未删除，待后续统一清理；旧启动命令副本位于 `out/bk-definition-direct-20261204-r1/previous-start-commands.txt`。两次均无已确认的最终构建结果。
+
+2026-12-04 11:27:56 +08:00 以 systemd 直接启动无缓存 definition 构建，单元 `bk-definition-live-20261204-r1.service`，`bk` PID `570064`，完整命令及输出位于 `out/bk-definition-live-20261204-r1/`。约 430 秒时 bootstrap 日志 2,185,346 B、`.o` 45 个；约 619 秒时日志 7,927,967 B、`.o` 69 个，单元仍为 `active/running`（`self-checked`）。systemd 外层日志启动时为 0 B，增长检查使用真实内层日志；最终构建及设备行为尚未验证。
+
+该构建的 bootstrap 缺符号被官方驱动容忍，随后 mockfs、Virtio 分派器等归档已生成；真正停止点为 `archive-17-replace-sheng-ufs-r64.log:1` 的 r64 归档哈希不匹配，最终链接未执行。当前树内暂存的源码路径同时匹配通用树映射与源码映射，Clang 采用后者声明的通用映射，导致调试路径偏离固定对象；将更具体的源码映射放最后后，实测单个单元和归档重建分别恢复固定 SHA-256 `c7acc3659d54138c6eb2a2fec3f421b165fc2909a612ade0bbebee4ae7f4ee32` 与 `cef82e0a3093f5e5dd563b328cc140c5a66847183a2ca3c90d1b22282a098b89`，未放宽校验。最终链接和 prelink 仍待验证。
+
+修复后的脚本在现有树内单独构建也重现上述两个哈希，21 项回归测试 exit 0（`self-checked`）。归档级 `llvm-nm` 确认 mockfs 三符号和分派器三符号各有定义，`bsd_init`、`kern_exec`、`IOKitBSDInit` 对应未定义引用存在；这不证明最终链接。用户澄清禁删范围仅为 `out/bk-definition-full-20261204-r1/` 和 `out/bk-definition-restart-20261204-r1/`，测试与构建系统清理自身临时目录不违规，授权重建 `build/storage-abi/include`。16:00:29 以 `systemd-run --service-type=exec` 直接启动官方 `unixnu build kernel` 增量续构，单元 `bk-definition-resume-20261204-r1.service`，最终链接与 prelink 待结果。
+
+续构于 16:37:40 正常结束，耗时 37 分 11 秒；10 分钟快照为 `active/running`，主日志 2,231→6,804 B、归档 01 日志 0→227 B，两个 corecrypto 归档各重编译 529 个对象。结束后 XNU 对象目录 1,011 个文件中 97 个修改时间不早于本次启动，未重新编译全部对象。官方驱动重做归档并使用已有编译树；这是失败的 buildkit 节点内单独续构，不是 buildkit 节点或缓存测试成功。
+
+native `mach.development.bcm2837.unstripped.noctf` 为 91,918,856 B，SHA-256 `af2f77099a3508da9dcb1a63d288ada80367f2cba6e6e29e684f41020b1e0048`；prelink `kernel/kernel.macho` 为 124,764,160 B，SHA-256 `506edc73a43801ec4cad0ba405d200b8d772f591fb1327151e12112e55fe2fbc`。二者 `__TEXT_EXEC,__text` 地址、8,148,788 B 大小及 SHA-256 `6f1b65ebe64bf39b7ed3523fcf79fd8c2f86a29824108580c68abce759e89c5d` 一致（`self-checked`）。
+
+`_mockfs_mountroot` 定义在 XNU `bsd/miscfs/mockfs/mockfs_vfsops.c`；`vfs_conf.c` 的引用受 `MOCKFS` 保护，此板继承 `CONFIG_XNU_SOURCE_MOCKFS=y`。bootstrap 按设计省略外部归档，所以没有该定义；本次未修改 mockfs，正式链接由官方脚本 `-force_load` 已构建的 `libmockfs_fixture.a`。三项 `native_verified_block_*` 同样仅在 bootstrap 因缺归档报未定义；设备侧构建器编译双后端及分派器、放入 Virtio 归档，官方正式链接 `-force_load` 该归档，存储别名对象供官方绑定哈希校验。前缀映射修复只恢复 r64 哈希，与两组缺符号无直接因果。
+
+对 native 和 prelink 分别运行 `llvm-nm -m -g`，`_mockfs_mountroot` 与三项分派符号各只有一个非弱外部定义；最终 native 的反汇编在 `_bsd_init`、`_load_init_program`、`_native_owner_publish_boot_manifest` 分别调用对应分派符号。`_kernel_bootstrap_thread` 调用 `_bsd_init`；后者对非 ramdisk 分支加载 `0x80046833` 并调用 `_VNOP_IOCTL`，随后执行只读设备的 owner 判断及失败分支。`_load_init_program` 保留根授权、SystemOS 设备查询、复验及失败分支；`_native_ufs_block_authenticates` 调用 `safeMetaCast` 和实际 `authenticatesVolume`，后者含 `strcmp` 与 SHA-384 调用，非固定返回 stub。以上为静态机器码检查，不证明运行时路径或设备行为；独立 verifier 尚未复跑。
+
 四块有效数据总计 13,824 B，文件含补零共 16,384 B；对有效字节逐块取 SHA-256 的结果为：
 
 | 卷块索引 | 字节数 | SHA-256 |

@@ -61,11 +61,23 @@ def relocate_tree(record, pins, tree):
     return record, pins, old, old_abi
 
 
+def prefix_mappings(native, original_native, tree=None, old_tree=None, old_abi_tree=None):
+    mappings = []
+    if tree is not None:
+        mappings.append(f"-ffile-prefix-map={tree.resolve()}={old_tree}")
+        mappings.extend(f"-ffile-prefix-map={tree.resolve() / path}={old_abi_tree}/{path}"
+                        for path in ABI_PATHS)
+    # Clang gives the last matching prefix priority when the staged source is inside tree.
+    mappings.append(f"-ffile-prefix-map={native}={original_native}")
+    return mappings
+
+
 def build(output, mode, tree=None):
     snapshot = DEVICE / REBUILD.SNAPSHOT
     pins = json.loads((snapshot / "input-pins.json").read_text())
     record = json.loads((snapshot / "compile-command.json").read_text())
     source = snapshot / "Source"
+    old_tree = old_abi_tree = None
     if tree is None:
         REBUILD.validate_inputs(snapshot, pins)
     else:
@@ -92,11 +104,8 @@ def build(output, mode, tree=None):
     if command[index] != "-I":
         raise ValueError("unexpected device include argument")
     command[index:index] = ["-I", str(DEVICE / "package")]
-    command.append(f"-ffile-prefix-map={native}={pins['original_dirs']['native']}")
-    if tree is not None:
-        command.append(f"-ffile-prefix-map={tree.resolve()}={old_tree}")
-        for path in ABI_PATHS:
-            command.append(f"-ffile-prefix-map={tree.resolve() / path}={old_abi_tree}/{path}")
+    command.extend(prefix_mappings(native, pins["original_dirs"]["native"],
+                                   tree, old_tree, old_abi_tree))
     if mode == "observation":
         for define in DEFINES:
             command.extend(("-U" + define, "-D" + define + "=1"))

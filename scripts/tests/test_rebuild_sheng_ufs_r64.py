@@ -132,6 +132,33 @@ class RebuildGuards(unittest.TestCase):
 
 
 class ObservationGuards(unittest.TestCase):
+    def test_nested_native_prefix_mapping_is_last(self):
+        tree = Path("/generated/tree")
+        native = tree / "build/sheng-ufs/work/source/native"
+        mappings = observation.prefix_mappings(native, "/original/native", tree,
+                                                "/original/tree", "/original/abi")
+        self.assertEqual(mappings[0], f"-ffile-prefix-map={tree}=/original/tree")
+        self.assertEqual(mappings[-1], f"-ffile-prefix-map={native}=/original/native")
+        self.assertEqual(observation.prefix_mappings(native, "/original/native"),
+                         [f"-ffile-prefix-map={native}=/original/native"])
+
+    @unittest.skipUnless(Path("/opt/unixnu-linux/llvm/bin/clang-24").is_file(),
+                         "pinned Linux clang is required")
+    def test_nested_native_mapping_with_pinned_clang(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp) / "tree"
+            native = tree / "build/sheng-ufs/work/source/native"
+            native.mkdir(parents=True)
+            source, obj = native / "probe.c", Path(tmp) / "probe.o"
+            source.write_text("const char *source_path = __FILE__;\n")
+            mappings = observation.prefix_mappings(native, "/original/native", tree,
+                                                    "/original/tree", "/original/abi")
+            subprocess.run(["/opt/unixnu-linux/llvm/bin/clang-24", "--target=arm64-apple-ios17.0",
+                            "-c", str(source), "-o", str(obj), *mappings], check=True, capture_output=True,
+                           env=builder.clean_environment())
+            self.assertIn(b"/original/native/probe.c\0", obj.read_bytes())
+            self.assertNotIn(str(tree).encode(), obj.read_bytes())
+
     def test_relocates_tree_and_checks_ignorelist(self):
         with tempfile.TemporaryDirectory() as tmp:
             tree = Path(tmp)
