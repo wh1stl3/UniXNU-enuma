@@ -509,7 +509,7 @@ mdir -i "$D/out/ufs-sm8250-launchd-data-20261119-r1/payload.img" -/ ::/EFI/UniXN
 
 实际分派源码配 IOKit host 模型测试了三类 provider、最近祖先、嵌套链拒绝、重复媒体和错误 UUID；原板级 query/UFS 实际函数体另以真实已签名 policy 和 host IOKit 模型测试了错误预期 UUID、错误签名 UUID、非 UFS、重复媒体和 SHA-384，返回值与拒绝后的零 digest 均检查（`out/owner-query-dispatch-negative-20261203-r2/result.json`）。这不是设备 I/O 或真实 IOKit 并发验证。私有临时树使用官方 `linux_env()` 编译三个 ARM64 单元，调用官方绑定器检查 190 个 storage ABI 槽，并用 `llvm-nm -m` 确认归档内三个公开名称各有一个分派器强定义；无最终内核链接或调用方归属证据。源码分派要经历分类及后端再次查找，provider 注册变化与共享诊断并发语义须 deep review；不得以 host 模型放行设备。
 
-已从原有独立验证报告指定的 OS/SystemOS policy 和公共 anchor 在 ignored `external/enuma-full-ext/owner-verified-block-20261203/` 创建本机副本。四个 OS probe 块在原始镜像中读取后，使用官方 `vr_host_open` 和 `vr_host_block` 实际验证；索引为 `0,1,741892,1483784`，长度为 `4096,4096,4096,1536`，补零样本 SHA-256 为 `854713cdd9059822d0c9541d579677696b39c1f5c99378919ee8b63f3b544b7b`。样本现移至 `out/owner-verified-block-20261203/os-probe-samples.bin`，不把 Apple 镜像块留在外部输入目录。完整块验证沿用原报告，不声称本轮重新验证全部块。设备侧 provider 构建器可选编译未修改的官方 probe，并让现有 UFS provider 一次提供 policy/crypto 和 probe 所需输入；target 对象及 UFS/probe 两归档构建自检 exit 0，尚未验证最终链接。
+已从原有独立验证报告指定的 OS/SystemOS policy 和公共 anchor 在 ignored `external/enuma-full-ext/owner-verified-block-20261203/` 创建本机副本。四个 OS probe 块在原始镜像中读取后，使用官方 `vr_host_open` 和 `vr_host_block` 实际验证；索引为 `0,1,741892,1483784`，长度为 `4096,4096,4096,1536`，补零样本 SHA-256 为 `854713cdd9059822d0c9541d579677696b39c1f5c99378919ee8b63f3b544b7b`。当轮样本存于 `out/owner-verified-block-20261203/os-probe-samples.bin`；2026-12-04 的裁定和迁移见下文。完整块验证沿用原报告，不声称本轮重新验证全部块。设备侧 provider 构建器可选编译未修改的官方 probe，并让现有 UFS provider 一次提供 policy/crypto 和 probe 所需输入；target 对象及 UFS/probe 两归档构建自检 exit 0，尚未验证最终链接。
 
 当前私有 observation 树以官方 `CCC_OVERRIDE_OPTIONS` 重编 r64 `NativeUfs.o`，与原编译对象均为 SHA-256 `c7acc3659d54138c6eb2a2fec3f421b165fc2909a612ade0bbebee4ae7f4ee32`，反汇编与重定位一致；当前树 default archive 为 `cef82e0a3093f5e5dd563b328cc140c5a66847183a2ca3c90d1b22282a098b89`（`self-checked`）。r64 安装入口已改用当前树和官方编译环境，仍须完整构建接线。
 
@@ -517,7 +517,7 @@ mdir -i "$D/out/ufs-sm8250-launchd-data-20261119-r1/payload.img" -/ ::/EFI/UniXN
 
 设备侧新增 format-2 UFS 配置及独立 defconfig，选择 r64、真实 OS/SystemOS policy 和 anchor、probe、audit/trust/cache 及所需的原始 crypto 配置；OS 和 SystemOS 的 UUID 对照签名报告，payload 不设 `rd`，指定的 OS root UUID 与报告一致。原 observation 配置及默认 board 未改。官方 defconfig、archive 计划顺序和 16 个 definition 测试、2 个 dispatcher 测试均 `self-checked`。官方双存储 gate 根据归档名读取 `VirtioMmioBlock.o`/`RamBlock.o`，设备侧在私有树创建与 `NativeVirtioBlock.o`/`NativeRamBlock.o` 字节相同的副本；使用新编 dispatcher 和旧私有树的 RamBlock 对象运行该原始 gate 成功，不能据此证明未来最终链接。以旧私有树的源码、头和编译记录重新编译 `bsd_init.c`（audit/trust/probe 为 1）后，观察到 `VNOP_IOCTL`、root 授权和 probe 的未定义引用；编译产生 549 个 warning。源码显示非 macOS 且 `rd` 非 `md0` 时走该检查，这不证明设备可到达它或最终链接的调用边正确。
 
-输入门禁 `bk check inputs --profile=profiles/enuma-full/profile.json --deny-history`：88 个声明内容均匹配，但样本位于 `out/` 被 buildkit 判为 1 项历史依赖，命令 exit 1。此规则也适用于实际已验证的原始 OS 数据块；未改 buildkit 或通过路径伪装绕过。无当轮最终完整链接、prelink、调用方解析和设备证据；deep reviewer 此前调用失败，按用户决定不重试或换通道。所有结果仅 `self-checked`，后台 definition 构建未启动。
+当轮输入门禁 `bk check inputs --profile=profiles/enuma-full/profile.json --deny-history`：88 个声明内容均匹配，但样本位于 `out/` 被 buildkit 判为 1 项历史依赖，命令 exit 1。此规则也适用于实际已验证的原始 OS 数据块；未改 buildkit 或通过路径伪装绕过。无当轮最终完整链接、prelink、调用方解析和设备证据；deep reviewer 此前调用失败，按用户决定不重试或换通道。所有结果仅 `self-checked`，当轮后台 definition 构建未启动。
 
 ### 历史路径扫描与当前处理（2026-12-04）
 
@@ -525,7 +525,13 @@ mdir -i "$D/out/ufs-sm8250-launchd-data-20261119-r1/payload.img" -/ ::/EFI/UniXN
 
 9 个已对齐输入依次为 `IOBlockStorageDevice.h` `afe6609327355c84a70f764c55291d41931e47dedbfb49dc9a2b3601902cdd9c`、`IOStorageDeviceCharacteristics.h` `eb054c1ac78d6d893b1c60221aeedad4edddec735836a76924aef722469b2be4`、`TargetConditionals.h` `2dbd9a6885bd6ece5195c2f67c75e29c63bd7519cbbe8b6bcc6ebd279de118b2`、`IOStorageProtocolCharacteristics.h` `704a61da21588227bda6e0fdacadf24e763fe36ff2e215da47b7d922cd619649`、`IOStorageControllerCharacteristics.h` `5a187d3e33b5a45d1a55b798d80b2973ea5da1b55735f7a6bef5acec024fc844`、`IOMedia.h` `f8d96b002ec37bdc32e8b715394b8324e399f73ede88ac5d2d9770780e7a3bab`、`IOStorage.h` `9f8125d6b4fc3915185960f571ba5007ff59bbad362199dddd67c005b294f540`、`verified_root.h` `fef4bdbd541734041c1bd6456cb5aeccb1a1b1fa5912eecf1b8f61bf03d954d4`、`VerifiedBlockPolicy.h` `61788332a5548eb32c9b6f78a30c2a52ac9ea1c2763e979cfd8d9c82f73fc9bf`。
 
-唯一仍声明的历史输入是 `out/owner-verified-block-20261203/os-probe-samples.bin`。它是 iPadOS 17.7.11 / 21H461 签名 OS 卷 `04769D26-2CA0-4825-B443-E2E5F88300F2` 的四块数据，由 `build-enuma-verified-root-provider.py` 检查并嵌入，官方 `verified-root-probe.c` 对其执行四次真实 `vr_verify_block`；`offline-owner-root-check=1` 使该 probe 在启动时有调用条件。本轮逐块核对原始镜像偏移及 `vr_host_open`/`vr_host_block`，hash 为 `854713cdd9059822d0c9541d579677696b39c1f5c99378919ee8b63f3b544b7b`。`external/enuma-full-ext` 现有文件无 16,384 字节同 hash 文件，亦无 `.img`、`.dmg` 或 `.ipsw`；未找到等价输入。该样本含 Apple 镜像字节，项目规则要求留在 `out/`，不能移入 external、删除或伪装路径。最终 `--deny-history` 对 85 条声明返回 1 项历史依赖、exit 1，后台全编未启动。
+此前唯一仍声明的历史输入是 `out/owner-verified-block-20261203/os-probe-samples.bin`。它是 iPadOS 17.7.11 / 21H461 签名 OS 卷 `04769D26-2CA0-4825-B443-E2E5F88300F2` 的四块数据，由 `build-enuma-verified-root-provider.py` 检查并嵌入，官方 `verified-root-probe.c` 对其执行四次真实 `vr_verify_block`；`offline-owner-root-check=1` 使该 probe 在启动时有调用条件。逐块核对原始镜像偏移及 `vr_host_open`/`vr_host_block`，文件 hash 为 `854713cdd9059822d0c9541d579677696b39c1f5c99378919ee8b63f3b544b7b`。迁移前 `--deny-history` 对 85 条声明返回 1 项历史依赖、exit 1。
+
+用户 2026-12-04 裁定：四块离散样本可放在设备 Git 仓之外的本地 `external/`，核心是不进 Git、不上传；撤回先前要求这些样本必须物理留在 `out/` 的解释。检查目标不在 Git 仓内、D 盘可用 197,794,082,816 B 后，将样本复制至 `/mnt/d/Code/PortingiOS/enuma/external/enuma-full-ext/os-probe/os-probe-samples.bin`，原文件保留；迁移后完整 SHA-256 不变，profile 与构建环境均引用新路径。禁止将样本上传 GitHub、CI artifact 或 Release。
+
+迁移后 `bk check inputs --profile=profiles/enuma-full/profile.json --deny-history` 为 85 个声明、0 内容失败、0 历史依赖、exit 0；16 项 definition 测试 `self-checked`。开始前检查 UniXNU `origin HEAD` 为 `137740473de6ce9026484f69eb3c5d1703cf77ee`，活动基座仍固定于 `693f5d9cae8a408dd18b39f3f9fdc4228c934241`。
+
+2026-12-04 10:02:10 +08:00 从设备仓的 `out/bk-definition-full-20261204-r1/` 以 `nohup` 启动 `PYTHONPATH=/mnt/d/Code/PortingiOS/buildkit /home/wh1stl3/.local/bin/python3 -B -m bk build --profile=/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/profiles/enuma-full/profile.json --to=definition --cache=off --json`；PID `533757`，日志 `out/bk-definition-full-20261204-r1/nohup.log`。启动时进程存在；实际构建完成状态、最终链接和 prelink 尚未验证，不据此证明可上机。
 
 四块有效数据总计 13,824 B，文件含补零共 16,384 B；对有效字节逐块取 SHA-256 的结果为：
 
@@ -538,7 +544,7 @@ mdir -i "$D/out/ufs-sm8250-launchd-data-20261119-r1/payload.img" -/ ::/EFI/UniXN
 
 静态扫描 49 个脚本中的字符串常量，发现 156 次、76 个不同的 `out/` 或 `/root/enuma-step10/` 路径片段；其中 `out/`、`out/.` 是提示或输出边界，样本是当前真实输入，其余为旧重放/诊断脚本中的历史输入、输出或内嵌重写模板，未全部迁移。部分脚本还从历史 `link.filelist`、JSON 和其他脚本动态取路径，以下是字面片段清单而非动态闭包；不把旧脚本说成当前 definition 的实际消费，也不把输出路径当输入删除。配置文件另有 2 处历史路径注释，`pmgr-inputs.json` 无旧路径。
 
-已确认的运行期动态历史输入包括：`build-enuma-r23-hid-standin.py:23,328` 从 r21 名称拼出 r19 归档；`build-enuma-r25-census.py:23,147-160` 从旧输出的 filelist 和链接参数解析对象及库；`build-enuma-owner-data.py:407-409` 从旧 recipe JSON 取旧 `out/userdata-prepare-20261112-b/` 的报告和镜像路径；`build-enuma-production-final-link.py:220-232` 从旧 filelist 和链接 map 解析输入。这些脚本在各自运行时确实读取历史输入，但不在当前 definition 的 `enuma_ufs_boot.toml` 执行列表；profile 把整个 `scripts/` 声明为输入并不等于执行它们。`build-enuma-definition.py` 动态生成的私有工作树属于本次构建输出，不是历史输入；其中直接声明的 probe 样本仍是活动历史输入。
+已确认的运行期动态历史输入包括：`build-enuma-r23-hid-standin.py:23,328` 从 r21 名称拼出 r19 归档；`build-enuma-r25-census.py:23,147-160` 从旧输出的 filelist 和链接参数解析对象及库；`build-enuma-owner-data.py:407-409` 从旧 recipe JSON 取旧 `out/userdata-prepare-20261112-b/` 的报告和镜像路径；`build-enuma-production-final-link.py:220-232` 从旧 filelist 和链接 map 解析输入。这些脚本在各自运行时确实读取历史输入，但不在当前 definition 的 `enuma_ufs_boot.toml` 执行列表；profile 把整个 `scripts/` 声明为输入并不等于执行它们。`build-enuma-definition.py` 动态生成的私有工作树属于本次构建输出，不是历史输入；probe 样本原来的 `out/` 引用现已迁移。
 
 在设备仓运行以下只读命令可重新列出每个脚本的源文件与行号；它不打开所列的历史文件或 claim。
 

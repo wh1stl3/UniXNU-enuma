@@ -97,7 +97,7 @@
         {"path": "/mnt/d/Code/PortingiOS/enuma/external/enuma-full-ext/owner-verified-block-20261203/anchor.bin", "sha256": "44a5f2f40f4102fd20c2d8f855a662e87acb5c760f2f12d79e6e21e746375f3d", "kind": "external"},
         {"path": "/mnt/d/Code/PortingiOS/enuma/external/enuma-full-ext/owner-verified-block-20261203/os-report.json", "sha256": "17980defb3deaccc823d55eb4530533f92acf206202186398f5f352deaa7bfe6", "kind": "external"},
         {"path": "/mnt/d/Code/PortingiOS/enuma/external/enuma-full-ext/owner-verified-block-20261203/systemos-report.json", "sha256": "5cb7a4d5f5a233aff8e5c6175165347382636cc0281bc836cc3c872abc0c5a98", "kind": "external"},
-        {"path": "out/owner-verified-block-20261203/os-probe-samples.bin", "sha256": "854713cdd9059822d0c9541d579677696b39c1f5c99378919ee8b63f3b544b7b", "kind": "external"}
+        {"path": "/mnt/d/Code/PortingiOS/enuma/external/enuma-full-ext/os-probe/os-probe-samples.bin", "sha256": "854713cdd9059822d0c9541d579677696b39c1f5c99378919ee8b63f3b544b7b", "kind": "external"}
       ],
       "outputs": ["{out}/mach.development.bcm2837.unstripped.noctf", "{out}/kernel/kernel.macho"]
     }

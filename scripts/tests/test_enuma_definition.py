@@ -263,6 +263,13 @@ class DefinitionTests(unittest.TestCase):
         self.assertEqual(corecrypto["kind"], "external")
         self.assertEqual(corecrypto["sha256"],
                          "3971f4c6aea4f5a0a56e348382a82864421f08603281ec2d1a719cdd3153a398")
+        samples = declared[str(definition.OWNER_SAMPLES)]
+        self.assertEqual(samples["kind"], "external")
+        self.assertEqual(samples["sha256"],
+                         "854713cdd9059822d0c9541d579677696b39c1f5c99378919ee8b63f3b544b7b")
+        self.assertEqual(len(definition.OWNER_SAMPLES.read_bytes()), 16384)
+        self.assertEqual(hashlib.sha256(definition.OWNER_SAMPLES.read_bytes()).hexdigest(),
+                         samples["sha256"])
         for name in ("donor", "candidate"):
             item = declared[pmgr[name]]
             self.assertEqual(item["kind"], "external")
