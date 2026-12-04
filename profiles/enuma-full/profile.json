@@ -1,7 +1,7 @@
 {
   "root": "../..",
-  "status": "experimental-historical-inputs",
-  "_comment": "Planned definition, payload and bootimg use normal caching. The official ADT generator creates its 256-byte seed on a payload cache miss; a cache hit retains that seed and stabilizes payload and boot image hashes. These packaging nodes are not yet implemented.",
+  "status": "experimental",
+  "_comment": "Definition, payload and bootimg use normal caching. The official ADT generator creates its 256-byte seed on a payload cache miss; a cache hit retains that seed and stabilizes payload and boot image hashes.",
   "toolchain": "WSL Linux; unixnu-linux LLVM 24; unifdef 2.12",
   "parameters": {
     "unixnu_revision": "693f5d9cae8a408dd18b39f3f9fdc4228c934241",
@@ -100,6 +100,58 @@
         {"path": "/mnt/d/Code/PortingiOS/enuma/external/enuma-full-ext/os-probe/os-probe-samples.bin", "sha256": "854713cdd9059822d0c9541d579677696b39c1f5c99378919ee8b63f3b544b7b", "kind": "external"}
       ],
       "outputs": ["{out}/mach.development.bcm2837.unstripped.noctf", "{out}/kernel/kernel.macho"]
+    },
+    "payload": {
+      "command": ["/home/wh1stl3/.local/bin/python3", "-I", "-B", "profiles/enuma-full/package.py", "payload", "{out}", "{node:definition}"],
+      "inputs": [
+        {"node": "definition", "kind": "generated"},
+        {"path": "profiles/enuma-full/package.py", "kind": "source"},
+        {"path": "configs/enuma_ufs_boot.toml", "kind": "source"},
+        {"path": "configs/enuma_ufs_boot_defconfig", "kind": "source"},
+        {"path": "dts", "kind": "source"},
+        {"path": "feeds.toml", "kind": "source"},
+        {"path": "unixnu.lock", "kind": "source"},
+        {"path": "../UniXNU-sm8250-common", "kind": "source"},
+        {"path": "../../UniXNU/scripts/unixnu", "kind": "source"},
+        {"path": "../../UniXNU/profiles", "kind": "source"},
+        {"path": "../../UniXNU/feeds.toml", "kind": "source"},
+        {"path": "../../UniXNU/unixnu.local.toml", "kind": "source"},
+        {"path": "../external/enuma-full-ext/original-static-system.bundle", "sha256": "7416ca4f8377146626bb284e2133c76bee6cb4e3ee0af5d648b186235a7323a7", "kind": "external"},
+        {"path": "../external/enuma-full-ext/data.dbr", "sha256": "c89592f808326f7c7c831e23238050efd2f92cdb73d24c78e62190053d8e0470", "kind": "external"},
+        {"path": "/home/wh1stl3/.local/bin/python3", "sha256": "c5f068f0e33aa5ef0d8b2fccdc8cb91c78484ea15887937bd8c7b4585c3484a1", "kind": "external"},
+        {"path": "/usr/bin/dtc", "sha256": "7dc0f6b40a991e029b54dea4f5cdae15adccfa246fc156eef96ec27b525f5ea2", "kind": "external"},
+        {"path": "/usr/bin/mformat", "sha256": "0aa5cae4b927d93519697abe281855a8d4847c93f03694e9fabb65dad807f512", "kind": "external"},
+        {"path": "/usr/bin/mcopy", "sha256": "0aa5cae4b927d93519697abe281855a8d4847c93f03694e9fabb65dad807f512", "kind": "external"},
+        {"path": "/usr/bin/llvm-nm", "sha256": "7fa17b45f0ca7cf3599cc5fbb133a3ced8f41af0f67ace03664c4a65b8a445b3", "kind": "external"},
+        {"path": "/etc/mtools.conf", "sha256": "d778ef3a45d726b6017d282a20ef6ff1555d1bb8f801aa196de753a7340679b8", "kind": "external"}
+      ],
+      "outputs": ["{out}/payload.img"]
+    },
+    "bootimg": {
+      "command": ["/home/wh1stl3/.local/bin/python3", "-I", "-B", "profiles/enuma-full/package.py", "bootimg", "{out}", "{node:payload}"],
+      "inputs": [
+        {"node": "payload", "kind": "generated"},
+        {"path": "profiles/enuma-full/package.py", "kind": "source"},
+        {"path": "configs/enuma_ufs_boot.toml", "kind": "source"},
+        {"path": "feeds.toml", "kind": "source"},
+        {"path": "unixnu.lock", "kind": "source"},
+        {"path": "../UniXNU-sm8250-common", "kind": "source"},
+        {"path": "../../UniXNU/scripts/unixnu", "kind": "source"},
+        {"path": "../../UniXNU/profiles", "kind": "source"},
+        {"path": "../../UniXNU/feeds.toml", "kind": "source"},
+        {"path": "../../UniXNU/unixnu.local.toml", "kind": "source"},
+        {"path": "../uefi-enuma/BootShim/BootShim.S", "kind": "source"},
+        {"path": "../uefi-enuma/Resources/Configs/enuma.toml", "kind": "source"},
+        {"path": "../uefi-enuma/Resources/Scripts/mkbootimg.py", "kind": "source"},
+        {"path": "../uefi-enuma/Build/enumaPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd", "sha256": "e524988b8a05f15847ffc991170de8a5e0ead607400421e0835084497a71bf1e", "kind": "external"},
+        {"path": ".cache/firmware/dtb/sm8250-xiaomi-enuma.dtb", "sha256": "42d36a005024e1a7c55cb5da077a13bb17e9fb9a79dc9dfac8a61cf1e182f698", "kind": "external"},
+        {"path": "/home/wh1stl3/.local/bin/python3", "sha256": "c5f068f0e33aa5ef0d8b2fccdc8cb91c78484ea15887937bd8c7b4585c3484a1", "kind": "external"},
+        {"path": "/usr/bin/python3", "sha256": "a2f33a6e006989270f4340528eb61f8f97366e00a5d1b602ac8672ea44fc56ae", "kind": "external"},
+        {"path": "/usr/bin/clang", "sha256": "31925065812631303cf9af9a30b2f56427d2102667a87a9fb4ba03a306104589", "kind": "external"},
+        {"path": "/usr/bin/llvm-objcopy", "sha256": "b130d3059c778edbbdbc8933ccb55a35096f1419606ddde8f179a556c4530384", "kind": "external"},
+        {"path": "/usr/bin/llvm-nm", "sha256": "7fa17b45f0ca7cf3599cc5fbb133a3ced8f41af0f67ace03664c4a65b8a445b3", "kind": "external"}
+      ],
+      "outputs": ["{out}/boot.img"]
     }
   }
 }

@@ -116,10 +116,29 @@ class DefinitionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "policy UUIDs do not match"):
             definition.owner_environment(board)
 
-    def test_profile_exposes_only_two_outputs(self):
-        profile = json.loads((DEVICE / "profiles/enuma-full/profile.json").read_text())
-        self.assertEqual(list(profile["nodes"]), ["definition"])
-        self.assertEqual(profile["nodes"]["definition"]["outputs"], [
+    def test_profile_graph_and_definition_outputs(self):
+        profile_path = DEVICE / "profiles/enuma-full/profile.json"
+        with mock.patch.object(sys, "path", [str(DEVICE.parent.parent / "buildkit"), *sys.path]):
+            from bk.nodes import load_profile
+            _, profile = load_profile(profile_path)
+        nodes = profile["nodes"]
+        self.assertTrue({"definition", "payload", "bootimg"}.issubset(nodes))
+        for name, parent in (("payload", "definition"), ("bootimg", "payload")):
+            self.assertIn({"node": parent, "kind": "generated"}, nodes[name]["inputs"])
+            self.assertIn("{node:" + parent + "}", nodes[name]["command"])
+        root = (profile_path.parent / profile["root"]).resolve()
+        for name, node in nodes.items():
+            for item in node["inputs"]:
+                with self.subTest(node=name, input=item):
+                    self.assertNotEqual(item.get("kind"), "legacy")
+                    if "node" in item:
+                        self.assertIn(item["node"], nodes)
+                        continue
+                    path = (root / item["path"]).resolve(strict=True)
+                    self.assertFalse(any(part == "out" and i + 1 < len(path.parts)
+                                         and path.parts[i + 1] != "current"
+                                         for i, part in enumerate(path.parts)), str(path))
+        self.assertEqual(nodes["definition"]["outputs"], [
             "{out}/mach.development.bcm2837.unstripped.noctf",
             "{out}/kernel/kernel.macho",
         ])

@@ -254,7 +254,7 @@ mkdir "$RUN/objects" "$RUN/definition" "$RUN/payload" "$RUN/bootimg"
 - **功能目标**：历史对象由较早源码编出，源码已演进；不要求新旧对象、native、prelink、payload 或 boot 哈希一致。新产物仍须记录摘要并与其 manifest 对上，作为自身完整性检查。
 - **链接顺序/配置**：审计历史 990 个基础对象的缺失、路径映射及明显未生效的宏；同名不同哈希只统计数量。核对 13 个候选替换、当前变体对象、真实编译参数、链接器选项、直接库和 force-load 顺序；链接和预链接必须真实成功，不能仅凭对象名或符号名相同宣称等价。donor、root、slide、AMFI 地址及最终可加载内容须核对。
 - **FAT/boot**：核对完整五成员、文件树、大小、boot header、shim/FD/DTB、嵌入 payload 与参数；新 FAT 的布局或时间戳不同无需逐字节解释，但不得忽略运行时消费的内容。
-- **随机 ADT**：用户决定三个节点均使用默认缓存。官方生成器在 `payload` 缓存未命中时生成 256 B 随机种子，缓存命中后固定；在相同输入且缓存保留的情况下，`payload` 与 `bootimg` 哈希应保持稳定。缓存清除或失效后的重新构建仍会生成新种子，不能把这一跨冷构建的哈希相等当作保证。两个打包节点尚未接入。
+- **随机 ADT**：用户决定三个节点均使用默认缓存。官方生成器在 `payload` 缓存未命中时生成 256 B 随机种子，缓存命中后固定；在相同输入且缓存保留的情况下，`payload` 与 `bootimg` 哈希应保持稳定。缓存清除或失效后的重新构建仍会生成新种子，不能把这一跨冷构建的哈希相等当作保证。两个打包节点的后续接线与实建见下文。
 - **等价判定**：主机检查及适用审查完成后，还须在另获当轮授权后进行一次上机验证并记录实际观察；未经上机不得声称运行时功能等价。本方案不操作设备。
 - **高风险边界**：UFS/store 源中存在 DMA、传输锁和窗口语义，live display 有并发与启动钩子。迁移应保持既有候选的目标行为，不扩大开关、owner binding 或持久化主张；实际触及相关代码/接线须有具体任务 brief 和 `deep_reviewer` 审查。core PASS、旧设备观察及本方案均不能替代最终候选审查。
 
@@ -549,6 +549,10 @@ native `mach.development.bcm2837.unstripped.noctf` 为 91,918,856 B，SHA-256 `a
 
 对 native 和 prelink 分别运行 `llvm-nm -m -g`，`_mockfs_mountroot` 与三项分派符号各只有一个非弱外部定义；最终 native 的反汇编在 `_bsd_init`、`_load_init_program`、`_native_owner_publish_boot_manifest` 分别调用对应分派符号。`_kernel_bootstrap_thread` 调用 `_bsd_init`；后者对非 ramdisk 分支加载 `0x80046833` 并调用 `_VNOP_IOCTL`，随后执行只读设备的 owner 判断及失败分支。`_load_init_program` 保留根授权、SystemOS 设备查询、复验及失败分支；`_native_ufs_block_authenticates` 调用 `safeMetaCast` 和实际 `authenticatesVolume`，后者含 `strcmp` 与 SHA-384 调用，非固定返回 stub。以上为静态机器码检查，不证明运行时路径或设备行为；独立 verifier 尚未复跑。
 
+2026-12-04 16:48:11→19:58:18，`bk-definition-cached-20261204-r1.service` 直接执行 `bk build --to=definition --cache=on` 并正常结束，耗时 3 小时 10 分 7 秒；`build.log` 报 `executed=["definition"]`、`reused=[]`。约 10 分钟时单元 `active/running`，真实 bootstrap 日志由 0 增至 9,332,215 B、对象由 0 增至 88 个。新目录的冷缓存写入一个 definition 条目，缓存和发布副本均重算匹配；暖缓存和后续打包结果见下文。
+
+本次 native 为 91,921,016 B、SHA-256 `86f33aee3ddf672c2f06f09713bdd48f9381563650f731ab09212d180832ab8b`，prelink 为 124,764,160 B、SHA-256 `23b209a19cab5505843083343b6eeeae45908397421e1cb2cd5c14bc579b6563`，与上述续构两份哈希均不同。两次 `.config` SHA-256 均为 `ab4ae42ae7515bc970fc76f4f98e8432ea34295adeade790cb95a235c657a0fa`，r64 归档均恢复原固定哈希；但续构由官方驱动器复用既有对象，bk 使用新私有工作树，且两次实际内核分别嵌入 `14:00:51` 与 `19:20:11` 的生成时间及各自的工作路径。代码节 8,148,788 B 中有 132,385 字节不同，抽查 `_kdp_unknown` 为相同字符串引用地址改变；不据此断言其他差异均等价。这两次驱动器和全量/增量方式不同，不能据此断言同条件构建非确定性；早前观察到构建时间与工作路径影响产物，尚未以两次 bk 冷构建证实。均为 `self-checked`，未上机。
+
 四块有效数据总计 13,824 B，文件含补零共 16,384 B；对有效字节逐块取 SHA-256 的结果为：
 
 | 卷块索引 | 字节数 | SHA-256 |
@@ -655,6 +659,58 @@ out/verify-data-seed-receipt-20261113/result.json
 out/verify-fresh-20261113/
 out/verify-fresh-20261113/systemos/result.json
 ```
+
+## 完整启动包输入与参数核查（2026-12-04）
+
+状态 `self-checked`：`enuma-full` 新增 `payload` 与 `bootimg` 接线；最初核查时未构建、未接设备，也未读取当时运行中的 buildkit 单元中间目录。后续暖缓存和完整打包见下文。
+
+| 输入 | 本轮核对的原件 | 字节 | SHA-256 |
+|---|---|---:|---|
+| production OS trust bundle | `UniXNU-enuma/out/production-os-trust-20261113/original-static-system.bundle` | 61,356 | `7416ca4f8377146626bb284e2133c76bee6cb4e3ee0af5d648b186235a7323a7` |
+| 临时 Data seed | `UniXNU-enuma/out/data-seed-macos-20261119/data.dbr` | 1,142,976 | `c89592f808326f7c7c831e23238050efd2f92cdb73d24c78e62190053d8e0470` |
+| enumaPkg FD | `uefi-enuma/Build/enumaPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd` | 3,145,728 | `e524988b8a05f15847ffc991170de8a5e0ead607400421e0835084497a71bf1e` |
+| 板级 DTB | `UniXNU-enuma/.cache/firmware/dtb/sm8250-xiaomi-enuma.dtb` | 977,523 | `42d36a005024e1a7c55cb5da077a13bb17e9fb9a79dc9dfac8a61cf1e182f698` |
+
+四项原件的字节数和 SHA-256 均已重新读取。按用户 2026-12-04 裁定，Apple 组件和镜像可以物理存放在仓外本地 `external/`，但不得进 Git 或上传；将 trust 与 seed 分别复制为 `external/enuma-full-ext/original-static-system.bundle` 和 `external/enuma-full-ext/data.dbr`，原件不动，两个副本的长度和摘要与上表一致。`external/` 不在设备仓内；以设备仓 `.git` 加 `--work-tree=external --no-index` 模拟检查，两个路径均匹配 `external/.gitignore:1`，不将模拟检查说成该目录本身是 Git 工作树。
+
+FD 与 DTB 均已按上表直接声明及固定 SHA-256。FD 是 `uefi-enuma` 仓的 `enumaPkg` DEBUG/CLANGPDB 固件构建产物；旧记录的构建入口为 `./unixnu build firmware`，观测候选所用固件源码为 `4db39e8fac0e6d76a1f0e9968e51f06f9b81e271`，本 profile 没有固件生成节点。它仍位于固件的 `Build/` 输出目录，固件重建可能改变文件和哈希，须核实后更新声明。本轮未测重编成本。DTB 来源是 vendor_boot 的 blob0 与 `dtbo_a` 第 07 项叠加，不是单独从 `dtbo_a` 取出的完整树。两项都未由本轮重新生成。
+
+与 r4 相比：
+
+- 不传 `rd=md0-ramblock` 是有意的。固定 XNU 的 `bsd_rooted_ramdisk()` 根据 `rd` 是否以 `md0` 开头决定；非 ramdisk 的 iPadOS 路径才执行 `FSIOC_KERNEL_ROOTAUTH` 及 owner-root 分支。这是代码条件，不是设备运行证据。
+- `XNU_OWNER_ROOT_TRUST=1` 为当前 `OWNER_CACHE_MOUNT=1` 满足官方构建门禁；`XNU_VERIFIED_ROOT_PROBE=1`、`offline-owner-root-check=1` 是当前启用的 crypto probe 接线，probe 由开关和参数共同触发，不能说 boot-arg 本身完成根认证。
+- `XNU_NATIVE_VIRTIO_BLOCK=1` 是有意的当前双存储构建选择；官方 owner-trust 门禁接受 Virtio **或** source-storage，不应表述为 owner-root 必须使用 Virtio。分派及并发语义仍须专项审查。
+- `vmm-present=1` 在 r4 的候选 board 副本中存在，而当前独立配置的 `[adt.defaults.u32]` 只写了 `sleep-disabled`，是与 r4 的漏配；确切遗漏时间未记录。本轮未补，后续补入时须另行保留 `sheng-pmgr=2` 与 `_sheng_pmgr_run` 检查：官方 `payload.check_native_root()` 在该属性存在时提前返回，不能默默丢失原预检。
+- 窗口由 r4 的 `0x20000000` 调至 `0xaa000000` 是 r22 的有意扩窗，不因 r4 对照而改回；当前新候选的分配及 UFS 行为未验证。
+- 当前 board 未包含 r4 的 OS override 移除项，合并后 OS profile 的 root compatible `J120AP` 仍在；这是另一处静态差异，本轮未改配置或判定运行效果。
+
+设备侧 `profiles/enuma-full/package.py` 在独立节点目录建立 board overlay，调用固定 `UniXNU@693f5d9cae8a408dd18b39f3f9fdc4228c934241`（BSD-2-Clause-Patent）的 `payload.build`（内部调用 `devicetree.generate`、`payload.write_volume`）和 `bootimg.build`；未改或复制共享实现。前者声明 definition 两个输出、board/OS/SoC/DTS、trust、seed、私有平台身份配置及实际工具；后者声明 payload、FD、DTB、BootShim、enuma 固件配置、mkbootimg 和实际工具。私有身份配置参与缓存键，运行时清除继承的身份环境变量。按本轮既定裁定使用默认缓存：首次生成的 ADT 256 B 随机种子随 payload 缓存固定；这不表示两次禁缓存重建必然逐字节相同。
+
+低优先级执行 `bk check inputs --profile=profiles/enuma-full/profile.json --deny-history`：100 个唯一声明、0 内容失败、0 声明历史依赖；实际解析节点顺序为 definition → payload → bootimg，6 项无构建的接线测试及 21 项 r64 测试通过（`self-checked`）。接线测试检查必要节点为子集、依赖链、profile 语法及每个声明输入的实际解析路径；新增节点不因节点数量而失败。先前 definition 测试 16 项中 1 项因旧断言失败，构建结束后的修复和复测见下文。`payload.check_args`、`bootimg.settings`、`devicetree.read_fdt` 的只读单步检查正常；声明路径检查不证明间接输入闭包。
+
+### 暖缓存、完整打包与解包（2026-12-04）
+
+按用户允许的顺序，先在 `out/bk-definition-cached-20261204-r1/` 以同一 `bk build --profile=... --to=definition --cache=on --json` 暖构建，再以 `--to=bootimg --cache=on --json` 打包，最后修测试。暖构建 63.049 秒，`executed=[]`、`reused=["definition"]`；未单独监控编译进程。打包 100.547 秒，`executed=["payload","bootimg"]`、`reused=["definition"]`。buildkit 按授权清理被替换的自身 `.suite`；未接设备。记录目录的 `out/current/` 下产物为：
+
+| 文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `definition-0.bin`（native） | 91921016 | `86f33aee3ddf672c2f06f09713bdd48f9381563650f731ab09212d180832ab8b` |
+| `definition-1.bin`（prelink） | 124764160 | `23b209a19cab5505843083343b6eeeae45908397421e1cb2cd5c14bc579b6563` |
+| `payload-0.bin` | 167772160 | `9297008e865330c9a6357cf95c4921c91bd41ec6c511a3ee471e183389bc8408` |
+| `bootimg-0.bin` | 169951232 | `0a3b0226f621d03e3672d12e7ca04fb08cce0b3c45d5efd336865b23f63b6e49` |
+
+相对 `[package] boot_partition_bytes = 201326592`，完整 boot 剩余 31375360 B。直接从 boot 镜像回读的 Android header 为 v1、page 4096；其 Android cmdline 为空。shim/FD gzip 加 vendor DTB 位于偏移 4096、大小 2171783 B，内附 vendor DTB 偏移 1198356、大小 977523 B；FAT payload 偏移 2179072、大小 167772160 B，完整摘要与 `payload-0.bin` 一致。以下偏移均从 boot 镜像起算；各 FAT 成员均为单一连续簇链，并以 `mtype` 回读及对应原始范围摘要相互核对。
+
+| FAT 成员 | boot 偏移 | 字节数 | SHA-256 |
+| --- | ---: | ---: | --- |
+| `kernel.macho` | 2856960 | 124764160 | `23b209a19cab5505843083343b6eeeae45908397421e1cb2cd5c14bc579b6563` |
+| `kernel.macho.adt` | 127621120 | 14052 | `25ee67ac59b79b23c096f85377e2ee63a63423972fbee229fd2bff16336fab13` |
+| `kernel.macho.trustcache` | 127635456 | 61356 | `7416ca4f8377146626bb284e2133c76bee6cb4e3ee0af5d648b186235a7323a7` |
+| `scratch-data.img`（initrd/seed） | 127696896 | 1142976 | `c89592f808326f7c7c831e23238050efd2f92cdb73d24c78e62190053d8e0470` |
+
+FAT 内 `unixnu.toml` 的 XNU args 原文为 `-v serial=3 pmgr=2 native-ufs-root=1 sheng-pmgr=2 offline-owner-root-check=1`；这六项逐项均来自 `configs/enuma_ufs_boot.toml` 的 `[payload].kernel_args`，由官方 `scripts/unixnu/payload.py` 的模板拼入，`package.py` 未传额外 `--kernel-arg`。该 entry 的 `initrd` 指向上述 seed。ADT 的 `/chosen/root-matching` 解析为 IOMedia UUID `04769D26-2CA0-4825-B443-E2E5F88300F2`，`/defaults` 不含 `vmm-present`。FAT 文件树只有该配置和表中四个成员，没有 restore 根文件，XNU args 也无 `rd=`；不把 seed 说成 restore 根或持久 Data。内嵌内核与本次 definition prelink 完整 SHA-256 相同，seed 与 trustcache 分别匹配已固定原件。上述均为 `self-checked`，不是设备或功能等价验证。
+
+测试修复保留 definition 的两个输出断言，检查必须节点为子集、依赖链、profile 语法及声明输入可解析且无历史路径。最终复测 definition 16/16、r64 21/21、packaging 6/6，`bk check inputs --deny-history` 100 项、0 失败、0 历史，均为 `self-checked`。修复测试会改变 definition 声明的 `scripts/` 摘要，实际 key 从 `edc5434771e266d03e0cf8719f5913076220871cf4835536326028e312d53270` 变为 `98000a6952fbb7b0fb88264c3e26c7d3cab38dd2870e1ea505fca5569749ae05`，后者不在当前缓存；因此以上完整打包先于该测试修改，不能声称最终提交输入再次命中缓存或已重建。未修改配置、官方源码或内核补丁；`vmm-present` 与保留 PMGR 预检待后续处理，独立 verifier 尚未复跑。
 
 ## 990 个旧 XNU 对象的复核（2026-12-02）
 
