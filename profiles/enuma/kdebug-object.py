@@ -59,6 +59,7 @@ def command(headers, source, output):
         argv.extend(("-I", str(path)))
     argv.extend(("-Wno-missing-designated-field-initializers", "-Wno-unused-but-set-global",
                  "--target=arm64-apple-ios17.0.0", "-MD", "-MF", str(output.with_suffix(".d"))))
+    argv.extend(core.stable_flags(output.parent))
     return objroot / "DEVELOPMENT_ARM64_BCM2837/bsd/DEVELOPMENT", argv
 
 

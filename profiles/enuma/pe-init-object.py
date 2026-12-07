@@ -56,6 +56,7 @@ def command(headers, source, output):
                  "--target=arm64-apple-ios17.0.0", "-DXNU_NATIVE_LEGACY_DISPLAY=1",
                  "-I", str(RECIPE.parent), "-iquote", str(xnu / "pexpert/arm"),
                  "-MD", "-MF", str(output.with_suffix(".d"))))
+    argv.extend(core.stable_flags(output.parent))
     return objroot / "DEVELOPMENT_ARM64_BCM2837/pexpert/DEVELOPMENT", argv
 
 

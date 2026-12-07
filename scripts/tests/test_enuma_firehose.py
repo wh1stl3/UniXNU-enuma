@@ -2,6 +2,7 @@ import importlib.util
 import json
 from pathlib import Path
 import unittest
+from unittest import mock
 
 
 DEVICE = Path(__file__).resolve().parents[2]
@@ -21,13 +22,17 @@ xnu = load("enuma_xnu_objects", "profiles/enuma/xnu-objects.py")
 
 class FirehoseTests(unittest.TestCase):
     def test_environment_keeps_git_exceptions_inside_private_tree(self):
-        env = firehose.environment(arm, xnu, Path("/tree"), Path("/work"))
+        parent = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/private/git.config",
+                  "GIT_ALLOW_PROTOCOL": "file", "GIT_NO_LAZY_FETCH": "1"}
+        with mock.patch.dict(xnu.os.environ, parent, clear=True):
+            env = firehose.environment(arm, xnu, Path("/tree"), Path("/work"))
         self.assertEqual(env["GIT_ALLOW_PROTOCOL"], "file")
         self.assertEqual(env["GIT_NO_LAZY_FETCH"], "1")
-        self.assertEqual(env["GIT_CONFIG_COUNT"], "2")
-        self.assertEqual(env["GIT_CONFIG_VALUE_0"], "/tree/.cache/linux/libdispatch")
-        self.assertEqual(env["GIT_CONFIG_VALUE_1"], "/tree/.cache/libdispatch-work")
+        self.assertEqual(env["GIT_CONFIG_GLOBAL"], "/private/git.config")
+        self.assertNotIn("GIT_CONFIG_COUNT", env)
         self.assertEqual(env["DARWIN_TRIPLE"], "arm64-apple-ios17.0")
+        self.assertIn("+-ffile-prefix-map=/work=/__enuma_build__", env["CCC_OVERRIDE_OPTIONS"])
+        self.assertIn("+-fdebug-compilation-dir=/__enuma_build__", env["CCC_OVERRIDE_OPTIONS"])
 
     def test_profile_declares_generated_inputs_and_pinned_source(self):
         profile = json.loads((DEVICE / "profiles/enuma/profile.json").read_text())

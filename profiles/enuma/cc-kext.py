@@ -35,10 +35,8 @@ def validate_sdk(archive, manifest, sha256):
 
 def environment(arm, xnu, tree, work):
     env = arm.environment(tree, xnu.build_environment(work))
-    env["GIT_CONFIG_COUNT"] = "2"
-    for index, name in enumerate(("llvm-project", "Libc")):
-        env[f"GIT_CONFIG_KEY_{index}"] = "safe.directory"
-        env[f"GIT_CONFIG_VALUE_{index}"] = str(tree / ".cache/linux" / name)
+    env["CCC_OVERRIDE_OPTIONS"] += (f" +-ffile-prefix-map={work}=/__enuma_build__"
+                                    " +-fdebug-compilation-dir=/__enuma_build__")
     return env
 
 

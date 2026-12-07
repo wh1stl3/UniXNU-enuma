@@ -28,6 +28,8 @@ class KdebugObjectTests(unittest.TestCase):
     def test_command_uses_bsd_private_flags_and_output(self):
         headers, source, output = Path("/headers"), Path("/kdebug.c"), Path("/kdebug.o")
         cwd, argv = kdebug.command(headers, source, output)
+        self.assertIn(f"-ffile-prefix-map={output.parent.resolve()}=/__enuma_build__", argv)
+        self.assertIn("-fdebug-compilation-dir=/__enuma_build__", argv)
         self.assertEqual(cwd, headers / "build/ios-obj/DEVELOPMENT_ARM64_BCM2837/bsd/DEVELOPMENT")
         self.assertEqual(argv[argv.index("-o") + 1], str(output))
         self.assertIn("BSD_KERNEL_PRIVATE", argv)

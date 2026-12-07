@@ -82,10 +82,21 @@ CONSOLE_GENERATED = {
 }
 HEADER_SUFFIXES = {".h", ".hpp", ".hh", ".hxx", ".inc", ".inl", ".ipp", ".tcc"}
 IGNORELIST_SOURCE = "/__enuma_xnu_source__"
+BUILD_PREFIX = "/__enuma_build__"
+CORE_UFS_ARCHIVE = "17b1d5727340b3bbd71f1928f906bc67afe184cc2275ea82662a8a18b5c15cdd"
+CORE_RAMBLOCK = "01524ff5137e46a0df72dc0b70870698ecda304d5d76b9828cef68103cbdd38d"
+CORE_RAMBLOCK_ARCHIVE = "34f6e62271a7ebda671468b9b59c9286ae086b6738a25be2f5eb7b41d94fde70"
+CORE_KERN_EXEC = "f406ff0ff0aadd1d7df3505ec5e4147701f03ff27d549e9a38d08802194014f2"
+CORE_VIDEO_CONSOLE = "597851b06cb9333bfc70d1f09e3d8a670582e8db7faa952f665a21343d7d2f58"
 
 
 def run(argv, **kwargs):
     subprocess.run([str(item) for item in argv], check=True, **kwargs)
+
+
+def stable_flags(work):
+    return [f"-ffile-prefix-map={work.resolve()}={BUILD_PREFIX}",
+            f"-fdebug-compilation-dir={BUILD_PREFIX}"]
 
 
 def write_headers_archive(output, source, sdk, objroot):
@@ -213,26 +224,14 @@ def shengufs(archive, output):
     header_dir = work / "headers"
     unpack_headers(archive, header_dir)
     storage = storage_headers(work, header_dir)
-    cache = DEVICE / ".cache/ufs-observation-output-20261112/target2/tree"
     verified = BASE / "kits/VerifiedRoot/include"
     policy = BASE / "drivers/VirtioMmioBlock"
-    roots = [
-        (UFS / "native", DEVICE / "out/ufs-sm8250-ustack-20261124-r64/source"),
-        (UFS / "headers", DEVICE / "out/ufs-sm8250-startroot-wip-20261118/self-check/resume-20261118-r11/merged-source"),
-        (UFS / "device", DEVICE / "package"),
-        (UFS / "ram", DEVICE / "out/ufs-sm8250-startroot-mode0-20261118-r1/self-check/ram-merged"),
-        (header_dir / "build/ios-obj", OLD_TREE / "build/xnu/ios-obj"),
-        (header_dir / "source", OLD_TREE / ".cache/xnu-work"),
-        (header_dir / "fakeroot", OLD_TREE / ".cache/fakeroot"),
-        (storage, cache / "build/storage-abi/include"),
-        (verified, cache / "kits/VerifiedRoot/include"),
-        (policy, cache / "drivers/VirtioMmioBlock"),
-    ]
-    flags = shlex.join(f"-ffile-prefix-map={new}={old}" for new, old in roots)
+    flags = shlex.join(stable_flags(output.parent))
     run([sys.executable, "-B", DEVICE / "scripts/rebuild-sheng-ufs-generated-20261202.py",
          "--xnu-source", header_dir / "source", "--headers", header_dir, "--source", UFS,
          "--toolchain", CLANG, "--ar", AR, "--storage-headers", storage,
-         "--include", verified, "--include", policy, "--cflags", flags,
+          "--include", verified, "--include", policy, "--cflags", flags,
+          "--expect-sha256", CORE_UFS_ARCHIVE,
          "--output-dir", output])
 
 
@@ -242,26 +241,23 @@ def ramblock(archive, output):
     header_dir = work / "headers"
     unpack_headers(archive, header_dir)
     storage = storage_headers(work, header_dir)
-    flags = [
-        f"-fdebug-prefix-map={{source}}={DEVICE}/out/ufs-sm8250-startroot-mode0-20261118-r1/self-check/ram-merged",
-        f"-fdebug-prefix-map={{objroot}}={OLD_TREE}/build/xnu/ios-obj",
-        f"-fdebug-prefix-map={{xnu}}={OLD_TREE}/.cache/xnu-work",
-        f"-fdebug-prefix-map={{fakeroot}}={OLD_TREE}/.cache/fakeroot",
-        f"-fdebug-prefix-map={{storage}}={OLD_VERSION_TREE}/build/storage-abi/include",
-    ]
+    flags = [*stable_flags(output.parent),
+             f"-ffile-prefix-map={{source}}={BUILD_PREFIX}/result/source"]
     run([sys.executable, "-B", DEVICE / "scripts/rebuild-ramblock-patched-20261202.py",
          "--xnu-source", header_dir / "source", "--headers", header_dir,
          "--source", BASE / "drivers/RamBlock",
          "--patch", DEVICE / "patches/isolated/ramblock-big-seed-mode1-20261202.patch",
          "--patch-tool", "/usr/bin/patch", "--storage-headers", storage, "--toolchain", CLANG,
-         "--cflags", shlex.join(flags), "--output-dir", output])
+          "--cflags", shlex.join(flags), "--expect-sha256", CORE_RAMBLOCK, "--output-dir", output])
 
 
 def bindings(archive, native, output):
     run([sys.executable, "-B", DEVICE / "scripts/rebuild-ramblock-bindings-20261202.py",
          "--base", BASE, "--native-object", native,
          "--audit", DEVICE / "scripts/data/ram-block-interface-audit.json",
-         "--toolchain", CLANG, "--ar", AR, "--cxxfilt", "/usr/bin/llvm-cxxfilt",
+          "--toolchain", CLANG, "--ar", AR, "--cxxfilt", "/usr/bin/llvm-cxxfilt",
+          "--expect-native-sha256", CORE_RAMBLOCK,
+          "--expect-archive-sha256", CORE_RAMBLOCK_ARCHIVE,
          "--output-dir", output])
 
 
@@ -354,23 +350,10 @@ def kernel_objects(archive, output):
     patched, stock = exec_inputs(work)
     console = console_inputs(work)
     owner = owner_header(work)
-    flags_exec = [
-        f"-fmacro-prefix-map={{source}}={DEVICE}/out/bootprogress-run-state-20261126-r9",
-        f"-fdebug-prefix-map={{source}}={LEGACY_EXEC}",
-        f"-fdebug-prefix-map={{stock}}={DEVICE}/out/bootprogress-proc-events-20261126-r3/stock",
-        f"-fdebug-prefix-map={owner}={DEVICE}/out/ufs-sm8250-launchd-data-20261119-r1/self-check/owner-data-volume.h",
-        f"-fdebug-prefix-map={{objroot}}={OLD_VERSION_TREE}/build/xnu/ios-obj",
-        f"-fdebug-prefix-map={{xnu}}={OLD_VERSION_TREE}/.cache/xnu-work",
-        f"-fdebug-prefix-map={{fakeroot}}={OLD_VERSION_TREE}/.cache/fakeroot",
-    ]
-    console_tree = BASE / "out/enuma/ipados-17.7.11-21H461/enuma/tree"
-    flags_console = [
-        "-ffile-prefix-map={source}=.",
-        f"-fdebug-prefix-map={{font}}={DEVICE}/out/bootprogress-display-events-20261126-r4/reference",
-        f"-fdebug-prefix-map={{objroot}}={console_tree}/build/xnu/ios-obj",
-        f"-fdebug-prefix-map={{xnu}}={console_tree}/.cache/xnu-work",
-        f"-fdebug-prefix-map={{fakeroot}}={console_tree}/.cache/fakeroot",
-    ]
+    flags_exec = [*stable_flags(output.parent),
+                  f"-ffile-prefix-map={{source}}={BUILD_PREFIX}/result/kern_exec/source/bsd/kern"]
+    flags_console = [*stable_flags(output.parent),
+                     f"-ffile-prefix-map={{source}}={BUILD_PREFIX}/result/video_console/source/osfmk/console"]
     command = [sys.executable, "-B", DEVICE / "scripts/rebuild-kernel-objects-20261202.py",
         "--xnu-source", header_dir / "source", "--baseline", OFFLINE / "xnu-b7545ced",
         "--headers", header_dir, "--exec-patch",
@@ -381,6 +364,7 @@ def kernel_objects(archive, output):
         "--font-headers", DEVICE.parent / "uefi-enuma/Silicon/Silicium/SiliciumPkg/Library/FrameBufferSerialPortLib",
         "--owner-header", owner, "--toolchain", CLANG,
         "--exec-cflags", shlex.join(flags_exec), "--console-cflags", shlex.join(flags_console),
+        "--expect-exec-sha256", CORE_KERN_EXEC, "--expect-console-sha256", CORE_VIDEO_CONSOLE,
         "--output-dir", output]
     for path in EXEC_INCLUDES:
         command.extend(("--exec-include", DEVICE / path))

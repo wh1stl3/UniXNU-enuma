@@ -46,7 +46,7 @@ def build(headers, output):
         argv[argv.index("-xc++") + 1] = str(source)
         argv[argv.index("-o") + 1] = str(obj)
         argv[argv.index("-MF") + 1] = str(obj.with_suffix(".d"))
-        argv.extend(("-I", str(PACKAGE), f"-ffile-prefix-map={output}=."))
+        argv.extend(("-I", str(PACKAGE)))
         core.run(argv, cwd=directory[1], env=env)
     state = output / "NativeKeyStoreEvents.o"
     late = output / "NativeKeyStoreEvents.late.o"

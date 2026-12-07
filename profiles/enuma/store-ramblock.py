@@ -42,8 +42,7 @@ def build(headers, output):
     command = shlex.split(lines[1])
     command[command.index("-o") + 1] = str(obj)
     command[command.index("-MF") + 1] = str(obj.with_suffix(".d"))
-    command.extend(("-DXNU_ENUMA_DATA_STORE=1", "-I", str(STORE),
-                    f"-ffile-prefix-map={output}=."))
+    command.extend(("-DXNU_ENUMA_DATA_STORE=1", "-I", str(STORE)))
     env = dict(os.environ)
     for name in ("CCC_OVERRIDE_OPTIONS", "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH",
                  "OBJC_INCLUDE_PATH", "SDKROOT", "IPHONEOS_DEPLOYMENT_TARGET",

@@ -44,15 +44,13 @@ def check_perl(path):
 
 
 def build_environment(work):
-    return {"HOME": "/root",
-            "PATH": f"{TOOL}/CommandLineTools/usr/bin:{TOOL}/bin:/usr/local/bin:/usr/bin:/bin",
-            "LC_ALL": "C", "TZ": "UTC", "PYTHONDONTWRITEBYTECODE": "1",
-            "KERNEL_BUILD_DATE": VERSION_DATE, "KERNEL_BUILD_OBJROOT": VERSION_OBJROOT,
-            "GIT_ALLOW_PROTOCOL": "file", "GIT_TERMINAL_PROMPT": "0",
-            "GIT_NO_LAZY_FETCH": "1", "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_COUNT": "1",
-            "GIT_CONFIG_KEY_0": "safe.directory",
-            "GIT_CONFIG_VALUE_0": str(work / "tree/.cache/xnu-work")}
+    env = dict(os.environ)
+    if env.get("GIT_CONFIG_NOSYSTEM") != "1" or not env.get("GIT_CONFIG_GLOBAL"):
+        raise ValueError("buildkit Git configuration is required")
+    env.update(PATH=f"{TOOL}/CommandLineTools/usr/bin:{TOOL}/bin:/usr/local/bin:/usr/bin:/bin",
+               LC_ALL="C", TZ="UTC", PYTHONDONTWRITEBYTECODE="1",
+               KERNEL_BUILD_DATE=VERSION_DATE, KERNEL_BUILD_OBJROOT=VERSION_OBJROOT)
+    return env
 
 
 def make_environment(tree):
@@ -90,6 +88,7 @@ def make_arguments(tree):
     sdk = tree / ".cache/fakeroot"
     flags = (f"{WARNINGS} -DXNU_NATIVE_PAN=1 -DXNU_SOURCE_CORECRYPTO14=1 "
              f"-DXNU_BOOT_PROGRESS=0 -ffile-prefix-map={tree}=/__enuma_build__ "
+             f"-fdebug-compilation-dir=/__enuma_build__ "
              f"-fmacro-prefix-map={xnu}=/__enuma_xnu_source__")
     return [
         "SDKROOT=iphoneos", "ARCH_CONFIGS=ARM64", "MACHINE_CONFIGS=BCM2837",
@@ -183,8 +182,9 @@ def build(output):
     output.mkdir()
     work = output / "work"
     work.mkdir()
+    env = build_environment(work)
     os.environ.clear()
-    os.environ.update(build_environment(work))
+    os.environ.update(env)
     check_perl(Path("/usr/bin/perl"))
     commands = []
     log = output / "build.log"

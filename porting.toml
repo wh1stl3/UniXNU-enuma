@@ -7,6 +7,20 @@ os_profile = "ipados-17.7.11-21H461"
 summary = "Xiaomi Pad 5 Pro 5G (SM8250-AC) iPadOS 17.7.11 bring-up. Format 2 migration started 2026-11-06: device repo + UniXNU-sm8250-common + uefi-enuma. Every area is planned until hardware evidence is recorded."
 
 [[area]]
+id = "buildkit-determinism-stage0-20261207"
+status = "planned"
+components = ["ShengUfs", "RamBlock"]
+paths = ["profiles/enuma/**", "profiles/enuma-core/profile.json", "scripts/enuma-core-node-20261202.py", "scripts/build-enuma-definition.py", "scripts/rebuild-ramblock-bindings-20261202.py", "scripts/tests/test_enuma_*.py", "scripts/tests/test_rebuild_sheng_ufs_r64.py", "docs/enuma-core-profile-20261202.md"]
+inputs = ["The current enuma profile inputs and XNU/UniXNU pins; the local buildkit working tree based on df4682173d687f517e044175ec01008fb12c7408."]
+configuration = ["Use profiles/enuma/environment.json with buildkit --environment; private Git safe directories are supplied by buildkit and deterministic archive mode is enabled."]
+procedure = ["Build the six selected objects in two fresh work directories without cache, and rebuild the core node graph three times without cache; retain original artifacts."]
+findings = ["Six selected raw and debug-stripped objects match across the two work directories. The three core builds and ordered archive members match across rounds; new core hashes are pinned while legacy script defaults remain enforced."]
+completion = ["Complete deterministic option propagation for every enuma-full compiler invocation and independently rerun the final builds and checks."]
+limits = ["UniXNU linux_env overwrites CCC_OVERRIDE_OPTIONS for enuma-full, so independent firehose and compiler runtime builds in that monolithic recipe have not been shown to receive the flags.", "No final kernel or LC_UUID comparison, device operation, or independent verifier run was performed."]
+next_action = ["Resolve the enuma-full propagation gap without modifying the read-only UniXNU checkout; rerun the recorded checks with an independent verifier."]
+evidence = [{ kind = "host", reference = "docs/enuma-core-profile-20261202.md", revision = "26feea0dc9194105a84f7227905b6c05583d55d3", command = "Two fresh selected-object builds and three cache-disabled core node-graph builds; four buildkit checks and affected Python unit suites.", result = "Working-tree self-check: six raw and stripped object pairs match; three core rounds match; inputs, delivery fixture, reuse fixture and cache fixture exit 0. The enuma-full propagation gap remains; no independent verification or device action." }]
+
+[[area]]
 id = "buildkit-live-inputs-20261205"
 status = "planned"
 components = ["ShengUfs", "RamBlock"]

@@ -79,19 +79,27 @@ class XnuObjectsTests(unittest.TestCase):
         self.assertNotIn("XNU_NATIVE_VIRTIO_BLOCK=1", " ".join(args))
         self.assertIn("-DXNU_ENUMA_KEYSTORE=1", " ".join(args))
         self.assertIn("-ffile-prefix-map=/private/tree=/__enuma_build__", " ".join(args))
+        self.assertIn("-fdebug-compilation-dir=/__enuma_build__", " ".join(args))
         self.assertIn("-fmacro-prefix-map=/private/tree/.cache/xnu-work=/__enuma_xnu_source__",
                       " ".join(args))
 
-    def test_git_safety_exception_is_limited_to_private_checkout(self):
-        env = xnu.build_environment(self.root / "work")
-        self.assertEqual(env["GIT_CONFIG_KEY_0"], "safe.directory")
-        self.assertEqual(env["GIT_CONFIG_VALUE_0"],
-                         str(self.root / "work/tree/.cache/xnu-work"))
-        self.assertEqual(env["GIT_CONFIG_GLOBAL"], "/dev/null")
-        self.assertEqual(env["GIT_ALLOW_PROTOCOL"], "file")
+    def test_git_configuration_is_inherited_from_buildkit(self):
+        parent = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/private/git.config",
+                  "GIT_ALLOW_PROTOCOL": "file", "ZERO_AR_DATE": "1"}
+        with mock.patch.dict(xnu.os.environ, parent, clear=True):
+            env = xnu.build_environment(self.root / "work")
+        self.assertEqual({key: env[key] for key in parent}, parent)
+        self.assertNotIn("GIT_CONFIG_COUNT", env)
+
+    def test_missing_buildkit_git_configuration_is_rejected(self):
+        with mock.patch.dict(xnu.os.environ, {}, clear=True):
+            with self.assertRaisesRegex(ValueError, "buildkit Git configuration"):
+                xnu.build_environment(self.root / "work")
 
     def test_xnu_version_stamp_is_fixed_and_declared(self):
-        env = xnu.build_environment(self.root / "work")
+        with mock.patch.dict(xnu.os.environ, {"GIT_CONFIG_NOSYSTEM": "1",
+                                             "GIT_CONFIG_GLOBAL": "/private/git.config"}):
+            env = xnu.build_environment(self.root / "work")
         make_env = xnu.make_environment(self.root / "work/tree")
         profile = json.loads((DEVICE / "profiles/enuma/profile.json").read_text())
         for value in (env, make_env):

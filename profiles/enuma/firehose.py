@@ -26,10 +26,8 @@ def load(name, path):
 
 def environment(arm, xnu, tree, work):
     env = arm.environment(tree, xnu.build_environment(work))
-    env["GIT_CONFIG_COUNT"] = "2"
-    for index, directory in enumerate((".cache/linux/libdispatch", ".cache/libdispatch-work")):
-        env[f"GIT_CONFIG_KEY_{index}"] = "safe.directory"
-        env[f"GIT_CONFIG_VALUE_{index}"] = str(tree / directory)
+    env["CCC_OVERRIDE_OPTIONS"] += (f" +-ffile-prefix-map={work}=/__enuma_build__"
+                                    " +-fdebug-compilation-dir=/__enuma_build__")
     return env
 
 

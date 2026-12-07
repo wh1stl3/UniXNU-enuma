@@ -461,6 +461,10 @@ class ExplicitObjectRebuildGuards(unittest.TestCase):
             self.assertIn("--no-default-config", (root / "out/bin/xcrun").read_text())
             self.assertNotIn("CPATH", commands[0][1]["env"])
             self.assertEqual(commands[1][0][0], str(root / "ar"))
+            wrong = arguments + ["--expect-native-sha256", "0" * 64]
+            with mock.patch.object(sys, "argv", wrong):
+                with self.assertRaisesRegex(ValueError, "NativeRamBlock object SHA-256 mismatch"):
+                    module.main()
 
 
 if __name__ == "__main__":

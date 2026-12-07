@@ -48,11 +48,14 @@ def retarget(record, headers, component, source, output):
                 (tree + "/.cache/fakeroot", str(headers / "fakeroot")))
     result = []
     for arg in argv:
-        if arg.startswith(("-ffile-prefix-map=", "-fmacro-prefix-map=")):
+        if arg.startswith(("-ffile-prefix-map=", "-fmacro-prefix-map=",
+                           "-fdebug-compilation-dir=")):
             continue
         for old, new in mappings:
             arg = arg.replace(old, new)
         result.append(arg)
+    result.extend((f"-ffile-prefix-map={headers.parent}=/__enuma_build__",
+                   "-fdebug-compilation-dir=/__enuma_build__"))
     return headers / f"build/ios-obj/DEVELOPMENT_ARM64_BCM2837/{component}/DEVELOPMENT", result
 
 

@@ -314,10 +314,23 @@ class DefinitionTests(unittest.TestCase):
                                  (headers / name).read_bytes())
 
     def test_environment_discards_inherited_linker_flags(self):
-        with mock.patch.dict("os.environ", {"LDFLAGS_KERNEL_ONLY": "bad", "UNIFDEF": "bad"}):
+        inherited = {"LDFLAGS_KERNEL_ONLY": "bad", "UNIFDEF": "bad",
+                     "GIT_CONFIG_GLOBAL": "/private/git.config", "GIT_CONFIG_NOSYSTEM": "1",
+                     "ZERO_AR_DATE": "1"}
+        with mock.patch.dict("os.environ", inherited, clear=True):
             env = definition.environment()
         self.assertNotIn("LDFLAGS_KERNEL_ONLY", env)
         self.assertNotIn("UNIFDEF", env)
+        self.assertEqual(env["GIT_CONFIG_GLOBAL"], "/private/git.config")
+        self.assertEqual(env["GIT_CONFIG_NOSYSTEM"], "1")
+        self.assertEqual(env["ZERO_AR_DATE"], "1")
+        self.assertNotIn("GIT_CONFIG_COUNT", env)
+
+    def test_xnu_extra_cflags_keep_warnings_and_stabilize_paths(self):
+        flags = definition.xnu_extra_cflags(Path("/private/tree"))
+        self.assertIn("-Wno-missing-designated-field-initializers", flags)
+        self.assertIn("-ffile-prefix-map=/private/tree=/__enuma_build__", flags)
+        self.assertIn("-fdebug-compilation-dir=/__enuma_build__", flags)
 
     def test_header_inputs_cover_all_manifest_blobs(self):
         profile = json.loads((DEVICE / "profiles/enuma-full/profile.json").read_text())

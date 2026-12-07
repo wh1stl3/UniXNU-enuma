@@ -313,6 +313,129 @@ for round in 1 2 3; do
 done
 ```
 
+## 阶段 0 双目录复跑命令（2026-12-07）
+
+以下命令在两个新工作目录复跑六对象比较；MIG 源和 `alternate_debugger` 来自各自本次生成树，未读取历史对象：
+
+```sh
+D=/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma
+export PYTHONPATH=/mnt/d/Code/PortingiOS/buildkit
+BK=/usr/local/bin/python3
+cd "$D"
+"$BK" -B - "$D" <<'PY'
+import importlib.util, json, os, pathlib, subprocess, sys, tempfile
+from unittest import mock
+from bk.pipeline import build_nodes, node_environment
+
+d = pathlib.Path(sys.argv[1])
+profile = d / "profiles/enuma/profile.json"
+config = json.loads(profile.read_text())
+environment = json.loads((d / "profiles/enuma/environment.json").read_text())
+names = ["vm-unix-object", "ipc-object", "mach-msg-object", "iokit-bsd-init-object"]
+config["nodes"]["selection"] = {
+    "command": [sys.executable, "-c", "import pathlib,sys;pathlib.Path(sys.argv[1]).write_bytes(b'ok')", "{out}/complete"],
+    "inputs": [{"node": name, "kind": "generated"} for name in names],
+    "outputs": ["{out}/complete"],
+}
+spec = importlib.util.spec_from_file_location("enuma_xnu", d / "profiles/enuma/xnu-objects.py")
+xnu = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(xnu)
+root = pathlib.Path(tempfile.mkdtemp(prefix="stage0-objects-verifier-", dir=d / "out"))
+print("comparison root:", root, flush=True)
+rounds = []
+for side in ("a", "b"):
+    run = root / side
+    run.mkdir()
+    work = run / "work"
+    done, executed, _ = build_nodes(profile, config, work, run / "cache",
+                                     to="selection", cache_enabled=False, environment=environment)
+    print(side, "executed:", executed, flush=True)
+    tar = done["headers"][0]
+    tree = tar.parent / "headers-work/tree"
+    obj = tree / "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT"
+    assert (obj / "mach/mach_vm_server.c").is_file()
+    parent, _ = node_environment(work, d, "headers", [], tar.parent, environment)
+    with mock.patch.dict(os.environ, parent, clear=True):
+        menv = xnu.make_environment(tree)
+    menv.update(SOURCE=str(tree / ".cache/xnu-work/osfmk") + "/",
+                RELATIVE_SOURCE_PATH="./osfmk", TARGET=str(obj) + "/")
+    command = ["/usr/bin/make", "-j8", "-f", str(obj / "Makefile"),
+               "mach_vm_server.o", "alternate_debugger.o", *xnu.make_arguments(tree)]
+    subprocess.run(command, cwd=obj, env=menv, check=True)
+    paths = {name: done[name][0] for name in names}
+    paths.update({"mach_vm_server.o": obj / "mach_vm_server.o",
+                  "alternate_debugger.o": obj / "alternate_debugger.o"})
+    stripped = {}
+    for name, path in paths.items():
+        target = run / (name + ".stripped.o")
+        subprocess.run(["/usr/bin/llvm-objcopy", "--strip-debug", str(path), str(target)], check=True)
+        stripped[name] = target
+    rounds.append((paths, stripped))
+for name in rounds[0][0]:
+    assert rounds[0][0][name].read_bytes() == rounds[1][0][name].read_bytes(), name + " raw"
+    assert rounds[0][1][name].read_bytes() == rounds[1][1][name].read_bytes(), name + " stripped"
+    print(name, "raw and stripped identical")
+PY
+```
+
 ## WSL 工具摘要更新（2026-12-05）
 
 core profile 的主机工具 SHA-256 固定当前 WSL 环境的实际文件；环境升级后若文件变化，输入门禁会失败，须核对工具后逐项更新 pin。本次 `/usr/bin/git --version` 为 `git version 2.34.1`，SHA-256 由 `07997209f4513fdee3e1eb151b1c37d56cfe37f9915d331ec37d688c6b9d3ce9` 更新为 `458b56843576f70acf9c846d54098fdb64979a45b51921e952bcb38b8c8f013b`；`python3`、`make`、`cmake`、`ninja`、`unifdef`、`llvm-ar`、`llvm-cxxfilt`、`patch` 的实际摘要仍与 profile 一致。以上为 `self-checked`。
+
+## 阶段 0：路径、归档和双目录比较（2026-12-07）
+
+本节为 `self-checked`，未接设备；独立 verifier 尚未复跑。构建使用设备仓 `26feea0dc9194105a84f7227905b6c05583d55d3` 加本轮工作树、XNU `d8b80295118ef25ac3a784134bcf95cd8e88109f`、UniXNU `693f5d9cae8a408dd18b39f3f9fdc4228c934241`；构建开始时 UniXNU 上游 HEAD 为 `f383c9fad229bee0e9b2161fd05c6eaf78bc858e`，最终检查为 `3014db88f04d6a4c8cb58220264a900eb068f51a`；本地固定基座未变。buildkit 是 `df4682173d687f517e044175ec01008fb12c7408` 加主控提供的未提交改动；`bk/pipeline.py` SHA-256 `81c4cd9fd749225c1c75262dc3d1a33bd8445bca9914b0319127fb7d41e9ad98`，`bk/cli.py` 为 `6fce368bce4c607c74332e89487cda4fc663a0d1b58175b074f8feb9e23d939c`，`bk/checks.py` 为 `0cd942ffd573e678c569e830ef89c65d126fab3f2b5b925ce3284691fbd5288b`。clang 24 的 SHA-256 为 `ef33ad671b357e1542747fd6776e32c36b01c8ad08aa29fe9f95ff7804cca8f0`；两侧均使用 LLVM 14 的 `/usr/bin/llvm-objcopy`，SHA-256 `b130d3059c778edbbdbc8933ccb55a35096f1419606ddde8f179a556c4530384`。
+
+构建时显式传入 `profiles/enuma/environment.json`，由 buildkit 生成唯一的 `GIT_CONFIG_GLOBAL`；本板包装器继承它，配置 `ZERO_AR_DATE=1`。本板 core 和独立对象以实际临时工作根映射到 `/__enuma_build__`，并传入 `-fdebug-compilation-dir=/__enuma_build__`；XNU 基础对象另保留 `/__enuma_xnu_source__` 的源码宏映射。core 输出使用本轮三次实测相同的摘要作门禁，单独重建脚本的历史默认摘要门禁未关闭。已有 `llvm-ar` 调用继续使用 `D` 模式。
+
+在 `out/stage0-compare-final2-20261207-0p02yzhv/{a,b}`，以同一 enuma profile 的 `headers`、`vm-unix-object`、`ipc-object`、`mach-msg-object`、`iokit-bsd-init-object` 节点分别构建两次，缓存关闭。比较驱动只增加依赖这四个节点的合成终点，不更改真实节点；两次实际执行节点及终点均 exit 0。每侧另在该轮 `headers` 生成的私有 XNU 树中调用同一 XNU make 规则构建 `mach_vm_server.o` 和 `alternate_debugger.o`，各 exit 0；前者来自该轮 MIG 生成源，后者源代码直接使用 `__FILE__`，对象中有 `/__enuma_xnu_source__/osfmk/arm64/alternate_debugger.c`。这两个对象是直接从生成树编译的自检，并非 `headers.tar` 的声明输出。
+
+| 对象 | 大小（字节，两侧相同） | 两侧原始 SHA-256 | 两侧 `--strip-debug` SHA-256 |
+|---|---:|---|---|
+| `vm_unix.o` | 381992 | `d4e51efb095ec9eed7ba0f20bbede52c6077799a5c95682ba645182216f37c6f` | `2c5ff5ac940bef141e94611cf44dba3b0ec75f21cdd0a13f21ac5fc524dc9979` |
+| `ipc_kmsg.o` | 310304 | `249f12994e4685d2893cf9d114efa43ccfe16a6bd5658fd8cdde16bd81bc376e` | `0ffcd62164f48151de4253b52fb2f395024c0f901188a0644bbd75c5619fe993` |
+| `mach_msg.o` | 103536 | `a999caa123f3ce7fb9c7702b93c1b1d71dea318619e523cf3b8e8abd60a50891` | `557f59978cb5d49d0bb28ccb8f3b75a827ec95c7d6ad15c388014df2693dcd3f` |
+| `IOKitBSDInit.cpo` | 322984 | `fd4e11ff4271bdd731a9d7f40bf7d76d998599f5095778c1fd07a1d650606da4` | `2e52ca1d743b32ab546ef78bdd8ce60d7de41df5339be975d8de4ddd288099e7` |
+| `mach_vm_server.o` | 141496 | `e962be9915edf846c68fd54fe80f1201c73783cbc3aec83daf07160b72426f99` | `6942fa9ab49740232129dc7e98b467c498a3706e05edaafe15fc826ff3c4b11d` |
+| `alternate_debugger.o` | 20464 | `dc85f687df4c88b94296afae15613cbb866bb99e7bba7e7c8d379a8803a93a21` | `404aa266a0eb168be0e403a5f64f812a7def583bac6b47f001528e9f2186fc6c` |
+
+六对原始对象和剥离副本均逐字节相同，无 section 差异或白名单例外。比较只作用于副本，没有改动原对象。
+
+在 `out/stage0-core-final2-20261207-m2l_6a7v/r{1,2,3}`，三轮各以 buildkit `build_nodes` 添加只依赖 `shengufs`、`ramblock-bindings`、`kernel-objects` 的合成终点，缓存关闭；每轮实际执行 `headers`、`shengufs`、`ramblock`、`ramblock-bindings`、`kernel-objects` 和终点，均 exit 0，不调用 CLI 交付。三轮摘要相同：
+
+| 产物 | 本轮 SHA-256 | 与 2026-12-05 基线 |
+|---|---|---|
+| `headers.tar` | `e42358b2f03d3807dcb59b1b2dfa05991c24d1e6d55f0bcdc3f62fbc100276cc` | 不同；先前 MIG 头扩展已改变 |
+| `libShengUfs.a` | `17b1d5727340b3bbd71f1928f906bc67afe184cc2275ea82662a8a18b5c15cdd` | 不同 |
+| `NativeRamBlock.o` | `01524ff5137e46a0df72dc0b70870698ecda304d5d76b9828cef68103cbdd38d` | 不同 |
+| `original-bindings.o` | `de7a90286512003939fc223fbf0107728b8fa890eab764172818f95353387603` | 相同 |
+| `libRamBlock.a` | `34f6e62271a7ebda671468b9b59c9286ae086b6738a25be2f5eb7b41d94fde70` | 不同 |
+| `kern_exec.o` | `f406ff0ff0aadd1d7df3505ec5e4147701f03ff27d549e9a38d08802194014f2` | 不同 |
+| `video_console.o` | `597851b06cb9333bfc70d1f09e3d8a670582e8db7faa952f665a21343d7d2f58` | 不同 |
+
+两归档的整个字节、成员名称、顺序和成员内容在三轮中均相同：`libShengUfs.a` 为 `NativeUfs.o`；`libRamBlock.a` 为 `original-bindings.o`、`NativeRamBlock.o`。新旧产物不同不自动证明行为等价。另一次无缓存运行执行了 `headers`、`store-ufs`、`store-ramblock`、`keystore` 和 `arkv-objects`；`cc-kext` 与 `firehose` 独立节点也各构建一次，均为 `self-checked`。
+
+四项检查的退出码均为 0：core `inputs --deny-history`（126 个唯一声明、0 错误、0 个按路径识别的历史依赖）、`delivery --fixture=two-rounds`、`reuse --fixture=two-boards-one-pin`、`cache --cases=warm-hit,leaf-change,corrupt-hit,clear-rebuild`；后三项为 fixture。受影响单测 96 项 exit 0。
+
+**尚未完成的第一处接线缺口**：只读 UniXNU 的 `scripts/unixnu/kernel.py:102` 会覆盖 `CCC_OVERRIDE_OPTIONS`，而完整 `enuma-full` 的 `build-firehose.sh:34` 和 `linux/prepare-xnu.py:123` 直接调用编译器。`XNU_EXTRA_CFLAGS` 已接入 full 的 XNU make，但不能据此声称上述独立库收到相同 flags；full 定义、最终链接和预链接均未构建或比较。本轮没有修改交付物的 `LC_UUID`，也没有最终内核的 UUID 字段比较；其仅比较副本可归零的规则仍以 [等价判据](build-equivalence-criteria-20261207.md) 为准。
+
+独立 verifier 可在 WSL root 运行以下四项检查，再按相同输入与环境从全新目录重建三轮 core；不要把保留的 `out/` 产物当构建输入：
+
+```sh
+D=/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma
+export PYTHONPATH=/mnt/d/Code/PortingiOS/buildkit
+BK=/usr/local/bin/python3
+"$BK" -B -m bk check inputs --profile="$D/profiles/enuma-core/profile.json" --deny-history
+"$BK" -B -m bk check delivery --fixture=two-rounds
+"$BK" -B -m bk check reuse --fixture=two-boards-one-pin
+"$BK" -B -m bk check cache --cases=warm-hit,leaf-change,corrupt-hit,clear-rebuild
+RUN=$(mktemp -d "$D/out/stage0-verifier-XXXXXXXX")
+for round in 1 2 3; do
+  for target in shengufs ramblock-bindings kernel-objects; do
+    dir="$RUN/r$round-$target"
+    mkdir "$dir"
+    (cd "$dir" && "$BK" -B -m bk build --profile="$D/profiles/enuma-core" --to="$target" --cache=off --environment="$D/profiles/enuma/environment.json")
+    sha256sum "$dir"/out/current/*.bin
+  done
+done
+```

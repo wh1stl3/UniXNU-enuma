@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -57,8 +58,10 @@ REVISIONS = {
 
 
 def environment():
+    inherited = ("HOME", "TMPDIR", "SOURCE_DATE_EPOCH", "PYTHONHASHSEED", "ZERO_AR_DATE",
+                 "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "GIT_NO_LAZY_FETCH")
     return {
-        "HOME": "/root",
+        **{name: os.environ[name] for name in inherited if name in os.environ},
         "PATH": "/home/wh1stl3/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
         "LC_ALL": "C",
         "PYTHONDONTWRITEBYTECODE": "1",
@@ -66,6 +69,15 @@ def environment():
         "GIT_ALLOW_PROTOCOL": "file",
         "GIT_OPTIONAL_LOCKS": "0",
     }
+
+
+def xnu_extra_cflags(tree):
+    return ("-Wno-reserved-identifier -Wno-pre-c11-compat "
+            "-Wno-missing-designated-field-initializers -Wno-suggest-override "
+            "-Wno-unnecessary-virtual-specifier -Wno-suggest-destructor-override "
+            "-Wno-ms-bitfield-padding "
+            f"-ffile-prefix-map={tree}=/__enuma_build__ "
+            "-fdebug-compilation-dir=/__enuma_build__")
 
 
 def check_repositories(env):
@@ -244,6 +256,7 @@ def build(out, board_config):
     overlay, output, inputs = prepare_output(out, board_config, defconfig)
     tree = output / work_path(defconfig) / "tree"
     env["PATH"] = f"{python_wrapper(out, tree)}:{env['PATH']}"
+    env["XNU_EXTRA_CFLAGS"] = xnu_extra_cflags(tree)
     common = ["-D", str(overlay), "--out", str(output), "--local-module", f"soc:sm8250={SOC}"]
     runs = [
         run("defconfig", ["./unixnu", "defconfig", defconfig, *common], out, env),

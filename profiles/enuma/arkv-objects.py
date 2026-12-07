@@ -64,7 +64,7 @@ def build(headers, output):
                                (console_case, console_src, "video_console.o")):
         cwd, command = recorded_command(case, source, output / name)
         command.extend(("-DXNU_ENUMA_DATA_STORE=1", "-I", str(STORE),
-                        "-I", str(PACKAGE), f"-ffile-prefix-map={output}=."))
+                        "-I", str(PACKAGE)))
         core.run(command, cwd=cwd, env=env)
     for name in PROBES:
         obj = output / (name + ".o")

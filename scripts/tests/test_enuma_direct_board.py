@@ -36,7 +36,9 @@ class DirectBoardTests(unittest.TestCase):
         self.assertIn("-fsanitize-ignorelist=/headers/build/ios-obj/san/list", args)
         self.assertIn("/headers/source/bsd", args)
         self.assertIn("/headers/fakeroot/usr/local/include", args)
-        self.assertFalse(any(a.startswith(("-ffile-prefix-map=", "-fmacro-prefix-map=")) for a in args))
+        self.assertIn("-ffile-prefix-map=/=/__enuma_build__", args)
+        self.assertIn("-fdebug-compilation-dir=/__enuma_build__", args)
+        self.assertFalse(any(a.startswith("-fmacro-prefix-map=") for a in args))
         self.assertFalse(any("/private/xnu-tree" in a for a in args))
 
     def test_watchdog_flags_preserve_candidate_configuration(self):

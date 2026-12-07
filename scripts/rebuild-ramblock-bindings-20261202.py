@@ -30,9 +30,10 @@ def main():
     parser.add_argument("--cxxfilt", type=Path, required=True)
     parser.add_argument("--expect-sha256", default=BINDINGS_SHA256)
     parser.add_argument("--expect-archive-sha256", default=ARCHIVE_SHA256)
+    parser.add_argument("--expect-native-sha256", default=NATIVE_SHA256)
     parser.add_argument("--output-dir", type=Path, required=True)
     args = parser.parse_args()
-    if digest(args.native_object) != NATIVE_SHA256:
+    if digest(args.native_object) != args.expect_native_sha256:
         raise ValueError("NativeRamBlock object SHA-256 mismatch")
     output, base = args.output_dir.absolute(), args.base.absolute()
     output.mkdir(parents=True, exist_ok=False)

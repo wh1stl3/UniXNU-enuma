@@ -62,8 +62,9 @@ def build(output):
     work = output / "work"
     work.mkdir()
     xnu = load("enuma_xnu_objects", DEVICE / "profiles/enuma/xnu-objects.py")
+    env = xnu.build_environment(work)
     os.environ.clear()
-    os.environ.update(xnu.build_environment(work))
+    os.environ.update(env)
     xnu.check_perl(Path("/usr/bin/perl"))
     commands = []
     log = output / "build.log"
