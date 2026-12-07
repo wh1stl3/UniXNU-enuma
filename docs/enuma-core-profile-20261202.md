@@ -439,3 +439,50 @@ for round in 1 2 3; do
   done
 done
 ```
+
+## 阶段 1：声明输入隔离尝试（2026-12-07）
+
+状态 `self-checked`，未完成；未接设备、未创建 claim、未 push。阶段 0 提交为 `a08b7e7955c391d415bfee0eb6cc62259ca140e8`，提交后 `porting-record.py check --device ../enuma/UniXNU-enuma --base origin/main` exit 0，检查 66 个区域。
+
+WSL 无 `bwrap`；`unshare --map-root-user --mount` 可创建命名空间并挂载 tmpfs，`chroot` 也可用。但 user namespace 的 root 无法穿过仅属主可访问的 `/home/wh1stl3`；测试性包装器因此使用 WSL root 的私有 mount 和 network 命名空间，进入 chroot 后移除全部 capability。`scripts/enuma-sandbox-20261207.py` 只挂节点声明的路径、生成输入、节点私有输出及 buildkit 生成的 Git 配置；目录声明中的内容仍整体可见。`profiles/enuma/sandbox-runtime.json` 显式补充运行时并遮蔽 Python `site-packages`，未挂整个 `/usr` 或 `/lib`。缓存复用已关闭；这个包装器没有接入默认 profile。
+
+原 `profiles/enuma/profile.json` 的 `headers` 节点声明了 Python 可执行文件，但没有声明 ELF 加载器 `/lib64/ld-linux-x86-64.so.2`；不补充时在启动解释器处报 `ENOENT`。`ldd /usr/local/bin/python3` 还列出 `/lib/x86_64-linux-gnu/` 下的 `libpthread.so.0`、`libdl.so.2`、`libutil.so.1`、`librt.so.1`、`libm.so.6` 和 `libc.so.6`；Python `sys.path` 包含 `/home/wh1stl3/.local/opt/python3.11/lib/python3.11`。这些原 profile 未声明的运行时被分别 pin 到上述补充声明中，不代表其余输入闭合。第一次补充后还发现沙盒投影不能压平解释器符号链接：平铺会使 Python 找不到标准库；现保留解释器别名并投影其真实文件。
+
+选取 `keystore`、`store-ramblock`、`iokit-bsd-init-object`、`ipc-object`、`mach-msg-object` 和 `vm-unix-object` 时，前置 `headers` 实际进入 `inputs/enuma-core-ext/headers-20261202/regen.py:29`，在复制已声明的 `UniXNU/scripts/add-gpu-plugin-data.py` 到私有输出时返回 `EPERM`。源和目标在 DrvFS 的 `stat` 均显示 UID/GID `1000:1000`；节点已清除 capability，具体失败 syscall 尚未追踪。这不是预期的「缺少声明输入」失败，因此停止而未绕过访问拒绝。当前对象编译成功 0、失败 0、未开始；一个前置节点失败，尚未定义或构建要求的 30–50 对象子集，也没有进行第二轮同等构建。随后仅关闭未验证的缓存选项并修正测试，最终包装器未再次运行真实构建。
+
+`python3 -B -m unittest discover -s scripts/tests -p test_enuma_sandbox_20261207.py -v` 在 WSL root 执行 4 项、exit 0；合成 fixture 检查未声明文件不可见、声明文件不可写、遮蔽目录不可见、私有输出可写及解释器别名。没有证明全部节点、运行时依赖或缓存闭包；独立 verifier 尚未复跑。
+
+解决上述输出权限阻塞后，再定义覆盖 MIG 生成对象、C++、`__FILE__`、keystore 和 RamBlock 的 30–50 对象子集，并在完全相同的声明下无缓存构建两次。独立 verifier 应先重跑上述单测，再复跑实际选定的最终隔离构建；当前没有成功的完整子集构建命令可交付。
+
+## 阶段 1：ext4 隔离子集（2026-12-07）
+
+状态 `self-checked`；本节更新上一节的未完成状态，未接设备、未创建 claim、未提交或 push。`strace` 配合 `setpriv --bounding-set=-all` 复现了旧失败：`shutil.copy2` 对 `/mnt/d` 输出调用 `utimensat` 设置源文件时间，返回 `EPERM`；同一源文件复制到 `/var/tmp` 的同一调用成功。`/mnt/d` 为 WSL DrvFS/9p，目标显示属主 UID 1000；去掉 capability 的进程为 UID 0，在该目标上不能设置显式时间。保留 root capability 时 DrvFS 对照成功，ext4 新文件属主为 UID 0。没有修改源文件或放宽节点 capability。
+
+`scripts/enuma-sandbox-20261207.py` 要求 buildkit 工作目录在 ext4；每个节点将其 `/mnt/d` 声明输入复制到工作目录旁的独立 ext4 staging，再按原绝对路径逐项只读 bind 到 tmpfs chroot。其他声明路径和节点生成输入也只读 bind，节点输出在 ext4 上可写；只额外挂载明确声明的 `/dev/null` 和 buildkit 生成的 Git 配置，不挂整个宿主 `/usr`、`/lib` 或 `/proc`。实际动作使用 `unshare --mount --net --fork`，`chroot` 后清空 capability 并设置 no-new-privileges；节点环境来自 `profiles/enuma/environment.json` 和 buildkit 的受控环境，Python `site-packages` 被遮蔽。驱动自身在沙盒外读取 profile、核对输入摘要和复制导出产物；缓存关闭。staging 和失败工作树保留在各 `/var/tmp/enuma-sandbox-20261207-*/work/` 下。
+
+原 profile 的未声明文件输入累计清单及 SHA-256 见 `profiles/enuma/sandbox-runtime.json`：129 个独立路径，加单独列出的 `/dev/null`。其中 `/usr/local/bin/python3` 已是原 `headers` 输入，但原 `keystore` 和 `store-ramblock` 未声明；其余 128 个路径不是原 `headers` 声明。这份清单包括前述 Python 加载器、六个动态库及标准库，以及 Git 的 `libpcre2-8`/`libz`、`git-upload-pack`、shell、CMake 动态依赖与 `/usr/share/cmake-3.22`、宿主 Clang 14 与头/链接资源、Perl 运行库、MIG/IIG 及 XNU make 使用的宿主工具。部分路径是在失败中实际观察到，另一些依 `ldd` 或现有 make 规则补齐；不能声称 129 项均已逐一动态读取。`/usr/include`、CMake/Perl/LLVM 资源等以目录整体 pin 和暴露，目录内文件并未逐个缩小。
+
+初次完整子集尝试中，33 个 XNU 对象完成后，`keystore` 因实际解析到的 `/usr/local/bin/python3` 未声明而被包装器拒绝；补 pin 后重新从空工作目录进行两轮。`scripts/enuma-sandbox-subset-20261207.py` 从当轮源码独立生成头和 MIG 源，逐个构建固定的 33 个 XNU 对象，含 `mach_vm_server.o` 与使用 `__FILE__` 的 `alternate_debugger.o`；另外通过原节点生成两个 keystore C++ 对象、`NativeRamBlock.o` 和 `original-bindings.o`。两轮各 **37/37 对象、0 失败**，另生成两个归档；在隔离环境下，仅凭所列声明文件输入即可构建这一子集。两轮均重新执行 `sandbox-xnu-subset`、`headers`、`keystore`、`store-ramblock` 和选择终点，无缓存复用；39 件导出产物逐字节相同，`alternate_debugger.o` 含 `/__enuma_xnu_source__/osfmk/arm64/alternate_debugger.c`。逐目标退出状态及产物分别在 `out/enuma-sandbox-subset-20261207-r2/`、`out/enuma-sandbox-subset-20261207-r3/` 的 `xnu-results.json` 和同目录对象中。
+
+五项单测 exit 0：测试包括 DrvFS 输入确实复制到 ext4、声明输入只读、未声明文件不可见且不可打开、缺失的声明输入失败、遮蔽目录不可见、`/dev/null` 可用、宿主 loopback 监听可从宿主连接而不能从沙盒连接，以及私有输出可写。两轮成功只表明本次可见文件集合足以完成所选动作，不证明未尝试打开其他不存在的路径，也不证明输入集合最小或完整构建闭包。`regen.py:96,105-106` 仍从内核读取物理内存与 CPU 数量，进程还可读取时钟；它们不是上述文件声明，故此结果不宣称整个构建具有无条件 hermetic 性。早期诊断构建曾出现约 49 秒的 make 时钟偏斜告警，成因未查。
+
+开始时 UniXNU 固定 HEAD 为 `693f5d9cae8a408dd18b39f3f9fdc4228c934241`、远程 HEAD 为 `3014db88f04d6a4c8cb58220264a900eb068f51a`；两轮后固定 HEAD 不变，远程 HEAD 为 `0ae5817064e64896e2bdb1b73ec5bbce6d7d68ff`，未更新固定基座。独立 verifier 尚未复跑。
+
+独立 verifier 可在 WSL root 下使用新目录复跑：
+
+```sh
+D=/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma
+export PYTHONPATH=/mnt/d/Code/PortingiOS/buildkit
+BK=/usr/local/bin/python3
+"$BK" -B -m unittest discover -s "$D/scripts/tests" -p test_enuma_sandbox_20261207.py -v
+RUN=$(mktemp -d /var/tmp/enuma-sandbox-verifier-XXXXXXXX)
+DEST=$(mktemp -d "$D/out/enuma-sandbox-verifier-XXXXXXXX")
+for n in 1 2; do
+  "$BK" -B "$D/scripts/enuma-sandbox-20261207.py" build \
+    --profile "$D/profiles/enuma/profile.json" \
+    --environment "$D/profiles/enuma/environment.json" \
+    --runtime "$D/profiles/enuma/sandbox-runtime.json" \
+    --work "$RUN/$n/work" --subset --export "$DEST/$n"
+done
+diff -r "$DEST/1" "$DEST/2"
+```

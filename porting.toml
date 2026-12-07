@@ -7,6 +7,20 @@ os_profile = "ipados-17.7.11-21H461"
 summary = "Xiaomi Pad 5 Pro 5G (SM8250-AC) iPadOS 17.7.11 bring-up. Format 2 migration started 2026-11-06: device repo + UniXNU-sm8250-common + uefi-enuma. Every area is planned until hardware evidence is recorded."
 
 [[area]]
+id = "buildkit-input-isolation-stage1-20261207"
+status = "planned"
+components = []
+paths = ["scripts/enuma-sandbox-20261207.py", "scripts/enuma-sandbox-subset-20261207.py", "scripts/tests/test_enuma_sandbox_20261207.py", "profiles/enuma/sandbox-runtime.json", "docs/enuma-core-profile-20261202.md"]
+inputs = ["The enuma node profile, controlled environment, fixed toolchain and separately pinned sandbox Python runtime."]
+configuration = ["Experimental WSL ext4 workspace with copied DrvFS inputs, private mount and network namespaces, chroot, read-only declared inputs, writable per-node output and dropped capabilities; caching is disabled."]
+procedure = ["Run filesystem and network isolation fixtures and build the same 37-object subset twice without connecting a device."]
+findings = ["The original DrvFS copy fails at utimensat after capability removal; the same copy succeeds on ext4. The original node declarations omit the supplemental runtime and host tools listed in profiles/enuma/sandbox-runtime.json.", "Two isolated builds each produced 37 selected objects and two archives; all 39 exported artifacts matched byte-for-byte."]
+completion = ["Independently rerun the isolation fixtures and both builds; the experiment remains self-checked only."]
+limits = ["The supplemental file declares 129 paths, including whole pinned directories, plus /dev/null; it does not prove minimal file dependencies.", "The build still receives kernel-provided clock, CPU and memory information; no full kernel, device operation or independent verifier run is claimed."]
+next_action = ["Have an independent verifier rerun the commands in docs/enuma-core-profile-20261202.md; keep caching disabled until the broader dependency boundary is resolved."]
+evidence = [{ kind = "host", reference = "docs/enuma-core-profile-20261202.md", revision = "a08b7e7955c391d415bfee0eb6cc62259ca140e8", command = "python3 -B -m unittest discover -s scripts/tests -p test_enuma_sandbox_20261207.py -v; two sandbox --subset builds", result = "Working-tree self-check: five fixture tests exit 0; two cache-disabled ext4 sandbox builds produce 37/37 objects and two archives each, with 39/39 exported artifacts identical. Independent verification is pending." }]
+
+[[area]]
 id = "buildkit-determinism-stage0-20261207"
 status = "planned"
 components = ["ShengUfs", "RamBlock"]
