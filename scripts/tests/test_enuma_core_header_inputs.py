@@ -6,6 +6,8 @@ from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
+from types import SimpleNamespace
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "prepare-enuma-core-ext-20261202.py"
@@ -175,6 +177,39 @@ class CoreHeaderInputsTest(unittest.TestCase):
         self.assertEqual((extracted / "fakeroot/sdk-link.h").read_text(), "sdk.h")
         self.assertEqual((extracted / "build/ios-obj/san/kasan-blacklist-arm64").read_text(),
                          f"src:{extracted}/source/osfmk/a.c\nsrc:{extracted}/source/san/b.c\n")
+
+    def test_mig_uses_configured_xnu_build_rule_and_archives_kernel_headers(self):
+        node_path = SCRIPT.parent / "enuma-core-node-20261202.py"
+        node_spec = importlib.util.spec_from_file_location("core_mig_headers_test", node_path)
+        node = importlib.util.module_from_spec(node_spec)
+        node_spec.loader.exec_module(node)
+        source, sdk, objroot = (self.root / name for name in ("source", "sdk", "objroot"))
+        dest = objroot / "DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT"
+        for path in (source, sdk, dest):
+            path.mkdir(parents=True)
+        regen = SimpleNamespace(XNU=source, SDK=sdk)
+        with patch.object(node, "run") as run:
+            node.generate_mig_headers(regen, objroot)
+        args, kwargs = run.call_args
+        self.assertEqual(args[0], ["make", "-f", dest / "Makefile", "build_all_recurse_into_mach",
+                                   "build_all_recurse_into_device"])
+        self.assertEqual(kwargs["cwd"], dest)
+        self.assertEqual(kwargs["env"]["SRCROOT"], str(source))
+        self.assertEqual(kwargs["env"]["SOURCE"], f"{source}/osfmk/")
+        self.assertEqual(kwargs["env"]["MIGCOM"], "/opt/unixnu-linux/CommandLineTools/usr/libexec/migcom")
+        self.assertEqual(kwargs["env"]["CURRENT_ARCH_CONFIG"], "ARM64")
+        (dest / "mach").mkdir()
+        (dest / "device").mkdir()
+        (dest / "mach/resource_notify.h").write_text("generated\n")
+        (dest / "mach/resource_notify_user.c").write_text("not archived\n")
+        (dest / "device/device_server.h").write_text("generated\n")
+        archive = self.root / "mig.tar"
+        node.write_headers_archive(archive, source, sdk, objroot)
+        with tarfile.open(archive) as tar:
+            names = tar.getnames()
+        self.assertIn("build/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/mach/resource_notify.h", names)
+        self.assertIn("build/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/device/device_server.h", names)
+        self.assertNotIn("build/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/mach/resource_notify_user.c", names)
 
     def test_ignorelist_rejects_missing_source_prefix(self):
         node_path = SCRIPT.parent / "enuma-core-node-20261202.py"

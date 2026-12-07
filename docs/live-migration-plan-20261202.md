@@ -2,6 +2,162 @@
 
 状态：`self-checked`，本文记录离线分析和后续验收规格；完整候选尚未迁移。2026-12-03 调整全量迁移判据：功能等价加一次另获授权的上机验证，不要求历史对象或镜像逐字节相同。此前的中断构建和已完成的局部字节对照仍是历史事实，不代表全量构建成功；未接设备。
 
+## ARKV 目标与输入门禁（2026-12-06）
+
+用户确定目标为 `candidates/enuma-data-store-20261201/build.py --enable --arkv`，并保留 25 个历史 source-copy。历史 `out/data-arkv-rebuild-20261201-on1/boot.img` 实测 SHA-256 为 `1d804bd9100b07ba69908e46615ec2f8758109479b871a7ae5e6d7f1bf718194`；从 boot header 定位的 ramdisk SHA-256 为 `1d0033f0d48515d5b7b35c635198198fe952a3d9282000f9dde05a164a3718c7`，与对应 payload 文件相同。从该 payload 读取的 `unixnu.toml` 与该目录暂存配置逐字节一致，SHA-256 `17bd4c371a9c3204f4868fc62a8493fca02f5dbb7d905144fa92efccf8e26afa`。
+
+此历史构建不是根目录 `board.toml` 的 stub 默认配方。`candidates/bootprogress-live-banner-20261128/build.py:458-516` 从 presenter-skip 历史镜像复用 FAT、ADT、trustcache、seed 和 boot kernel，以 `out/ufs-sm8250-fp-20261124-r65/device/board.toml` 获取 bootimg 设置；旧 FAT 中既有配置为启动参数基线。`live.py:269-320,323-340` 在开启版替换真实 ShengUfs 与 RamBlock 归档并暂存开启版对象，`build.py:270-287,290-306` 追加 `sheng-data-persist=2`，ARKV 禁止 reset。实际 FAT 配置还保留原 trace 与两个 fixup；当前根目录 `board.toml` 的 `store_provider = "stub"` 和 restore 根 UUID 不能作为该候选的有效运行配置。
+
+根目录 `board.toml` 内容未改；其原 inventory pin `ff9d1bec8c75f91c510845500b2110ed1c7790a4fec660a6bb067db6afa5540b` / 9189 B 已在 profile 和 inventory 两处刷新为 `15e18f8023c60d4f99b62370b9bde6e88e61e4cda3477ae2637e0cdb9b57c1f5` / 9601 B，并重算 inventory 自身 pin。该 pin 仅约束当前文件，不改变历史候选配置。
+
+25 个 source-copy 的原路径、SHA-256 和大小仍在 `inputs/enuma-legacy/inventory.json` 中，逐项复核均匹配：20 个是 `live.py:271-278` 的 keystore 源码及复制的 19 个 `.h`/`.inc`，另外 5 个是 `live.py:289-302` 的 RamBlock 源码和头。当前 wildcard 的 19 项与 inventory 集合完全一致。它们由现有 inventory 检查声明，**尚未接入可执行节点图**，不能将声明检查说成编译或链接。
+
+在临时目录用 core 的前态和 `patches/isolated/kern-exec-keystore-20261202.patch`、`patches/isolated/ramblock-big-seed-mode1-20261202.patch` 以 `--fuzz=0` 应用，生成的两个源文件分别与历史输入逐字节一致，SHA-256 为 `2fef02c0dd2629119d9767537d73017087ac9d83c4005607e3b933b86826e34c` 和 `d8fc8fc54d382fca49a6ee05c01e702032b1c8bd88b906701258f25c031f12b9`。开启版仍须运行 `stage_exec(..., arkv=True)` 和 `stage_ram`；本轮在内存运行两者，与历史开启版暂存源逐字节一致，SHA-256 分别为 `653f54ab2d0796d54ced650b62996f323ca8db4852ba52fe718296983dc276de` 和 `ca3c3ab52267c8e567268dc9e6446845636b41f2d118c84caab8bd4f54957317`。这不是对象或完整内核重建。
+
+使用 buildkit `df4682173d687f517e044175ec01008fb12c7408` 重跑 `bk check inputs --profile=profiles/enuma/profile.json --cache=empty`，首个剩余失败是 `inputs/enuma-legacy/inventory.json:6186` 的 `scripts/replace-sheng-ufs-r64.sh`：历史 pin 为 `3b9a392ccf97e9171754706799fcaacc672a4fa3951845fedb1c3b4c8baa8222` / 295 B，对应设备仓 `7241641`；当前文件为 `d8f96836aedf4afec62a3d7ff269ada8607d63703b715662701f794805f47a36` / 770 B，包含后续 provider 选择。共 532 个唯一声明、1 个内容失败、433 个历史依赖，exit 1；`--deny-history` 也退出 1。该脚本属于 inventory 标注的 board archive recipe，不是上述 live overlay 直接使用的重建器；未擅自刷新或移除该 pin。根据首个阻塞停止，未迁移链接、预链接或打包节点，也未生成新产物；需先明确该脚本的 pin 和消费关系如何处理。
+
+`test_enuma_data_store.py DataStoreCandidate.test_boot_arguments -v` 的 1 项和 `test_enuma_data_ark_metadata.py -v` 的 5 项均为 `self-checked`。按历史文档使用 `origin/feat/step10-ramblock-probe` 的记录检查因本地已无该远端引用而退出 1；确认当前 `origin/HEAD` 指向 `origin/main` 后，以 `--base origin/main` 重跑，65 个 area 检查通过；该工具的差异检查比较 `origin/main..HEAD`，不覆盖未提交工作树。未运行最终完整构建或独立 verifier。
+
+### Board archive 与目标候选的清单分域（2026-12-06）
+
+`inputs/enuma-legacy/inventory-board-archive.json` 保存 `scripts/replace-sheng-ufs-r64.sh` 原路径、`board.toml archive recipe` 消费者、历史来源、295 B 和 SHA-256 `3b9a392ccf97e9171754706799fcaacc672a4fa3951845fedb1c3b4c8baa8222`，标为设备仓 `7241641` 的历史版本；未把旧 pin 换成当前摘要。旧版直接执行 `rebuild-sheng-ufs-r64.py`；当前脚本为 770 B、SHA-256 `d8f96836aedf4afec62a3d7ff269ada8607d63703b715662701f794805f47a36`，先选择 provider，stub 分支检查归档后退出，非 stub 分支检查 RamBlock 后执行 `build-enuma-r64-observation.py --mode default`，属于后续 provider 选择改动。
+
+`profiles/enuma-full/profile.json` 的 `definition` 节点声明该 archive 清单作为来源记录，并单独声明当前脚本作为实际源码输入；buildkit 对有节点的 profile 只检查清单文件本身，不展开其中的历史脚本 pin。目标 `profiles/enuma/profile.json` 仍引用更新摘要后的 `inputs/enuma-legacy/inventory.json`，不引用 board archive 清单或被移出的脚本；`live.py:230-267` 直接加载并调用 `rebuild-sheng-ufs-r64.py`。25 个 source-copy 保留。
+
+WSL root 下使用 buildkit `df4682173d687f517e044175ec01008fb12c7408`，`bk check inputs --profile=profiles/enuma/profile.json --cache=empty` 为 **531 个唯一声明、0 内容失败、433 个历史依赖，exit 0**（`self-checked`）。比先前 532 少一项是因为移出 board archive 脚本，不代表历史依赖或实际读取闭包已消除。definition 测试 22 项为 `self-checked`，包括清单分域回归。
+
+在新目录 `out/live-migration-check-20261206-r1/` 按本方案执行 `bk build --profile=profiles/enuma --to=link-support --cache=off`，exit 2：`bk: error: unknown node: link-support`。目标 profile 当前没有 `nodes`，只有输入清单和非构建适配器的工具描述；`link-support`、候选变体对象及基础对象闭包尚未接入，链接、预链接和打包均未执行，未生成新镜像。未将其他 profile 或历史产物作为替代输入。
+
+另行对 `enuma-full` 运行 `bk check inputs --deny-history`，首个失败为 `profiles/enuma-full/profile.json:135` 的 `/usr/bin/git`：声明 SHA-256 `07997209f4513fdee3e1eb151b1c37d56cfe37f9915d331ec37d688c6b9d3ce9`，本机 git 2.34.1 为 `458b56843576f70acf9c846d54098fdb64979a45b51921e952bcb38b8c8f013b`。本轮未修改该独立工具 pin，也未完整检查该 profile 的其余声明。
+
+### ARKV 组件节点及首个下游阻塞（2026-12-06/07，`self-checked`）
+
+`profiles/enuma/profile.json` 仍为 `blocked`。复用 buildkit `df4682173d687f517e044175ec01008fb12c7408`（MIT）与 core 的头生成及编译前态，新增的节点和实际输出如下；`link-support` 仅汇总组件，**不是完整 XNU 链接闭包**：
+
+| 节点 | 输入 | 输出 |
+|---|---|---|
+| `headers` | 与 core 相同的固定 XNU/series、工具、外部头生成输入 | `headers.tar` |
+| `store-ufs` | `headers`、r64 源、候选 `stage` / `stage_commands` / `stage_ufs`、store 报告头、编译工具及 ABI 头 | 启用版 `NativeUfs.o`、`libShengUfs.a` |
+| `store-ramblock` | `headers`、固定 RamBlock 源与 big-seed 补丁、`stage_ram`、固定 bindings 生成器和接口审核输入 | 启用版 `NativeRamBlock.o`、原始 bindings、`libRamBlock.a` |
+| `keystore` | `headers`、core C++ 编译前态、`UniXNU/AppleKeyStoreState@8c70daf814aafdf4a3d35e40dde0322655fd0a83`（BSD-2-Clause-Patent）、本板 probe 和既有 late 处理 | late 对象、probe 对象、`libAppleKeyStoreState.a` |
+| `arkv-objects` | `headers`、core 内核对象前态、`stage_exec(..., arkv=True)`、panel/raster 变换、两个 package 源和报告头 | `kern_exec.o`、`video_console.o`、`EnumaDataArkv.o`、`EnumaDataArkMetadata.o`；探针导入检查包含只读/worker 符号且禁止原候选列出的 VFS 写符号 |
+| `link-support` | 以上四个组件节点的 12 个实际输出 | 12 个组件文件和含逐项摘要的 `components.json`；`link_closure_complete=false` |
+
+新增图启用后，buildkit 的输入检查转而只检查节点输入，**不再展开原 531 项顶层 inventory**。`bk check inputs --profile=profiles/enuma/profile.json --deny-history` 实测 146 个唯一节点声明、0 失败、0 个按声明路径识别的历史依赖；此计数不是历史 inventory 或间接读取闭包的结论。原 25 个 source-copy 和 inventory 均未删除。buildkit 将最后一个已声明节点当成完整目标，故其交付 manifest 的 `partial=false` 只描述当前组件图，并不表示 boot 配方完整；组件清单有显式 false 标记且 profile 仍为 blocked。
+
+逐阶段无缓存构建依次执行 `headers`、`store-ufs`、`arkv-objects`、`store-ramblock`、`keystore`；最后在 `out/arkv-node-selfcheck-20261206-TrFXSH51/` 运行 `bk build --profile=profiles/enuma --to=link-support --cache=off --json`，六个节点实际执行、无复用、exit 0。单独构建和合并图构建各自产出的同名组件摘要一致。最初 `store-ramblock` 构建在 `profiles/enuma/profile.json` 的 `ram-block-interface-audit.json` 声明被拒绝：抄录摘要多一个 `e`，长度 65；已按实物和 core 的 64 位摘要修正并重跑成功。
+
+| 输出 | 本次 SHA-256 | 与历史 ARKV 候选的对照 |
+|---|---|---|
+| `headers.tar` | `7b2201d7577aa638aa94c7ad35b81d5fea2e501f5f863e6592dbc3c2d1a231ed` | 与已验证 core 归档一致 |
+| `NativeUfs.o` | `cb59015fc4a1b74ea8c68074a811694abd617d3a461c664351069db7f46e39d4` | 相同 |
+| `libShengUfs.a` | `928bda98c27fd7bd409ac697f5178af09b5c0f56a1e0372aac8008b7f1dc045e` | 相同 |
+| `NativeRamBlock.o` | `6e344e319a6868d7c1e212d6ee8e9326fd4ce7a39e4e65797f84cf6b5430f316` | 不同，非调试 section 内容相同 |
+| `ramblock-bindings.o` | `de7a90286512003939fc223fbf0107728b8fa890eab764172818f95353387603` | 与 core 对应 bindings 一致 |
+| `libRamBlock.a` | `b7f34ac84a83b1d942d6f13380f9c8c59628422219dcd4141eb1d4f6a56d8ec4` | 不同，成员 `NativeRamBlock.o` 不同 |
+| `NativeKeyStoreEvents.late.o` | `fbfed298aac9610b688bccafd0d360ffe4136826c63b8a34f8784464c4e8906d` | 不同，非调试 section 内容相同 |
+| `EnumaKeyStoreProbe.o` | `f0d4e52908f20923315022ff020e9d24ce81a420c4a9b9853525f685599d7677` | 不同，非调试 section 内容相同 |
+| `libAppleKeyStoreState.a` | `a195c9345c343f2d93d514c573f41b216d6af6cac016d06d40573bb5b46cc58e` | 不同，两个成员不同 |
+| `kern_exec.o` | `a3974a46301af4c6f0a763814fd05ada355f324c38f36b6c145227764b79f95f` | 不同，非调试 section 内容相同 |
+| `video_console.o` | `5d5a261b962343f40da931e2e3d34cfc9e3ae7cf4b00e229018cc129e0e2fd20` | 不同，非调试 section 内容相同 |
+| `EnumaDataArkv.o` | `137dcd187bffa19cb9fd215f2cbeb3a180423cf20b8b649d0a4a8b4a7b234be7` | 相同 |
+| `EnumaDataArkMetadata.o` | `0dcc7e1ae14fe8d0dbecd957ffefcec9da0c71bfd0281e7ce21da3710a0a8ae3` | 相同 |
+| `components.json` | `46bedcfd2da39a9159ee77d3b7c05cb8102866949d43af670d29ee3d22845272` | 新增清单，无历史对应 |
+
+比较所列五个不同对象的非 `__DWARF`、非 zero-fill section，内容均一致；未比较全部重定位和符号语义。`kern_exec.o`、`video_console.o`、`NativeRamBlock.o` 的 DWARF 源路径和构建目录与历史对象不同，构成已观察到的差异；`llvm-objcopy --strip-debug` 后五个对象仍不相同，其他元数据差异未定位，不能声称只差调试信息或运行时等价。
+
+继续执行 `bk build --profile=profiles/enuma --to=definition --cache=off --json` 时 exit 1，首个下游阻塞为 `unknown node: definition`。本轮尚未重建剩余 XNU 基础对象、13 个候选替换对象和直接链接库，未实现或执行 native link、prelink、payload、ramdisk 或 bootimg，故没有可与目标 `1d804bd9100b07ba69908e46615ec2f8758109479b871a7ae5e6d7f1bf718194` 比较的新镜像。没有用旧 boot/FAT 或 observation 内核代替。
+
+`enuma-full` 的 `/usr/bin/git` pin 已由 `07997209…` 更新至当前 WSL git 2.34.1 的 `458b56843576f70acf9c846d54098fdb64979a45b51921e952bcb38b8c8f013b`；其 `--deny-history` 声明检查为 152 项、0 失败、0 词法历史依赖。固定宿主二进制摘要对系统升级脆弱，升级后须重新核对并更新；这不是 full profile 实际构建。候选 Data store 测试 9 项、core kernel-input 测试 11 项、Data Ark metadata 测试 5 项 exit 0。UniXNU 本地 HEAD 构建前后为 `693f5d9cae8a408dd18b39f3f9fdc4228c934241`，远程 HEAD 为 `f383c9fad229bee0e9b2161fd05c6eaf78bc858e`；固定基座未更新。均为 `self-checked`，没有设备操作，boot/UFS/并发接线的 deep review 和独立 verifier 尚未执行。
+
+`rebuild-sheng-ufs-generated-20261202.py` 新增显式 `--no-expect-sha256` 仅供启用版使用，默认仍检查关闭版历史归档。同步 core 脚本 pin 后，在 `out/arkv-core-regression-20261206-yG4GBk6t/` 以 `bk build --profile=profiles/enuma-core --to=shengufs --cache=off --json` 重建，`headers`、`shengufs` 均实际执行、exit 0；头归档为 `7b2201d7577aa638aa94c7ad35b81d5fea2e501f5f863e6592dbc3c2d1a231ed`，关闭版归档为 `cef82e0a3093f5e5dd563b328cc140c5a66847183a2ca3c90d1b22282a098b89`，与 core 基线一致，`self-checked`。
+
+最后自检：组件清单 12/12 摘要匹配；三个归档的成员顺序分别为 `NativeUfs.o`、`original-bindings.o`/`NativeRamBlock.o`、`NativeKeyStoreEvents.late.o`/`EnumaKeyStoreProbe.o`。buildkit 测试 21 项、definition 测试 22 项 exit 0；`porting-record.py check --device ... --base origin/main` 输出 65 个结构区，差异检查仍只比较提交而非未提交工作树。上述均为 `self-checked`。
+
+### IPC 对象首个阻塞及五对象差异（2026-12-07，`self-checked`）
+
+新增独立 `ipc-object` 节点，复用 r58 的源码变换、固定 XNU 源和 `package/EnumaTxPeer58.inc`，不读取历史对象或历史构建清单。生成的 `ipc_kmsg.c` 与历史 r58 源逐字节一致，均为 `dfab6a4ee89e935b94a9051eb4b796c48bfa29715ebe3eaa0c0a3775706badd4`；这不是目标对象或运行时等价性结论。节点与原 `link-support` 保持独立，后者仍是 12 文件的不完整组件闭包。变换与参数的 3 项单元测试 exit 0；node-only 输入检查为 149 个唯一声明、0 内容失败、0 个词法历史依赖，不证明实际读取闭包。
+
+空缓存执行 `bk build --profile=profiles/enuma --to=ipc-object --cache=off --json`，`headers` 产物 SHA-256 `7b2201d7577aa638aa94c7ad35b81d5fea2e501f5f863e6592dbc3c2d1a231ed`；`ipc-object` exit 1，首个错误为 `headers/source/osfmk/kern/policy_internal.h:374:10: fatal error: 'mach/resource_notify.h' file not found`。本次 `headers.tar` 中无该文件；`headers-20261202/regen.py:97-108` 执行的是 `exporthdrs`，源码树有 `osfmk/mach/resource_notify.defs`。本轮未从历史构建树复制该头或进行临时绕行，未重试。失败目录为 `out/arkv-ipc-node-20261207-ard8t8sg/`；没有 IPC 对象、definition、native、prelink、payload、ramdisk 或新 boot 镜像。该依赖先应从固定源码与 MIG 工具的实际规则重建，并重新检查完整头闭包。
+
+对上一轮 26 个已交付组件文件重新核对 manifest，全部摘要匹配。12 个组件逐项与 ARKV 历史候选对照：`NativeUfs.o`、`libShengUfs.a`、`ramblock-bindings.o`（与历史归档成员）、`EnumaDataArkv.o` 和 `EnumaDataArkMetadata.o` 哈希相同；`NativeRamBlock.o`、`libRamBlock.a`、两个 keystore 对象、`libAppleKeyStoreState.a`、`kern_exec.o` 和 `video_console.o` 不同。当前全部摘要见上表，历史 `libAppleKeyStoreState.a` 为 `a7fa01136b803512f1c4d46f175cfe2a9cb7205b8db651d909180134c39e21e2`。
+
+不同项的历史 SHA-256 分别为：
+
+| 历史产物 | SHA-256 |
+|---|---|
+| `NativeRamBlock.o` | `347dbc6f2eeaf0c061cadd0d44dc7dfd372e1e96a5b9d652620db2b6a6a1b918` |
+| `libRamBlock.a` | `c57aee61c85e742ae13e05ecdc0ead2cb83c2f76022a6e6f816cdb834933e85e` |
+| `NativeKeyStoreEvents.late.o` | `5959cb2f2cadbe3e81177725ca886a885702c4b7cf7afaeb4e4deba2502ded4e` |
+| `EnumaKeyStoreProbe.o` | `0a97ae81d71c18b520d5c0fcfecc6f8cb7582747ef05858ce71ca35dcd2108b2` |
+| `libAppleKeyStoreState.a` | `a7fa01136b803512f1c4d46f175cfe2a9cb7205b8db651d909180134c39e21e2` |
+| `kern_exec.o` | `47a65c1959625f6856b88047f5bc1e2f2e70d9e999cd8467a3d3d0669d551e77` |
+| `video_console.o` | `a6c77e524cfb305f429afe72b6a749b4e797f9fb8a8afb8caa83751d438a27a1` |
+
+五个不同对象逐 section 的完整只读比较如下。`__TEXT`、`__DATA` 等全部非 DWARF 的有内容 section 字节、重定位原始字节、大小、flags 和 alignment 相同；zero-fill 的大小、flags、alignment 相同但地址不同。Mach-O `MH_OBJECT` 没有独立的 `__LINKEDIT` 段；其符号表字符串、条目顺序及类型、描述字段相同，定义符号值相对各自 section 地址归一化后全部相同。`LC_BUILD_VERSION`、`LC_DYSYMTAB` 相同，`LC_LINKER_OPTIMIZATION_HINT` 的数据相同但偏移不同；`LC_SEGMENT_64` 和 `LC_SYMTAB` 的布局/偏移不同。五个对象 `DW_AT_producer` 都是相同的 clang 24 / LLVM `58c46bae21181fb4240cf964461bea738d96d50e`；DWARF 编译目录和源路径不同，五组解码后的行记录逐行相同，但目录表不同。
+
+| 对象 | 内容不同的 DWARF section | zero-fill 地址偏移差（历史减新） | 剥离调试后不同字节 |
+|---|---|---:|---:|
+| `kern_exec.o` | `__debug_info`、`__debug_str`、`__apple_names`、`__apple_types`、`__debug_line` | `__bss`、`__common` 均 3328 B | 148 |
+| `video_console.o` | `__debug_info`、`__debug_str`、`__apple_names`、`__apple_types`、`__debug_line` | `__bss`、`__common` 均 2048 B | 105 |
+| `NativeRamBlock.o` | `__debug_info`、`__debug_str`、`__apple_names`、`__apple_namespac`、`__apple_types`、`__debug_line` | `__common` 1328 B | 40 |
+| `NativeKeyStoreEvents.late.o` | `__debug_info`、`__debug_str`、`__apple_names`、`__apple_namespac`、`__apple_types`、`__debug_line` | `__common`、`__bss` 均 1584 B | 18 |
+| `EnumaKeyStoreProbe.o` | `__debug_info`、`__debug_str`、`__apple_names`、`__apple_types`、`__debug_line` | `__common` 1124 B | 8 |
+
+五项均有 `__debug_line` 重定位字节差异；其余 section 的重定位字节相同。对已有剥离版本逐字节分类，全部不同字节都落在 `LC_SEGMENT_64` 的虚拟大小、zero-fill section 地址或这些 section 中定义符号的 `n_value`；没有未归类字节。这解释了剥离后仍不同：剥离工具保留原对象中排在 DWARF 之后的 zero-fill 地址。该差异属于可解释的对象布局与调试元数据差异，不是已发现的代码字节差异；仍未证明最终链接布局或设备行为相同。
+
+### MIG 头重建与 IPC 对象（2026-12-07，`self-checked`）
+
+固定 `apple-oss-distributions/xnu@d8b80295118ef25ac3a784134bcf95cd8e88109f`（APSL 2.0）由 `osfmk/mach/resource_notify.defs` 生成 `mach/resource_notify.h`；另一个实际缺头 `device/device_server.h` 来自 `osfmk/device/device.defs`。复用同一 XNU 的 `osfmk/mach/Makefile:438-456`、`osfmk/device/Makefile:52-65` 和 doconf 生成的配置 Makefile，从 `/opt/unixnu-linux/CommandLineTools/usr/bin/mig`（`bootstrap_cmds-138`）及同目录下的 `../libexec/migcom` 生成，不复制历史构建头。工具的 SHA-256 分别为 `72210518ef314ef0517869283f6fe1cf990844eefaa15e76c007f9b97d4abcdd`、`2e02246b111cd5be58828fa69120fa29c188d8510e4368f76b2ab617aa912987`。XNU 原规则使用 ARM64/iOS 17 的配置及 `-novouchers`；KernelUser 用 `-DMACH_KERNEL_PRIVATE -DKERNEL_USER=1 -maxonstack 1024 -user <name>_user.c -header <name>.h -server /dev/null -sheader /dev/null`，KernelServer 用 `-DMACH_KERNEL_PRIVATE -DKERNEL_SERVER=1 -mach_msg2 -user /dev/null -header /dev/null -server <name>_server.c -sheader <name>_server.h`。`-arch arm64` 和预处理器由配置及工具链传入。
+
+旧 `7b2201d7…` 归档含 XNU Mach Makefile 的 19 个用户侧导出头和 14 个用户侧 server 导出头，但没有 `osfmk/DEVELOPMENT/mach`、`device` 内核构建目录；同名用户导出头不是内核侧替代。新归档新增两个目录和 41 个内核头：
+
+- `mach/` 的 20 个 KernelUser 头：`arcade_upcall.h`、`audit_triggers.h`、`clock_reply.h`、`coalition_notification.h`、`exc.h`、`fairplayd_notification.h`、`host_notify_reply.h`、`iocompressionstats_notification.h`、`ktrace_background.h`、`mach_exc.h`、`mach_notify.h`、`mach_test_upcall.h`、`memory_error_notification.h`、`resource_notify.h`、`sysdiagnose_notification.h`、`task_access.h`、`telemetry_notification.h`、`upl.h`、`vfs_nspace.h`、`vm_map.h`。
+- `mach/` 的 20 个 KernelServer 头：`arcade_register_server.h`、`clock_server.h`、`mach_eventlink_server.h`、`exc_server.h`、`host_priv_server.h`、`mach_exc_server.h`、`mach_host_server.h`、`mach_notify_server.h`、`mach_port_server.h`、`mach_vm_server.h`、`mach_voucher_server.h`、`memory_entry_server.h`、`processor_server.h`、`processor_set_server.h`、`restartable_server.h`、`task_server.h`、`thread_act_server.h`、`upl_server.h`、`vm_map_server.h`、`vm32_map_server.h`；另有 `device/device_server.h`。
+
+空缓存 `bk build --profile=profiles/enuma --to=ipc-object --cache=off --json` 实际执行 `headers` 和 `ipc-object`，exit 0，目录 `out/arkv-mig-20261207-tpdcokpp/`。第一次只生成 Mach 头后在 `ipc_kmsg.c:129` 缺 `device/device_server.h`；补固定 XNU 的 device 规则后重建成功。新归档 3,766 个成员 / 3,183 个头（原为 3,723 / 3,142），SHA-256 `e42358b2f03d3807dcb59b1b2dfa05991c24d1e6d55f0bcdc3f62fbc100276cc`；旧成员无删除、已有文件内容无变化。41 个新增头逐字节与先前独立完整构建的生成头相同，仅用于只读对照。`ipc_kmsg.o` 为 312,528 B，SHA-256 `87400f170fcf1b182470d5a31c38a743210ed86d6655bcdbb9205954b12f0979`；尚未与历史 IPC 对象或最终链接比较。
+
+core 空缓存 `--to=kernel-objects` 与目标 profile 的新头归档同为 `e42358b2…`，因此**不再等于**之前独立 verifier 验证的 core `7b2201d7…`；两个 core 对象仍分别为 `f1de13e3…`、`9feb21a9…`。目标 profile 空缓存 `--to=link-support` 的 12 个组件和组件清单均与前次摘要相同。`--to=definition` 实际 exit 1，`FAIL build: unknown node: definition`；该目标 profile 尚无 `definition`、`prelink` 或 `package` 节点，后两者未运行，也没有新 boot 镜像与 `1d804bd9…` 对照。新头输入单测 12 项、IPC 单测 3 项、节点输入声明检查 149 项均 exit 0；输入检查不证明实际读取闭包。新归档和对象未由独立 verifier 复跑。
+
+### 13 个替换对象与组件汇总扩展（2026-12-07，`self-checked`）
+
+从固定 XNU 源、已声明补丁及既有候选变换分别无缓存重建了下表 13 个历史 filelist 替换对象和另需替换的 `sys_ulock.o`。`prepared-sources` 按原四份 series 的顺序用 `git apply --include` 生成 `bsd_init.c` 和 `IOUserClient.cpp` 前态；两项与同轮完整源码准备树分别逐字节一致，SHA-256 为 `93710166fec70433446ff6f6edfef5bdc89afb82d047ac75727d66ec1269e7ef` 和 `58e6266180a5443af42e10e85f7554a9b28728332c20ec4713eea2cf721c277b`。`headers-extended` 重新执行固定 XNU 的 libkern/pexpert `doconf`；组件 `meta_features.h` 与历史对应配置逐字节一致，扩展归档 SHA-256 `4316a1d32fa4abdd466d5316b7b439db0d5fe174599ca544e0f9da2dded15dd9`。原 `headers` 归档仍为 `e42358b2f03d3807dcb59b1b2dfa05991c24d1e6d55f0bcdc3f62fbc100276cc`。
+
+| 单独构建对象 | SHA-256 |
+|---|---|
+| `ipc_kmsg.o` | `87400f170fcf1b182470d5a31c38a743210ed86d6655bcdbb9205954b12f0979` |
+| `mach_msg.o` | `15e6efad21dee5aa3cdf8c6c32779fd1bc66a298ced07ab4fe0f8ecb66fab8d1` |
+| `debug.o` | `0f9057e5b40e894f169c28df0c7b2810d8a4d0f7dbf62489d6f3d554dd780bc3` |
+| `vm_fault.o` | `dd5b6bb71d065f7ba8634d8c76cf784cf6f5a909559428ac9d1586aeba5fb27a` |
+| `bsd_init.o` | `6cae67d1034ec9c25224e7318cf5013eed8e16238e1b7936d237e9c411572b36` |
+| `kdebug.o` | `be78567d3d2c39cdd2d740278083f31285bd05da6845b195d9de6e0f3443725a` |
+| `kern_exit.o` | `2ef251c990cb1721b15d303f9dd922be153226327601228d23be0029c28a3607` |
+| `ubc_subr.o` | `39f402090e35fabe1902b83e02163900cf624294b783e06e0c040d679b3212ad` |
+| `vm_unix.o` | `26c9f316ba3d0c83a05a3e113a9d856872de12fbfd085c60b2ea9028b315c906` |
+| `OSKext.cpo` | `c6eef8649df3725106fdde986a2e90c9b113931ee152118c8fe935617614687a` |
+| `IOUserClient.cpo` | `1bbaf95f62cee99390dbd6ef6846299ab82b5dfea9997029d5be5b60e218dffd` |
+| `IOKitBSDInit.cpo` | `98fa4d3bf9d9e0813281d4886735f25e6e04d56fed46ed720e16fb9ea6c735ce` |
+| `pe_init.o` | `95d5b2662f0cf47ab1bfc093c9968e0ea023c8da33350c0f48e5144abdb33cca` |
+| `sys_ulock.o` | `d70119d49aded12426604efbbb37cc26ce361582c24123d31a61bdc19358c2ad` |
+
+只读 Mach-O 审计中，除 `vm_unix.o` 的 `__TEXT/__cstring` 包含不同的暂存路径外，各对象的非 DWARF section 内容和原始重定位与对应历史对象一致；该结论不包括全部符号、对象布局或最终链接。`bsd_init.c`、`IOUserClient.cpp` 的候选暂存源码分别与历史对应源码哈希一致。首次 `ubc-object` 的 patch 抽取带入下一条 `diff --git`，修正边界并补测试后重建；首次 `OSKext.cpo` 漏掉 XnuPrelink security-init 补丁，补齐并重建后才得到上述结果；`prepared-sources` 首次单测因本机 Git 2.34.1 不支持 `git apply --allow-empty` 失败，移除该选项并测试不涉及目标文件的补丁后重建。
+
+`link-support` 的输入图已扩展为上述替换对象及先前 12 个组件，清单仍明确 `link_closure_complete=false`；单独对象构建不能代替联合图的最终结果。只读历史 `KernelConfigTables.cpo.json` 显示其参数启用 `XNU_NATIVE_AES=1`、`XNU_NATIVE_RAM_BLOCK=1`、`XNU_NATIVE_UFS=1`，没有启用 Virtio block 的参数；当前 `enuma_ufs_boot_defconfig` 则声明 `CONFIG_XNU_NATIVE_VIRTIO_BLOCK=y`，所以不能将 `enuma-full` 配置产生的同名基础对象作为目标候选。新目录 `out/arkv-definition-attempt-20261207-UKWMGbR1/` 中 `bk build --profile=profiles/enuma --to=definition --cache=off --json` 实际 exit 1，首个错误是 `unknown node: definition`。基础 XNU 有序对象、直接库、链接元数据和 display 绑定仍未闭合，未运行 prelink 或 package，未生成新 boot 镜像；旧 boot SHA-256 `1d804bd9100b07ba69908e46615ec2f8758109479b871a7ae5e6d7f1bf718194` 只能作为只读对照。以上没有设备操作或独立 verifier；启动链、UFS 与锁并发接线仍待 deep review。
+
+对象单测 28 项、扩展头和源码前态测试各 1 项、组件汇总测试 3 项、共享头测试 12 项和 `enuma-full` definition 单测 22 项均 exit 0。Data-store 测试首次因 `test_enuma_data_store.py:26` 仍断言旧的 4 个汇总前驱失败；同步对象节点与组件数断言后 9 项重跑 exit 0。`porting-record.py check --device ... --base origin/main` 首次由 `/usr/bin/python3` 因缺 `tomllib` 失败，改用项目声明的 `/home/wh1stl3/.local/bin/python3` 后输出 65 个结构区；其差异检查不覆盖未提交工作树。以上仅为 `self-checked`。
+
+### definition 前置检查及 vm_unix 路径（2026-12-07，`self-checked`）
+
+此前启动的无缓存 `link-support` 联合图在 `out/arkv-link-support-20261207-mx1n772Z/` 正常结束，22 个节点全部执行、没有缓存复用，57 个交付文件与 manifest 的摘要一致；其中 26 个组件也各自与 `components.json` 一致，组件清单 SHA-256 `073203f3001de7696142ae19d3df7b3aca922c688e2c218bae1285dc4fec1411`。该构建发生在本节路径修复之前，`vm_unix.o` 为 `473f8f6329e3af712d7873beddb21e1264494b4022cfa1a4b4044e4c335fe043`；其 `partial=false` 是当时的组件图终点，不表示链接闭包完整。
+
+`vm_unix.c:1946,1948,1952` 的 `ASSERT` 经 `bsd/sys/mcache.h:54-57` 将 `__FILE__` 传给 `assfail`。节点现在给该单元传入 `-fmacro-prefix-map=<本次暂存源码根>=/__enuma_xnu_source__`，不改 XNU 字符串。两个私有目录的试编译分别生成 SHA-256 `28085231dbbde23d41a6ff369c6d1643c96dc2731c321554732ca2702709d82d` 和 `672ab8e2a9282cc433c1bfaffe7729cbc11da3a3a7fb176d9f8b2bbd23ed2942`；两者的非 DWARF section 内容和原始重定位相同，完整对象仍因构建路径等元数据不同。首次手动试编译使用 WSL `/usr/bin/python3` 3.10，在 `enuma-core-node-20261202.py:185` 的 `tarfile` data filter 错误地将有效相对 symlink 当成从归档根出发而拒绝；改用项目现有 Python 3.11 后正常解包，没有绕过过滤器或修改归档代码。
+
+目标 profile 新增的 `definition` 是**仅检查组件、必然失败关闭的前置入口**，不是已实现的链接器。它核对 `link-support` 各文件和 manifest 摘要后，明确报告基础对象 filelist、直接库、链接元数据及 display binding 缺失；即使将 incomplete 标记篡改为 complete 也不能产生输出。`bk.nodes.load_profile` 快速解析通过后，在 `out/arkv-definition-preflight-20261207-0R9FrF7d/` 执行一次 `bk build --profile=profiles/enuma --to=definition --cache=off --json`，exit 1，首个错误为 `definition unavailable: XNU base object filelist, direct libraries, link metadata and display binding are not built`。没有 native、prelink、payload 或新 boot 镜像；没有指定 `enuma-full` 或历史 `out` 产物作为构建输入，未做实际文件访问跟踪。
+
+该次失败构建实际重建了 `vm-unix-object` 与 `link-support`。新 `vm_unix.o` 为 385,208 B、SHA-256 `08e01c9403e853b3a05331f60af1e8722be9e31ec80ebb572f7b2e0c685c1587`；与两个试编译的 10 个非 DWARF section 内容和原始重定位一致。对历史对象的只读审计中，10 个非 DWARF section 的原始重定位全部相同，只有 `__TEXT/__cstring` 内容不同；旧、新段分别为 9,955 / 9,915 B，路径字符串分别位于偏移 1,194 / 7,937，删除各自唯一的路径字符串后其余内容逐字节相同。简单替换路径字符串仍不相等，因为其位置改变。新运行时字符串使用 `/__enuma_xnu_source__/bsd/vm/vm_unix.c`，但 DWARF 等完整对象仍包含本次工作目录；这不是完整对象、最终链接或运行时等价结论。失败构建留下的 26 个组件均匹配其清单，清单 SHA-256 `0ebfc34778bd5ada1b555c53545854304e17fb5169e16eb16c413228632f08f3`，仍标记 `link_closure_complete=false`。
+
+快速解析、路径参数与失败关闭等 19 项相关测试及 `enuma-full` 的 22 项 definition 测试为 `self-checked`。长构建后只读核对活动 UniXNU / SoC HEAD 仍为 `693f5d9cae8a408dd18b39f3f9fdc4228c934241` / `166235ec2480ff0992627b7aafa15c65ce6b4efa`；远端 UniXNU HEAD 为 `f383c9fad229bee0e9b2161fd05c6eaf78bc858e`，未更改活动 pin。没有设备操作，最终链接、deep review 和独立 verifier 尚未执行。
+
 ## 结论与基线
 
 推荐以 `--enable --arkv` 为首个完整迁移目标：其历史 `boot.img` SHA-256 为 `1d804bd9100b07ba69908e46615ec2f8758109479b871a7ae5e6d7f1bf718194`，是 `docs/enuma-data-store-20261201.md` 记录的两轮跨断电观察所用镜像；观察范围不等于 GUI 或正式阶段通过。历史参考为本地 `out/data-arkv-rebuild-20261201-on1/`，`result.json` 记有关键对象、归档和镜像摘要，并非完整链接输入清单；构建过程不得读取该目录，离线审计可只读参考。旧对象编译后源码已经演进，旧哈希不是新产物验收门禁。保留关闭、启用但无 ARKV、启用并 reset 三种合法模式，不把它们混同为同一产物。
@@ -145,6 +301,125 @@ nl -ba out/data-arkv-rebuild-20261201-on1/link.filelist
 
 ### 新链接清单的组成
 
+2026-12-07 增量（`self-checked`，未完成）：新增 `xnu-objects`、
+`ordered-xnu-filelist` 和 `direct-board` 节点。初次可运行的空缓存 XNU 构建
+`out/arkv-xnu-objects-20261207-vqpOOxWM/` 生成 1,006 个对象、六项元数据，
+使用本轮新生成的 `link-support` 组件单独运行合并脚本得到 1,008 行，16 个
+组件相对路径唯一替换、两个 ARKV 对象紧随 `kern_exec.o`；实际顺序与历史清单
+只读审计一致。990 个旧基线对象的编译参数在归一化路径、排除新增 prefix-map
+后逐项一致。该构建随后发现存在工具 pin 竞态，只保留为诊断，不作最终输入。
+
+首次构建在 `git checkout` 因 WSL 目录 dubious ownership 失败；仅以进程级
+safe.directory 放行本次私有检出，未改全局配置。系统在本轮将 `perl-base`
+从 `5.34.0-3ubuntu1.10` 升到 `.11`，之前的 manifest 记录旧摘要，而后续新构建
+输入检查在 `/usr/bin/perl` 停止。已核对 `.11` 的 `dpkg --verify`，将新摘要
+显式写入 profile，并在 XNU 构建前后检查该摘要；旧构建不得当成严格 pin 的
+最终产物。原 `version.o` 的运行时日期随时钟变化，现将候选日期与对象根描述
+声明为固定参数；XNU 自带 `newvers.pl` 的覆盖行为已单独自检，最终空缓存重建
+仍待完成。
+
+后续 `out/arkv-ordered-pinned-20261207-lc9dVDmp/` 的外层命令在 10,800 秒超时，
+退出码 143；一次只读进程检查发现同一 WSL `bk` 构建及 `bsd-init-object` 子进程
+仍在运行，不应并行重复启动或终止。它此前已完成 XNU 基础对象节点，生成 1,006
+条清单，manifest 的 Perl SHA-256 为
+`101f714a771a6ba955c80870da1804e583656910682b3b8c2e8968536492c6d1`；
+只读核验了 136,468,480 B 归档内 1,006 个对象及六项元数据的清单摘要。
+新 `version.o` 的非调试 section 与原始重定位与历史参考一致，完整对象不同。
+XNU 日志中未找到 `fatal error:`、`: error:` 或行首 `fatal:`；超时不是编译错误
+证明。该构建启动早于下述 `/usr/local/bin/unifdef` 等实际工具声明修订，其输出
+仍只作诊断，不能代替修订后完整节点复跑；外层超时也不是 WSL 构建的完成结果。
+
+`direct-board` 利用本轮生成的 XNU 编译记录和头归档重建
+`EnumaUfsOwnerQuery.o` 与 `libEnumaBootWatchdogPolicy.a`；两个对象的归一化
+编译参数、运行时 section 和原始重定位与历史只读参考一致，完整文件因调试
+信息不同。该单独运行使用前述诊断构建输出，待最终节点复跑。合成输入及受影响
+测试共 35 项在 Python 3.11 下自检，合并节点另有 7 项 Python 3.10 自检。
+`definition` 仍为失败关闭的组件 preflight；其余直接库、display binding、
+native link、prelink 和打包尚未闭合或运行。
+
+`mockfs` 单独重建时，固定 XNU 源上的五条有序补丁产生的三个源文件与本轮
+XNU 补丁树一致；三个对象的非调试 section 和原始重定位与历史参考一致。
+`arm-drivers` 在私有暂存树调用
+`UniXNU/UniXNU@693f5d9cae8a408dd18b39f3f9fdc4228c934241`
+的 `scripts/build-arm-driver.py`（BSD-2-Clause-Patent），重建
+`UniXNU/ArmDTPlatform@417ff95d6a6e8607ddea9309ec45c3bfd4a67c60`、
+`UniXNU/ArmCpu@93a5030c5d983d0ef90f0fca93879d6e36ad1ba8` 和
+`UniXNU/SoftwareAES@4a45326da5c2cd6fe6813d79ee43db20805628af`
+（均为 BSD-2-Clause-Patent）。三份对象的非调试 section 和原始重定位与历史
+参考一致，完整文件不相同；官方固定的 21H461 AES 绑定对象逐字节一致。
+这两次独立运行均使用受 Perl 竞态影响的诊断 XNU，须使用最终节点重新运行，
+不能据此认定链接闭包或运行时行为成立。
+
+现有 `headers.tar` 未安装 `Kernel.framework/Headers`。新增 `sdk-headers`
+节点，按固定 XNU 和相同补丁执行官方 `installhdrs`，供后续直接库使用；其真实
+节点无缓存构建已执行，SDK 归档摘要为
+`1481eb84a818e113e755d722326bc16c52c23953f4a1d99d55b42879eb294922`；
+manifest 中 Perl 摘要与前后检查一致，framework 相对链接与 `sys/types.h` 存在。
+后续 `cc-kext` 节点采用固定 LLVM/Libc 及此 SDK 调用官方 `prepare-xnu.py libs`，
+独立运行已生成六个 ARM64/iOS 17 对象，六个成员与历史只读参考逐字节一致，
+整个归档不相同。首次完整无缓存节点构建在 LLVM 目录摘要检查停止，未进入
+节点编译；LLVM 的 `.git/index` 和新增 pack、Libc 的 `.git/index` 相对原目录
+pin 改变，两份当前检出在 `.git` 之外与原记录同版本参考逐项一致、HEAD 和工作树
+状态未变。本 profile 将两项目录摘要更新为
+`03efaf8994adc7b62d6f7ef96c869ca47bc3ba3aa99acfee3004cad533c5bb59`
+和 `d0b82fa202f7270ac7304d21df3d8f6e5f71f0dd161b9910da2bfb1bcdbeef81`，
+不改变源码 commit。更新后 `bk build --to=cc-kext --cache=off` 执行 SDK 和
+`cc-kext` 两个节点、无缓存复用；新归档 SHA-256
+`72981cde5b335fcece8c6d46bd9f3519380e2e90689a13e375de8e44a432009d`，
+六个成员仍逐字节等于历史参考，整个归档不等。
+`firehose` 节点复用固定
+`apple-oss-distributions/libdispatch@30fe6a7d945340ce69cef121132f049e810089a5`
+（保留原文件许可）与 `UniXNU/UniXNU@693f5d9cae8a408dd18b39f3f9fdc4228c934241`
+的 `build-firehose.sh`（BSD-2-Clause-Patent）。独立运行中的首次 clone 因私有
+符号链接仓库的 Git ownership 检查失败；改为将同一已核版本复制到脚本预期的
+私有工作目录，不改全局配置。其对象的非调试 section 和原始重定位及安装头
+与历史参考一致，完整对象和归档不等；独立运行使用此前诊断头归档。首次无缓存
+完整节点也执行了 `headers`、`sdk-headers` 和 `firehose`，其产物对照结果相同，
+但受下述工具声明遗漏影响，仍只作为诊断。
+
+工具路径核查发现，实际 PATH 先命中 `/usr/local/bin/unifdef`
+（SHA-256 `e1fb72e41d56a51890f44c8d3972d0499ce251ab36e01dade9c3d8b45869da35`），
+而此前节点只声明 `/usr/bin/unifdef`。上述 SDK、cc-kext 和 firehose 构建因此
+仅保留为诊断，不能作为完整声明后的最终节点结果。现已为相关节点声明实际
+`unifdef`、Python 和 `xcrun`，并给 `headers` 节点增加固定环境和 Perl 前后检查；
+修订后的 `headers` 无缓存节点已执行，归档 SHA-256
+`e42358b2f03d3807dcb59b1b2dfa05991c24d1e6d55f0bcdc3f62fbc100276cc`，
+与此前头归档逐字节一致。
+
+在新建的私有空缓存目录
+`out/arkv-direct-libs-node-20261207-xJURKtfH/`，先执行
+`bk build --to=firehose --cache=on --json`，实际执行 `headers`、`sdk-headers`
+和 `firehose`，无缓存复用；再执行 `bk build --to=cc-kext --cache=on --json`，
+实际执行 `cc-kext` 并复用**本轮刚生成的** SDK。SDK 归档 SHA-256 仍为
+`1481eb84a818e113e755d722326bc16c52c23953f4a1d99d55b42879eb294922`；
+`libfirehose_kernel.a` 为
+`99e8535b4b02fa6f06e899eac5666450dfc10cfd1defaa07a78c4cf39b0a3586`，
+`libcc_kext.a` 为
+`2bc981f80b55abcdd1da6748fae28c0488cd86b7de2c6be3524d8954475fd3a8`。
+两份节点清单与实际文件摘要一致；对历史参考的只读核对中，cc-kext 六个成员
+逐字节一致但整个归档不同，firehose 对象的非调试 section、原始重定位及安装头
+一致，完整对象不同。仅是节点 `self-checked`：尚未运行最终链接、独立 verifier
+或文件读取跟踪，不宣称其余间接工具和依赖已闭合。
+既有组件图测试最初要求 enuma 和 core 的 headers 节点完全相同，加入包装器后
+该断言失败；现改为验证 core 原有输入和输出仍被保留并要求新包装器。
+修正后 Data store、definition preflight 与 headers 共 17 项测试、另有 22 项
+definition 测试均为 `self-checked`。
+
+VerifiedRoot 另用新 headers、同任务诊断 XNU 的编译记录、已生成的候选 UFS
+对象及上表固定 anchor/policy，调用现有 `build-enuma-verified-root-provider.py`
+生产模式试编译并归档。首试在 `:38` 因隔离环境不信任 UniXNU 检出而停止；
+只给子进程添加该固定基座的 `safe.directory` 后重跑成功，未改 Git 全局配置。
+新归档的 `provider.o` 与历史逐字节一致，`verified_root.o` 和 `xnu_crypto.o`
+的非调试 section 与原始重定位一致，完整归档不同；provider 符号集合检查没有
+未解析的 provider 符号。脚本明确报告 `signature_checked=false`、
+`kernel_linked=false`；这是诊断，不是签名验证。需要将已验证的报告、签名检查、
+新 XNU 记录及组件归档接成显式节点，并经适用审查。
+
+随后单独编译项目现有 VerifiedRoot C/OpenSSL host consumer，对两份固定 policy
+各调用一次 `vr_host_open`，返回值均为 0；输入摘要以及报告中的块数、长度、
+generation、卷 UUID 和签名镜像摘要与 consumer 结果一致。此次没有读取整卷或
+重新验证逐块数据；上述 provider 脚本自身的 `signature_checked=false` 不变。
+
 以**本次 XNU 构建**在目标构建目录生成的 `link.filelist` 为基础，不读历史 `link.filelist`。当前固定 XNU 的 `makedefs/MakeInc.kernel:193,235-238` 将本次各组件 `*.filelist` 按 `COMPONENT_LIST` 拼成该清单；`makedefs/MakeInc.def:55` 的顺序是 `osfmk bsd libkern iokit pexpert libsa security san`。如构建未走到生成总清单的步骤，应先取得本次各组件生成的清单及其真实配置，再按该构建实际使用的顺序组合，不以扫描目录或文件名排序代替链接器输入。
 
 对基础清单以**组件相对路径**定位并原位替换上表的 13 个新编候选补丁对象，各项必须恰好命中一次；再原位替换本轮 `video_console.o`、`kern_exec.o` 和 `sys_ulock.o`。ARKV 变体按 `candidates/enuma-data-store-20261201/live.py:284-287` 将 `EnumaDataArkv.o`、`EnumaDataArkMetadata.o` 依次插在 `kern_exec.o` 后。五个对象亦须从声明的当前输入生成；重复、缺项或映射不唯一即停止。保留生成清单的对象顺序，记录每个替换的源路径、目标路径和摘要用于完整性核验；新清单的实际数量以本次构建和变体为准，不假定等于历史 1,008。
@@ -161,13 +436,15 @@ nl -ba out/data-arkv-rebuild-20261201-on1/link.filelist
 | display `commands.json`、`NativeLegacyDisplay.cpp`、`EnumaLegacyDisplay.cpp`、`display-events.inc` | **转补丁/重建**：逐层还原 display 候选源及两个对象，late 处理保持完全相同；4–8h |
 | display `reference/Font.h` | **声明输入**：core 已 pin UEFI 同字节字体，检查原版本与许可；0.5–1h |
 | `bootprogress-full-link-20261125-r6/display/original-bindings.o`、`result.json` 358 槽 | **需重建**：分别重建 GOP bindings 和 ABI 审核输入，不与 RamBlock 同名 bindings 混用；4–8h |
-| `libVerifiedRootDependencies.a` | **需重建**：固定 `UniXNU/VerifiedRoot@974f043d0c71ba2e60331483a41c6c6d35274ee3`（BSD-2-Clause-Patent）和本板签名 policy/provider 的合法输入；不得新建或泄露私钥，现有生成与来源仍须闭合；6–16h，密钥/输入不可用则阻塞 |
-| `EnumaUfsOwnerQuery.o` | **需重建**：固定 `package/EnumaUfsOwnerQuery.cpp` 及许可、编译参数；2–4h |
+| `libVerifiedRootDependencies.a` | **诊断重建及独立于 provider 的 host 签名检查完成，最终节点待接线**：固定 `UniXNU/VerifiedRoot@974f043d0c71ba2e60331483a41c6c6d35274ee3`（BSD-2-Clause-Patent）和本板签名 policy/provider 的合法输入。只读核对发现 `external/enuma-full-ext/owner-verified-block-20261203/` 的 anchor、OS 与 SystemOS policy 各自完整字节均存在于历史 `provider.o`；本次未重新读取整卷，也未验证运行时。不得新建或泄露私钥；6–16h。 |
+| `EnumaUfsOwnerQuery.o` | **已重建候选对象，待最终节点复跑**：固定 `package/EnumaUfsOwnerQuery.cpp` 及许可、编译参数。 |
 | `libAppleKeyStoreState.a` | **需重建**：固定 `UniXNU/AppleKeyStoreState@8c70daf814aafdf4a3d35e40dde0322655fd0a83` 与 `package/EnumaKeyStoreProbe.cpp`，复现 late 与面板变体；4–8h |
-| `libEnumaBootWatchdogPolicy.a` | **需重建**：固定 `package/BootWatchdogPolicy.c`、头、owner 配置与参数；2–4h |
+| `libEnumaBootWatchdogPolicy.a` | **已重建候选归档，待最终节点复跑**：固定 `package/BootWatchdogPolicy.c`、头、owner 配置与参数。 |
 | `libShengHidInputStandin.a` | **需重建**：固定 `UniXNU/ShengHidInput@71a40e76daeae1bb4127546f96ffa7339c7a06ff`、设备 stand-in 和 bindings/late；4–8h |
-| `libArmDTPlatform.a`、`libArmCpu.a`、`libSoftwareAES.a` | **需重建**：固定各组件、SoftwareAES bindings 和配置；来源及许可见 `docs/reproducible-build-20261124.md:31-35`；6–12h |
-| `libpthread_kernel.a`、`libfirehose_kernel.a`、`libcc_kext.a`、`libcorecrypto_kernel_noasm-namespaced.a`、`libmockfs_fixture.a`、`libShengPlatformPower.a` | **声明来源/需重建**：按该文 `:40-44` 固定源、工具和生成 recipe，解析 `-lfirehose_kernel` 的真实库；10–20h |
+| `libArmDTPlatform.a`、`libArmCpu.a`、`libSoftwareAES.a` | **诊断重建完成，待最终节点复跑**：固定各组件、SoftwareAES bindings 和配置；来源及许可见 `docs/reproducible-build-20261124.md:31-35`。 |
+| `libmockfs_fixture.a` | **诊断重建完成，待最终节点复跑**：固定 XNU 源及有序补丁；来源及许可见 `docs/reproducible-build-20261124.md:44`。 |
+| `libfirehose_kernel.a`、`libcc_kext.a` | **节点重建完成，待集成及独立验证**：固定 SDK、各自源码和官方 recipe；原 `-lfirehose_kernel` 的历史搜索目录中只有对应 `.a`，无同名 dylib/tbd。 |
+| `libpthread_kernel.a`、`libcorecrypto_kernel_noasm-namespaced.a`、`libShengPlatformPower.a` | **声明来源/需重建**：按该文 `:40-43` 固定源、工具和生成 recipe；10–20h |
 | `all-alias.exp`、`symbolsets.plist`、`version.o`、`lastkerneldataconst.o`、`lastkernelconstructor.o` | **需重建**：跟随 XNU 配置/版本生成，固定有序参数和内容，核对时间、路径与哈希；4–8h |
 | `kernelcache.decompressed`、prelink 的 slide、AMFI 地址和 31 个 `--root` 参数 | **声明输入**：从固定 21H461 donor 和固定 XnuPrelink 生成/固定解压件，参数及顺序从记录转为显式配置；donor 只留本地，核其来源与摘要；3–6h |
 | `.cache/bootprogress-sheng-c8f92b.git` 五 blob | **声明输入**：复用 core 已 pin 的五个文件及 `enuma-core-trace-stage` 适配，不在构建中访问旧 Git cache；首次取得来源/许可另核；1–3h |
@@ -680,7 +957,7 @@ FD 与 DTB 均已按上表直接声明及固定 SHA-256。FD 是 `uefi-enuma` �
 - 不传 `rd=md0-ramblock` 是有意的。固定 XNU 的 `bsd_rooted_ramdisk()` 根据 `rd` 是否以 `md0` 开头决定；非 ramdisk 的 iPadOS 路径才执行 `FSIOC_KERNEL_ROOTAUTH` 及 owner-root 分支。这是代码条件，不是设备运行证据。
 - `XNU_OWNER_ROOT_TRUST=1` 为当前 `OWNER_CACHE_MOUNT=1` 满足官方构建门禁；`XNU_VERIFIED_ROOT_PROBE=1`、`offline-owner-root-check=1` 是当前启用的 crypto probe 接线，probe 由开关和参数共同触发，不能说 boot-arg 本身完成根认证。
 - `XNU_NATIVE_VIRTIO_BLOCK=1` 是有意的当前双存储构建选择；官方 owner-trust 门禁接受 Virtio **或** source-storage，不应表述为 owner-root 必须使用 Virtio。分派及并发语义仍须专项审查。
-- `vmm-present=1` 在 r4 的候选 board 副本中存在，而当前独立配置的 `[adt.defaults.u32]` 只写了 `sleep-disabled`，是与 r4 的漏配；确切遗漏时间未记录。本轮未补，后续补入时须另行保留 `sheng-pmgr=2` 与 `_sheng_pmgr_run` 检查：官方 `payload.check_native_root()` 在该属性存在时提前返回，不能默默丢失原预检。
+- `vmm-present=1` 在 r4 的候选 board 副本中存在，上一轮独立配置的 `[adt.defaults.u32]` 只写了 `sleep-disabled`，是与 r4 的漏配；确切遗漏时间未记录。后续补齐和保留 PMGR 预检见下文。
 - 窗口由 r4 的 `0x20000000` 调至 `0xaa000000` 是 r22 的有意扩窗，不因 r4 对照而改回；当前新候选的分配及 UFS 行为未验证。
 - 当前 board 未包含 r4 的 OS override 移除项，合并后 OS profile 的 root compatible `J120AP` 仍在；这是另一处静态差异，本轮未改配置或判定运行效果。
 
@@ -711,6 +988,33 @@ FD 与 DTB 均已按上表直接声明及固定 SHA-256。FD 是 `uefi-enuma` �
 FAT 内 `unixnu.toml` 的 XNU args 原文为 `-v serial=3 pmgr=2 native-ufs-root=1 sheng-pmgr=2 offline-owner-root-check=1`；这六项逐项均来自 `configs/enuma_ufs_boot.toml` 的 `[payload].kernel_args`，由官方 `scripts/unixnu/payload.py` 的模板拼入，`package.py` 未传额外 `--kernel-arg`。该 entry 的 `initrd` 指向上述 seed。ADT 的 `/chosen/root-matching` 解析为 IOMedia UUID `04769D26-2CA0-4825-B443-E2E5F88300F2`，`/defaults` 不含 `vmm-present`。FAT 文件树只有该配置和表中四个成员，没有 restore 根文件，XNU args 也无 `rd=`；不把 seed 说成 restore 根或持久 Data。内嵌内核与本次 definition prelink 完整 SHA-256 相同，seed 与 trustcache 分别匹配已固定原件。上述均为 `self-checked`，不是设备或功能等价验证。
 
 测试修复保留 definition 的两个输出断言，检查必须节点为子集、依赖链、profile 语法及声明输入可解析且无历史路径。最终复测 definition 16/16、r64 21/21、packaging 6/6，`bk check inputs --deny-history` 100 项、0 失败、0 历史，均为 `self-checked`。修复测试会改变 definition 声明的 `scripts/` 摘要，实际 key 从 `edc5434771e266d03e0cf8719f5913076220871cf4835536326028e312d53270` 变为 `98000a6952fbb7b0fb88264c3e26c7d3cab38dd2870e1ea505fca5569749ae05`，后者不在当前缓存；因此以上完整打包先于该测试修改，不能声称最终提交输入再次命中缓存或已重建。未修改配置、官方源码或内核补丁；`vmm-present` 与保留 PMGR 预检待后续处理，独立 verifier 尚未复跑。
+
+### 输入范围与 r4 差异复核
+
+设备 `scripts/` 原作为整目录参与 definition 键；现按上次成功构建日志和当前脚本静态调用链声明 13 个设备脚本/数据文件及 definition 入口，并在私有 overlay 中仅链接这 13 个文件，防止未声明的新增脚本覆盖共享脚本。`configs/` 改为选中的 board 和 defconfig 文件，设备测试文件不再参与键。官方 `tree._copy_scripts` 对该 overlay 的复制和模拟缓存中“改测试命中、改脚本失效”已自检；该清单尚未经完整新构建的动态文件访问验证。
+
+definition 的官方 `scripts/` 已改为逐文件声明，覆盖上次成功构建日志中的 16 个不同脚本、baseline 中的可执行调用和已查到的嵌套输入；官方 `scripts/unixnu/` 原整目录现改为 21 个实际导入模块。payload/bootimg 未声明整个设备 `configs/`，其官方 `scripts/unixnu/` 也按同一模块集合逐文件声明；三个节点的官方 `profiles/` 改为选中的 arm64 与 iPadOS 17 profile。适配器拒绝不在该清单内的 OS/架构选择；baseline 有一个本地不存在的 `build-boot-progress.py` 分支，当前 defconfig 显式禁用该分支，适配器在启动前验证这一条件。上次真实构建日志中的脚本来源和声明覆盖、官方模块实际导入集合、脚本复制以及拒绝分支均已自检；这不是完整新构建的动态访问闭包。`bk check inputs --deny-history` 为 151 项、0 失败、0 历史（`self-checked`），它只检查声明路径。
+
+按 r4 保存的 board 和当前 board 分别与同一 arch/SoC/OS profile 合并，再比较 r4/上次新包的实际 ADT，已知差异如下；不输出本地平台种子值。
+
+| 项 | 分类及处理 |
+| --- | --- |
+| `/defaults:vmm-present` | r4 为 1、上次新包缺失；漏配，现已在 `[adt.defaults.u32]` 补 1。 |
+| PMGR 预检 | 不能随 vmm 提前返回而丢失；profile 包装器按官方参数覆盖规则合并 args，再显式调用官方 `payload.check_native_root`，检查 `native-ufs-root=1` 时恰有一个 `sheng-pmgr=2` 且 prelink 定义 `_sheng_pmgr_run`。 |
+| `/defaults:sleep-disabled` 和 owned memory | r4 缺前者、窗口 `0x20000000`；当前为 1 和 `0xaa000000`，分别沿用 r22 的有意变更，运行效果未据此归因。 |
+| `/device-tree:compatible` | r4 的 OS override 移除了 `J120AP`；按用户指定的主分支配置，保留当前从 OS profile 继承的 `J120AP`。 |
+| `/chosen:unique-chip-id` | r4 和上次新包不同，且分别与各自本地配置一致；主分支仅要求提供种子，不保存其值，本轮沿用当前共享本地构建配置，不推断主分支历史值。它参与 `IOPlatformUUID`。 |
+| `/chosen:random-seed` | 不同为每次新生成 payload 的随机数据；按既定缓存策略保留，不作为平台身份值。 |
+| boot args | 去掉 `rd=md0-ramblock`，新增 `offline-owner-root-check=1`；前者选非 RAM 根授权分支，后者接通当前 crypto probe，均为有意变更。 |
+| 组件、归档和内核选择 | 当前增加 Virtio/VerifiedRoot、多后端分派、r64 与 probe，使用独立 defconfig 和 store provider；r4 使用 WIP r11 及部分手工重编，变更有意但运行时等价未证。r4 `bsd_init.o` 的 ROOT_TRUST/probe 为 0/0，当前为 1/1。 |
+| `XNU_NATIVE_AIR_INIT`、`XNU_OWNER_CRYPTEX_FILES` | r4 的 `.config` 缺键，但实际重编命令均为 0；当前显式设 n，已核对的实际宏无差异。 |
+| SystemOS UUID、分区预算及 board 描述 | 当前显式填入签名 SystemOS UUID、201326592 B 分区预算及 offline 描述；分别为输入绑定、打包门禁和元数据，均有意保留。 |
+
+修改前的 definition 输入哈希实测 54.256 秒：feeds 34.354 秒、corecrypto 10.443 秒、设备 `scripts/` 1.092 秒；两个缓存内核文件的摘要另耗 0.477/0.662 秒，缓存恢复与交付还要复制。收窄后同类输入哈希另测 57.738 秒，其中 feeds 38.255 秒、corecrypto 11.608 秒；两次测量受 I/O 波动影响，不说明变慢。暖命中预计仍约一分钟，实际新配置暖命中尚未测。
+
+对上次真实 prelink 执行官方 `check_native_root` 通过；实际合并配置经官方 ADT 生成器在内存生成后，`/defaults:vmm-present` 和 `sleep-disabled` 均为 1。另在新的 `out/bk-input-preflight-20261204-r1/` 实例化包装器的真实 payload Context，确认 OS/架构选择、vmm 和该 prelink 的官方 PMGR 预检；没有运行 payload 节点。definition 21 项、r64 21 项、store-provider 5 项、packaging 8 项均为 `self-checked`；含负例的 PMGR 测试证明参数被覆盖或符号缺失时在 payload 构建前拒绝。完整构建、启动链接线 `deep_reviewer` 审查与独立 verifier 仍待完成。
+
+2026-12-04 22:22:27 CST 在全新 `out/bk-final-enuma-20261204-r1/` 以 `systemd-run --service-type=exec` 直接启动 `/home/wh1stl3/.local/bin/python3 -B -m bk build --profile=/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/profiles/enuma-full/profile.json --to=bootimg --cache=on --json`，`PYTHONPATH=/mnt/d/Code/PortingiOS/buildkit`，单元 `bk-final-enuma-20261204-r1.service`，初始 `active/running`、主 PID 668583；输出日志为该目录 `build.log`。启动后首次只读检查外层日志为 0 B、bootstrap 日志尚未出现，十分钟存活与日志增长尚待确认。构建期间不修改声明输入；上述不是构建完成或设备验证。
 
 ## 990 个旧 XNU 对象的复核（2026-12-02）
 

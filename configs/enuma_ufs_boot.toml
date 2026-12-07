@@ -64,6 +64,7 @@ root_match_volume_uuid = "04769D26-2CA0-4825-B443-E2E5F88300F2"
 
 [adt.defaults.u32]
 sleep-disabled = 1
+vmm-present = 1
 
 [firmware]
 config = "enuma"

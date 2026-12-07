@@ -50,12 +50,20 @@ def prepare_context(out, step, inputs):
                 "--ramdisk", str(inputs[0]), "-o", str(out / "boot.img")]
     ctx = Context(unixnu_parser().parse_args(argv))
     ctx.refuse_example()
+    if (ctx.profile_roots["os"] != BASE / "profiles/os/ipados-17.7.11-21H461"
+            or ctx.profile_roots["arch"] != BASE / "profiles/arch/arm64"):
+        raise ValueError("packaging profile requires ipados-17.7.11-21H461 on arm64")
     return ctx
 
 
 def build(step, out, inputs):
     ctx = prepare_context(out, step, inputs)
     if step == "payload":
+        extra = list(ctx.args.kernel_arg or [])
+        names = {item.split("=", 1)[0] for item in extra}
+        arguments = [item for item in ctx.board["payload"]["kernel_args"]
+                     if item.split("=", 1)[0] not in names] + extra
+        payload.check_native_root(inputs[1], arguments)
         payload.build(ctx, inputs[1])
         shutil.copyfile(payload.paths(ctx)[1], out / "payload.img")
     else:

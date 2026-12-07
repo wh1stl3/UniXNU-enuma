@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "scope": "historical board archive recipe; not the enabled live candidate",
+  "path_base": "device repository",
+  "inputs": [
+    {
+      "path": "scripts/replace-sheng-ufs-r64.sh",
+      "kind": "script",
+      "consumer": [
+        "board.toml archive recipe"
+      ],
+      "source": "historical enuma recipe: scripts/replace-sheng-ufs-r64.sh",
+      "revision": "7241641",
+      "sha256": "3b9a392ccf97e9171754706799fcaacc672a4fa3951845fedb1c3b4c8baa8222",
+      "bytes": 295,
+      "status": "historical version"
+    }
+  ]
+}

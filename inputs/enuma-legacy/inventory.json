@@ -5062,8 +5062,8 @@
         "board recipe"
       ],
       "source": "historical enuma recipe: board.toml",
-      "sha256": "ff9d1bec8c75f91c510845500b2110ed1c7790a4fec660a6bb067db6afa5540b",
-      "bytes": 9189,
+      "sha256": "15e18f8023c60d4f99b62370b9bde6e88e61e4cda3477ae2637e0cdb9b57c1f5",
+      "bytes": 9601,
       "status": "present"
     },
     {
@@ -6180,17 +6180,6 @@
       "source": "historical enuma recipe: scripts/rebuild-sheng-ufs-r64.py",
       "sha256": "f16e3cc9c36a8bdefbc1b33272c1aac44be5b388d75421e9d385c61bad1db737",
       "bytes": 5845,
-      "status": "present"
-    },
-    {
-      "path": "scripts/replace-sheng-ufs-r64.sh",
-      "kind": "script",
-      "consumer": [
-        "board.toml archive recipe"
-      ],
-      "source": "historical enuma recipe: scripts/replace-sheng-ufs-r64.sh",
-      "sha256": "3b9a392ccf97e9171754706799fcaacc672a4fa3951845fedb1c3b4c8baa8222",
-      "bytes": 295,
       "status": "present"
     }
   ]

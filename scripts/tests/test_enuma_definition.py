@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import shutil
 import subprocess
@@ -35,8 +36,107 @@ class DefinitionTests(unittest.TestCase):
         selected = node["command"][node["command"].index("--config") + 1]
         self.assertEqual(selected, "configs/enuma_ufs_boot.toml")
         self.assertIn({"path": selected, "kind": "source"}, node["inputs"])
-        self.assertIn({"path": "configs/enuma_observation.toml", "kind": "source"},
+        self.assertIn({"path": "configs/enuma_ufs_boot_defconfig", "kind": "source"},
                       node["inputs"])
+
+    def test_device_script_inputs_are_explicit_and_staged(self):
+        profile = json.loads((DEVICE / "profiles/enuma-full/profile.json").read_text())
+        inputs = profile["nodes"]["definition"]["inputs"]
+        paths = {item["path"] for item in inputs if "path" in item}
+        self.assertNotIn("scripts", paths)
+        self.assertNotIn("configs", paths)
+        self.assertEqual({path for path in paths if path.startswith("scripts/")},
+                         {"scripts/build-enuma-definition.py",
+                          *("scripts/" + path for path in definition.SCRIPT_INPUTS)})
+        self.assertFalse(any(path.startswith("scripts/tests/") for path in paths))
+
+    def test_board_archive_inventory_is_separate_from_live_candidate(self):
+        archive_path = "inputs/enuma-legacy/inventory-board-archive.json"
+        script_path = "scripts/replace-sheng-ufs-r64.sh"
+        archive = json.loads((DEVICE / archive_path).read_text())
+        item, = archive["inputs"]
+        self.assertEqual(item["path"], script_path)
+        self.assertEqual(item["consumer"], ["board.toml archive recipe"])
+        self.assertEqual(item["source"],
+                         "historical enuma recipe: scripts/replace-sheng-ufs-r64.sh")
+        self.assertEqual(item["revision"], "7241641")
+        self.assertEqual(item["sha256"],
+                         "3b9a392ccf97e9171754706799fcaacc672a4fa3951845fedb1c3b4c8baa8222")
+        self.assertEqual(item["bytes"], 295)
+        self.assertEqual(item["status"], "historical version")
+        full = json.loads((DEVICE / "profiles/enuma-full/profile.json").read_text())
+        full_inputs = full["nodes"]["definition"]["inputs"]
+        self.assertIn({"path": archive_path, "kind": "source"}, full_inputs)
+        self.assertIn({"path": script_path, "kind": "source"}, full_inputs)
+        live = json.loads((DEVICE / "profiles/enuma/profile.json").read_text())
+        live_paths = {entry.get("inventory", entry.get("path")) for entry in live["inputs"]}
+        self.assertNotIn(archive_path, live_paths)
+        self.assertNotIn(script_path, live_paths)
+        inventory = json.loads((DEVICE / "inputs/enuma-legacy/inventory.json").read_text())
+        self.assertNotIn(script_path, {entry["path"] for entry in inventory["inputs"]})
+
+    def test_baseline_script_calls_are_declared(self):
+        profile = json.loads((DEVICE / "profiles/enuma-full/profile.json").read_text())
+        paths = {item["path"] for item in profile["nodes"]["definition"]["inputs"]
+                 if "path" in item}
+        baseline = (definition.BASE / "scripts/build-xnu-4k-baseline.sh").read_text()
+        calls = re.findall(r"^\s*(?:python3|bash)\s+(scripts/[A-Za-z0-9_./-]+)", baseline, re.M)
+        self.assertTrue(calls)
+        for path in calls:
+            with self.subTest(path=path):
+                if path == "scripts/build-boot-progress.py":
+                    sys.path.insert(0, str(definition.BASE / "scripts"))
+                    from unixnu.config import parse_config
+                    config = parse_config((DEVICE / "configs/enuma_ufs_boot_defconfig").read_text())
+                    self.assertIs(config["XNU_BOOT_PROGRESS"], False)
+                else:
+                    self.assertIn("../../UniXNU/" + path, paths)
+
+    def test_script_test_changes_do_not_invalidate_cache(self):
+        with mock.patch.object(sys, "path", [str(DEVICE.parent.parent / "buildkit"), *sys.path]):
+            from bk.pipeline import build_nodes
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts/tests").mkdir(parents=True)
+            source = root / "scripts/source.py"
+            test = root / "scripts/tests/test_source.py"
+            source.write_text("source")
+            test.write_text("test")
+            node = {
+                "command": [sys.executable, "-c",
+                            "from pathlib import Path; import sys; "
+                            "(Path(sys.argv[1]) / 'result').write_text('built')", "{out}"],
+                "inputs": [{"path": "scripts/source.py", "kind": "source"}],
+                "outputs": ["{out}/result"],
+            }
+            args = (root / "profile.json", {"root": ".", "nodes": {"definition": node}},
+                    root / "work", root / "cache")
+            _, executed, first = build_nodes(*args, to="definition", cache_enabled=True)
+            self.assertEqual(executed, ["definition"])
+            test.write_text("changed test")
+            _, executed, second = build_nodes(*args, to="definition", cache_enabled=True)
+            self.assertEqual(executed, [])
+            self.assertEqual(first, second)
+            source.write_text("changed source")
+            _, executed, third = build_nodes(*args, to="definition", cache_enabled=True)
+            self.assertEqual(executed, ["definition"])
+            self.assertNotEqual(first, third)
+
+    def test_staged_scripts_copy_with_official_tree_assembler(self):
+        with mock.patch.object(sys, "path", [str(definition.BASE / "scripts"), *sys.path]):
+            from unixnu.tree import _copy_scripts
+        with tempfile.TemporaryDirectory() as tmp:
+            source, target = Path(tmp) / "source", Path(tmp) / "target"
+            for name in definition.SCRIPT_INPUTS:
+                link = source / name
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to(DEVICE / "scripts" / name)
+            _copy_scripts(source, target)
+            copied = {path.relative_to(target).as_posix() for path in target.rglob("*")
+                      if path.is_file()}
+            self.assertEqual(copied, set(definition.SCRIPT_INPUTS))
+            for name in definition.SCRIPT_INPUTS:
+                self.assertEqual((target / name).read_bytes(), (DEVICE / "scripts" / name).read_bytes())
 
     def test_build_rejects_evidence_only_config(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -51,12 +151,30 @@ class DefinitionTests(unittest.TestCase):
                     definition.build(out, config)
             check.assert_not_called()
 
+    def test_build_rejects_unbound_boot_progress(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            device = Path(tmp) / "device"
+            out = device / "out" / "node"
+            out.mkdir(parents=True)
+            (device / "configs").mkdir()
+            (device / "configs/test_defconfig").write_text("CONFIG_XNU_BOOT_PROGRESS=y\n")
+            config = device / "board.toml"
+            config.write_text('schema_version = 2\n[board]\nos_profile = "ipados-17.7.11-21H461"\n'
+                              '[kernel]\ndefconfig = "test_defconfig"\n')
+            with mock.patch.object(definition, "DEVICE", device), \
+                    mock.patch.object(definition, "check_repositories") as check:
+                with self.assertRaisesRegex(ValueError, "requires XNU_BOOT_PROGRESS=n"):
+                    definition.build(out, config)
+            check.assert_not_called()
+
     def test_build_forwards_observation_config(self):
         with tempfile.TemporaryDirectory() as tmp:
             device = Path(tmp) / "device"
             out = device / "out" / "node"
             out.mkdir(parents=True)
             config = DEVICE / "configs/enuma_observation.toml"
+            (device / "configs").mkdir()
+            (device / "configs/enuma_defconfig").write_text("CONFIG_XNU_BOOT_PROGRESS=n\n")
             prepared = (out / "device", out / "unixnu-output", {"donor": "/donor"})
             with mock.patch.object(definition, "DEVICE", device), \
                     mock.patch.object(definition, "check_repositories"), \
@@ -74,7 +192,10 @@ class DefinitionTests(unittest.TestCase):
             out = device / "out" / "node"
             out.mkdir(parents=True)
             config = device / "chosen.toml"
-            config.write_text('schema_version = 2\n[kernel]\ndefconfig = "chosen_defconfig"\n')
+            config.write_text('schema_version = 2\n[board]\nos_profile = "ipados-17.7.11-21H461"\n'
+                              '[kernel]\ndefconfig = "chosen_defconfig"\n')
+            (device / "configs").mkdir()
+            (device / "configs/chosen_defconfig").write_text("CONFIG_XNU_BOOT_PROGRESS=n\n")
             prepared = (out / "device", out / "unixnu-output", {"donor": "/donor"})
             with mock.patch.object(definition, "DEVICE", device), \
                     mock.patch.object(definition, "check_repositories"), \
@@ -94,6 +215,7 @@ class DefinitionTests(unittest.TestCase):
         board = tomllib.loads((DEVICE / "configs/enuma_ufs_boot.toml").read_text())
         config = parse_config((DEVICE / "configs/enuma_ufs_boot_defconfig").read_text())
         self.assertEqual(board["schema_version"], 2)
+        self.assertEqual(board["adt"]["defaults"]["u32"]["vmm-present"], 1)
         self.assertEqual(board["kernel"]["store_provider"], "r64")
         self.assertEqual(board["kernel"]["defconfig"], "enuma_ufs_boot_defconfig")
         for key in ("XNU_NATIVE_UFS", "XNU_NATIVE_VIRTIO_BLOCK", "XNU_NATIVE_RAM_BLOCK",
@@ -178,6 +300,12 @@ class DefinitionTests(unittest.TestCase):
             self.assertEqual(manifest["tree"], str(tree))
             self.assertEqual(manifest["donor"], "/donor")
             self.assertEqual((overlay / "board.toml").readlink(), selected)
+            scripts = overlay / "scripts"
+            staged = {path.relative_to(scripts).as_posix() for path in scripts.rglob("*")
+                      if path.is_symlink()}
+            self.assertEqual(staged, set(definition.SCRIPT_INPUTS))
+            for name in definition.SCRIPT_INPUTS:
+                self.assertEqual((scripts / name).readlink(), device / "scripts" / name)
             self.assertEqual((output / "feeds/marker").read_text(), "source")
             self.assertEqual((output / "feeds/corecrypto-2023-c0651bae/marker").read_text(),
                              "restricted source")

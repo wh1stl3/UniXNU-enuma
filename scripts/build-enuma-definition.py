@@ -30,6 +30,21 @@ HEADER_MANIFESTS = (
     ("xnu-driverkit-crypto-10063.121.3.json", "iokit/DriverKit/crypto"),
     ("xnu-trustcache-8796.101.5.json", "EXTERNAL_HEADERS/TrustCache"),
 )
+SCRIPT_INPUTS = (
+    "audit-enuma-pmgr-contract.py",
+    "build-enuma-platform-power.py",
+    "build-enuma-r64-observation.py",
+    "build-enuma-ram-block-store.py",
+    "build-enuma-verified-block-dispatch.py",
+    "build-enuma-verified-root-archive.py",
+    "build-enuma-verified-root-provider.py",
+    "data/ram-block-interface-audit.json",
+    "enuma_store_provider.py",
+    "prepare-ram-block-audit.py",
+    "rebuild-sheng-ufs-r64.py",
+    "replace-sheng-ufs-r64.sh",
+    "verify-enuma-owner-policy.py",
+)
 PYTHON = Path("/home/wh1stl3/.local/bin/python3")
 WORK = Path("enuma/ipados-17.7.11-21H461/enuma")
 OWNER_INPUTS = DEVICE.parent / "external/enuma-full-ext/owner-verified-block-20261203"
@@ -100,9 +115,13 @@ def owner_environment(board):
 def prepare_output(out, board_config, defconfig):
     overlay = out / "device"
     overlay.mkdir()
-    for name in ("configs", "dts", "package", "patches", "scripts", "candidates",
+    for name in ("configs", "dts", "package", "patches", "candidates",
                  "feeds.toml", "unixnu.lock"):
         (overlay / name).symlink_to(DEVICE / name, target_is_directory=(DEVICE / name).is_dir())
+    for name in SCRIPT_INPUTS:
+        target = overlay / "scripts" / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.symlink_to(DEVICE / "scripts" / name)
     (overlay / "board.toml").symlink_to(board_config)
     build = out / "unixnu-output"
     shutil.copytree(FEEDS, build / "feeds", symlinks=True)
@@ -207,7 +226,17 @@ def build(out, board_config):
         board = tomllib.load(stream)
     if board.get("schema_version") != 2:
         raise ValueError(f"{board_config}: expected a UniXNU format-2 board configuration")
+    if board.get("board", {}).get("os_profile") != "ipados-17.7.11-21H461":
+        raise ValueError("definition profile requires ipados-17.7.11-21H461")
+    with (BASE / "profiles/os/ipados-17.7.11-21H461/profile.toml").open("rb") as stream:
+        if tomllib.load(stream).get("os", {}).get("arch", "arm64") != "arm64":
+            raise ValueError("definition profile requires the arm64 architecture")
     defconfig = board["kernel"]["defconfig"]
+    work_path(defconfig)
+    sys.path.insert(0, str(BASE / "scripts"))
+    from unixnu.config import parse_config
+    if parse_config((DEVICE / "configs" / defconfig).read_text()).get("XNU_BOOT_PROGRESS") is not False:
+        raise ValueError("definition profile requires XNU_BOOT_PROGRESS=n")
     env = environment()
     check_repositories(env)
     if board["kernel"].get("store_provider") == "r64":

@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
+import hashlib
+import json
 import pathlib
 import runpy
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,6 +17,77 @@ BUILD = runpy.run_path(str(CANDIDATE / "build.py"))
 
 
 class DataStoreCandidate(unittest.TestCase):
+    def test_buildkit_component_graph(self):
+        profile = json.loads((DEVICE / "profiles/enuma/profile.json").read_text())
+        core = json.loads((DEVICE / "profiles/enuma-core/profile.json").read_text())
+        self.assertEqual(profile["status"], "blocked")
+        headers = profile["nodes"]["headers"]
+        core_headers = core["nodes"]["headers"]
+        self.assertEqual(headers["outputs"], core_headers["outputs"])
+        for item in core_headers["inputs"]:
+            self.assertIn(item, headers["inputs"])
+        self.assertIn(str(DEVICE / "profiles/enuma/headers.py"), headers["command"])
+        support = profile["nodes"]["link-support"]
+        self.assertEqual([item["node"] for item in support["inputs"] if "node" in item],
+                         ["store-ufs", "store-ramblock", "keystore", "arkv-objects",
+                          "ipc-object", "mach-msg-object", "debug-object", "vm-fault-object",
+                          "bsd-init-object", "kdebug-object", "kern-exit-object", "ubc-object",
+                          "vm-unix-object", "oskext-object", "io-user-client-object",
+                          "iokit-bsd-init-object", "pe-init-object", "sys-ulock-object"])
+        self.assertEqual(len(support["outputs"]), 27)
+
+    def test_buildkit_ufs_staging(self):
+        adapter = runpy.run_path(str(DEVICE / "profiles/enuma/store-ufs.py"))
+        expected = {
+            "native/NativeUfs.cpp": "42a88200de7fdfdb70dd62c688fb3db8c7e7b028837162ae5fd56e41f967bafa",
+            "headers/RootCommands.h": "c9a5ffb38802679db0184bc8211ccad6b16e5fce97b705cb4de3897df74f0b8a",
+        }
+        with tempfile.TemporaryDirectory(prefix="enuma-ufs-stage-") as tmp:
+            source = pathlib.Path(tmp)
+            for name in expected:
+                target = source / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(FROZEN / name, target)
+            adapter["stage"](source)
+            for name, sha in expected.items():
+                self.assertEqual(hashlib.sha256((source / name).read_bytes()).hexdigest(), sha)
+
+    def test_buildkit_object_command_retarget(self):
+        adapter = runpy.run_path(str(DEVICE / "profiles/enuma/arkv-objects.py"))
+        with tempfile.TemporaryDirectory(prefix="enuma-arkv-command-") as tmp:
+            case = pathlib.Path(tmp)
+            cwd = case / "directory with spaces"
+            original = ["clang", "-xc", "old.c", "-o", "old.o", "-MF", "old.d"]
+            (case / "command.txt").write_text(f"cd {shlex.quote(str(cwd))}\n{shlex.join(original)}\n")
+            source, obj = case / "new.c", case / "new.o"
+            result_cwd, command = adapter["recorded_command"](case, source, obj)
+            self.assertEqual(result_cwd, str(cwd))
+            self.assertEqual(command, ["clang", "-xc", str(source), "-o", str(obj),
+                                       "-MF", str(obj.with_suffix(".d"))])
+
+    def test_buildkit_support_manifest(self):
+        adapter = runpy.run_path(str(DEVICE / "profiles/enuma/link-support.py"))
+        with tempfile.TemporaryDirectory(prefix="enuma-support-") as tmp:
+            root = pathlib.Path(tmp)
+            groups = {}
+            for group, names in adapter["GROUPS"].items():
+                inputs = root / group
+                inputs.mkdir()
+                groups[group] = []
+                for name in names:
+                    path = inputs / name
+                    path.write_bytes((group + "/" + name).encode())
+                    groups[group].append(path)
+            output = root / "result"
+            adapter["build"](output, groups)
+            manifest = json.loads((output / "components.json").read_text())
+            self.assertEqual(manifest["scope"], "candidate-components")
+            self.assertIs(manifest["link_closure_complete"], False)
+            self.assertEqual(len(manifest["files"]), 26)
+            for item in manifest["files"]:
+                self.assertEqual(item["sha256"],
+                                 hashlib.sha256((output / item["name"]).read_bytes()).hexdigest())
+
     def test_boot_arguments(self):
         data = (b'version = 1\n[[entry]]\nid = "xnu"\nargs = "-v native-ufs-root=1"\n'
                 b'[[entry]]\nid = "reset"\ntype = "action"\n')

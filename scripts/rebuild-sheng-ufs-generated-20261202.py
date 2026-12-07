@@ -102,6 +102,8 @@ def main(argv=None):
     parser.add_argument("--include", type=Path, action="append", default=[])
     parser.add_argument("--cflags", default="", help="additional compiler flags")
     parser.add_argument("--expect-sha256", default=EXPECTED_SHA256)
+    parser.add_argument("--no-expect-sha256", dest="expect_sha256",
+                        action="store_const", const=None)
     parser.add_argument("--output-dir", type=Path, required=True)
     args = parser.parse_args(argv)
     start = time.monotonic()
@@ -157,7 +159,7 @@ def main(argv=None):
     run_checked([str(archiver), "rcsD", str(archive), str(obj)], str(output), env)
     actual = hashlib.sha256(archive.read_bytes()).hexdigest()
     print(f"archive {archive.stat().st_size} {actual}")
-    if actual != args.expect_sha256:
+    if args.expect_sha256 is not None and actual != args.expect_sha256:
         raise ValueError(f"archive SHA-256 mismatch: expected {args.expect_sha256}, got {actual}")
     print(f"elapsed_seconds {time.monotonic() - start:.3f}")
     return 0

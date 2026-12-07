@@ -270,3 +270,49 @@ PYTHONPATH=/mnt/d/Code/PortingiOS/buildkit python3 -B -m bk check inputs --profi
 ```
 
 固定 UniXNU HEAD 在构建前后均为 `693f5d9cae8a408dd18b39f3f9fdc4228c934241`，远程 HEAD 均为 `137740473de6ce9026484f69eb3c5d1703cf77ee`；未更新基座、未修改快照、未接设备。独立 verifier 尚未复跑；既有启动链和并发补丁的 deep review 不因本次归档改动而完成。
+
+## WSL 三轮无缓存重建（2026-12-05）
+
+本次使用 buildkit `df4682173d687f517e044175ec01008fb12c7408`。`python3` 在本次 WSL PATH 解析到 `/usr/local/bin/python3`（3.11.18，SHA-256 `c5f068f0e33aa5ef0d8b2fccdc8cb91c78484ea15887937bd8c7b4585c3484a1`），而 profile 另声明的 `/usr/bin/python3` 是 3.10.12；buildkit 将实际执行的解释器摘要计入 action key，但 profile 并未单独 pin `/usr/local/bin/python3`。
+
+三轮分别对 `shengufs`、`ramblock-bindings`、`kernel-objects` 在独立工作目录以 `--cache=off` 构建，共九次，均 exit 0、`reused=[]`；各轮的每个头归档均重新生成。结果在 `out/enuma-core-git-pin-20261205-xQ61AISd/r{1,2,3}-<target>/out/current/`，下表每行的 SHA-256 在三轮均相同；`headers.tar` 在九次构建中均为该值。与本文和 [状态记录](build-refactor-status-20261202.md#core-产物已验证) 的旧摘要对照，全部分类为**相同**，没有「等价但字节不同」或「实质不同」项：
+
+| 产物 | 第 1、2、3 轮共同 SHA-256 |
+|---|---|
+| `headers.tar` | `7b2201d7577aa638aa94c7ad35b81d5fea2e501f5f863e6592dbc3c2d1a231ed` |
+| `libShengUfs.a` | `cef82e0a3093f5e5dd563b328cc140c5a66847183a2ca3c90d1b22282a098b89` |
+| `NativeRamBlock.o` | `6fb29075ca9a0a5b51ad5ad30a2908d2fce288bc53d023f7eb0410aba6de3f9a` |
+| `original-bindings.o` | `de7a90286512003939fc223fbf0107728b8fa890eab764172818f95353387603` |
+| `libRamBlock.a` | `6f4fda373f69e8b2ba557bbc5a1381784da149e3d4646ac82a6938d2be507395` |
+| `kern_exec.o` | `f1de13e32991ebfe3b2e780ce6f73bc011dab8417651e80287759370434e43de` |
+| `video_console.o` | `9feb21a9d5524c170b35a7a03f32a57d61a36004db9f4b72107a41c110a6348a` |
+
+五项指定产物的第一轮结果还与旧实物逐字节 `cmp`，均 exit 0；后两轮与第一轮的摘要一致。
+
+`bk check inputs --deny-history` 为 126 个唯一声明、0 失败、0 个按声明路径识别的历史依赖；`delivery --fixture=two-rounds`、`reuse --fixture=two-boards-one-pin`、`cache --cases=warm-hit,leaf-change,corrupt-hit,clear-rebuild` 均 exit 0。后三项是 fixture 检查，不证明真实完整候选满足同一验收。以上构建与检查均为 `self-checked`，独立 verifier 尚未复跑。构建前后 UniXNU HEAD 均为 `693f5d9cae8a408dd18b39f3f9fdc4228c934241`，远程 HEAD 均为 `f383c9fad229bee0e9b2161fd05c6eaf78bc858e`；未更新固定基座。
+
+独立 verifier 可在 WSL root 下执行：
+
+```sh
+set -eu
+DEVICE=/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma
+export PYTHONPATH=/mnt/d/Code/PortingiOS/buildkit
+BK=/usr/local/bin/python3
+"$BK" -B -m bk check inputs --profile="$DEVICE/profiles/enuma-core/profile.json" --deny-history
+"$BK" -B -m bk check delivery --fixture=two-rounds
+"$BK" -B -m bk check reuse --fixture=two-boards-one-pin
+"$BK" -B -m bk check cache --cases=warm-hit,leaf-change,corrupt-hit,clear-rebuild
+RUN=$(mktemp -d "$DEVICE/out/enuma-core-git-pin-verifier-XXXXXXXX")
+for round in 1 2 3; do
+  for target in shengufs ramblock-bindings kernel-objects; do
+    dir="$RUN/r$round-$target"
+    mkdir "$dir"
+    (cd "$dir" && "$BK" -B -m bk build --profile="$DEVICE/profiles/enuma-core" --to="$target" --cache=off)
+    sha256sum "$dir"/out/current/*.bin
+  done
+done
+```
+
+## WSL 工具摘要更新（2026-12-05）
+
+core profile 的主机工具 SHA-256 固定当前 WSL 环境的实际文件；环境升级后若文件变化，输入门禁会失败，须核对工具后逐项更新 pin。本次 `/usr/bin/git --version` 为 `git version 2.34.1`，SHA-256 由 `07997209f4513fdee3e1eb151b1c37d56cfe37f9915d331ec37d688c6b9d3ce9` 更新为 `458b56843576f70acf9c846d54098fdb64979a45b51921e952bcb38b8c8f013b`；`python3`、`make`、`cmake`、`ninja`、`unifdef`、`llvm-ar`、`llvm-cxxfilt`、`patch` 的实际摘要仍与 profile 一致。以上为 `self-checked`。
