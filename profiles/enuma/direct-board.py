@@ -45,7 +45,8 @@ def retarget(record, headers, component, source, output):
     argv[argv.index("-o") + 1] = str(output)
     mappings = ((tree + "/.cache/xnu-work", str(headers / "source")),
                 (tree + "/build/xnu/ios-obj", str(headers / "build/ios-obj")),
-                (tree + "/.cache/fakeroot", str(headers / "fakeroot")))
+                (tree + "/.cache/fakeroot", str(headers / "fakeroot")),
+                ("/__enuma_toolchain__", "/opt/unixnu-linux"))
     result = []
     for arg in argv:
         if arg.startswith(("-ffile-prefix-map=", "-fmacro-prefix-map=",

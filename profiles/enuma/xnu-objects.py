@@ -4,16 +4,19 @@
 import argparse
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tarfile
+import tempfile
 
 
 DEVICE = Path(__file__).resolve().parents[2]
-REGEN = DEVICE / "inputs/enuma-core-ext/headers-20261202/regen.py"
+REGEN = DEVICE / "profiles/enuma/regen.py"
 TOOL = Path("/opt/unixnu-linux")
 COMPONENTS = ("osfmk", "bsd", "libkern", "iokit", "pexpert", "libsa", "security", "san")
 METADATA = ("all-alias.exp", "symbolsets.plist", "version.o",
@@ -41,6 +44,21 @@ def sha256(path):
 def check_perl(path):
     if sha256(path) != PERL_SHA256:
         raise ValueError(f"Perl tool digest changed: {path}")
+
+
+def check_log(log, offset, returncode):
+    with log.open("rb") as stream:
+        stream.seek(offset)
+        for line in stream:
+            lower = line.lower()
+            skew = (b"clock skew detected" in lower or
+                    (b"has modification time" in lower and b"in the future" in lower))
+            error = (returncode and (b"fatal error:" in line or b": error:" in line
+                                     or line.startswith(b"fatal:")))
+            if skew or error:
+                raise RuntimeError(f"{line.decode(errors='replace').strip()}; log: {log}")
+    if returncode:
+        raise RuntimeError(f"command exited {returncode}; log: {log}")
 
 
 def build_environment(work):
@@ -115,6 +133,7 @@ def make_arguments(tree):
         "copyio.o_CFLAGS_ADD=-march=armv8.1-a",
         "pcb.o_CFLAGS_ADD=-march=armv8.1-a",
         "platform_tests.o_CFLAGS_ADD=-march=armv8.1-a",
+        f"vm_tests.o_CFLAGS_ADD=-O0 -g -fsanitize-undefined-strip-path-components={len(tree.parts)}",
         f"bsd_init.o_CFLAGS_ADD={BSD_INIT_FLAGS}",
         "IOUserClient.cpo_CFLAGS_ADD=-DXNU_NATIVE_MOBILE_DISPLAY=0 -DXNU_NATIVE_LEGACY_DISPLAY=1",
         "IOKitBSDInit.cpo_CFLAGS_ADD=-DXNU_OWNER_BOOT_MANIFEST=1",
@@ -147,7 +166,14 @@ def component_objects(objpath):
     return objects
 
 
-def export_objects(objpath, output, commands):
+def logical_text(text, path_map):
+    for actual, logical in path_map:
+        text = text.replace(str(actual), logical)
+    text = re.sub(r"(/__enuma_tmp__/[^/\"\s]+)-[0-9a-f]{6}(\.s)", r"\1\2", text)
+    return re.sub(r"(-fsanitize-undefined-strip-path-components=)\d+", r"\g<1>2", text)
+
+
+def export_objects(objpath, output, commands, path_map=()):
     objects = component_objects(objpath)
     metadata = [(name, objpath / name) for name in METADATA]
     for name, source in metadata:
@@ -157,8 +183,6 @@ def export_objects(objpath, output, commands):
         "".join(f"objects/{relative.as_posix()}\n" for relative, _, _ in objects))
     members = [(f"objects/{relative.as_posix()}", path)
                for relative, path, _ in objects]
-    members += [(f"compile-records/{relative.as_posix()}.json", record)
-                for relative, _, record in objects]
     members += [(f"metadata/{name}", source) for name, source in metadata]
     with tarfile.open(output / "xnu-objects.tar", "w") as archive:
         for name, source in members:
@@ -167,6 +191,19 @@ def export_objects(objpath, output, commands):
             info.uname = info.gname = ""
             with source.open("rb") as stream:
                 archive.addfile(info, stream)
+        for relative, _, record in objects:
+            text = record.read_text()
+            fields = json.loads(text.rstrip().removesuffix(","))
+            temporary = fields.get("output", "")
+            if re.fullmatch(re.escape(relative.stem) + r"-[0-9a-f]{6}\.s", Path(temporary).name):
+                text = text.replace(temporary, f"/__enuma_tmp__/{relative.stem}.s")
+            data = logical_text(text, path_map).encode()
+            info = archive.gettarinfo(str(record), arcname=f"compile-records/{relative.as_posix()}.json")
+            info.uid = info.gid = info.mtime = 0
+            info.uname = info.gname = ""
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+    commands = json.loads(logical_text(json.dumps(commands), path_map))
     manifest = {"scope": "xnu-base-objects", "object_count": len(objects),
                 "perl_sha256": PERL_SHA256,
                 "component_order": list(COMPONENTS),
@@ -178,11 +215,67 @@ def export_objects(objpath, output, commands):
     (output / "objects.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
 
+def workspace(output):
+    location = os.environ.get("BK_INCREMENTAL_WORKSPACE")
+    if not location:
+        work = output / "work"
+        work.mkdir()
+        return work, None, None
+    family = Path(location)
+    family.mkdir(parents=True, exist_ok=True)
+    state_path = family / "state.json"
+    try:
+        state = json.loads(state_path.read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        state = {}
+    name = state.get("work")
+    if (state.get("status") == "complete" and isinstance(name, str)
+            and re.fullmatch(r"work-[A-Za-z0-9_-]+", name)
+            and (family / name / "tree").is_dir()):
+        work = family / name
+        previous = state.get("source_digest")
+    else:
+        work = Path(tempfile.mkdtemp(prefix="work-", dir=family))
+        previous = None
+    state_path.write_text(json.dumps({"status": "building", "work": work.name}) + "\n")
+    return work, state_path, previous
+
+
+def preserve_generated_times(tree):
+    result = {}
+    for root, objects in ((tree / ".cache/xnu-work", False),
+                          (tree / ".cache/fakeroot", False),
+                          (tree / "build/xnu/ios-obj", True)):
+        for directory, dirs, files in os.walk(root):
+            dirs[:] = [name for name in dirs if name != ".git"]
+            for name in files:
+                path = Path(directory) / name
+                if (not path.is_symlink() and
+                        not (objects and path.suffix in (".o", ".cpo", ".json"))):
+                    stat = path.stat()
+                    result[path] = (sha256(path), stat.st_atime_ns, stat.st_mtime_ns)
+    return result
+
+
+def restore_unchanged_times(tree, records):
+    for path, (after, _, _) in preserve_generated_times(tree).items():
+        old = records.get(path)
+        if old and after == old[0]:
+            os.utime(path, ns=old[1:])
+        else:
+            os.utime(path, None)
+
+
 def build(output):
     output.mkdir()
-    work = output / "work"
-    work.mkdir()
+    work, state_path, previous = workspace(output)
     env = build_environment(work)
+    env["MAKEFLAGS"] = "-r"
+    if state_path:
+        env.update(GIT_CONFIG_COUNT="2", GIT_CONFIG_KEY_0="safe.directory",
+                   GIT_CONFIG_VALUE_0=str(work / "tree/.cache/xnu-work"),
+                   GIT_CONFIG_KEY_1="safe.directory",
+                   GIT_CONFIG_VALUE_1=str(output / "stage/tree/.cache/xnu-work"))
     os.environ.clear()
     os.environ.update(env)
     check_perl(Path("/usr/bin/perl"))
@@ -197,36 +290,61 @@ def build(output):
         commands.append({"argv": argv, "cwd": str(kwargs.get("cwd", Path.cwd())),
                          "exit": result.returncode})
         (output / "commands.json").write_text(json.dumps(commands, indent=2) + "\n")
-        if result.returncode:
-            with log.open("rb") as stream:
-                stream.seek(offset)
-                lines = stream.read().decode(errors="replace").splitlines()
-            first = next((line for line in lines if "fatal error:" in line
-                          or ": error:" in line or line.startswith("fatal:")),
-                         f"command exited {result.returncode}")
-            raise RuntimeError(f"{first}; log: {log}")
+        check_log(log, offset, result.returncode)
 
     spec = importlib.util.spec_from_file_location("enuma_header_regen", REGEN)
     regen = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(regen)
-    regen.ROOT = work
-    regen.TREE = work / "tree"
-    regen.XNU = regen.TREE / ".cache/xnu-work"
-    regen.SDK = regen.TREE / ".cache/fakeroot"
     regen.OLD = DEVICE / "inputs/enuma-core-ext"
     regen.run = run
-    regen.prepare()
-    regen.generate()
+    def set_work(path):
+        regen.ROOT = path
+        regen.TREE = path / "tree"
+        regen.XNU = regen.TREE / ".cache/xnu-work"
+        regen.SDK = regen.TREE / ".cache/fakeroot"
+
+    current = os.environ.get("BK_INCREMENTAL_DIGEST")
+    if previous is None:
+        set_work(work)
+        regen.prepare()
+        regen.generate()
+    elif previous != current:
+        stage = output / "stage"
+        stage.mkdir()
+        set_work(stage)
+        regen.prepare()
+        source = regen.XNU
+        set_work(work)
+        sync = ["/usr/bin/rsync", "-a", "--checksum", "--delete", "--exclude=/.git",
+                str(source) + "/", str(regen.XNU) + "/"]
+        preview = subprocess.run([*sync[:1], "--dry-run", "--itemize-changes", *sync[1:]],
+                                 text=True, capture_output=True, check=True)
+        if sum(line.startswith("*deleting ") for line in preview.stdout.splitlines()) > 50:
+            raise ValueError("incremental source sync would delete more than 50 entries")
+        times = preserve_generated_times(regen.TREE)
+        run(sync)
+        restore_unchanged_times(regen.TREE, times)
+        regen.generate()
+        restore_unchanged_times(regen.TREE, times)
+    else:
+        set_work(work)
     tree = regen.TREE
     objpath = tree / "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837"
     make = ["/usr/bin/make", "-j8", "-f", str(regen.XNU / "Makefile")]
     common = make_arguments(tree)
     targets = [f"build_all_recurse_into_{name}" for name in (*COMPONENTS, "config")]
-    run([*make, *targets, *common], cwd=objpath, env=make_environment(tree))
+    for _ in range(2):
+        run([*make, *targets, *common], cwd=objpath, env=make_environment(tree))
     run([*make, "version.o", "lastkerneldataconst.o", "lastkernelconstructor.o",
          "nonlto.o", *common], cwd=objpath, env=make_environment(tree))
-    export_objects(objpath, output, commands)
+    export_objects(objpath, output, commands[-2:],
+                   ((tree, "/__enuma_build__"), (output, "/__enuma_output__"),
+                    (Path(env["TMPDIR"]), "/__enuma_tmp__"),
+                    (TOOL, "/__enuma_toolchain__")))
     check_perl(Path("/usr/bin/perl"))
+    if state_path:
+        state_path.write_text(json.dumps({"status": "complete", "work": work.name,
+                                          "source_digest": current}) + "\n")
 
 
 def main():

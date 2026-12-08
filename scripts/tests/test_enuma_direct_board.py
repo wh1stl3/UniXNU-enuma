@@ -50,6 +50,13 @@ class DirectBoardTests(unittest.TestCase):
         self.assertEqual(args[anchor - len(flags) - 2:anchor], flags + ["-include", "/owner.h"])
         self.assertEqual(args[-3:], ["-D", "XNU_ENUMA_PATH_PROBE=1", "-mgeneral-regs-only"])
 
+    def test_retargets_logical_toolchain(self):
+        record = self.record("bsd", "-xc")
+        record["arguments"][0] = "/__enuma_toolchain__/llvm/bin/clang-24"
+        _, args = direct.retarget(record, Path("/headers"), "bsd",
+                                  Path("/source"), Path("/output"))
+        self.assertEqual(args[0], "/opt/unixnu-linux/llvm/bin/clang-24")
+
     def test_rejects_unexpected_record_layout(self):
         record = self.record("bsd", "-xc")
         with self.assertRaisesRegex(ValueError, "compile directory"):
