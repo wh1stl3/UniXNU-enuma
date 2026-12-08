@@ -146,7 +146,8 @@ class CoreKernelInputsTest(unittest.TestCase):
         original.write_bytes(b"header")
         work = self.device / "work"
         work.mkdir()
-        with mock.patch.object(node, "DEVICE", self.device), mock.patch.object(node, "OFFLINE", offline):
+        with mock.patch.object(node, "DEVICE", self.device), \
+                mock.patch.object(node, "XNU_SOURCE", offline / "xnu-b7545ced"):
             patched, stock = node.exec_inputs(work)
         self.assertEqual((stock / "kern_exec_internal.h").read_bytes(), b"header")
         self.assertEqual((stock / "EnumaIpc.inc").read_bytes(),

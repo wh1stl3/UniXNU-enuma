@@ -11,7 +11,7 @@ import subprocess
 
 DEVICE = Path(__file__).resolve().parents[2]
 BASE = DEVICE.parent.parent / "UniXNU"
-SOURCE = Path("/root/enuma-step10/offline-sources/xnu-b7545ced/pexpert/arm/pe_init.c")
+SOURCE = Path(os.environ.get("BK_SOURCE_TREE_XNU", "/root/enuma-step10/offline-sources/xnu-b7545ced")) / "pexpert/arm/pe_init.c"
 PATCH = BASE / "patches/xnu/native-dt-panic-region.patch"
 RECIPE = DEVICE / "candidates/bootprogress-20261125/build-full.py"
 

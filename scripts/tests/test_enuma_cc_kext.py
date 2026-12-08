@@ -52,7 +52,9 @@ class CcKextTests(unittest.TestCase):
         node = profile["nodes"]["cc-kext"]
         self.assertEqual([item["node"] for item in node["inputs"] if "node" in item], ["sdk-headers"])
         paths = {item["path"] for item in node["inputs"] if "path" in item}
-        self.assertIn(str(cc.GETHOSTUUID), paths)
+        source = Path(profile["source_trees"]["xnu"]["path"])
+        self.assertIn({"tree": "xnu", "path": str(cc.GETHOSTUUID.relative_to(source))},
+                      node["inputs"])
         self.assertIn(str(cc.BASE / "scripts/linux/prepare-xnu.py"), paths)
         self.assertIn(str(DEVICE.parent / "external/enuma-full-ext/llvm-project"), paths)
         self.assertIn(str(DEVICE.parent / "external/enuma-full-ext/Libc"), paths)

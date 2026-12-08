@@ -12,7 +12,6 @@ import sys
 DEVICE = Path(__file__).resolve().parent.parent
 OLD_CACHE = Path("/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree/.cache/sources")
 PREFIX = PurePosixPath("inputs/enuma-core-ext")
-REGEN = PurePosixPath("headers-20261202/regen.py")
 SOURCES = PurePosixPath(".cache/sources")
 MANIFESTS = {
     "xnu-driverkit-10063.121.3.json",
@@ -33,11 +32,11 @@ def prepare(device, old_cache):
             raise ValueError(f"invalid input declaration: {path}")
         selected.append((rel, entry["sha256"]))
 
-    expected_names = {REGEN, *(SOURCES / name for name in MANIFESTS)}
+    expected_names = {SOURCES / name for name in MANIFESTS}
     blobs = [rel for rel, _ in selected if rel.parent == SOURCES / "verified-git-blobs"
              and re.fullmatch(r"[0-9a-f]{40}", rel.name)]
-    if len(selected) != 30 or len(blobs) != 26 or {rel for rel, _ in selected} != expected_names | set(blobs):
-        raise ValueError("expected one generator, three manifests and 26 distinct blobs")
+    if len(selected) != 29 or len(blobs) != 26 or {rel for rel, _ in selected} != expected_names | set(blobs):
+        raise ValueError("expected three manifests and 26 distinct blobs")
 
     target = device.parent / "external/enuma-core-ext"
     link = device / "inputs/enuma-core-ext"
@@ -51,7 +50,7 @@ def prepare(device, old_cache):
 
     copies = []
     for rel, expected in selected:
-        original = device / "out/headers-20261202/regen.py" if rel == REGEN else old_cache / rel.relative_to(SOURCES)
+        original = old_cache / rel.relative_to(SOURCES)
         dest = target / rel
         for parent in dest.parents:
             if parent == target:

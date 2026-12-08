@@ -11,7 +11,7 @@ import subprocess
 
 DEVICE = Path(__file__).resolve().parents[2]
 BASE = DEVICE.parent.parent / "UniXNU"
-SOURCE = Path("/root/enuma-step10/offline-sources/xnu-b7545ced/bsd/kern/ubc_subr.c")
+SOURCE = Path(os.environ.get("BK_SOURCE_TREE_XNU", "/root/enuma-step10/offline-sources/xnu-b7545ced")) / "bsd/kern/ubc_subr.c"
 PATCHES = (BASE / "patches/xnu/native-4k-signature-hash-cache.patch",
            BASE / "patches/xnu/native-text-fixup.patch")
 PACKAGE = DEVICE / "package"

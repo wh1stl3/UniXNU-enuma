@@ -10,7 +10,7 @@ import subprocess
 
 
 DEVICE = Path(__file__).resolve().parents[2]
-SOURCE = Path("/root/enuma-step10/offline-sources/xnu-b7545ced/bsd/kern/kern_exit.c")
+SOURCE = Path(os.environ.get("BK_SOURCE_TREE_XNU", "/root/enuma-step10/offline-sources/xnu-b7545ced")) / "bsd/kern/kern_exit.c"
 PATCH = DEVICE / "patches/xnu/enuma-pid1-observer.patch"
 USTACK = DEVICE / "candidates/ustack-symbolize-20261128"
 EVENTS = DEVICE / "candidates/crash-observe-20261127/proc-events.h"

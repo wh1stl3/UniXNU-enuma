@@ -10,7 +10,7 @@ import shutil
 
 DEVICE = Path(__file__).resolve().parents[2]
 BASE = DEVICE.parent.parent / "UniXNU"
-SOURCE = Path("/root/enuma-step10/offline-sources/xnu-b7545ced/bsd/vm/vm_unix.c")
+SOURCE = Path(os.environ.get("BK_SOURCE_TREE_XNU", "/root/enuma-step10/offline-sources/xnu-b7545ced")) / "bsd/vm/vm_unix.c"
 REPORT = DEVICE / "candidates/once-panel-20261128/once-report.h"
 PATCHES = (BASE / "patches/xnu/offline-owner-cache-carrier.patch",
            DEVICE / "patches/xnu/enuma-r15-shared-region-probe.patch")

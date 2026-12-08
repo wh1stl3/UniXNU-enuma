@@ -9,7 +9,7 @@ import shutil
 
 
 DEVICE = Path(__file__).resolve().parents[2]
-SOURCE = Path("/root/enuma-step10/offline-sources/xnu-b7545ced/bsd/kern/sys_ulock.c")
+SOURCE = Path(os.environ.get("BK_SOURCE_TREE_XNU", "/root/enuma-step10/offline-sources/xnu-b7545ced")) / "bsd/kern/sys_ulock.c"
 LIVE = DEVICE / "candidates/bootprogress-live-banner-20261128"
 
 

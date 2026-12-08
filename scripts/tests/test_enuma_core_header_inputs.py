@@ -24,11 +24,9 @@ class CoreHeaderInputsTest(unittest.TestCase):
         self.device = self.root / "device"
         self.cache = self.root / "cache"
         (self.device / "inputs").mkdir(parents=True)
-        (self.device / "out/headers-20261202").mkdir(parents=True)
         (self.device / "profiles/enuma-core").mkdir(parents=True)
         (self.cache / "verified-git-blobs").mkdir(parents=True)
         self.entries = []
-        self.add(module.REGEN, b"generator\n", self.device / "out/headers-20261202/regen.py")
         for name in sorted(module.MANIFESTS):
             self.add(module.SOURCES / name, name.encode(), self.cache / name)
         for index in range(26):
@@ -48,8 +46,8 @@ class CoreHeaderInputsTest(unittest.TestCase):
         path.write_text(json.dumps({"nodes": {"headers": {"inputs": self.entries}}}))
 
     def test_copies_and_reuses_matching_files(self):
-        self.assertEqual(module.prepare(self.device, self.cache), 30)
-        self.assertEqual(module.prepare(self.device, self.cache), 30)
+        self.assertEqual(module.prepare(self.device, self.cache), 29)
+        self.assertEqual(module.prepare(self.device, self.cache), 29)
         link = self.device / "inputs/enuma-core-ext"
         self.assertTrue(link.is_symlink())
         self.assertEqual(link.resolve(), self.root / "external/enuma-core-ext")
@@ -65,12 +63,11 @@ class CoreHeaderInputsTest(unittest.TestCase):
         self.assertFalse((self.root / "external/enuma-core-ext").exists())
 
     def test_existing_copies_do_not_need_old_sources(self):
-        self.assertEqual(module.prepare(self.device, self.cache), 30)
-        (self.device / "out/headers-20261202/regen.py").unlink()
+        self.assertEqual(module.prepare(self.device, self.cache), 29)
         for source in self.cache.rglob("*"):
             if source.is_file():
                 source.unlink()
-        self.assertEqual(module.prepare(self.device, self.cache), 30)
+        self.assertEqual(module.prepare(self.device, self.cache), 29)
 
     def test_wrong_git_blob_is_rejected_even_if_sha256_matches(self):
         path = next((self.cache / "verified-git-blobs").iterdir())
@@ -82,7 +79,7 @@ class CoreHeaderInputsTest(unittest.TestCase):
             module.prepare(self.device, self.cache)
 
     def test_existing_different_file_is_not_overwritten(self):
-        target = self.root / "external/enuma-core-ext/headers-20261202/regen.py"
+        target = self.root / "external/enuma-core-ext/.cache/sources" / sorted(module.MANIFESTS)[0]
         target.parent.mkdir(parents=True)
         target.write_bytes(b"keep")
         with self.assertRaisesRegex(ValueError, "refusing to overwrite"):
@@ -91,7 +88,7 @@ class CoreHeaderInputsTest(unittest.TestCase):
 
     def test_foreign_input_link_is_rejected(self):
         old_store = self.device / "out/enuma-core-ext"
-        old_store.mkdir()
+        old_store.mkdir(parents=True)
         (self.device / "inputs/enuma-core-ext").symlink_to(old_store, target_is_directory=True)
         with self.assertRaisesRegex(ValueError, "points elsewhere"):
             module.prepare(self.device, self.cache)

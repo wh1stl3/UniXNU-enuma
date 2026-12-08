@@ -11,7 +11,7 @@ import subprocess
 DEVICE = Path(__file__).resolve().parents[2]
 BASE = DEVICE.parent.parent / "UniXNU"
 SOC = DEVICE.parent / "UniXNU-sm8250-common"
-XNU = Path("/root/enuma-step10/offline-sources/xnu-b7545ced")
+XNU = Path(os.environ.get("BK_SOURCE_TREE_XNU", "/root/enuma-step10/offline-sources/xnu-b7545ced"))
 SOURCES = ("bsd/kern/bsd_init.c", "iokit/Kernel/IOUserClient.cpp")
 SERIES = (BASE / "profiles/arch/arm64/patches/xnu/series",
           SOC / "patches/xnu/series", DEVICE / "patches/xnu/os-series",

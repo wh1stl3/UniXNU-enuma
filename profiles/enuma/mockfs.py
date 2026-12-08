@@ -13,7 +13,7 @@ import tarfile
 
 DEVICE = Path(__file__).resolve().parents[2]
 BASE = DEVICE.parent.parent / "UniXNU"
-SOURCE = Path("/root/enuma-step10/offline-sources/xnu-b7545ced/bsd/miscfs/mockfs")
+SOURCE = Path(os.environ.get("BK_SOURCE_TREE_XNU", "/root/enuma-step10/offline-sources/xnu-b7545ced")) / "bsd/miscfs/mockfs"
 SERIES = BASE / "profiles/arch/arm64/patches/xnu/series"
 PATCHES = ("mockfs-intermediate-lookup.patch", "mockfs-memory-device-width.patch",
            "mockfs-statfs.patch", "mockfs-test-file.patch", "mockfs-typed-allocation.patch")

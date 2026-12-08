@@ -16,6 +16,7 @@ import tarfile
 DEVICE = Path(__file__).resolve().parent.parent
 BASE = DEVICE.parent.parent / "UniXNU"
 OFFLINE = Path("/root/enuma-step10/offline-sources")
+XNU_SOURCE = Path(os.environ.get("BK_SOURCE_TREE_XNU", str(OFFLINE / "xnu-b7545ced")))
 OLD_TREE = Path("/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree")
 OLD_VERSION_TREE = Path("/root/enuma-step10/UniXNU/out/enuma-ufs-version-diagnostic-20261112-python311/out/enuma/ipados-17.7.11-21H461/enuma/tree")
 CLANG = Path("/opt/unixnu-linux/llvm/bin/clang-24")
@@ -23,7 +24,7 @@ AR = Path("/usr/bin/llvm-ar")
 STORAGE = OFFLINE / "IOStorageFamily-67f9003c"
 UFS = DEVICE / "candidates/shengufs-r64-source-20261129/Source"
 LEGACY_EXEC = DEVICE / "out/keystore-panel-20261127-r1"
-REGEN = DEVICE / "inputs/enuma-core-ext/headers-20261202/regen.py"
+REGEN = DEVICE / "profiles/enuma/regen.py"
 
 STORAGE_FILES = (
     "IOBlockStorageDevice.h", "IOStorageDeviceCharacteristics.h",
@@ -279,7 +280,7 @@ def exec_inputs(work):
             raise ValueError(f"exec include SHA-256 mismatch: {name}")
     stock = work / "exec-stock"
     stock.mkdir()
-    shutil.copyfile(OFFLINE / "xnu-b7545ced/bsd/kern/kern_exec_internal.h",
+    shutil.copyfile(XNU_SOURCE / "bsd/kern/kern_exec_internal.h",
                     stock / "kern_exec_internal.h")
     for name in EXEC_STOCK:
         shutil.copyfile(DEVICE / "package" / name, stock / name)
@@ -345,7 +346,7 @@ def kernel_objects(archive, output):
     work.mkdir()
     header_dir = work / "headers"
     unpack_headers(archive, header_dir)
-    shutil.copyfile(OFFLINE / "xnu-b7545ced/osfmk/console/iso_font.c",
+    shutil.copyfile(XNU_SOURCE / "osfmk/console/iso_font.c",
                     header_dir / "source/osfmk/console/iso_font.c")
     patched, stock = exec_inputs(work)
     console = console_inputs(work)
@@ -355,7 +356,7 @@ def kernel_objects(archive, output):
     flags_console = [*stable_flags(output.parent),
                      f"-ffile-prefix-map={{source}}={BUILD_PREFIX}/result/video_console/source/osfmk/console"]
     command = [sys.executable, "-B", DEVICE / "scripts/rebuild-kernel-objects-20261202.py",
-        "--xnu-source", header_dir / "source", "--baseline", OFFLINE / "xnu-b7545ced",
+        "--xnu-source", header_dir / "source", "--baseline", XNU_SOURCE,
         "--headers", header_dir, "--exec-patch",
         DEVICE / "patches/isolated/kern-exec-keystore-20261202.patch",
         "--console-patch", DEVICE / "patches/isolated/video-console-lsw-20261202.patch",

@@ -11,7 +11,7 @@ import subprocess
 
 DEVICE = Path(__file__).resolve().parents[2]
 BASE = DEVICE.parent.parent / "UniXNU"
-SOURCE = Path("/root/enuma-step10/offline-sources/xnu-b7545ced/libkern/c++/OSKext.cpp")
+SOURCE = Path(os.environ.get("BK_SOURCE_TREE_XNU", "/root/enuma-step10/offline-sources/xnu-b7545ced")) / "libkern/c++/OSKext.cpp"
 PATCHES = (BASE / "kits/XnuPrelink/patches/xnu-10063.141.1-security-init.patch",
            DEVICE / "patches/xnu/enuma-r11-board-classes.patch")
 

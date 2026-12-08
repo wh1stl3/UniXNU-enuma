@@ -14,7 +14,7 @@ import tarfile
 
 DEVICE = Path(__file__).resolve().parents[2]
 BASE = DEVICE.parent.parent / "UniXNU"
-GETHOSTUUID = Path("/root/enuma-step10/offline-sources/xnu-b7545ced/libsyscall/wrappers/gethostuuid.h")
+GETHOSTUUID = Path(os.environ.get("BK_SOURCE_TREE_XNU", "/root/enuma-step10/offline-sources/xnu-b7545ced")) / "libsyscall/wrappers/gethostuuid.h"
 MEMBERS = ("InstrProfiling.o", "InstrProfilingBuffer.o", "InstrProfilingPlatformDarwin.o",
            "InstrProfilingWriter.o", "InstrProfilingInternal.o", "InstrProfilingVersionVar.o")
 

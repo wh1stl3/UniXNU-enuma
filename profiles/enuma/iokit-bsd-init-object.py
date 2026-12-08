@@ -11,7 +11,7 @@ import subprocess
 
 DEVICE = Path(__file__).resolve().parents[2]
 BASE = DEVICE.parent.parent / "UniXNU"
-SOURCE = Path("/root/enuma-step10/offline-sources/xnu-b7545ced/iokit/bsddev/IOKitBSDInit.cpp")
+SOURCE = Path(os.environ.get("BK_SOURCE_TREE_XNU", "/root/enuma-step10/offline-sources/xnu-b7545ced")) / "iokit/bsddev/IOKitBSDInit.cpp"
 PATCH = BASE / "patches/xnu/offline-owner-boot-manifest.patch"
 
 

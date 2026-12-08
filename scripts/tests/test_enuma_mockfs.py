@@ -37,7 +37,9 @@ class MockfsTests(unittest.TestCase):
                          ["headers", "xnu-objects"])
         paths = {item["path"] for item in node["inputs"] if "path" in item}
         self.assertIn("profiles/enuma/direct-board.py", paths)
-        self.assertIn(str(mockfs.SOURCE), paths)
+        source = Path(profile["source_trees"]["xnu"]["path"])
+        self.assertIn({"tree": "xnu", "path": str(mockfs.SOURCE.relative_to(source))},
+                      node["inputs"])
         self.assertIn(str(mockfs.SERIES), paths)
         self.assertEqual(node["outputs"], [
             "{out}/result/mockfs_fsnode.o", "{out}/result/mockfs_vfsops.o",
