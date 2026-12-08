@@ -18,6 +18,8 @@
 
 buildkit 固定本地仓 `86e4c556f74648a5b6f9a63ea8d2a95db6834950`（MIT），XNU 固定 `d8b80295118ef25ac3a784134bcf95cd8e88109f`，UniXNU `693f5d9cae8a408dd18b39f3f9fdc4228c934241`，RamBlock `4be2d7eb05ef5a98126c91e0302c149140c0e3e1`；六个 IOStorageFamily 头来自 `apple-oss-distributions/IOStorageFamily@e45fbe30a7879e0b16e26dddb78538f1b00e0bff`（APSL 2.0）。各输入的 `kind`、完整路径和 SHA-256 以 profile 为准；目录摘要覆盖相对路径、文件内容、权限和符号链接文本，不追踪链接指向的外部内容。
 
+以上是当时的历史 pin；活动 buildkit 当前为 `1df977b297a368251b31d46f60a1b60fcf67faa0`，验证边界见[状态记录](build-refactor-status-20261202.md)。
+
 声明检查对 120 个唯一声明输出 0 个内容失败、**46 个历史依赖**，`--deny-history` 因历史依赖退出 1。以下逐项清单互斥，共 46 个；计数单位是声明路径而非 Git blob 去重后的内容数。此检查不跟踪实际打开文件，46 是已声明基线而非完整依赖闭包证明。
 
 ## 构建测量
@@ -485,4 +487,92 @@ for n in 1 2; do
     --work "$RUN/$n/work" --subset --export "$DEST/$n"
 done
 diff -r "$DEST/1" "$DEST/2"
+```
+
+## buildkit 91b906e 三轮 core 重建（2026-12-08）
+
+状态 `self-checked`；本节补足此前状态记录中当前 pin 缺少真实 core 构建的证据，不继承旧版 core 的独立验证。2026-12-08 08:36:50–09:04:40 UTC 在 WSL root 构建；buildkit HEAD 为 `91b906ec6d45742f7ade7777e012697db68b4a2f`，构建前、各轮前后和构建后 `git status --porcelain=v1 --untracked-files=normal` 均为空。构建前 Windows/WSL 时钟比较：Windows 两次采样为 Unix 毫秒 `1796718966458`、`1796718966690`，中间 WSL 为纳秒 `1796718966624976037`，往返 232 ms、偏差保守上界 166.977 ms。
+
+设备仓 HEAD 为 `93cd766261dc9ce627b8b619be80ece627c1978f`，工作树已有未提交改动；实际 `profiles/enuma-core/profile.json` SHA-256 为 `891def271168f70c7351141b8efe7648bdb969197297ec8f6272a1d8ea14f23d`，所用 `profiles/enuma/environment.json` 含既有未提交改动，SHA-256 为 `1641fac95e180fa8c4ac0c02b3dcbe41293fd7e38a2dcc3f4c1736c348b27c69`，构建前后均相同。未填固定摘要的 `profiles/enuma/regen.py` 实际 SHA-256 为 `998acbe59f39f9a9056c7b4a7d068163ae8b4fb2b3aed31ce26d0e6b2402a71d`，声明的 XNU 源树内容摘要为 `dabfe2001bb7a3ce4dd33f9f1706f3e31b214994a924f90bc53daffab9966e43`；使用 `/usr/local/bin/python3` 3.11.18，SHA-256 `c5f068f0e33aa5ef0d8b2fccdc8cb91c78484ea15887937bd8c7b4585c3484a1`。UniXNU 固定 HEAD 构建前后均为 `693f5d9cae8a408dd18b39f3f9fdc4228c934241`，上游远程 HEAD 均为 `0ae5817064e64896e2bdb1b73ec5bbce6d7d68ff`，未更新基座。
+
+每轮在独立新工作目录中用 `build_nodes` 和仅依赖 `shengufs`、`ramblock-bindings`、`kernel-objects` 的内存合成终点执行，`cache_enabled=False`；各轮实际执行 `headers`、`shengufs`、`ramblock`、`ramblock-bindings`、`kernel-objects` 和合成终点，exit 0、复用节点为 0。三轮的 150 条节点输入记录相同。三次为各轮共用头节点的图构建，**不是九次独立 CLI 构建，也未执行 CLI 交付**。
+
+| 产物 | 第 1、2、3 轮 SHA-256 | 与本文件阶段 0 基线比较 |
+|---|---|---|
+| `headers.tar` | `e42358b2f03d3807dcb59b1b2dfa05991c24d1e6d55f0bcdc3f62fbc100276cc` | 相同；每轮 3,766 成员 |
+| `libShengUfs.a` | `17b1d5727340b3bbd71f1928f906bc67afe184cc2275ea82662a8a18b5c15cdd` | 相同 |
+| `NativeRamBlock.o` | `01524ff5137e46a0df72dc0b70870698ecda304d5d76b9828cef68103cbdd38d` | 相同 |
+| `original-bindings.o` | `de7a90286512003939fc223fbf0107728b8fa890eab764172818f95353387603` | 相同 |
+| `libRamBlock.a` | `34f6e62271a7ebda671468b9b59c9286ae086b6738a25be2f5eb7b41d94fde70` | 相同 |
+| `kern_exec.o` | `f406ff0ff0aadd1d7df3505ec5e4147701f03ff27d549e9a38d08802194014f2` | 相同 |
+| `video_console.o` | `597851b06cb9333bfc70d1f09e3d8a670582e8db7faa952f665a21343d7d2f58` | 相同 |
+
+对 21 个实际文件重新计算哈希，七项产物各自在三轮间逐字节相同；与阶段 0 记录的七个 SHA-256 全部相同，故没有需要归因的新差异。与更早 2026-12-05 基线的差异仍见阶段 0 表，不将其归因于本次 buildkit pin。
+
+同一 pin 下四项检查的退出码：`inputs --deny-history` 0（127 个唯一声明、0 失败、0 个按路径识别的历史依赖）、`delivery --fixture=two-rounds` 0、`reuse --fixture=two-boards-one-pin` 0、`cache --cases=warm-hit,leaf-change,corrupt-hit,clear-rebuild` 0。后三项为 fixture，不能外推为完整候选的真实交付或缓存验收。
+
+本机证据位于 `out/core-pin-91b906e-20261208-xdfifu_f/`：`summary.json` SHA-256 `009c71ce8f88b9acdf0123394e9d1c2d17163bdb4b2388255245e7aa4ae2f7ea`，含每轮输入摘要、action key、执行节点、实际产物路径及摘要；`checks.json` SHA-256 `ff958121fe28f2cd92d66cab363bea0ad6db4c34bec77a57c2c4baffdf78acc9`，索引四项检查的命令、退出码与各自日志摘要。`build_nodes` 成功时捕获子进程输出，所留为执行结果和产物证据而非完整编译日志。独立 verifier 尚未复跑；不证明完整构建闭包、最终镜像或设备行为，也不改变既有启动链及并发审查边界。
+
+在 UniXNU 工作目录执行 `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0=/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma /usr/local/bin/python3 -B /mnt/d/Code/PortingiOS/UniXNU/scripts/porting-record.py check --device /mnt/d/Code/PortingiOS/enuma/UniXNU-enuma --base origin/main`，exit 0、检查 70 个区域；该脚本读取当前记录，但差异覆盖只比较 `origin/main..HEAD`，不覆盖工作树未提交或未跟踪的文件。
+
+独立 verifier 可先从 Windows PowerShell 比较两侧时钟：
+
+```powershell
+$a = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+$linux = wsl.exe -u root -- date +%s%N
+if ($LASTEXITCODE -ne 0 -or $linux -notmatch '^\d{19}$') { throw "WSL time unavailable" }
+$b = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+$l = [double]::Parse($linux) / 1000000
+$bound = [Math]::Max([Math]::Abs($l - $a), [Math]::Abs($l - $b))
+"clock bound: $bound ms"
+if ($bound -ge 1000) { throw "clock skew bound exceeds one second" }
+```
+
+之后在 WSL root 检查 buildkit pin、干净工作树和配置摘要，并用全新目录复跑同一节点图和四项检查：
+
+```sh
+set -eu
+D=/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma
+export PYTHONPATH=/mnt/d/Code/PortingiOS/buildkit
+BK=/usr/local/bin/python3
+test "$(git -c safe.directory="$PYTHONPATH" -C "$PYTHONPATH" rev-parse HEAD)" = 91b906ec6d45742f7ade7777e012697db68b4a2f
+test -z "$(git -c safe.directory="$PYTHONPATH" -C "$PYTHONPATH" status --porcelain=v1 --untracked-files=normal)"
+printf '%s  %s\n' \
+  891def271168f70c7351141b8efe7648bdb969197297ec8f6272a1d8ea14f23d "$D/profiles/enuma-core/profile.json" \
+  1641fac95e180fa8c4ac0c02b3dcbe41293fd7e38a2dcc3f4c1736c348b27c69 "$D/profiles/enuma/environment.json" | sha256sum -c -
+"$BK" -B -m bk check inputs --profile="$D/profiles/enuma-core/profile.json" --deny-history
+"$BK" -B -m bk check delivery --fixture=two-rounds
+"$BK" -B -m bk check reuse --fixture=two-boards-one-pin
+"$BK" -B -m bk check cache --cases=warm-hit,leaf-change,corrupt-hit,clear-rebuild
+"$BK" -B - "$D" <<'PY'
+import hashlib, json, pathlib, sys, tarfile, tempfile
+from bk.pipeline import build_nodes
+
+d = pathlib.Path(sys.argv[1])
+profile = d / "profiles/enuma-core/profile.json"
+config = json.loads(profile.read_text())
+environment = json.loads((d / "profiles/enuma/environment.json").read_text())
+names = ("shengufs", "ramblock-bindings", "kernel-objects")
+config["nodes"]["__core_selection"] = {
+    "command": [sys.executable, "-c", "import pathlib,sys;pathlib.Path(sys.argv[1]).write_bytes(b'ok')", "{out}/complete"],
+    "inputs": [{"node": name, "kind": "generated"} for name in names],
+    "outputs": ["{out}/complete"],
+}
+root = pathlib.Path(tempfile.mkdtemp(prefix="core-pin-verifier-", dir=d / "out"))
+for n in range(1, 4):
+    run = root / ("r" + str(n))
+    run.mkdir()
+    records = []
+    done, executed, _ = build_nodes(profile, config, run / "work", run / "empty-cache",
+                                     to="__core_selection", cache_enabled=False,
+                                     input_records=records, environment=environment)
+    assert executed == ["headers", "shengufs", "ramblock", "ramblock-bindings",
+                        "kernel-objects", "__core_selection"]
+    print("round", n, "root", run, "executed", executed)
+    for name in ("headers", "shengufs", "ramblock", "ramblock-bindings", "kernel-objects"):
+        for path in done[name]:
+            print(name, path.name, hashlib.sha256(path.read_bytes()).hexdigest())
+    with tarfile.open(done["headers"][0]) as archive:
+        print("headers members", len(archive.getmembers()))
+PY
 ```

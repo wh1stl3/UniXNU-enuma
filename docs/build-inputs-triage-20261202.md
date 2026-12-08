@@ -2,6 +2,8 @@
 
 状态：`self-checked`，仅清单与源码静态分析；未构建、未接设备、未变更历史产物。设备仓基线 `f1e8f030dd22b1e69df5d20f10c7e86cbbb3f33c`；检查实现为本地 buildkit `2798002d651d2072a694da7fd17ff6f7901baca8`；UniXNU 工作区 HEAD `693f5d9cae8a408dd18b39f3f9fdc4228c934241`，本地 `origin/HEAD` 为 `47657585ad2b357de7d544e7bd94057d0cef6c13`，本次不升级活动 pin。
 
+2026-12-08 补充（`self-checked`）：当前节点图的 `store-ufs` 和 `store-ramblock` 分别重新构建归档；本表的旧归档和 `boot.img` 保留作历史对照。旧 `live.py` 用旧 boot 摘要对照，但仍实际读取旧 RamBlock 归档和 `commands.json`，不能声称旧流程不再依赖历史输入。buildkit 对节点图只检查节点输入，不展开顶层历史 inventory，故节点声明检查的历史路径计数不覆盖旧流程或未声明的间接读取。
+
 ## 口径与六类分诊
 
 以 `profiles/enuma/profile.json` 和其 pin 的 `inputs/enuma-legacy/inventory.json` 为输入，按 buildkit `bk/checks.py:62-103` 将声明路径相对 profile root 归一化、按绝对路径去重，凡路径任一 `out` 分量的下一分量不是 `current` 则计入。清单 520 条，profile 另声明的文件有重复；共 433 个历史文件、179,649,101 字节。字节数是清单记录值，不是本次重新读取各文件的大小。清单自身及非历史文件不计入；已有盘点只覆盖 r64 捕获闭包与 live.py 部分直接输入，不是完整构建闭包。
