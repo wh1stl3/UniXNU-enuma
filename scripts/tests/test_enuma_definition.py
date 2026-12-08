@@ -249,6 +249,13 @@ class DefinitionTests(unittest.TestCase):
             self.assertIn({"node": parent, "kind": "generated"}, nodes[name]["inputs"])
             self.assertIn("{node:" + parent + "}", nodes[name]["command"])
         root = (profile_path.parent / profile["root"]).resolve()
+        apple_inputs = DEVICE / "out/enuma-declared-apple-inputs-20261208"
+        reference = apple_inputs / "reference-22r.macho"
+        external_inputs = {apple_inputs / name for name in (
+            "kernelcache.decompressed", "original-static-system.bundle", "data.dbr",
+            "os-probe-samples.bin",
+        )}
+        seen_reference = False
         for name, node in nodes.items():
             for item in node["inputs"]:
                 with self.subTest(node=name, input=item):
@@ -257,9 +264,17 @@ class DefinitionTests(unittest.TestCase):
                         self.assertIn(item["node"], nodes)
                         continue
                     path = (root / item["path"]).resolve(strict=True)
-                    self.assertFalse(any(part == "out" and i + 1 < len(path.parts)
-                                         and path.parts[i + 1] != "current"
-                                         for i, part in enumerate(path.parts)), str(path))
+                    if any(part == "out" and i + 1 < len(path.parts)
+                           and path.parts[i + 1] != "current" for i, part in enumerate(path.parts)):
+                        if path == reference:
+                            self.assertNotIn("origin", item)
+                            seen_reference = True
+                        else:
+                            self.assertIn(path, external_inputs)
+                            self.assertEqual(item["origin"], "external-input")
+                            self.assertEqual(set(item["provenance"]),
+                                             {"source", "generation", "irreproducible"})
+        self.assertTrue(seen_reference)
         self.assertEqual(nodes["definition"]["outputs"], [
             "{out}/mach.development.bcm2837.unstripped.noctf",
             "{out}/kernel/kernel.macho",
@@ -434,6 +449,30 @@ class DefinitionTests(unittest.TestCase):
             item = declared[pmgr[name]]
             self.assertEqual(item["kind"], "external")
             self.assertEqual(item["sha256"], pmgr[name + "_sha256"])
+
+    def test_active_apple_inputs_match_consumers_and_declarations(self):
+        profile = json.loads((DEVICE / "profiles/enuma/profile.json").read_text())
+        donor = "out/enuma-declared-apple-inputs-20261208/kernelcache.decompressed"
+        trust = "out/enuma-declared-apple-inputs-20261208/original-static-system.bundle"
+        for script, name, path in (("prelink.py", "DONOR", donor),
+                                   ("real-bindings.py", "DONOR", donor),
+                                   ("package.py", "TRUST", trust)):
+            namespace = runpy.run_path(str(DEVICE / "profiles/enuma" / script))
+            self.assertEqual(namespace[name], DEVICE / path)
+        for node, path, digest in (
+            ("bootstrap-prelink", donor, "f18b4df865405f2a287b84977d7aca745e056d656d9fc9df1662970ce2969de7"),
+            ("pmgr-binding", donor, "f18b4df865405f2a287b84977d7aca745e056d656d9fc9df1662970ce2969de7"),
+            ("final-prelink", donor, "f18b4df865405f2a287b84977d7aca745e056d656d9fc9df1662970ce2969de7"),
+            ("payload", trust, "7416ca4f8377146626bb284e2133c76bee6cb4e3ee0af5d648b186235a7323a7"),
+        ):
+            entries = [item for item in profile["nodes"][node]["inputs"] if item.get("path") == path]
+            self.assertEqual(len(entries), 1)
+            entry = entries[0]
+            self.assertEqual((entry["kind"], entry["origin"], entry["sha256"]),
+                             ("external", "external-input", digest))
+            self.assertEqual(set(entry["provenance"]), {"source", "generation", "irreproducible"})
+            self.assertTrue(all(value.strip() for value in entry["provenance"].values()))
+            self.assertEqual(hashlib.sha256((DEVICE / path).read_bytes()).hexdigest(), digest)
 
     def test_config_contents_invalidate_buildkit_cache(self):
         with mock.patch.object(sys, "path", [str(DEVICE.parent.parent / "buildkit"), *sys.path]):

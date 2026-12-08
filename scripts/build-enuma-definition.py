@@ -49,7 +49,7 @@ SCRIPT_INPUTS = (
 PYTHON = Path("/home/wh1stl3/.local/bin/python3")
 WORK = Path("enuma/ipados-17.7.11-21H461/enuma")
 OWNER_INPUTS = DEVICE.parent / "external/enuma-full-ext/owner-verified-block-20261203"
-OWNER_SAMPLES = DEVICE.parent / "external/enuma-full-ext/os-probe/os-probe-samples.bin"
+OWNER_SAMPLES = DEVICE / "out/enuma-declared-apple-inputs-20261208/os-probe-samples.bin"
 NATIVE = Path("build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf")
 REVISIONS = {
     BASE: "693f5d9cae8a408dd18b39f3f9fdc4228c934241",

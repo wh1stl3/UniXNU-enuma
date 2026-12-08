@@ -1,7 +1,7 @@
 {
-  "donor": "/mnt/d/Code/PortingiOS/enuma/external/enuma-full-ext/kernelcache.decompressed",
+  "donor": "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/out/enuma-declared-apple-inputs-20261208/kernelcache.decompressed",
   "donor_sha256": "f18b4df865405f2a287b84977d7aca745e056d656d9fc9df1662970ce2969de7",
-  "candidate": "/mnt/d/Code/PortingiOS/enuma/external/enuma-full-ext/reference-22r.macho",
+  "candidate": "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/out/enuma-declared-apple-inputs-20261208/reference-22r.macho",
   "candidate_sha256": "48da518122894ba21344c016f09cbc62238848d83dd0ac32f97246c76795cb4d",
   "manifest": "/mnt/d/Code/PortingiOS/enuma/external/enuma-full-ext/reference-22r.json",
   "manifest_sha256": "de2dfc7da3ebb7d7f1f82304d8ded0b5360c4063baad1baf2e2a490f378b0253"

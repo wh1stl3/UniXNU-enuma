@@ -20,7 +20,7 @@ BASE = DEVICE.parent.parent / "UniXNU"
 EXTERNAL = DEVICE.parent / "external/enuma-full-ext"
 DISPLAY_SOURCE = EXTERNAL / "display-legacy-20261208"
 HID_SOURCE = EXTERNAL / "hid-71a40e76"
-DONOR = EXTERNAL / "kernelcache.decompressed"
+DONOR = DEVICE / "out/enuma-declared-apple-inputs-20261208/kernelcache.decompressed"
 HID_REVISION = "71a40e76daeae1bb4127546f96ffa7339c7a06ff"
 
 
