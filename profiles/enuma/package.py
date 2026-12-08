@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""Assemble a fresh ARKV payload, ramdisk and Android boot image."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+from types import SimpleNamespace
+
+
+DEVICE = Path(__file__).resolve().parents[2]
+BASE = DEVICE.parent.parent / "UniXNU"
+SOC = DEVICE.parent / "UniXNU-sm8250-common"
+UEFI = DEVICE.parent / "uefi-enuma"
+BOARD = DEVICE / "configs/enuma_ufs_boot.toml"
+LOCAL = BASE / "unixnu.local.toml"
+TRUST = DEVICE.parent / "external/enuma-full-ext/original-static-system.bundle"
+SEED = DEVICE / "out/data-seed-systemgroup-r3-20261127/data.systemgroup-r3.dbr"
+FD = UEFI / "Build/enumaPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd"
+DTB = DEVICE / ".cache/firmware/dtb/sm8250-xiaomi-enuma.dtb"
+BOOT_BUDGET = 201326592
+KERNEL_ARGS = (
+    "-v", "serial=3", "rd=md0-ramblock", "pmgr=2", "native-ufs-root=1", "sheng-pmgr=2",
+    "offline-mobile-graphics-load=1", "offline-legacy-register=1", "offline-legacy-phase=4",
+    "offline-legacy-gop=1", "offline-legacy-pm=1", "offline-legacy-validate=1",
+    "offline-legacy-transfer=1", "offline-legacy-cpu-present=1", "sheng-vsync=60",
+    "sheng-aks=1", "amfi_get_out_of_my_way=1", "sheng-disable-watchdogd=1", "sheng-lite=1",
+    "sheng-touch-hid=1", "dk=0", "sheng-smp=1", "cpus=2", "armcpu-diagnostics=1",
+    "armcpu-self-ipi=1", "boot-progress=2", "trace=1", "trace_wrap=1",
+    "trace_typefilter=S0x2b8a", "text-fixup0=backboardd,23bcc,03cd0114,c0035fd6",
+    "text-fixup1=backboardd,8ba08,452f0094,1f2003d5", "sheng-data-persist=2",
+)
+
+
+def sha(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def validate_audit(kernel, report):
+    audit = json.loads(report.read_text())
+    if (audit["images"]["second_prelink"] != sha(kernel)
+            or any(audit[group]["linked_slots"] !=
+                   {"checked": count, "passed": count, "first_failure": None}
+                   for group, count in (("display", 358), ("hid", 207), ("pmgr", 340)))):
+        raise ValueError("ABI audit does not match the requested final kernel")
+
+
+def context(out, step, source):
+    sys.path.insert(0, str(BASE / "scripts"))
+    from unixnu.cli import parser
+    from unixnu.config import Context
+    overlay = out / "device"
+    overlay.mkdir()
+    (overlay / "board.toml").symlink_to(BOARD)
+    for name in ("configs", "dts", "feeds.toml", "unixnu.lock"):
+        (overlay / name).symlink_to(DEVICE / name, target_is_directory=(DEVICE / name).is_dir())
+    home, temporary = out / "home", out / "tmp"
+    home.mkdir()
+    temporary.mkdir()
+    os.environ.clear()
+    os.environ.update(HOME=str(home), TMPDIR=str(temporary), PATH="/usr/bin:/bin",
+                      LC_ALL="C", TZ="UTC", PYTHONDONTWRITEBYTECODE="1")
+    common = ["-D", str(overlay), "--out", str(out / "unixnu"), "--config", str(LOCAL),
+              "--local-module", f"soc:sm8250={SOC}"]
+    if step == "payload":
+        argv = ["payload", *common, "--kernel", str(source), "--trust-cache", str(TRUST),
+                "--data-ramdisk", str(SEED)]
+    else:
+        argv = ["bootimg", *common, "--uefi", str(UEFI), "--fd", str(FD), "--dtb", str(DTB),
+                "--ramdisk", str(source), "-o", str(out / "boot.img")]
+    ctx = Context(parser().parse_args(argv))
+    ctx.refuse_example()
+    if (ctx.profile_roots["os"] != BASE / "profiles/os/ipados-17.7.11-21H461"
+            or ctx.profile_roots["arch"] != BASE / "profiles/arch/arm64"):
+        raise ValueError("packaging requires iPadOS 17.7.11 on arm64")
+    return ctx
+
+
+def build_seeded_payload(ctx, kernel, seed):
+    from unixnu import devicetree, payload
+    calls = []
+
+    def urandom(size):
+        if size != 256 or calls:
+            raise ValueError("unexpected ADT random-seed request")
+        calls.append(size)
+        return seed
+
+    original = devicetree.os
+    devicetree.os = SimpleNamespace(urandom=urandom)
+    try:
+        payload.build(ctx, kernel)
+    finally:
+        devicetree.os = original
+    if calls != [256]:
+        raise ValueError("ADT generator did not consume the declared random seed")
+
+
+def payload_step(out, kernel, audit, random_file, random_sha256):
+    seed = random_file.read_bytes()
+    if len(seed) != 256 or hashlib.sha256(seed).hexdigest() != random_sha256:
+        raise ValueError("ADT random seed does not match the declared input")
+    validate_audit(kernel, audit)
+    out.mkdir()
+    ctx = context(out, "payload", kernel)
+    ctx.board["payload"]["kernel_args"] = list(KERNEL_ARGS)
+    from unixnu import payload
+    build_seeded_payload(ctx, kernel, seed)
+    _, image, report = payload.paths(ctx)
+    shutil.copyfile(image, out / "payload.img")
+    shutil.copyfile(report, out / "payload.json")
+
+
+def ramdisk_step(out, image, report):
+    if json.loads(report.read_text())["payload_sha256"] != sha(image):
+        raise ValueError("payload report SHA-256 mismatch")
+    out.mkdir()
+    ramdisk = out / "ramdisk.img"
+    shutil.copyfile(image, ramdisk)
+    (out / "ramdisk.json").write_text(json.dumps(
+        {"scope": "payload-as-ramdisk", "sha256": sha(ramdisk), "bytes": ramdisk.stat().st_size}) + "\n")
+
+
+def bootimg_step(out, ramdisk, report):
+    if json.loads(report.read_text())["sha256"] != sha(ramdisk):
+        raise ValueError("ramdisk report SHA-256 mismatch")
+    out.mkdir()
+    ctx = context(out, "bootimg", ramdisk)
+    from unixnu import bootimg
+    image = out / "boot.img"
+    bootimg.build(ctx, UEFI, FD, DTB, ramdisk, image)
+    if image.stat().st_size > BOOT_BUDGET:
+        raise ValueError("boot image exceeds the enuma boot partition budget")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("step", choices=("payload", "ramdisk", "bootimg"))
+    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--prelink", type=Path, nargs=2)
+    parser.add_argument("--audit", type=Path)
+    parser.add_argument("--input", type=Path, nargs=2)
+    parser.add_argument("--adt-random-file", type=Path)
+    parser.add_argument("--adt-random-sha256")
+    args = parser.parse_args()
+    try:
+        if args.step == "payload":
+            if (args.prelink is None or args.audit is None or args.input is not None
+                    or args.adt_random_file is None or args.adt_random_sha256 is None):
+                parser.error("payload requires --prelink, --audit and a declared ADT random seed")
+            payload_step(args.output, args.prelink[0], args.audit,
+                         args.adt_random_file, args.adt_random_sha256)
+        elif (args.input is None or args.prelink is not None or args.audit is not None
+              or args.adt_random_file is not None or args.adt_random_sha256 is not None):
+            parser.error(f"{args.step} requires --input")
+        elif args.step == "ramdisk":
+            ramdisk_step(args.output, *args.input)
+        else:
+            bootimg_step(args.output, *args.input)
+    except (OSError, ValueError, KeyError) as exc:
+        parser.exit(1, str(exc) + "\n")
+
+
+if __name__ == "__main__":
+    main()

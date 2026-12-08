@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -13,6 +14,14 @@ SPEC.loader.exec_module(extended)
 
 
 class ExtendedHeadersTests(unittest.TestCase):
+    def test_private_checkout_is_declared_safe_for_extended_headers(self):
+        profile = json.loads((DEVICE / "profiles/enuma/profile.json").read_text())
+        environment = json.loads((DEVICE / "profiles/enuma/environment.json").read_text())
+        command = profile["nodes"]["headers-extended"]["command"]
+        self.assertEqual(command[command.index("--output") + 1], "{out}/extended-headers.tar")
+        self.assertEqual(environment["safe_directories"]["headers-extended"],
+                         ["{out}/headers-work/tree/.cache/xnu-work"])
+
     def test_generates_both_component_configurations(self):
         with tempfile.TemporaryDirectory() as temp:
             tree = Path(temp)

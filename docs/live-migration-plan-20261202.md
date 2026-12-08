@@ -164,6 +164,8 @@ core 空缓存 `--to=kernel-objects` 与目标 profile 的新头归档同为 `e4
 
 设备仓分析基线 `a01b7bbcbf86e3156c850b0469b06ff392312c9e`；活动 UniXNU `693f5d9cae8a408dd18b39f3f9fdc4228c934241`，本轮只读远程 HEAD 为 `137740473de6ce9026484f69eb3c5d1703cf77ee`，不升级活动 pin；buildkit `86e4c556f74648a5b6f9a63ea8d2a95db6834950`（MIT）；XNU `d8b80295118ef25ac3a784134bcf95cd8e88109f`。core 五节点独立 verifier PASS 由主控提供，范围见 `docs/build-refactor-status-20261202.md`；不外推至全内核。
 
+以上为当时的分析和验证基线；活动 buildkit 当前为 `1df977b297a368251b31d46f60a1b60fcf67faa0`，旧版验证不自动适用于新 pin，详见状态记录。
+
 三个事实决定工作量：
 
 1. core 的 `kern_exec.o`、`video_console.o`、`libShengUfs.a`、`libRamBlock.a` 对应关闭版或启用前态，不是 ARKV 开启版最终对象；后者须对同一固定前态应用候选变换再重编。
@@ -300,6 +302,169 @@ nl -ba out/data-arkv-rebuild-20261201-on1/link.filelist
 ```
 
 ### 新链接清单的组成
+
+2026-12-08 两遍链接诊断（`self-checked`，不供交付）：复用阶段 2 对象和
+分别生成的归档，以 `out/arkv-bootstrap-stage2-diagnostic-20261208-r2/`
+的首遍 native `c1c6ff4f…` 和 prelink `8cc8edb4…` 生成真实绑定并作第二遍
+链接。第二遍 native SHA-256
+`8dcd8e9506a42ec43d57f898d9c2c89f2095498a18961cec1c3eb0be914c02f2`，
+prelink SHA-256
+`510df8637c650f33020d35908cfac8b9b19074e8971f24a0a77938c4942d0fd5`；
+两遍四件均记录零 undefined（含 weak）。第二遍的 `__TEXT_EXEC` 与 `__start`
+各漂移 `+0x4000`，未导致下列复核失败。
+
+诊断报告 `out/arkv-bootstrap-real-bindings-20261208/abi-audit.json`
+记录 display 358/358 槽、181/181 私有目标、159/159 native exports、
+193/193 绝对绑定和 31 项指令检查；HID 207/207 槽和 52/52 绝对绑定；
+PMGR 340/340 槽、165/165 父类槽和 8/8 绝对绑定。`XNU_SHENG_PMGR=0`
+使 `_bsd_init` 不调用 `_sheng_pmgr_run`；这不证明 PMGR 生命周期。
+该诊断不是最终声明图产物；完整构建、deep review、独立 verifier、设备行为
+及历史镜像功能等价仍未成立。donor 与 trustcache 的实体目前位于 `out/`
+之外，存放位置冲突仍须解决。
+
+2026-12-08 首遍链接前置增量（`self-checked`，未完成）：历史链接命令还以
+`-force_load` 加载 `libpthread_kernel.a`，此前目标 profile 没有该归档节点。
+新增 `pthread-kernel`，使用本轮生成的头、SDK、XNU 对象和编译记录，复用
+`UniXNU/UniXNU@693f5d9cae8a408dd18b39f3f9fdc4228c934241`
+的 `build-libpthread-kernel.py`（BSD-2-Clause-Patent）及固定补丁，
+源码为 `apple-oss-distributions/libpthread@c0e60fb5ecfc54cf379c261d3f9572cc22ded891`
+（各文件原许可）；没有改 pthread、锁或启动链源码。节点检查工具报告、命名空间
+隔离和四个归档成员，尚未接入 `definition`。阶段 2 输入的独立诊断构建
+exit 0，`libpthread_kernel.a` SHA-256
+`c8b3c084e4f51186294023d1b1491554aea728a7a98a47779a30c99479413a23`，
+成员按顺序为 `kern_init.o`、`kern_support.o`、`kern_synch.o` 和
+`source_pthread_bootstrap.o`，报告的 `missing_kernel_names` 为空；这不是
+最终 native 链接或运行时通过。九项 pthread、corecrypto 和 PMGR 节点测试
+以及 11 项 definition preflight 和 filelist 测试 exit 0；独立 verifier
+和最终归档构建尚未执行。
+
+再次读取已生成的 PMGR 占位对象，SHA-256
+`4da41cf41eda1fd631150bf7cf35ffb3b4a0dc3bfb0ec6bcf8d2c53a65c614ca`，
+仅定义 `_sheng_pmgr_run`、无未定义导入，反汇编为 `brk #0x1`。固定 donor
+`kernelcache.decompressed` 的 SHA-256 为
+`f18b4df865405f2a287b84977d7aca745e056d656d9fc9df1662970ce2969de7`，
+与固定 OS profile 一致。历史 prelink 命令中的 31 个 root、slide `-0x1000000`
+及 early-security-init `com.apple.driver.AppleMobileFileIntegrity=0xfffffff005ab4ae0`
+与固定 OS profile 的显式配置逐项相同。检查时另一任务的 XNU 对象构建仍在运行；
+没有并行重启该构建。以阶段 2 已生成对象和 SDK 分别启动 corecrypto、pthread
+独立诊断，启动前 Windows/WSL 时钟偏差上界分别为 163 ms、144 ms。corecrypto
+首试在 `work/plain.log:1` 因手动诊断命令遗漏私有副本的 Git safe.directory
+而失败；该目录已由 profile 环境声明。仅修正该进程参数后在新目录启动第二次诊断，
+其启动前偏差上界为 185 ms，结果 exit 0。plain 和 namespaced 的 529 个源文件
+分别编译成功，报告的 `missing_kernel_names` 和 namespaced
+`duplicate_kernel_names` 为空；SHA-256 分别为
+`aa151a43242de797f257075f950dc2f25c8060e58ef1d3ccc3a49383208897c1` 和
+`8935585a6bf929e106eda545120c64f763de2a66a7a4610ef9eba140b62d23ea`。
+这是复用阶段 2 对象的独立诊断，不是本轮 `--to=corecrypto` 节点运行或完整
+内核零未定义符号证明。节点声明检查首次在
+`profiles/enuma/profile.json` 的 corecrypto 源树摘要停止：原 pin
+`bb14eaa6…`，本机当前为 `c61a3e8b…`。本轮只读 Git 状态检查刷新了外部
+检出的 `.git/index`；当前目录与保留的同 commit 原副本逐路径比较，源码及许可
+文件没有差异，唯一差异是 `.git/index`，HEAD 仍为 `11fba65b…`，工作树及
+ignored/untracked 状态为空。已据此更新目录 pin，不改源码或 Git 配置。
+修正 pin 后的节点声明检查为 275 个唯一输入、0 失败、0 个词法历史路径；该次
+检查早于下述新占位节点，不证明全部间接读取闭包。这些诊断不等于本轮最终节点
+构建。现有候选 `bsd_init.o` 和 `kern_exec.o` 分别引用 display probe 和 HID
+start，对阶段 2 的 1,008 个有序对象逐个检查，均不定义这三个入口。新增仅供
+首遍使用的 `deferred-bootstrap-stub`，其初版三个入口被调用时均 trap；
+独立编译和无缓存节点构建的初版对象摘要均为 `6704bc1d…ef126bc`。
+
+为排查链接，在 `out/arkv-bootstrap-stage2-diagnostic-20261208/` 使用阶段 2
+对象及此前独立生成的归档做了明确标记的非交付诊断。首个错误是该目录
+`native-link.log:4-5`：`video_console.o` 引用 `_enuma_bp_display_sample`，
+但诊断按首遍规则省略了 display 归档。实际声明见
+`candidates/bootprogress-display-events-20261126/display-events.h:26`。
+同次日志还给出 HID 观测引用；按源码声明扩展临时对象，两个新增函数调用时
+trap，另有一个 4 字节零填充 HID 计数器。最终占位对象无未定义导入，五个函数
+各为单条 `brk #0x1`，计数器为 `__DATA,__common` 的 4 字节 BSS；该数据读取
+不会 trap。独立编译与 `bk build --to=deferred-bootstrap-stub --cache=off`
+的对象摘要均为
+`c060f773813e38e56c40b79a4e0714bf9eacc88b7e31d7d1f83a297ab46b4d0f`。
+相关单元测试 13 项 exit 0；节点构建前 Windows/WSL 偏差上界为 146 ms。
+
+仅替换该对象后，在 `out/arkv-bootstrap-stage2-diagnostic-20261208-r2/`
+重试诊断：native 链接 exit 0，SHA-256
+`c1c6ff4f4bb4ccaac8d83157f737481f52da0124b505acc0a0972f823576acf6`；
+固定 donor/OS profile 的 prelink exit 0，SHA-256
+`8cc8edb494fb190e7db11eeaa7f149edee58f7e3d23ccde7dda5ef8a47b8dddf`；
+两者各自 `llvm-nm -u` 均为空。prelink 报告的 `candidate_sha256` 与实物
+一致，含 119 个 `extents` 和 30 项 `original_executable_sha256`。诊断
+`bootstrap-abi.json` 及两份 `*-addresses.json` 记录段布局和符号：native
+`__TEXT` 为 `0xfffffff007004000+0x4744000`、`__TEXT_EXEC` 为
+`0xfffffff00b828000+0x7dc000`，prelink 的 `__PRELINK_TEXT` 为
+`0xfffffff00427c000+0x6a4000`；`__start`、`_bsd_init`、
+`_kernel_bootstrap_thread` 分别为 `0xfffffff00ba17488`、
+`0xfffffff00bce7854`、`0xfffffff00b8bafe8`，后两项为本地符号。
+链接和 prelink 启动前偏差上界分别为 163 ms、161 ms。
+诊断命令及日志留在该目录，归档来自不同独立构建，并非当前声明图的一次构建；
+链接使用显式 firehose 归档，未复现历史 `-oso_prefix` 调试选项。这不是当前
+图的首遍产物或可供最终绑定的地址基线，禁止部署、打包或进入最终链接。
+当前 XNU 构建的完成通知尚未收到；无当前图 native/prelink 或最终地址基线。
+本次更改后的 `bk check inputs --deny-history` 为 277 个唯一声明、0 失败、
+0 个词法历史路径；不证明全部间接读取闭包。六组单元测试共 24 项 exit 0；
+`porting-record.py check --base origin/main` 检查 70 个结构区，但其 Git 差异
+比较只覆盖提交范围，不覆盖未提交工作树。
+
+2026-12-08 PMGR / corecrypto 增量（`self-checked`，未完成）：
+`corecrypto` 节点声明由本轮 `sdk-headers` 和 `xnu-objects` 生成的输入、
+`ONLYA/corecrypto-2023@11fba65b12d8830630e248dfa8344caf8b065f26`
+（Apple source terms，第三方快照未证实为 Apple 原始归档）及固定 UniXNU
+`build-corecrypto-14.py`（BSD-2-Clause-Patent）。先构建 plain noasm 归档，再从
+本轮 XNU 对象和 alias 生成命名空间并重编；显式声明两个归档、namespace 头和报告。
+`commands.json:4304` 是历史链接输入，不包含编译参数；只读对照的历史
+`compile-command-namespaced.json` 与固定 recipe 的 noasm / iOS 17 / `-include`
+选项一致。该节点尚未执行或接入最终链接，尚无当前节点的归档摘要。
+
+首遍拟省略真正的 PMGR 归档，只链接 `pmgr-bootstrap-stub` 节点输出的占位对象；
+该对象唯一外部定义为 `_sheng_pmgr_run`，没有未定义导入，调用时无条件 trap。
+首遍链接仍须拒绝所有未解析符号，不得把占位对象带入最终链接或镜像；第二遍必须
+加入以首遍新 prelink 和报告为输入构造的真实归档，并复核最终 prelink 的 340 槽。
+当前候选 `bsd_init` 的 `XNU_SHENG_PMGR=0` 已编译掉该 hook，不得因此宣称 PMGR
+已启用。现有 `definition.py:23-24` 无条件失败关闭，profile 没有 bootstrap
+native/prelink、display/HID 绑定或正式 PMGR 归档节点；占位节点只用于上述诊断链接。
+占位对象只证明若被调用会 fail-stop，不证明首遍地址、完整链接或最终 ABI 安全。
+
+最终代码无缓存执行 `bk build --to=pmgr-bootstrap-stub --cache=off`，启动前
+Windows/WSL 时钟偏差上界 147 ms；该唯一节点执行成功，ARM64/iOS 17 对象
+SHA-256 `4da41cf41eda1fd631150bf7cf35ffb3b4a0dc3bfb0ec6bcf8d2c53a65c614ca`，
+节点本身要求 `llvm-objdump` 显示 `_sheng_pmgr_run` 仅包含 `brk #0x1`。
+节点测试及关联回归共 16 项 exit 0；`bk check inputs --deny-history` 检查 270
+个唯一声明、0 内容失败、0 个词法历史路径，不能证明实际间接读取闭包。
+`porting-record.py check --base origin/main` 输出 69 个结构区，差异检查不覆盖
+未提交工作树。没有首遍 native/prelink、地址漂移、正式 PMGR 归档、三组最终 ABI
+复核或新 boot.img；另一个已启动的 XNU 构建仍在运行，未并行重复启动。
+没有设备或 claim 操作；启动链接线须 deep review，最终构建须独立 verifier。
+
+2026-12-08 增量（`self-checked`，未完成）：新增独立 `verified-root` 节点，
+输入是已声明的 `headers`、`xnu-objects`、启用版 `store-ufs`、固定
+`UniXNU/VerifiedRoot@974f043d0c71ba2e60331483a41c6c6d35274ee3`
+（BSD-2-Clause-Patent）以及本地 anchor、两份 policy 和报告。适配器复用既有
+provider 生成器和 XNU 编译记录，先以 host consumer 重新执行两份
+`vr_host_open`，再计划按 `verified_root.o`、`xnu_crypto.o`、`provider.o`
+顺序构造 `libVerifiedRootDependencies.a`；不重读整卷，报告中的历史 image
+路径不作为输入。本节点输出用于后续链接，但不能单独证明链接闭包。
+
+`ENUMA_VERIFY_OWNER_POLICIES=1 python3 -B -m unittest
+scripts.tests.test_enuma_verified_root_node -v` 实际运行 5 项，OS 和 SystemOS
+签名检查均返回 0；`bk check inputs --profile=profiles/enuma/profile.json
+--deny-history` 为 262 个唯一声明、0 内容错误和 0 个词法历史路径。声明
+检查不证明运行时全部间接读取。`out/arkv-verified-root-node-20261208-bVI3tEyd/`
+的节点构建执行 `headers`、`xnu-objects`、`store-ufs`、`verified-root`，
+无复用，exit 0；启动时 Windows/WSL 偏差上界 156 ms。归档 SHA-256 为
+`6db30104f454ba9096ccf92772f73c29114bdd5f9697c44015f109996a1c3a2a`，
+归档成员顺序与上面一致，manifest 自报两项签名验证均为 0。宿主编译器头和
+间接工具声明在启动后补充，故此构建仅作诊断，最终声明仍需重跑。
+
+后续候选绑定有具体依赖：现有 Legacy display 和 HID 的 ABI 生成器分别读取
+已预链接候选及其报告，核验原始 family 与 native 基类绑定；见
+`candidates/bootprogress-20261125/build-enuma-gop-legacy.py:119-153` 和
+`scripts/build-enuma-r23-hid-standin.py:96-124,165-189`。不能以历史 `out/`
+或改名副本代替新生成且经核验的输入。最终声明重跑前加载共享 profile 时，
+`profiles/enuma/profile.json` 的 payload seed 条目被 buildkit `bk/nodes.py:98-108`
+拒绝：`origin` 和 `provenance` 不在允许的输入字段集合内；该条目还直接指向
+历史 `out/data-seed-systemgroup-r3-20261127/`，不符合本次构建输入边界。
+本节点未绕过或修改该并行改动；最终声明下的构建、目标镜像和分层等价性尚未验证。
+没有设备、claim、提交或独立 verifier。
 
 2026-12-07 增量（`self-checked`，未完成）：新增 `xnu-objects`、
 `ordered-xnu-filelist` 和 `direct-board` 节点。初次可运行的空缓存 XNU 构建

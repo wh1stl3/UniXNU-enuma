@@ -116,7 +116,7 @@ bool native_legacy_prepare_scanout(const PE_Video *v) {
 """ + text[end:]
 
 
-def load_builder(source, tree, report, handoff=False):
+def load_builder(source, tree, report, handoff=False, private_output=None):
     path = source / "scripts/build-enuma-gop-legacy.py"
     raw = path.read_bytes()
     if hashlib.sha256(raw).hexdigest() != BUILDER_SHA:
@@ -135,6 +135,9 @@ def load_builder(source, tree, report, handoff=False):
 
     replace("SOURCE = Path(__file__).resolve().parents[1]", f"SOURCE = Path({str(source)!r})")
     replace("DEVICE = SOURCE.parents[1]", f"DEVICE = Path({str(DEVICE)!r})")
+    if private_output is not None:
+        replace("need(out.is_relative_to((DEVICE / 'out').resolve()), 'output outside ignored device out')",
+                f"need(out.is_relative_to(Path({str(private_output)!r}).resolve()), 'output outside private build directory')")
     line = next(line for line in text.splitlines() if line.startswith("TREE = Path("))
     replace(line, f"TREE = Path({str(tree)!r})")
     replace("candidate.with_suffix('.json').read_text()", f"Path({str(report)!r}).read_text()")
