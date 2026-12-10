@@ -27,9 +27,15 @@ class FinalLinkTests(unittest.TestCase):
                 hid=paths("libShengHidInputStandin.a"), verified=paths("libVerifiedRootDependencies.a"),
                 board=paths("EnumaUfsOwnerQuery.o", "libEnumaBootWatchdogPolicy.a"))
             argv = final.command(args, root, root / "link.filelist")
+            self.assertIn("--ld-path=" + final.bootstrap.LD, argv)
+            self.assertIn("--target=arm64-apple-ios17.0", argv)
             self.assertFalse(any("bootstrap.o" in arg for arg in argv))
             for name in ("libShengPlatformPower.a", "libEnumaGopLegacy.a", "libShengHidInputStandin.a"):
                 self.assertEqual(sum(arg.endswith(name) for arg in argv), 1)
+            order = ("libEnumaGopLegacy.a", "libAppleKeyStoreState.a",
+                     "libEnumaBootWatchdogPolicy.a", "libShengHidInputStandin.a")
+            positions = [next(i for i, arg in enumerate(argv) if arg.endswith(name)) for name in order]
+            self.assertEqual(positions, sorted(positions))
 
     def test_profile_final_link_depends_on_three_real_groups(self):
         profile = json.loads((DEVICE / "profiles/enuma/profile.json").read_text())
@@ -37,6 +43,9 @@ class FinalLinkTests(unittest.TestCase):
         self.assertTrue({"display-binding", "hid-binding", "pmgr-binding"} <= set(deps))
         self.assertNotIn("pmgr-bootstrap-stub", deps)
         self.assertNotIn("deferred-bootstrap-stub", deps)
+        self.assertIn({"path": final.bootstrap.LD,
+                       "sha256": "4f8a881dd4e4c1ff29c217a67bfd265582c1fb3bfebf989fdf5a3a4d9ba390a9",
+                       "kind": "external"}, profile["nodes"]["final-native"]["inputs"])
 
 
 if __name__ == "__main__":

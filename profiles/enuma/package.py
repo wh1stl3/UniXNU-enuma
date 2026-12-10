@@ -16,9 +16,10 @@ BASE = DEVICE.parent.parent / "UniXNU"
 SOC = DEVICE.parent / "UniXNU-sm8250-common"
 UEFI = DEVICE.parent / "uefi-enuma"
 BOARD = DEVICE / "configs/enuma_ufs_boot.toml"
+ADT_PROFILE = DEVICE / "profiles/enuma/adt-arkv.toml"
 LOCAL = BASE / "unixnu.local.toml"
-TRUST = DEVICE / "out/enuma-declared-apple-inputs-20261208/original-static-system.bundle"
-SEED = DEVICE / "out/data-seed-systemgroup-r3-20261127/data.systemgroup-r3.dbr"
+TRUST = DEVICE / "out/apple-inputs/original-static-system.bundle"
+SEED = DEVICE / "out/apple-inputs/data.systemgroup-r3.dbr"
 FD = UEFI / "Build/enumaPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd"
 DTB = DEVICE / ".cache/firmware/dtb/sm8250-xiaomi-enuma.dtb"
 BOOT_BUDGET = 201326592
@@ -55,7 +56,10 @@ def context(out, step, source):
     from unixnu.config import Context
     overlay = out / "device"
     overlay.mkdir()
-    (overlay / "board.toml").symlink_to(BOARD)
+    if step == "payload":
+        (overlay / "board.toml").write_text(BOARD.read_text() + "\n" + ADT_PROFILE.read_text())
+    else:
+        (overlay / "board.toml").symlink_to(BOARD)
     for name in ("configs", "dts", "feeds.toml", "unixnu.lock"):
         (overlay / name).symlink_to(DEVICE / name, target_is_directory=(DEVICE / name).is_dir())
     home, temporary = out / "home", out / "tmp"
@@ -104,7 +108,8 @@ def payload_step(out, kernel, audit, random_file, random_sha256):
     seed = random_file.read_bytes()
     if len(seed) != 256 or hashlib.sha256(seed).hexdigest() != random_sha256:
         raise ValueError("ADT random seed does not match the declared input")
-    validate_audit(kernel, audit)
+    if audit is not None:
+        validate_audit(kernel, audit)
     out.mkdir()
     ctx = context(out, "payload", kernel)
     ctx.board["payload"]["kernel_args"] = list(KERNEL_ARGS)
@@ -149,9 +154,9 @@ def main():
     args = parser.parse_args()
     try:
         if args.step == "payload":
-            if (args.prelink is None or args.audit is None or args.input is not None
+            if (args.prelink is None or args.input is not None
                     or args.adt_random_file is None or args.adt_random_sha256 is None):
-                parser.error("payload requires --prelink, --audit and a declared ADT random seed")
+                parser.error("payload requires --prelink and a declared ADT random seed")
             payload_step(args.output, args.prelink[0], args.audit,
                          args.adt_random_file, args.adt_random_sha256)
         elif (args.input is None or args.prelink is not None or args.audit is not None

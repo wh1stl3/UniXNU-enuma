@@ -13,7 +13,7 @@ import tomllib
 DEVICE = Path(__file__).resolve().parents[2]
 BASE = DEVICE.parent.parent / "UniXNU"
 PROFILE = BASE / "profiles/os/ipados-17.7.11-21H461/profile.toml"
-DONOR = DEVICE / "out/enuma-declared-apple-inputs-20261208/kernelcache.decompressed"
+DONOR = DEVICE / "out/apple-inputs/kernelcache.decompressed"
 
 
 def sha(path):

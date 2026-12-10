@@ -13,8 +13,10 @@ import tarfile
 
 DEVICE = Path(__file__).resolve().parents[2]
 CLANGXX = "/opt/unixnu-linux/CommandLineTools/usr/bin/clang++"
+LD = "/opt/unixnu-linux/CommandLineTools/usr/bin/ld"
 NM = "/usr/bin/llvm-nm"
 FLAGS = (
+    "--ld-path=" + LD, "--target=arm64-apple-ios17.0",
     "-nostdlib", "-nostdlib", "-fapple-kext", "-Wl,-e,__start",
     "-Wl,-sectalign,__TEXT,__text,0x1000", "-Wl,-sectalign,__DATA,__common,0x1000",
     "-Wl,-sectalign,__DATA,__bss,0x1000", "-Wl,-sectcreate,__PRELINK_TEXT,__text,/dev/null",

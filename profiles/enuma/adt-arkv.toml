@@ -1,0 +1,5 @@
+[os_overrides."ipados-17.7.11-21H461"]
+remove = ["adt.root.string.compatible"]
+
+[adt.chosen.u32]
+display-scale = 2

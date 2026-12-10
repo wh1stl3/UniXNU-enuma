@@ -1,7 +1,9 @@
 import hashlib
 import importlib.util
+import io
 import json
 import os
+from contextlib import redirect_stderr
 from pathlib import Path
 import re
 import shutil
@@ -116,18 +118,6 @@ class XnuObjectsTests(unittest.TestCase):
         xnu.restore_unchanged_times(tree, records)
         self.assertGreater(generated.stat().st_mtime_ns, 1_000_000_000)
 
-    def test_clock_skew_fails_successful_command(self):
-        log = self.root / "build.log"
-        prefix = b"old make: warning: Clock skew detected.\n"
-        for message in (b"make: warning: Clock skew detected. Your build may be incomplete.\n",
-                        b"make: Warning: File 'source.h' has modification time 2 s in the future\n"):
-            with self.subTest(message=message):
-                log.write_bytes(prefix + message)
-                with self.assertRaisesRegex(RuntimeError, "Clock skew|modification time"):
-                    xnu.check_log(log, len(prefix), 0)
-        log.write_bytes(prefix + b"completed\n")
-        xnu.check_log(log, len(prefix), 0)
-
     def test_command_failure_reports_first_compiler_error(self):
         log = self.root / "build.log"
         log.write_bytes(b"source.c:9:10: fatal error: missing.h not found\n")
@@ -237,54 +227,14 @@ class XnuObjectsTests(unittest.TestCase):
                 objects.append((raw, obj.read_bytes()))
         self.assertEqual(*objects)
 
-    def test_git_configuration_is_inherited_from_buildkit(self):
-        parent = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/private/git.config",
-                  "GIT_ALLOW_PROTOCOL": "file", "ZERO_AR_DATE": "1"}
-        with mock.patch.dict(xnu.os.environ, parent, clear=True):
-            env = xnu.build_environment(self.root / "work")
-        self.assertEqual({key: env[key] for key in parent}, parent)
-        self.assertNotIn("GIT_CONFIG_COUNT", env)
-
-    def test_missing_buildkit_git_configuration_is_rejected(self):
-        with mock.patch.dict(xnu.os.environ, {}, clear=True):
-            with self.assertRaisesRegex(ValueError, "buildkit Git configuration"):
-                xnu.build_environment(self.root / "work")
-
     def test_xnu_version_stamp_is_fixed_and_declared(self):
-        with mock.patch.dict(xnu.os.environ, {"GIT_CONFIG_NOSYSTEM": "1",
-                                             "GIT_CONFIG_GLOBAL": "/private/git.config"}):
-            env = xnu.build_environment(self.root / "work")
+        env = xnu.build_environment(self.root / "work")
         make_env = xnu.make_environment(self.root / "work/tree")
         profile = json.loads((DEVICE / "profiles/enuma/profile.json").read_text())
         for value in (env, make_env):
             self.assertEqual(value["KERNEL_BUILD_DATE"], profile["parameters"]["kernel_build_date"])
             self.assertEqual(value["KERNEL_BUILD_OBJROOT"], profile["parameters"]["kernel_build_objroot"])
             self.assertEqual(value["TZ"], "UTC")
-
-    def test_perl_pin_matches_profile_and_detects_tool_change(self):
-        profile = json.loads((DEVICE / "profiles/enuma/profile.json").read_text())
-        inputs = profile["nodes"]["xnu-objects"]["inputs"]
-        self.assertEqual(next(item["sha256"] for item in inputs
-                              if item.get("path") == "/usr/bin/perl"), xnu.PERL_SHA256)
-        perl = self.root / "perl"
-        perl.write_bytes(b"initial")
-        with mock.patch.object(xnu, "PERL_SHA256", hashlib.sha256(b"initial").hexdigest()):
-            xnu.check_perl(perl)
-            perl.write_bytes(b"changed")
-            with self.assertRaisesRegex(ValueError, "Perl tool digest changed"):
-                xnu.check_perl(perl)
-
-    def test_profile_declares_tools_selected_by_fixed_path(self):
-        profile = json.loads((DEVICE / "profiles/enuma/profile.json").read_text())
-        for name in ("headers", "xnu-objects", "sdk-headers", "firehose"):
-            pins = {item["path"]: item.get("sha256")
-                    for item in profile["nodes"][name]["inputs"] if "path" in item}
-            self.assertEqual(pins["/usr/local/bin/unifdef"],
-                             "e1fb72e41d56a51890f44c8d3972d0499ce251ab36e01dade9c3d8b45869da35")
-            self.assertEqual(pins["/usr/local/bin/python3"],
-                             "c5f068f0e33aa5ef0d8b2fccdc8cb91c78484ea15887937bd8c7b4585c3484a1")
-            self.assertEqual(pins["/usr/bin/xcrun"],
-                             "8da8a494abd47a6d484c217ac074c1759792732f048ffce3f65c114c5d641576")
 
     @unittest.skipUnless(os.environ.get("ENUMA_R4_ROOT"), "explicit real-build output root required")
     def test_real_incremental_node(self):

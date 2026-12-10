@@ -37,9 +37,9 @@ def command(args, root, filelist):
         force(named(args.verified, "libVerifiedRootDependencies.a")),
         str(named(args.board, "EnumaUfsOwnerQuery.o")),
         force(named(args.display, "libEnumaGopLegacy.a")),
-        force(named(args.hid, "libShengHidInputStandin.a")),
         force(named(args.support, "libAppleKeyStoreState.a")),
         force(named(args.board, "libEnumaBootWatchdogPolicy.a")),
+        force(named(args.hid, "libShengHidInputStandin.a")),
     ]
 
 

@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Build the enuma package with a fresh, explicitly keyed ADT random seed."""
+"""Build the enuma package with a fresh, explicitly keyed ADT random seed.
+
+Rule: deleting any per-round `out/enuma-*` directory must not affect builds;
+builds depend only on `.bk-cache`, `.bk-work`, and declared external inputs.
+"""
 
 import argparse
 import hashlib
@@ -44,6 +48,7 @@ def main():
     parser.add_argument("--cache", choices=("on", "off"), default="on")
     parser.add_argument("--environment", type=Path, default=ENVIRONMENT)
     parser.add_argument("--work-root", required=True, type=Path)
+    parser.add_argument("--cache-root", type=Path, default=DEVICE.parent / ".bk-cache")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     directory = Path(tempfile.mkdtemp(prefix="enuma-adt-input-", dir=DEVICE / ".cache"))
@@ -51,7 +56,8 @@ def main():
     print(f"generated profile: {profile}", file=sys.stderr, flush=True)
     command = [sys.executable, "-B", "-m", "bk", "build", "--profile", str(profile),
                "--environment", str(args.environment), "--to", args.to, "--cache", args.cache,
-               "--work-root", str(args.work_root)]
+               "--work-root", str(args.work_root),
+               "--cache-root", str(args.cache_root)]
     if args.json:
         command.append("--json")
     return subprocess.run(command, check=False).returncode

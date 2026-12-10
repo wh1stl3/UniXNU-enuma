@@ -58,6 +58,9 @@ class BootstrapLinkTests(unittest.TestCase):
         self.assertEqual(bootstrap["outputs"], ["{out}/result/native.macho",
                                                 "{out}/result/native-link.map",
                                                 "{out}/result/bootstrap.json"])
+        self.assertIn({"path": link.LD,
+                       "sha256": "4f8a881dd4e4c1ff29c217a67bfd265582c1fb3bfebf989fdf5a3a4d9ba390a9",
+                       "kind": "external"}, bootstrap["inputs"])
 
     def test_link_order_includes_both_bootstrap_objects(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -73,6 +76,8 @@ class BootstrapLinkTests(unittest.TestCase):
                 verified=[root / "libVerifiedRootDependencies.a"],
                 board=[root / "EnumaUfsOwnerQuery.o", root / "libEnumaBootWatchdogPolicy.a"])
             argv = link.command(args, root, root / "link.filelist")
+            self.assertIn("--ld-path=" + link.LD, argv)
+            self.assertIn("--target=arm64-apple-ios17.0", argv)
             self.assertLess(argv.index(str(root / "pmgr-bootstrap.o")),
                             argv.index(str(root / "deferred-bootstrap.o")))
             self.assertTrue(argv[-1].endswith("libEnumaBootWatchdogPolicy.a"))

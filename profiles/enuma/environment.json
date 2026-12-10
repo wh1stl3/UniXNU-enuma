@@ -5,59 +5,5 @@
     "GIT_TERMINAL_PROMPT": "0",
     "PYTHONDONTWRITEBYTECODE": "1",
     "ZERO_AR_DATE": "1"
-  },
-  "safe_directories": {
-    "headers": ["{out}/headers-work/tree/.cache/xnu-work"],
-    "headers-extended": ["{out}/headers-work/tree/.cache/xnu-work"],
-    "xnu-objects": ["{out}/result/work/tree/.cache/xnu-work"],
-    "sdk-headers": ["{out}/result/work/tree/.cache/xnu-work"],
-    "cc-kext": [
-      "{out}/result/work/tree/.cache/linux/llvm-project",
-      "{out}/result/work/tree/.cache/linux/Libc"
-    ],
-    "firehose": [
-      "{out}/result/work/tree/.cache/linux/libdispatch",
-      "{out}/result/work/tree/.cache/libdispatch-work"
-    ],
-    "corecrypto": [
-      "{root}/../external/enuma-full-ext/corecrypto",
-      "{out}/result/work/tree/refer/corecrypto-2023"
-    ],
-    "pthread-kernel": [
-      "{root}/../external/enuma-full-ext/feeds/libpthread-9e5201bd",
-      "{out}/result/work/tree/refer/libpthread",
-      "{out}/result/work/tree/.cache/libpthread-work"
-    ],
-    "verified-root": ["{root}/../../UniXNU"],
-    "display-binding": ["{root}/../../UniXNU", "{root}/../../UniXNU/drivers/GopFramebuffer"],
-    "pmgr-binding": ["{root}/../../UniXNU", "{root}/../../UniXNU/kits/XnuPrelink"],
-    "definition": [
-      "{root}/../../UniXNU",
-      "{root}/../UniXNU-sm8250-common",
-      "{root}/../../UniXNU/drivers/ArmCpu",
-      "{root}/../../UniXNU/drivers/ArmDTPlatform",
-      "{root}/../../UniXNU/drivers/ArmVirtPlatform",
-      "{root}/../../UniXNU/drivers/DarwinBoot",
-      "{root}/../../UniXNU/drivers/SoftwareAES",
-      "{root}/../../UniXNU/drivers/Adreno740",
-      "{root}/../../UniXNU/drivers/QcomGeniSpi",
-      "{root}/../../UniXNU/drivers/AppleKeyStoreState",
-      "{root}/../../UniXNU/drivers/AdrenoMetal",
-      "{root}/../../UniXNU/drivers/GopFramebuffer",
-      "{root}/../../UniXNU/drivers/RamBlock",
-      "{root}/../../UniXNU/drivers/VirtioMmioBlock",
-      "{root}/../../UniXNU/drivers/VirtioMmioConsole",
-      "{root}/../../UniXNU/drivers/QcomBaseband",
-      "{root}/../../UniXNU/kits/AdrenoFirmware",
-      "{root}/../../UniXNU/kits/AdrenoPM4",
-      "{root}/../../UniXNU/kits/AirNir",
-      "{root}/../../UniXNU/kits/ArmSmmu4K",
-      "{root}/../../UniXNU/kits/XnuPrelink",
-      "{root}/../../UniXNU/kits/VerifiedRoot",
-      "{out}/unixnu-output/enuma/ipados-17.7.11-21H461/enuma_ufs_boot/tree/.cache/xnu-work",
-      "{out}/unixnu-output/enuma/ipados-17.7.11-21H461/enuma_ufs_boot/tree/.cache/linux/llvm-project",
-      "{out}/unixnu-output/enuma/ipados-17.7.11-21H461/enuma_ufs_boot/tree/.cache/linux/Libc",
-      "{out}/unixnu-output/enuma/ipados-17.7.11-21H461/enuma_ufs_boot/tree/.cache/libdispatch-work"
-    ]
   }
 }

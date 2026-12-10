@@ -15,6 +15,28 @@ SPEC.loader.exec_module(verified)
 VERIFIER = verified.load("enuma_policy_fixture", DEVICE / "scripts/verify-enuma-owner-policy.py")
 
 
+PROVIDER_SPEC = importlib.util.spec_from_file_location(
+    "enuma_verified_root_provider", DEVICE / "scripts/build-enuma-verified-root-provider.py")
+provider = importlib.util.module_from_spec(PROVIDER_SPEC)
+PROVIDER_SPEC.loader.exec_module(provider)
+
+
+class ProviderOutputTests(unittest.TestCase):
+    def test_accepts_new_directory_under_any_root(self):
+        with tempfile.TemporaryDirectory() as root:
+            target = Path(root) / "deep/work/provider"
+            self.assertEqual(provider.new_output_dir(target), target.resolve())
+            self.assertFalse(target.exists())
+
+    def test_rejects_existing_directory_file_and_device_repo(self):
+        with tempfile.TemporaryDirectory() as root:
+            file = Path(root) / "artifact"
+            file.write_text("x")
+            for existing in (Path(root), file, DEVICE):
+                with self.assertRaisesRegex(ValueError, "new directory"):
+                    provider.new_output_dir(existing)
+
+
 class VerifiedRootNodeTests(unittest.TestCase):
     def setUp(self):
         self.volume = uuid.UUID("04769D26-2CA0-4825-B443-E2E5F88300F2")

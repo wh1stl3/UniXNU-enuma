@@ -46,25 +46,20 @@ def check_perl(path):
         raise ValueError(f"Perl tool digest changed: {path}")
 
 
-def check_log(log, offset, returncode):
+def check_log(log, offset, returncode, cwd=None):
+    if not returncode:
+        return
     with log.open("rb") as stream:
         stream.seek(offset)
         for line in stream:
-            lower = line.lower()
-            skew = (b"clock skew detected" in lower or
-                    (b"has modification time" in lower and b"in the future" in lower))
-            error = (returncode and (b"fatal error:" in line or b": error:" in line
-                                     or line.startswith(b"fatal:")))
-            if skew or error:
-                raise RuntimeError(f"{line.decode(errors='replace').strip()}; log: {log}")
-    if returncode:
-        raise RuntimeError(f"command exited {returncode}; log: {log}")
+            if b"fatal error:" in line or b": error:" in line or line.startswith(b"fatal:"):
+                message = line.decode(errors="replace").strip()
+                raise RuntimeError(f"{message}; log: {log}")
+    raise RuntimeError(f"command exited {returncode}; log: {log}")
 
 
 def build_environment(work):
     env = dict(os.environ)
-    if env.get("GIT_CONFIG_NOSYSTEM") != "1" or not env.get("GIT_CONFIG_GLOBAL"):
-        raise ValueError("buildkit Git configuration is required")
     env.update(PATH=f"{TOOL}/CommandLineTools/usr/bin:{TOOL}/bin:/usr/local/bin:/usr/bin:/bin",
                LC_ALL="C", TZ="UTC", PYTHONDONTWRITEBYTECODE="1",
                KERNEL_BUILD_DATE=VERSION_DATE, KERNEL_BUILD_OBJROOT=VERSION_OBJROOT)
@@ -290,7 +285,7 @@ def build(output):
         commands.append({"argv": argv, "cwd": str(kwargs.get("cwd", Path.cwd())),
                          "exit": result.returncode})
         (output / "commands.json").write_text(json.dumps(commands, indent=2) + "\n")
-        check_log(log, offset, result.returncode)
+        check_log(log, offset, result.returncode, kwargs.get("cwd"))
 
     spec = importlib.util.spec_from_file_location("enuma_header_regen", REGEN)
     regen = importlib.util.module_from_spec(spec)

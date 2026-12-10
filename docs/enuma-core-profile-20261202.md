@@ -384,6 +384,8 @@ PY
 
 core profile 的主机工具 SHA-256 固定当前 WSL 环境的实际文件；环境升级后若文件变化，输入门禁会失败，须核对工具后逐项更新 pin。本次 `/usr/bin/git --version` 为 `git version 2.34.1`，SHA-256 由 `07997209f4513fdee3e1eb151b1c37d56cfe37f9915d331ec37d688c6b9d3ce9` 更新为 `458b56843576f70acf9c846d54098fdb64979a45b51921e952bcb38b8c8f013b`；`python3`、`make`、`cmake`、`ninja`、`unifdef`、`llvm-ar`、`llvm-cxxfilt`、`patch` 的实际摘要仍与 profile 一致。以上为 `self-checked`。
 
+2026-12-09 完整 enuma profile 的 `/usr/bin/python3` 3.10.12 实际 SHA-256 已从旧 pin `a2f33a6e006989270f4340528eb61f8f97366e00a5d1b602ac8672ea44fc56ae` 变为 `badbe6a9bedb0a7c3ac0effa50119a7b55c20437fb921c67f871052f5d6467b9`；按字节 pin 的解释器与 Git 一样会在环境变化时触发输入拒绝，须先核对实际路径、版本和摘要，再更新受影响 profile。构建节点默认 PATH 中的 `python3` 是 `/usr/local/bin/python3` 3.11.18，bootimg 打包器内部固定 PATH 则使用 `/usr/bin/python3`；两者不能视为同一个解释器。以上为 `self-checked`。
+
 ## 阶段 0：路径、归档和双目录比较（2026-12-07）
 
 本节为 `self-checked`，未接设备；独立 verifier 尚未复跑。构建使用设备仓 `26feea0dc9194105a84f7227905b6c05583d55d3` 加本轮工作树、XNU `d8b80295118ef25ac3a784134bcf95cd8e88109f`、UniXNU `693f5d9cae8a408dd18b39f3f9fdc4228c934241`；构建开始时 UniXNU 上游 HEAD 为 `f383c9fad229bee0e9b2161fd05c6eaf78bc858e`，最终检查为 `3014db88f04d6a4c8cb58220264a900eb068f51a`；本地固定基座未变。buildkit 是 `df4682173d687f517e044175ec01008fb12c7408` 加主控提供的未提交改动；`bk/pipeline.py` SHA-256 `81c4cd9fd749225c1c75262dc3d1a33bd8445bca9914b0319127fb7d41e9ad98`，`bk/cli.py` 为 `6fce368bce4c607c74332e89487cda4fc663a0d1b58175b074f8feb9e23d939c`，`bk/checks.py` 为 `0cd942ffd573e678c569e830ef89c65d126fab3f2b5b925ce3284691fbd5288b`。clang 24 的 SHA-256 为 `ef33ad671b357e1542747fd6776e32c36b01c8ad08aa29fe9f95ff7804cca8f0`；两侧均使用 LLVM 14 的 `/usr/bin/llvm-objcopy`，SHA-256 `b130d3059c778edbbdbc8933ccb55a35096f1419606ddde8f179a556c4530384`。

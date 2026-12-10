@@ -21,6 +21,22 @@ BUILD_SPEC.loader.exec_module(build)
 
 
 class ArkvPackageTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("bash"), "requires bash")
+    def test_build_launcher_preserves_exit_codes_and_logs(self):
+        launcher = DEVICE / "profiles/enuma/run-build.sh"
+        with tempfile.TemporaryDirectory() as temporary:
+            for code in (0, 37):
+                output = Path(temporary) / str(code)
+                command = ("import sys; print('stdout'); "
+                           f"print('stderr', file=sys.stderr); sys.exit({code})")
+                result = subprocess.run(["bash", "-e", str(launcher), str(output),
+                                         sys.executable, "-c", command], check=False)
+                self.assertEqual(result.returncode, code)
+                self.assertEqual((output / "exit-code").read_text().strip(), str(code))
+                self.assertGreater(int((output / "launcher.pid").read_text()), 0)
+                self.assertEqual(set((output / "build.log").read_text().splitlines()),
+                                 {"stdout", "stderr"})
+
     def test_enabled_arkv_arguments_preserve_trace_and_fixups(self):
         args = package.KERNEL_ARGS
         for value in ("sheng-data-persist=2", "trace=1", "trace_wrap=1",
@@ -65,15 +81,19 @@ class ArkvPackageTests(unittest.TestCase):
     def test_profile_uses_fresh_packaging_and_declared_seed(self):
         profile = json.loads((DEVICE / "profiles/enuma/profile.json").read_text())
         nodes = profile["nodes"]
-        self.assertIn({"node": "abi-audit", "kind": "generated"}, nodes["payload"]["inputs"])
+        self.assertNotIn("abi-audit", nodes)
+        self.assertNotIn("definition", nodes)
+        self.assertIn({"node": "final-prelink", "kind": "generated"}, nodes["payload"]["inputs"])
         self.assertIn({"node": "payload", "kind": "generated"}, nodes["ramdisk"]["inputs"])
         self.assertIn({"node": "ramdisk", "kind": "generated"}, nodes["bootimg"]["inputs"])
         paths = [item["path"] for name in ("payload", "ramdisk", "bootimg")
                  for item in nodes[name]["inputs"] if "path" in item]
-        self.assertIn("out/data-seed-systemgroup-r3-20261127/data.systemgroup-r3.dbr", paths)
+        self.assertIn("out/apple-inputs/data.systemgroup-r3.dbr", paths)
+        self.assertIn({"path": "profiles/enuma/adt-arkv.toml", "kind": "source"},
+                      nodes["payload"]["inputs"])
         self.assertFalse(any(path.endswith(("boot.img", "payload.img")) for path in paths))
         seed = next(item for item in nodes["payload"]["inputs"]
-                    if item.get("path") == "out/data-seed-systemgroup-r3-20261127/data.systemgroup-r3.dbr")
+                    if item.get("path") == "out/apple-inputs/data.systemgroup-r3.dbr")
         self.assertEqual(seed["kind"], "external")
         self.assertEqual(seed["origin"], "external-input")
         self.assertEqual(set(seed["provenance"]), {"source", "generation", "irreproducible"})
@@ -87,6 +107,36 @@ class ArkvPackageTests(unittest.TestCase):
             ctx = package.context(root, "payload", root / "kernel.macho")
             self.assertEqual(ctx.args.data_ramdisk, str(package.SEED))
             self.assertEqual(ctx.board["board"]["name"], "enuma")
+            self.assertEqual(ctx.board["adt"]["chosen"]["u32"]["display-scale"], 2)
+            self.assertNotIn("compatible", ctx.board["adt"]["root"]["string"])
+            self.assertEqual(ctx.board["adt"]["root"]["string"]["model"], "iPad7,1")
+
+    def test_bootimg_context_does_not_apply_payload_adt_overrides(self):
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.dict(os.environ):
+            root = Path(temporary)
+            ctx = package.context(root, "bootimg", root / "ramdisk.img")
+            self.assertEqual(ctx.board["adt"]["root"]["string"]["compatible"], "J120AP")
+            self.assertNotIn("display-scale", ctx.board["adt"]["chosen"]["u32"])
+
+    @unittest.skipUnless(shutil.which("dtc"), "requires dtc")
+    def test_candidate_adt_uses_hardware_compatible_and_display_scale(self):
+        sys.path.insert(0, str(package.BASE / "scripts"))
+        from unixnu import devicetree
+        parser_spec = importlib.util.spec_from_file_location(
+            "enuma_adt_reader", DEVICE / "scripts/build-enuma-r22-memory-window.py")
+        adt_reader = importlib.util.module_from_spec(parser_spec)
+        parser_spec.loader.exec_module(adt_reader)
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.dict(os.environ):
+            ctx = package.context(Path(temporary), "payload", Path(temporary) / "kernel")
+            dtb = devicetree.compile_hardware(ctx)
+            hardware = devicetree.read_fdt(dtb.read_bytes())
+            adt = devicetree.generate(dtb, ctx.board, unique_chip_id="1", data=True, trust=True)
+            properties = adt_reader.read_properties(adt)
+            self.assertEqual(properties[("device-tree", "compatible")],
+                             hardware.properties["compatible"])
+            self.assertEqual(properties[("device-tree", "chosen", "display-scale")],
+                             (2).to_bytes(4, "little"))
+            self.assertEqual(properties[("device-tree", "model")], b"iPad7,1\0")
 
     def test_seed_is_pinned_and_changes_only_payload_and_downstream_keys(self):
         from bk.pipeline import build as build_nodes

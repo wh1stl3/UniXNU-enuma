@@ -3,18 +3,24 @@
 import argparse
 import hashlib
 import json
+import os
 import struct
 import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
 BASE = Path('/mnt/d/Code/PortingiOS/UniXNU')
 PIN = '693f5d9cae8a408dd18b39f3f9fdc4228c934241'
 
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def new_output_dir(path):
+    if os.path.lexists(path):
+        raise ValueError(f'output must be a new directory, not an existing path: {path}')
+    return path.resolve()
 
 
 def main():
@@ -28,9 +34,10 @@ def main():
     p.add_argument('--systemos-policy', type=Path)
     p.add_argument('--probe-samples', type=Path)
     a = p.parse_args()
-    out = a.output.resolve()
-    if not out.is_relative_to((ROOT / 'out').resolve()) or out == (ROOT / 'out').resolve():
-        p.error('output must be a new directory under device out/')
+    try:
+        out = new_output_dir(a.output)
+    except ValueError as exc:
+        p.error(str(exc))
     if a.mode == 'production' and not all((a.anchor, a.os_policy, a.systemos_policy)):
         p.error('production requires explicit --anchor, --os-policy and --systemos-policy')
     if a.mode == 'test-only' and any((a.anchor, a.os_policy, a.systemos_policy, a.probe_samples)):
