@@ -1,6 +1,6 @@
-# enuma `latest-6` 上机前准备与待填观察记录（2026-12-11）
+# enuma `latest-6` 上机前准备与实机观察记录（2026-12-11）
 
-状态：`仅静态审查`（`bootimg-0.bin` 由 `reviewer` 静态审查接受，未经 `deep_reviewer`；`verifier` 已独立复跑主机验证全通过；尚未接设备、未建 claim、未上机）。
+状态：`已验证`（主机 4 项由 `verifier` 独立复跑通过；实机 `latest-6` 92 秒录像由 `vision` 抽帧转录并经 `reviewer` 终审**接受**，满足构建重构「功能等价」交付判据，与 `1d804bd9…` 行为等价、无退化；不提升 bring-up 正式阶段）。
 
 ## 待上机产物
 
@@ -40,10 +40,15 @@
   - `userdata.sparse.img` 为离线按 `693f5d9cae8a408dd18b39f3f9fdc4228c934241` pin 与工具链 `lzfse` 重建，未写入设备前不代表设备当前分区内容；
   - 静态审查与主机单测不证明运行时行为等价或阶段提升。
 
-## 实机结果（待上机后填入）
+## 实机结果（2026-12-11）
 
-- 设备序列号与型号核对：待填
-- `current-slot` / `has-slot:userdata` / `partition-size:userdata`：待填
-- `fastboot flash userdata` 执行与结果：待填
-- `fastboot boot` 执行与结果：待填
-- 屏上/日志观察与判读：待填
+- **设备识别与 claim**：唯一确认 `product: enuma`（序列号按 `docs/context-brief.md` 脱敏为 `<enuma>` 不入库）；claim `.cache/enuma-latest-6-userdata-flash-boot-20261211.claimed` 已消耗，禁止访问、删除或重放。
+- **`fastboot flash userdata`**：`fastboot -s <enuma> flash userdata out/userdata-root/userdata.sparse.img`（8,811,031,268 B，SHA-256 `ee3bb0eb…f7095ae`），12/12 段 `OKAY`，耗时 223.038 s，exit 0（仅覆盖起始根区）。
+- **`fastboot boot`**：`fastboot -s <enuma> boot out/latest-6/out/current/bootimg-0.bin`（169,951,232 B，SHA-256 `fad376c5…8207`），`OKAY`，耗时 4.175 s，exit 0。
+- **实机录像转录与终审**：92 秒实机录像（`VID_20261211_121743.mp4`，视频不入 Git）由 `vision`（`ses_d9caa82c8ffeuNUpshU9hPtSOy`）抽帧转录，并经 `reviewer`（`ses_d9db6bd98ffe2fvM45Wx06X3yn`）终审**接受**：
+  - `BB seq(last16): D1 D2 DD DE`，`DISPLAY VALIDATE/PREPARE enter=1 accept=1`，`up=605.358s -> 695.406s`、`SB gen=91 -> 136`、`LS g=5b -> 88`，无 panic/重启；
+  - `DS mode=2 bound=1 ovl=kept wr=na rsn=NONE`（因尾部 store 窗口未 `--reset` 初始化，按设计走 `Kept` + RAM seed 挂载）、`PC n=0 rd=missing wr=ok`、`ARKV uuid=E03D9398-CB22-4EB8-86CD-00D64762BB3B md=4e0cdca4a2d42f65 vol=ok`；
+  - `SpringBoard` `ULOCK op=02`、`LSW g=84 reg=0 inst=0 seed=0 other=2 total=2`、`mobileactivationd` `CRASH exit=23 crash=16`。
+- **结论与边界**：
+  - **满足 `docs/context-brief.md` 构建重构「功能等价」交付判据**（与历史 `1d804bd9…` 行为等价、无退化）；
+  - 不提升 bring-up 正式阶段；未测跨断电冷启；载荷未写入设备启动槽位。

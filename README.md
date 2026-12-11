@@ -1,5 +1,7 @@
 # UniXNU-enuma
 
+**2026-12-11 `latest-6` 上机验收（`已验证`）**：`userdata` 刷写与 `latest-6` 引导经 `vision` 转录与 `reviewer` 终审接受，满足构建重构「功能等价」交付判据，阶段不提升；见[实机记录](docs/latest-6-observation.md)。
+
 **2026-12-02 构建重构**：core profile 独立验证通过，完整候选迁移未开始；见[状态记录](docs/build-refactor-status-20261202.md)及[交接](docs/SESSION-HANDOFF-20261202.md)，阶段不提升。
 
 **2026-12-01 刷回 Android（`self-checked`）**：用户操作及旧设备状态边界见[记录](docs/android-restore-20261201.md)；阶段不提升。
