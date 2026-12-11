@@ -29,6 +29,7 @@ class FinalLinkTests(unittest.TestCase):
             argv = final.command(args, root, root / "link.filelist")
             self.assertIn("--ld-path=" + final.bootstrap.LD, argv)
             self.assertIn("--target=arm64-apple-ios17.0", argv)
+            self.assertIn("-Wl,-oso_prefix," + str(root) + "/", argv)
             self.assertFalse(any("bootstrap.o" in arg for arg in argv))
             for name in ("libShengPlatformPower.a", "libEnumaGopLegacy.a", "libShengHidInputStandin.a"):
                 self.assertEqual(sum(arg.endswith(name) for arg in argv), 1)
@@ -43,9 +44,10 @@ class FinalLinkTests(unittest.TestCase):
         self.assertTrue({"display-binding", "hid-binding", "pmgr-binding"} <= set(deps))
         self.assertNotIn("pmgr-bootstrap-stub", deps)
         self.assertNotIn("deferred-bootstrap-stub", deps)
-        self.assertIn({"path": final.bootstrap.LD,
-                       "sha256": "4f8a881dd4e4c1ff29c217a67bfd265582c1fb3bfebf989fdf5a3a4d9ba390a9",
-                       "kind": "external"}, profile["nodes"]["final-native"]["inputs"])
+        final_inputs = profile["nodes"]["final-native"]["inputs"]
+        self.assertIn({"path": "profiles/enuma/final-link.py", "kind": "source"}, final_inputs)
+        self.assertIn({"path": "profiles/enuma/bootstrap-link.py", "kind": "source"}, final_inputs)
+        self.assertIn({"path": "profiles/enuma/merge-filelist.py", "kind": "source"}, final_inputs)
 
 
 if __name__ == "__main__":

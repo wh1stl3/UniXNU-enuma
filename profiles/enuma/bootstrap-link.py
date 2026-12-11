@@ -5,10 +5,12 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import tarfile
+from types import SimpleNamespace
 
 
 DEVICE = Path(__file__).resolve().parents[2]
@@ -57,6 +59,8 @@ FLAGS = (
 )
 METADATA = ("all-alias.exp", "symbolsets.plist", "version.o",
             "lastkerneldataconst.o", "lastkernelconstructor.o")
+EXTERNAL_GROUPS = ("cc", "firehose", "corecrypto", "arm", "support", "pthread",
+                   "mockfs", "verified", "board", "pmgr", "deferred")
 
 
 def load_merge():
@@ -119,11 +123,42 @@ def named(paths, name):
     return matches[0]
 
 
+def stage_external(args, root, groups):
+    ext = root / "external"
+    ext.mkdir(exist_ok=True)
+    staged = SimpleNamespace(**vars(args))
+    for group in groups:
+        items = []
+        group_dir = ext / group
+        for path in getattr(args, group):
+            if path.suffix in (".a", ".o"):
+                group_dir.mkdir(exist_ok=True)
+                target = group_dir / path.name
+                if not target.exists():
+                    try:
+                        os.link(path, target)
+                    except OSError:
+                        shutil.copyfile(path, target)
+                items.append(target)
+            else:
+                items.append(path)
+        setattr(staged, group, items)
+    return staged
+
+
+def verify_no_temp_paths(image, forbidden=()):
+    raw = image.read_bytes()
+    for needle in (".bk-work", *forbidden):
+        if needle and needle.encode() in raw:
+            raise ValueError(f"linked Mach-O contains forbidden path bytes: {needle}")
+
+
 def command(args, root, filelist):
     meta = root / "metadata"
     force = lambda path: "-Wl,-force_load," + str(path)
     return [
-        CLANGXX, *FLAGS, "-Wl,-alias_list," + str(meta / "all-alias.exp"),
+        CLANGXX, *FLAGS, "-Wl,-oso_prefix," + str(root) + "/",
+        "-Wl,-alias_list," + str(meta / "all-alias.exp"),
         "-Wl,-sectcreate,__LINKINFO,__symbolsets," + str(meta / "symbolsets.plist"),
         "-Wl,-segprot,__LINKINFO,r--,r--", str(named(args.cc, "libcc_kext.a")),
         "-filelist", str(filelist), *(str(meta / name) for name in METADATA[2:]),
@@ -145,10 +180,11 @@ def command(args, root, filelist):
 
 def build(args):
     args.output.mkdir()
-    root = args.output / "inputs"
+    root = args.output.resolve() / "inputs"
     root.mkdir()
     filelist = stage(args.xnu, args.ordered, args.support, root)
-    argv = command(args, root, filelist)
+    staged = stage_external(args, root, EXTERNAL_GROUPS)
+    argv = command(staged, root, filelist)
     result = subprocess.run(argv, cwd=args.output, capture_output=True, text=True)
     (args.output / "link.log").write_text(result.stdout + result.stderr)
     if result.returncode:
@@ -160,6 +196,7 @@ def build(args):
     undefined = subprocess.check_output([NM, "-u", image], text=True)
     if undefined.strip():
         raise ValueError("bootstrap native has undefined symbols: " + undefined.splitlines()[0])
+    verify_no_temp_paths(image, (str(root),))
     report = {"scope": "bootstrap-native", "bootstrap_only": True, "release_allowed": False,
               "sha256": sha(image), "object_count": len(filelist.read_text().splitlines()),
               "command": argv, "undefined_including_weak": 0}

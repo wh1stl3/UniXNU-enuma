@@ -53,14 +53,19 @@ class BootstrapLinkTests(unittest.TestCase):
         dependencies = [item["node"] for item in bootstrap["inputs"] if "node" in item]
         self.assertIn("pmgr-bootstrap-stub", dependencies)
         self.assertIn("deferred-bootstrap-stub", dependencies)
+        self.assertNotIn("definition", profile["nodes"])
+        self.assertNotIn("abi-audit", profile["nodes"])
         self.assertNotIn({"node": "bootstrap-native", "kind": "generated"},
-                         profile["nodes"]["definition"]["inputs"])
+                         profile["nodes"]["final-native"]["inputs"])
+        self.assertNotIn({"node": "bootstrap-native", "kind": "generated"},
+                         profile["nodes"]["bootimg"]["inputs"])
         self.assertEqual(bootstrap["outputs"], ["{out}/result/native.macho",
                                                 "{out}/result/native-link.map",
                                                 "{out}/result/bootstrap.json"])
-        self.assertIn({"path": link.LD,
-                       "sha256": "4f8a881dd4e4c1ff29c217a67bfd265582c1fb3bfebf989fdf5a3a4d9ba390a9",
-                       "kind": "external"}, bootstrap["inputs"])
+        self.assertIn({"path": "profiles/enuma/bootstrap-link.py", "kind": "source"},
+                      bootstrap["inputs"])
+        self.assertIn({"path": "profiles/enuma/merge-filelist.py", "kind": "source"},
+                      bootstrap["inputs"])
 
     def test_link_order_includes_both_bootstrap_objects(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -78,9 +83,35 @@ class BootstrapLinkTests(unittest.TestCase):
             argv = link.command(args, root, root / "link.filelist")
             self.assertIn("--ld-path=" + link.LD, argv)
             self.assertIn("--target=arm64-apple-ios17.0", argv)
+            self.assertIn("-Wl,-oso_prefix," + str(root) + "/", argv)
             self.assertLess(argv.index(str(root / "pmgr-bootstrap.o")),
                             argv.index(str(root / "deferred-bootstrap.o")))
             self.assertTrue(argv[-1].endswith("libEnumaBootWatchdogPolicy.a"))
+
+    def test_stage_external_and_verify_no_temp_paths(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            upstream = base / ".bk-work/build-123/pmgr-456"
+            upstream.mkdir(parents=True)
+            obj = upstream / "pmgr-bootstrap.o"
+            meta = upstream / "pmgr.json"
+            obj.write_bytes(b"obj")
+            meta.write_text("{}")
+            root = base / "inputs"
+            root.mkdir()
+            args = SimpleNamespace(pmgr=[obj, meta])
+            staged = link.stage_external(args, root, ("pmgr",))
+            self.assertEqual(staged.pmgr[0], root / "external/pmgr/pmgr-bootstrap.o")
+            self.assertEqual(staged.pmgr[0].read_bytes(), b"obj")
+            self.assertEqual(staged.pmgr[1], meta)
+            clean = base / "clean.macho"
+            clean.write_bytes(b"external/pmgr/pmgr-bootstrap.o")
+            link.verify_no_temp_paths(clean, (str(root),))
+            for bad in (b".bk-work/build-123", str(root).encode()):
+                leaked = base / "leaked.macho"
+                leaked.write_bytes(bad)
+                with self.assertRaisesRegex(ValueError, "forbidden path bytes"):
+                    link.verify_no_temp_paths(leaked, (str(root),))
 
 
 if __name__ == "__main__":

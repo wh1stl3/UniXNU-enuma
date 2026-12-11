@@ -119,7 +119,7 @@ class MergeFilelistTests(unittest.TestCase):
                         "--components", *map(str, self.component_paths),
                         "--output", str(output)], check=True)
         self.assertTrue(all((output / Path(path).name).is_file() for path in node["outputs"]))
-        self.assertEqual(next(reversed(profile["nodes"])), "definition")
+        self.assertEqual(next(reversed(profile["nodes"])), "bootimg")
 
     def test_missing_and_duplicate_replacement_sites_are_rejected(self):
         lines, hashes = merge.xnu_inputs(*self.xnu_paths)
