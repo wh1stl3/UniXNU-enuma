@@ -90,17 +90,17 @@ class ArkvPackageTests(unittest.TestCase):
         self.assertIn({"node": "ramdisk", "kind": "generated"}, nodes["bootimg"]["inputs"])
         paths = [item["path"] for name in ("payload", "ramdisk", "bootimg")
                  for item in nodes[name]["inputs"] if "path" in item]
-        self.assertIn("out/apple-inputs/data.systemgroup-r3.dbr", paths)
+        self.assertIn("out/apple-inputs/data.ls-dirs-20261201.dbr", paths)
         self.assertIn({"path": "profiles/enuma/adt-arkv.toml", "kind": "source"},
                       nodes["payload"]["inputs"])
         self.assertFalse(any(path.endswith(("boot.img", "payload.img")) for path in paths))
         seed = next(item for item in nodes["payload"]["inputs"]
-                    if item.get("path") == "out/apple-inputs/data.systemgroup-r3.dbr")
+                    if item.get("path") == "out/apple-inputs/data.ls-dirs-20261201.dbr")
         self.assertEqual(seed["kind"], "external")
         self.assertEqual(seed["origin"], "external-input")
         self.assertEqual(set(seed["provenance"]), {"source", "generation", "irreproducible"})
         self.assertTrue(all(value.strip() for value in seed["provenance"].values()))
-        self.assertEqual(seed["sha256"], "2cf7601d6668b65d3cb5d9dd72c2cd7d5f10abb739068c7df9942f281d6635e2")
+        self.assertEqual(seed["sha256"], "3e3778d52cc05355dc72a4f8ea1be8f979e74975eb7dc292d3654bf686caeab5")
         self.assertIn("2026-11-27", nodes["payload"]["_comment"])
 
     def test_payload_context_uses_the_seed_and_target_profile(self):

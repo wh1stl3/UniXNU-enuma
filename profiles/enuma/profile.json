@@ -3694,13 +3694,13 @@
           }
         },
         {
-          "path": "out/apple-inputs/data.systemgroup-r3.dbr",
-          "sha256": "2cf7601d6668b65d3cb5d9dd72c2cd7d5f10abb739068c7df9942f281d6635e2",
+          "path": "out/apple-inputs/data.ls-dirs-20261201.dbr",
+          "sha256": "3e3778d52cc05355dc72a4f8ea1be8f979e74975eb7dc292d3654bf686caeab5",
           "kind": "external",
           "origin": "external-input",
           "provenance": {
-            "source": "iPadOS 17.7.11 21H461 OS image; see inputs/enuma-seed/README.md",
-            "generation": "macOS 15 VM seed on 2026-11-19; modified and repacked in macOS VM on 2026-11-27; staged at stable out/apple-inputs/data.systemgroup-r3.dbr",
+            "source": "iPadOS 17.7.11 21H461 OS image via data.systemgroup-r3.dbr (docs/seed-ls-directories-20261201.md)",
+            "generation": "Added mobile/Library/MobileInstallation and mobile/Library/FrontBoard (501:501 0755) in macOS 15.8.3 VM on 2026-12-01; staged at out/apple-inputs/data.ls-dirs-20261201.dbr (2,302,096 B packed; logical 2,146,996,224 B SHA-256 396522b82a961c06ae5abc1cf7b9563475c2f3955bf323ce8188b06b0769dd67)",
             "irreproducible": "Other declared inputs omit the original OS image and VM APFS state; a fresh seed has different APFS UUIDs and transaction metadata."
           }
         }
