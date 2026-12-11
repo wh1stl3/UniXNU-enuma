@@ -142,6 +142,7 @@ if (Test-Path -LiteralPath $ProfileJsonPath -PathType Leaf) {
 # Rule 3: Explicit user keep
 $ExplicitKeep = @{
     "production-os-trust-20261113" = "user-explicit-keep (production-os-trust-20261113)"
+    "userdata-root" = "user-explicit-keep (userdata-root)"
 }
 
 # Claim files (filename-only matching; never read .claimed file contents)

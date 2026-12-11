@@ -25,13 +25,13 @@ def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--reference',type=Path,required=True)
     p.add_argument('--components',type=Path,required=True);p.add_argument('--output',type=Path,required=True)
     a=p.parse_args();out=a.output.resolve();out.relative_to(ROOT/'out');out.mkdir(parents=True,exist_ok=False)
-    ref=a.reference.resolve();pin='16e592abee8a550dec8154ed1f38b5ebc4f16213';sources={}
+    ref=a.reference.resolve();pin='693f5d9cae8a408dd18b39f3f9fdc4228c934241';sources={}
     for n in ['scripts/unixnu/udif.py','scripts/unixnu/util.py','scripts/unixnu/__init__.py','scripts/unixnu/userdata.py']:
         data=(ref/n).read_bytes();fixed=subprocess.check_output(['git','-C',str(ref),'show',pin+':'+n])
         if data!=fixed:raise ValueError('UDIF reference changed '+n)
         sources[n]=hashlib.sha256(data).hexdigest()
-    decoder=Path('/mnt/d/Code/PortingiOSLegacy/common/tools/apfs-fuse-linux/bin/lzfse')
-    if sha(decoder)!='f89442c9e68063b115df9fcc6defa96c9f5affedc44fa6751dc4d67d3c18c4d4':raise ValueError('LZFSE decoder changed')
+    decoder=Path(os.environ.get('UNIXNU_TOOLCHAIN','/opt/unixnu-linux'))/'bin/lzfse'
+    if sha(decoder)!='97006bc6cbc90cfbdecde39c107c01d0ee7c15b088b0a66df0e7ce730ff2ce9e':raise ValueError('LZFSE decoder changed')
     os.environ['UNIXNU_TOOLCHAIN']=str(decoder.parent.parent)
     sys.path.insert(0,str(ref/'scripts'));from unixnu.udif import Image
     entries=[];cursor=MIB
