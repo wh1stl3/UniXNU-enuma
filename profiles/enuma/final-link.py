@@ -75,7 +75,7 @@ def build(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path)
-    for name, count in (("xnu", 3), ("ordered", 3), ("support", 27), ("cc", 2),
+    for name, count in (("xnu", 3), ("ordered", 3), ("support", 28), ("cc", 2),
                         ("firehose", 4), ("corecrypto", 4), ("arm", 8), ("pthread", 2),
                         ("mockfs", 5), ("verified", 2), ("board", 4), ("pmgr", 3),
                         ("display", 3), ("hid", 3)):

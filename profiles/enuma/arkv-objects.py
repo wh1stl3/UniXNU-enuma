@@ -14,7 +14,7 @@ import sys
 DEVICE = Path(__file__).resolve().parents[2]
 STORE = DEVICE / "candidates/enuma-data-store-20261201"
 PACKAGE = DEVICE / "package"
-PROBES = ("EnumaDataArkv", "EnumaDataArkMetadata")
+PROBES = ("EnumaDataArkv", "EnumaDataArk", "EnumaDataArkMetadata")
 
 
 def load_core():

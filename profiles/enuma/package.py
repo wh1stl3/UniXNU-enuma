@@ -23,12 +23,14 @@ SEED = DEVICE / "out/apple-inputs/data.systemgroup-r3.dbr"
 FD = UEFI / "Build/enumaPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd"
 DTB = DEVICE / ".cache/firmware/dtb/sm8250-xiaomi-enuma.dtb"
 BOOT_BUDGET = 201326592
+# Source: UniXNU/docs/zh/devices/sirius-huajifruit.md#L69,L388-L389
+COREUI_TEXT_FIXUP = "dyld_shared_cache_arm64.11,34f3b84,979701944914d794,e0031faa4914d794"
 KERNEL_ARGS = (
-    "-v", "serial=3", "rd=md0-ramblock", "pmgr=2", "native-ufs-root=1", "sheng-pmgr=2",
+    "-v", "serial=3", "pmgr=2", "native-ufs-root=1", "sheng-pmgr=2",
     "offline-mobile-graphics-load=1", "offline-legacy-register=1", "offline-legacy-phase=4",
     "offline-legacy-gop=1", "offline-legacy-pm=1", "offline-legacy-validate=1",
     "offline-legacy-transfer=1", "offline-legacy-cpu-present=1", "sheng-vsync=60",
-    "sheng-aks=1", "amfi_get_out_of_my_way=1", "sheng-disable-watchdogd=1", "sheng-lite=1",
+    "sheng-aks=1", "amfi_get_out_of_my_way=1", "sheng-disable-watchdogd=1", "sheng-lite=2",
     "sheng-touch-hid=1", "dk=0", "sheng-smp=1", "cpus=2", "armcpu-diagnostics=1",
     "armcpu-self-ipi=1", "boot-progress=2", "trace=1", "trace_wrap=1",
     "trace_typefilter=S0x2b8a", "text-fixup0=backboardd,23bcc,03cd0114,c0035fd6",
@@ -113,6 +115,10 @@ def payload_step(out, kernel, audit, random_file, random_sha256):
     out.mkdir()
     ctx = context(out, "payload", kernel)
     ctx.board["payload"]["kernel_args"] = list(KERNEL_ARGS)
+    text_fixups = list(ctx.board["payload"].get("text_fixups", ()))
+    if COREUI_TEXT_FIXUP not in text_fixups:
+        text_fixups.append(COREUI_TEXT_FIXUP)
+    ctx.board["payload"]["text_fixups"] = text_fixups
     from unixnu import payload
     build_seeded_payload(ctx, kernel, seed)
     _, image, report = payload.paths(ctx)

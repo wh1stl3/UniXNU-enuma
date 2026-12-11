@@ -192,7 +192,8 @@ def stage_exec(text, one, arkv=False):
     anchor = '\tif (data_error) panic("offline scratch Data mount failed: %d", data_error);\n'
     hooks = "#if XNU_ENUMA_DATA_STORE\n\tenuma_persist_count(native_owner_data_device);\n#endif\n"
     if arkv:
-        hooks += "\textern void enuma_data_arkv(dev_t);\n\tenuma_data_arkv(native_owner_data_device);\n"
+        hooks += ("\textern void enuma_data_arkv(dev_t);\n\tenuma_data_arkv(native_owner_data_device);\n"
+                  "\textern void enuma_data_ark(dev_t);\n\tenuma_data_ark(native_owner_data_device);\n")
     return one(text, anchor, anchor + hooks)
 
 

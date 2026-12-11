@@ -13,7 +13,7 @@ GROUPS = {
     "ramblock": ("NativeRamBlock.o", "ramblock-bindings.o", "libRamBlock.a"),
     "keystore": ("NativeKeyStoreEvents.late.o", "EnumaKeyStoreProbe.o",
                  "libAppleKeyStoreState.a"),
-    "arkv": ("kern_exec.o", "video_console.o", "EnumaDataArkv.o", "EnumaDataArkMetadata.o"),
+    "arkv": ("kern_exec.o", "video_console.o", "EnumaDataArkv.o", "EnumaDataArk.o", "EnumaDataArkMetadata.o"),
     "ipc": ("ipc_kmsg.o",),
     "mach-msg": ("mach_msg.o",),
     "debug": ("debug.o",),

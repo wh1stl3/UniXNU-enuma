@@ -34,7 +34,7 @@ class DataStoreCandidate(unittest.TestCase):
                           "bsd-init-object", "kdebug-object", "kern-exit-object", "ubc-object",
                           "vm-unix-object", "oskext-object", "io-user-client-object",
                           "iokit-bsd-init-object", "pe-init-object", "sys-ulock-object"])
-        self.assertEqual(len(support["outputs"]), 27)
+        self.assertEqual(len(support["outputs"]), 28)
 
     def test_buildkit_ufs_staging(self):
         adapter = runpy.run_path(str(DEVICE / "profiles/enuma/store-ufs.py"))
@@ -83,7 +83,7 @@ class DataStoreCandidate(unittest.TestCase):
             manifest = json.loads((output / "components.json").read_text())
             self.assertEqual(manifest["scope"], "candidate-components")
             self.assertIs(manifest["link_closure_complete"], False)
-            self.assertEqual(len(manifest["files"]), 26)
+            self.assertEqual(len(manifest["files"]), 27)
             for item in manifest["files"]:
                 self.assertEqual(item["sha256"],
                                  hashlib.sha256((output / item["name"]).read_bytes()).hexdigest())

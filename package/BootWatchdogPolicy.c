@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // From HuajiFruit/UniXNU-sirius@ac0c900485f3c0cd18de9707579a1cdcd3365503,
-// package/BootWatchdogPolicy.c. Only the watchdogd and lite=1 paths are used.
+// package/BootWatchdogPolicy.c. Watchdogd and lite>=1 paths are used.
 // Called once, after scratch Data mounts and before PID 1 execs launchd.
 #include <sys/param.h>
 #include <sys/systm.h>
@@ -22,6 +22,7 @@ static const char lite_jobs[] =
     "com.apple.findmy.findmybeaconingd,com.apple.familycircled,com.apple.financed,com.apple.softwareupdateservicesd,"
     "com.apple.ndoagent,com.apple.biomesyncd,com.apple.email.maild,com.apple.amsengagementd,com.apple.adid,com.apple.eyereliefd,"
     "com.apple.fairplayd.A2,com.apple.passd,com.apple.mobile.obliteration";
+static const char lite2_jobs[] = "com.apple.iconservices.iconservicesagent";
 static char policy[2048];
 
 static int
@@ -55,7 +56,7 @@ sheng_boot_watchdog_policy(void *process, uint64_t scratch)
     int32_t result = 0;
     PE_parse_boot_argn("sheng-disable-watchdogd", &watchdog, sizeof(watchdog));
     PE_parse_boot_argn("sheng-lite", &lite, sizeof(lite));
-    if (watchdog != 1 && lite != 1) {
+    if (watchdog != 1 && lite < 1) {
         return 0;
     }
 
@@ -63,8 +64,15 @@ sheng_boot_watchdog_policy(void *process, uint64_t scratch)
     if (watchdog == 1) {
         strlcat(policy, policy_watchdogd, sizeof(policy));
     }
-    if (lite == 1) {
+    if (lite >= 1) {
         for (const char *job = lite_jobs; *job;) {
+            if ((error = append_job(&job))) {
+                return error;
+            }
+        }
+    }
+    if (lite >= 2) {
+        for (const char *job = lite2_jobs; *job;) {
             if ((error = append_job(&job))) {
                 return error;
             }
@@ -146,6 +154,6 @@ done:
             }
         }
     }
-    printf("enuma launch policy: watchdogd=%d lite=%d errno=%d\n", watchdog == 1, lite == 1, error);
+    printf("enuma launch policy: watchdogd=%d lite=%d errno=%d\n", watchdog == 1, lite, error);
     return error;
 }

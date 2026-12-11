@@ -1,5 +1,7 @@
 # UniXNU-enuma
 
+**2026-12-11 `dev` Step 1+2（`CONDITIONAL`）**：接入可写 `EnumaDataArk`、`sheng-lite=2` 与 CoreUI `0x34f3b84` 后经 `vision` 与 `reviewer` 判为部分有效：`mobileactivationd` 崩溃归零（`e=1 x=0 c=0`）、`LSW` 推进至 `other=3 total=3`，但旧 r3 seed 下 `SpringBoard` 仍停在 `ULOCK op=02`，阶段不提升；见[实机记录](docs/dev-ark-lite2-20261211-observation.md)。
+
 **2026-12-11 `latest-6` 上机验收（`已验证`）**：`userdata` 刷写与 `latest-6` 引导经 `vision` 转录与 `reviewer` 终审接受，满足构建重构「功能等价」交付判据，阶段不提升；见[实机记录](docs/latest-6-observation.md)。
 
 **2026-12-02 构建重构**：core profile 独立验证通过，完整候选迁移未开始；见[状态记录](docs/build-refactor-status-20261202.md)及[交接](docs/SESSION-HANDOFF-20261202.md)，阶段不提升。

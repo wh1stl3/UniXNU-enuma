@@ -39,11 +39,13 @@ class ArkvPackageTests(unittest.TestCase):
 
     def test_enabled_arkv_arguments_preserve_trace_and_fixups(self):
         args = package.KERNEL_ARGS
-        for value in ("sheng-data-persist=2", "trace=1", "trace_wrap=1",
-                      "trace_typefilter=S0x2b8a",
+        for value in ("sheng-lite=2", "sheng-data-persist=2", "trace=1",
+                      "trace_wrap=1", "trace_typefilter=S0x2b8a",
                       "text-fixup0=backboardd,23bcc,03cd0114,c0035fd6",
                       "text-fixup1=backboardd,8ba08,452f0094,1f2003d5"):
             self.assertEqual(args.count(value), 1)
+        self.assertNotIn("armcpu-spi-ipi=1", args)
+        self.assertNotIn("rd=md0-ramblock", args)
         self.assertFalse(any(value.startswith("sheng-data-reset") for value in args))
 
     def test_ramdisk_is_exactly_the_audited_payload(self):
@@ -109,6 +111,7 @@ class ArkvPackageTests(unittest.TestCase):
             self.assertEqual(ctx.board["board"]["name"], "enuma")
             self.assertEqual(ctx.board["adt"]["chosen"]["u32"]["display-scale"], 2)
             self.assertNotIn("compatible", ctx.board["adt"]["root"]["string"])
+            self.assertEqual(ctx.board["adt"]["product"]["string"]["artwork-display-gamut"], "sRGB")
             self.assertEqual(ctx.board["adt"]["root"]["string"]["model"], "iPad7,1")
 
     def test_bootimg_context_does_not_apply_payload_adt_overrides(self):
@@ -134,6 +137,7 @@ class ArkvPackageTests(unittest.TestCase):
             properties = adt_reader.read_properties(adt)
             self.assertEqual(properties[("device-tree", "compatible")],
                              hardware.properties["compatible"])
+            self.assertEqual(properties[("device-tree", "product", "artwork-display-gamut")], b"sRGB\0")
             self.assertEqual(properties[("device-tree", "chosen", "display-scale")],
                              (2).to_bytes(4, "little"))
             self.assertEqual(properties[("device-tree", "model")], b"iPad7,1\0")

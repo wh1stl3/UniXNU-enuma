@@ -63,6 +63,16 @@
       "bytes": 640
     },
     {
+      "path": "package/EnumaDataArk.c",
+      "sha256": "b6a60c0ba5215d1ab5f8615685f5f75b43759e591209435c26a4f79f0f0f4305",
+      "bytes": 21228
+    },
+    {
+      "path": "package/EnumaDataArkPanel.h",
+      "sha256": "decc79d773cc57411bec320fb341072a782a7933fec7cc8261c83965e80fe569",
+      "bytes": 2841
+    },
+    {
       "path": "package/EnumaDataArkMetadata.c",
       "sha256": "c36cf2a50ba9439a72285dcb02254bcd458aca0663cf9b5896db0b5eed8885a1",
       "bytes": 4264
@@ -360,7 +370,7 @@
         },
         {
           "path": "candidates/enuma-data-store-20261201/live.py",
-          "sha256": "5b29475538c4b5f4b13af7476d0873473250d93f52fd89f04119b091f7b41b47",
+          "sha256": "24d724e82270a3cded929a914fd020df39be62c3b40d25830163861d04481e1e",
           "kind": "source"
         },
         {
@@ -466,7 +476,7 @@
         },
         {
           "path": "candidates/enuma-data-store-20261201/live.py",
-          "sha256": "5b29475538c4b5f4b13af7476d0873473250d93f52fd89f04119b091f7b41b47",
+          "sha256": "24d724e82270a3cded929a914fd020df39be62c3b40d25830163861d04481e1e",
           "kind": "source"
         },
         {
@@ -700,7 +710,7 @@
         },
         {
           "path": "profiles/enuma/arkv-objects.py",
-          "sha256": "ed223b84563da7ab2b9f66ad4d352c9c42dc1cd5ff86a1797d3c552f8a98c533",
+          "sha256": "a13290117efde58585117deb6d5a98e9cca89333fe61076de7289966afc72c30",
           "kind": "source"
         },
         {
@@ -725,7 +735,7 @@
         },
         {
           "path": "candidates/enuma-data-store-20261201/live.py",
-          "sha256": "5b29475538c4b5f4b13af7476d0873473250d93f52fd89f04119b091f7b41b47",
+          "sha256": "24d724e82270a3cded929a914fd020df39be62c3b40d25830163861d04481e1e",
           "kind": "source"
         },
         {
@@ -756,6 +766,16 @@
         {
           "path": "package/EnumaDataArkvPanel.h",
           "sha256": "4ce1c1c58060fbb578d06740db661d487ed9aee6c3a3356c4164a02a0a2fd693",
+          "kind": "source"
+        },
+        {
+          "path": "package/EnumaDataArk.c",
+          "sha256": "b6a60c0ba5215d1ab5f8615685f5f75b43759e591209435c26a4f79f0f0f4305",
+          "kind": "source"
+        },
+        {
+          "path": "package/EnumaDataArkPanel.h",
+          "sha256": "decc79d773cc57411bec320fb341072a782a7933fec7cc8261c83965e80fe569",
           "kind": "source"
         },
         {
@@ -1021,6 +1041,7 @@
         "{out}/result/kern_exec.o",
         "{out}/result/video_console.o",
         "{out}/result/EnumaDataArkv.o",
+        "{out}/result/EnumaDataArk.o",
         "{out}/result/EnumaDataArkMetadata.o"
       ]
     },
@@ -1996,7 +2017,7 @@
         },
         {
           "path": "profiles/enuma/link-support.py",
-          "sha256": "784fe5411eabd733537659005de6262f4a9873cbdbf465f6b97f84a753966f88",
+          "sha256": "9c6fecb4a875aadc05a2c27bcdbd889656ff208c1785f88d6cd48beecbca74fc",
           "kind": "source"
         }
       ],
@@ -2012,6 +2033,7 @@
         "{out}/result/kern_exec.o",
         "{out}/result/video_console.o",
         "{out}/result/EnumaDataArkv.o",
+        "{out}/result/EnumaDataArk.o",
         "{out}/result/EnumaDataArkMetadata.o",
         "{out}/result/ipc_kmsg.o",
         "{out}/result/mach_msg.o",
@@ -2193,7 +2215,7 @@
         },
         {
           "path": "package/BootWatchdogPolicy.c",
-          "sha256": "1fddc75922263674bdbb5091ec1f29c0b25c60f2495bff6d22963985262fef31",
+          "sha256": "06265d95da353c2575815f8450538bcb408a7ed5400f9d33f8b61f6e1c56a100",
           "kind": "source"
         }
       ],

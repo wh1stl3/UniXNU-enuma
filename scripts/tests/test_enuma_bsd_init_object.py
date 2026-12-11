@@ -30,8 +30,8 @@ class BsdInitObjectTests(unittest.TestCase):
     def test_owner_and_keystore_flags(self):
         cwd, argv = bsd_init.command(Path("/headers"), Path("/bsd_init.c"), Path("/bsd_init.o"))
         self.assertEqual(cwd, Path("/headers/build/ios-obj/DEVELOPMENT_ARM64_BCM2837/bsd/DEVELOPMENT"))
-        for flag in ("XNU_OWNER_ROOT_AUDIT=1", "XNU_OWNER_ROOT_TRUST=1", "XNU_ENUMA_KEYSTORE=1",
-                     "-DXNU_NATIVE_LEGACY_DISPLAY=1"):
+        for flag in ("XNU_SHENG_PMGR=0", "XNU_OWNER_ROOT_AUDIT=1", "XNU_OWNER_ROOT_TRUST=1",
+                     "XNU_ENUMA_KEYSTORE=1", "-DXNU_NATIVE_LEGACY_DISPLAY=1"):
             self.assertEqual(argv.count(flag), 1)
         self.assertNotIn("XNU_ENUMA_TIMEBASE_PROBE=1", argv)
 

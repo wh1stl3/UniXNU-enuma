@@ -27,7 +27,7 @@ REPLACEMENTS = {
     "bsd/DEVELOPMENT/sys_ulock.o": "sys_ulock.o",
 }
 INSERT_AFTER = "bsd/DEVELOPMENT/kern_exec.o"
-INSERTIONS = ("EnumaDataArkv.o", "EnumaDataArkMetadata.o")
+INSERTIONS = ("EnumaDataArkv.o", "EnumaDataArk.o", "EnumaDataArkMetadata.o")
 
 
 def digest(stream):

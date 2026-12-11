@@ -429,7 +429,8 @@ enuma_data_ark_scan(dev_t expected, uint64_t end, struct enuma_data_ark_report *
     result->rename = "na";
     result->readback = "na";
     result->write = "na";
-    if (native_ufs_store_mode() != 0) { error = EPERM; goto done; }
+    unsigned store_mode = native_ufs_store_mode();
+    if (store_mode != 0 && store_mode != 2) { error = EPERM; goto done; }
     error = vnode_lookup("/private/var", VNODE_LOOKUP_NOFOLLOW, &root, ctx);
     if (error) goto done;
     mp = vnode_mount(root);

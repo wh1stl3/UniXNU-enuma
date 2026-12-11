@@ -3,3 +3,6 @@ remove = ["adt.root.string.compatible"]
 
 [adt.chosen.u32]
 display-scale = 2
+
+[adt.product.string]
+artwork-display-gamut = "sRGB"
