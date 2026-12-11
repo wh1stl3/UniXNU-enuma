@@ -7,6 +7,20 @@ os_profile = "ipados-17.7.11-21H461"
 summary = "Xiaomi Pad 5 Pro 5G (SM8250-AC) iPadOS 17.7.11 bring-up. Format 2 migration started 2026-11-06: device repo + UniXNU-sm8250-common + uefi-enuma. Every area is planned until hardware evidence is recorded."
 
 [[area]]
+id = "dev-ls-dirs-resumed-20261212"
+status = "planned"
+components = []
+paths = ["docs/dev-ls-dirs-resumed-20261212-observation.md"]
+inputs = ["out/dev/out/current/bootimg-0.bin (169,951,232 B, SHA-256 3c066dc9d8f9dc4fbb50900e589b0473d86f0d8adbd4ec010c7c09c82910e50e, no reset).", "VID_20261212_002737.mp4 (663,966,495 B, 259.711 s)."]
+configuration = ["Homologous no-reset dev image flashed to boot_a and rebooted via fastboot reboot (warm software reboot, not full power-off cold boot)."]
+procedure = ["After failed flash boot_a (unknown command, claim .cache/enuma-dev-ls-dirs-noreset-flash-boot-a-20261212.claimed) and user fastboot recovery, execute authorized fastboot flash boot_a + fastboot reboot (claim .cache/enuma-dev-ls-dirs-noreset-flash-20261212.claimed) and user-requested fastboot reboot; extract 130 frames from VID_20261212_002737.mp4 via ffmpeg, transcribe via vision (4cab7b15-8b48-4d2f-a687-4f0905636f07), and review via reviewer (1b03f17e-e9e2-4057-b4d3-34abab6087ca); run offline scout (ac0ed1be-9f13-4afd-ab0f-1ba194f22f56) + apfs-fuse checks on OS/SystemOS DMGs."]
+findings = ["Store resumed (across fastboot reboot) ACCEPT: DS mode=2 bound=1 ovl=resumed wr=ok rsn=NONE gen=1 pg=41838/41839->41838/42061 rd=ok; PC n=1 rd=ok wr=ok; ARKV uuid=51B4D734-C74E-48A1-B0FD-698A8A5B7479 md=0927015153f1e466 vol=ok.", "mobileactivationd zero-crash ACCEPT: p=78 e=1 x=0 c=0 throughout frame_035-frame_130; backboardd e=1 x=0 c=0, BB2/BB6 in=1 out=1, DISPLAY VALIDATE/PREPARE enter=1 accept=1.", "Fork-gate REJECT: LSW other=2 total=2 ild=no, LS lsd no-hit checked=2 fail=0 tr8=1 tr24=0; SpringBoard tid=10f ULOCK op=02 -> tid=1c8 (__LSCopyServerStore / FrontBoard).", "Offline check: no disabled list blocks installd; com.apple.mobile.installd.plist is on-demand MachService (_installd); installd/lsd CDHashes are in original-static-system.bundle; lsd jumps to CoreServices __LSServerMain (0x187da4064)."]
+completion = ["Verify full power-off cold-boot store persistence and unblock lsd total=2 / SpringBoard ULOCK op=02."]
+limits = ["Warm fastboot reboot only (full power-off cold boot still pending); bring-up formal stage and persistence acceptance unchanged."]
+next_action = ["Run full power-off cold boot for store persistence closure, and trace/dump lsd all-thread stacks before createAndSeedLocalDatabase:."]
+evidence = [{ kind = "device", reference = "docs/dev-ls-dirs-resumed-20261212-observation.md", revision = "afbe4c6a1c087f1583a48562654c9e2be55a8ced", command = "fastboot -s d0fd0840 flash boot_a out/dev/out/current/bootimg-0.bin; fastboot -s d0fd0840 reboot", result = "CONDITIONAL (vision 4cab7b15 + reviewer 1b03f17e): Store ovl=resumed rd=ok, PC n=1, ARKV consistent, mobileactivationd e=1 x=0 c=0 ACCEPT; fork-gate REJECT (lsd total=2, ild=no, SpringBoard ULOCK op=02); warm fastboot reboot only, stage unchanged." }]
+
+[[area]]
 id = "dev-ls-dirs-reset-20261212"
 status = "planned"
 components = []

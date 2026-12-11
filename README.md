@@ -1,5 +1,7 @@
 # UniXNU-enuma
 
+**2026-12-12 `dev` 无 reset 刷写重启（`CONDITIONAL`）**：`out/dev/out/current/bootimg-0.bin`（`3c066dc9…`）经 `fastboot flash boot_a` + `fastboot reboot` 重启后，经 `vision` 与 `reviewer` 判为 Store `ovl=resumed rd=ok`（`pg=41838/42061`）、`PC n=1`、`ARKV` 一致及 `mobileactivationd` 零崩溃（`e=1 x=0 c=0`）均 `ACCEPT`，但 `lsd` 仍停 `total=2`、`ild=no`、`SpringBoard` 仍卡 `ULOCK op=02`（`REJECT`），且为软件重启非断电冷启，阶段不提升；见[实机记录](docs/dev-ls-dirs-resumed-20261212-observation.md)。
+
 **2026-12-12 `dev` 新 seed 首装（`CONDITIONAL`）**：接入 `data.ls-dirs-20261201.dbr` 并以 `sheng-data-reset=1` 首装，经 `vision` 与 `reviewer` 判为 `DS ovl=reset wr=ok`（`pg=0/41771`）及 `mobileactivationd` 初次后稳定（`e=2 x=1 c=1`），但 `SpringBoard` 仍卡 `ULOCK op=02`、`ild=no`，阶段不提升；见[实机记录](docs/dev-ls-dirs-reset-20261212-observation.md)。
 
 **2026-12-11 `dev` Step 1+2（`CONDITIONAL`）**：接入可写 `EnumaDataArk`、`sheng-lite=2` 与 CoreUI `0x34f3b84` 后经 `vision` 与 `reviewer` 判为部分有效：`mobileactivationd` 崩溃归零（`e=1 x=0 c=0`）、`LSW` 推进至 `other=3 total=3`，但旧 r3 seed 下 `SpringBoard` 仍停在 `ULOCK op=02`，阶段不提升；见[实机记录](docs/dev-ark-lite2-20261211-observation.md)。
