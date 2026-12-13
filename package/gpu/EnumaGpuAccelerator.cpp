@@ -18,24 +18,47 @@ extern "C" void enuma_adreno_accelerator_static_init(void)
 extern "C" IOService *native_adreno_accelerator_allocate(void);
 extern "C" unsigned native_adreno_accelerator_instance_size(void);
 
-extern "C" IOReturn native_adreno_new_user_client(
-    IOService *service, task_t owningTask, void *securityID, UInt32 type,
-    OSDictionary *properties, IOUserClient **handler, unsigned limit)
+extern "C" volatile uint32_t native_gpu_dcvs[15] = {0};
+extern "C" volatile uint32_t native_adreno_submit_phase[8] = {0};
+
+extern "C" unsigned int native_pmap_user_mappings(
+    ppnum_t pn, void **pmaps, uint64_t *vas, char *names)
 {
-    (void)service;
-    (void)owningTask;
-    (void)securityID;
-    (void)properties;
-    (void)handler;
-    (void)limit;
-    printf("enuma gpu: AGXAccelerator::newUserClient type=0x%x (stage2 stub)\n",
-           static_cast<unsigned>(type));
+    (void)pn;
+    (void)pmaps;
+    (void)vas;
+    (void)names;
+    return 0u;
+}
+
+extern "C" int boot_log_export_put(
+    uint32_t generation, uint32_t total, uint32_t offset,
+    const void *data, uint32_t size)
+{
+    (void)generation;
+    (void)total;
+    (void)offset;
+    (void)data;
+    (void)size;
+    return -1;
+}
+
+extern "C" IOReturn native_gop_handoff_call(
+    uint32_t op, task_t task, const void *in, size_t inSize,
+    void *out, size_t outSize)
+{
+    (void)op;
+    (void)task;
+    (void)in;
+    (void)inSize;
+    (void)out;
+    (void)outSize;
     return kIOReturnUnsupported;
 }
 
-extern "C" void native_adreno_note_property_read(const char *key)
+extern "C" IOMemoryDescriptor *native_gop_handoff_memory(void)
 {
-    (void)key;
+    return nullptr;
 }
 
 extern "C" void enuma_gpu_accelerator_publish(void)

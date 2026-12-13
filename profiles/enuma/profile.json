@@ -3448,7 +3448,23 @@
           "kind": "source"
         },
         {
-          "path": "/mnt/d/Code/PortingiOS/UniXNU/drivers/Adreno740/NativeAdrenoAccelerator.cpp",
+          "path": "package/gpu/NativeAdrenoRing.cpp",
+          "kind": "source"
+        },
+        {
+          "path": "package/gpu/NativeAdrenoIrq.cpp",
+          "kind": "source"
+        },
+        {
+          "path": "package/gpu/NativeAdrenoCpInit.cpp",
+          "kind": "source"
+        },
+        {
+          "path": "package/gpu/NativeAdrenoSmmuContext.cpp",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/drivers/Adreno740",
           "kind": "source"
         },
         {
@@ -3602,6 +3618,30 @@
         {
           "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/ArmSmmu4K/ArmSmmu4KStreams.c",
           "sha256": "0f25c9524c510d9c4f15d023212facbd34acd1719c9c32fad39e76a7bd393cc4",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/ArmSmmu4K/ArmSmmu4KAudit.h",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/ArmSmmu4K/ArmSmmu4KAudit.c",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/ArmSmmu4K/ArmSmmu4KLive.h",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/ArmSmmu4K/ArmSmmu4KLive.c",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/ArmSmmu4K/ArmSmmu4KTableMemory.h",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/ArmSmmu4K/ArmSmmu4KTableMemory.c",
           "kind": "source"
         }
       ],

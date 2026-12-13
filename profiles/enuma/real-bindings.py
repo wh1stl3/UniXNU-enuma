@@ -279,9 +279,11 @@ def build_hid(prelink, output, record):
     for hdr in ("AdrenoFirmware.h", "AdrenoHfi.h", "AdrenoHfiStartup.h", "AdrenoHfiVotes.h"):
         shutil.copyfile(adreno_fw_dir / hdr, out / hdr)
     shutil.copyfile(adreno_pm4_dir / "AdrenoPM4.h", out / "AdrenoPM4.h")
-    for hdr in ("ArmSmmu4K.h", "ArmSmmu4KContext.h", "ArmSmmu4KMmio.h",
-                "ArmSmmu4KProgram.h", "ArmSmmu4KStreams.h"):
-        shutil.copyfile(arm_smmu_dir / hdr, out / hdr)
+    for hdr in arm_smmu_dir.glob("ArmSmmu4K*.h"):
+        shutil.copyfile(hdr, out / hdr.name)
+    adreno_drv_dir = BASE / "drivers/Adreno740"
+    for hdr in list(adreno_drv_dir.glob("*.h")) + list(adreno_drv_dir.glob("*.inc")):
+        shutil.copyfile(hdr, out / hdr.name)
     def call(tag, argv, cwd):
         return run("hid-" + tag, argv, cwd, output)
     obj = out / "NativeHidInput.o"
@@ -293,6 +295,42 @@ def build_hid(prelink, output, record):
     hid["compile_cxx"](record, power_dir / "EnumaBattery.cpp", out / "EnumaBattery.o", out, call)
     hid["compile_cxx"](record, gpu_dir / "EnumaGpuStage1.cpp", out / "EnumaGpuStage1.o", out, call)
     hid["compile_cxx"](record, gpu_dir / "EnumaGpuAccelerator.cpp", out / "EnumaGpuAccelerator.o", out, call)
+    gpu_cxx_objs = []
+    a6xx_overrides = (
+        "NativeAdrenoRing.cpp",
+        "NativeAdrenoIrq.cpp",
+        "NativeAdrenoCpInit.cpp",
+        "NativeAdrenoSmmuContext.cpp",
+    )
+    adreno_common = (
+        "NativeAdrenoPublish.cpp",
+        "NativeAdrenoUserClient.cpp",
+        "NativeAdrenoVm.cpp",
+        "NativeAdrenoSubmit.cpp",
+        "NativeAdrenoMemory.cpp",
+        "NativeAdrenoSmmuMemory.cpp",
+        "NativeAdrenoGpuContext.cpp",
+        "NativeAdrenoTimer.cpp",
+        "NativeAdrenoSha256.cpp",
+        "NativeAdrenoBoard.cpp",
+        "NativeAdrenoCpu.cpp",
+        "NativeAdrenoClient.cpp",
+        "NativeAdrenoPreempt.cpp",
+    )
+    for name in a6xx_overrides:
+        cxx_obj = out / (Path(name).stem + ".o")
+        hid["compile_cxx"](record, gpu_dir / name, cxx_obj, out, call)
+        gpu_cxx_objs.append(cxx_obj)
+    adreno_record = dict(record)
+    adreno_record["arguments"] = list(record["arguments"]) + [
+        "-Dtask_get_gpu_role(t)=0",
+        "-DPRIO_DARWIN_GPU_BACKGROUND=1",
+        "-DPRIO_DARWIN_GPU_UTILITY=2",
+    ]
+    for name in adreno_common:
+        cxx_obj = out / (Path(name).stem + ".o")
+        hid["compile_cxx"](adreno_record, adreno_drv_dir / name, cxx_obj, out, call)
+        gpu_cxx_objs.append(cxx_obj)
     accel_obj = out / "NativeAdrenoAccelerator.o"
     hid["compile_cxx"](record, BASE / "drivers/Adreno740/NativeAdrenoAccelerator.cpp", accel_obj,
                        BASE / "drivers/AdrenoMetal", call)
@@ -326,8 +364,8 @@ def build_hid(prelink, output, record):
         c_obj = out / (name + ".o")
         compile_c(record, adreno_pm4_dir / (name + ".c"), c_obj, (out,), call)
         gpu_c_objs.append(c_obj)
-    for name in ("ArmSmmu4K", "ArmSmmu4KContext", "ArmSmmu4KMmio",
-                 "ArmSmmu4KProgram", "ArmSmmu4KStreams"):
+    for name in ("ArmSmmu4K", "ArmSmmu4KAudit", "ArmSmmu4KContext", "ArmSmmu4KLive",
+                 "ArmSmmu4KMmio", "ArmSmmu4KProgram", "ArmSmmu4KStreams", "ArmSmmu4KTableMemory"):
         c_obj = out / (name + ".o")
         compile_c(record, arm_smmu_dir / (name + ".c"), c_obj, (out,), call)
         gpu_c_objs.append(c_obj)
@@ -347,7 +385,7 @@ def build_hid(prelink, output, record):
                         out / "EnumaTouchDriver.o", out / "EnumaButtonsDriver.o",
                         out / "EnumaBacklight.o", out / "EnumaBattery.o",
                         out / "EnumaGpuStage1.o", out / "EnumaGpuAccelerator.o",
-                        accel_late, adreno_binding,
+                        *gpu_cxx_objs, accel_late, adreno_binding,
                         out / "Nvt36523.o", out / "GeniSpi.o", out / "EnumaGeniI2c.o", *gpu_c_objs], output, output)
     shutil.copyfile(binding, output / "hid-bindings.o")
     report = {"source_revision": HID_REVISION, "bindings": {name: hex(value) for name, value in bindings.items()},
