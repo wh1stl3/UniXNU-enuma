@@ -572,6 +572,10 @@ schedule:
 static void
 enuma_live_setup(void)
 {
+	uint32_t banner = 0;
+	if (!PE_parse_boot_argn("enuma-live-banner", &banner, sizeof(banner)) || banner != 1) {
+		return;
+	}
 	thread_call_setup_with_options(&enuma_live_call, enuma_live_refresh, NULL,
 	    THREAD_CALL_PRIORITY_HIGH, THREAD_CALL_OPTIONS_ONCE);
 	__atomic_store_n(&enuma_live_initialized, 1, __ATOMIC_RELEASE);

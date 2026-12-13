@@ -727,7 +727,7 @@
         },
         {
           "path": "profiles/enuma/arkv-objects.py",
-          "sha256": "8c3aec08f615917546f64384073fd1e911de79b68bfd0b5501fcae86557e5f94",
+          "sha256": "48bb24c8d246ad9a14bb29070a8ef9458e7bb1c81929410c0f3762aba156e914",
           "kind": "source"
         },
         {
@@ -892,7 +892,7 @@
         },
         {
           "path": "candidates/bootprogress-live-banner-20261128/live-banner.inc",
-          "sha256": "09e1737e42694f97279ead096c9aafaf2d9b59344df5fe098a516bffd0cc3c44",
+          "sha256": "c0a4cdacd28b76e2e78085a05a13c51b58c49a10dfc04fef92f49979f1d9c6b8",
           "kind": "source"
         },
         {
@@ -3888,7 +3888,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "cf7c7983c2131f6a0f9a6ce0a836715fdcab1d3a003a6915ab7bacc6aa044567"
+          "sha256": "85377ea0eba20a35938fa54fdf9f18cfc3ff51b8cd0e22c8d86a1dbc68f70318"
         },
         {
           "path": "profiles/enuma/adt-arkv.toml",
@@ -3897,7 +3897,7 @@
         {
           "path": "configs/enuma_ufs_boot.toml",
           "kind": "source",
-          "sha256": "1458888174d6bda94bee591628c97980fc63f1f80038384600ff8be43e34dc08"
+          "sha256": "16cfa72e55de004cb87334f8a3041c13daa4ab202eb26fa012fafbf6f922c53d"
         },
         {
           "path": "configs/enuma_ufs_boot_defconfig",
@@ -3986,7 +3986,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "cf7c7983c2131f6a0f9a6ce0a836715fdcab1d3a003a6915ab7bacc6aa044567"
+          "sha256": "85377ea0eba20a35938fa54fdf9f18cfc3ff51b8cd0e22c8d86a1dbc68f70318"
         }
       ],
       "outputs": [
@@ -4013,12 +4013,12 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "cf7c7983c2131f6a0f9a6ce0a836715fdcab1d3a003a6915ab7bacc6aa044567"
+          "sha256": "85377ea0eba20a35938fa54fdf9f18cfc3ff51b8cd0e22c8d86a1dbc68f70318"
         },
         {
           "path": "configs/enuma_ufs_boot.toml",
           "kind": "source",
-          "sha256": "1458888174d6bda94bee591628c97980fc63f1f80038384600ff8be43e34dc08"
+          "sha256": "16cfa72e55de004cb87334f8a3041c13daa4ab202eb26fa012fafbf6f922c53d"
         },
         {
           "path": "configs/enuma_ufs_boot_defconfig",
