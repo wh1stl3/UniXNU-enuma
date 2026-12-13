@@ -268,12 +268,18 @@ def build_hid(prelink, output, record):
     gpu_dir = DEVICE / "package/gpu"
     sm8250_gpu_dir = DEVICE.parent / "UniXNU-sm8250-common/kits/Sm8250Platform"
     adreno_fw_dir = BASE / "kits/AdrenoFirmware"
+    adreno_pm4_dir = BASE / "kits/AdrenoPM4"
+    arm_smmu_dir = BASE / "kits/ArmSmmu4K"
     gpu_fw_hashes = write_a650_fw_blobs_header(
         DEVICE / ".cache/firmware/adreno", out / "a650_fw_blobs.h")
     for hdr in ("A650Gmu.h", "A650GmuPower.h", "A650GmuRegions.h"):
         shutil.copyfile(sm8250_gpu_dir / hdr, out / hdr)
     for hdr in ("AdrenoFirmware.h", "AdrenoHfi.h", "AdrenoHfiStartup.h", "AdrenoHfiVotes.h"):
         shutil.copyfile(adreno_fw_dir / hdr, out / hdr)
+    shutil.copyfile(adreno_pm4_dir / "AdrenoPM4.h", out / "AdrenoPM4.h")
+    for hdr in ("ArmSmmu4K.h", "ArmSmmu4KContext.h", "ArmSmmu4KMmio.h",
+                "ArmSmmu4KProgram.h", "ArmSmmu4KStreams.h"):
+        shutil.copyfile(arm_smmu_dir / hdr, out / hdr)
     def call(tag, argv, cwd):
         return run("hid-" + tag, argv, cwd, output)
     obj = out / "NativeHidInput.o"
@@ -292,6 +298,15 @@ def build_hid(prelink, output, record):
     for name in ("AdrenoFirmware", "AdrenoHfi", "AdrenoHfiStartup", "AdrenoHfiVotes"):
         c_obj = out / (name + ".o")
         compile_c(record, adreno_fw_dir / (name + ".c"), c_obj, (out,), call)
+        gpu_c_objs.append(c_obj)
+    for name in ("AdrenoPM4",):
+        c_obj = out / (name + ".o")
+        compile_c(record, adreno_pm4_dir / (name + ".c"), c_obj, (out,), call)
+        gpu_c_objs.append(c_obj)
+    for name in ("ArmSmmu4K", "ArmSmmu4KContext", "ArmSmmu4KMmio",
+                 "ArmSmmu4KProgram", "ArmSmmu4KStreams"):
+        c_obj = out / (name + ".o")
+        compile_c(record, arm_smmu_dir / (name + ".c"), c_obj, (out,), call)
         gpu_c_objs.append(c_obj)
     bindings, table, owned = hid["check_object"](obj.read_bytes(), donor)
     asm = out / "original-bindings.S"

@@ -19,12 +19,37 @@ extern "C" {
 #include "AdrenoHfi.h"
 #include "AdrenoHfiStartup.h"
 #include "AdrenoHfiVotes.h"
+#include "AdrenoPM4.h"
+#include "ArmSmmu4K.h"
+#include "ArmSmmu4KContext.h"
+#include "ArmSmmu4KMmio.h"
+#include "ArmSmmu4KProgram.h"
+#include "ArmSmmu4KStreams.h"
 }
 #include "a650_fw_blobs.h"
 
 #define A650_GPU_BASE_PDC          0x0b290000ULL
 #define A650_SMMU_S2CR_IDLE_BAD    0x000203ffu
 #define A650_SMMU_S2CR_IDLE_CLEAN  0x00020000u
+
+// A650 CP / RBBM dword register offsets (verified against a6xx.xml / NativeAdrenoA740HwInit.h).
+#define A650_RBBM_INT_0_MASK       0x00038u
+#define A650_CP_RB_BASE            0x00800u
+#define A650_CP_RB_CNTL            0x00802u
+#define A650_CP_RB_RPTR_ADDR       0x00804u
+#define A650_CP_RB_RPTR            0x00806u
+#define A650_CP_RB_WPTR            0x00807u
+#define A650_CP_SQE_CNTL           0x00808u
+#define A650_CP_SQE_INSTR_BASE     0x00830u
+
+// A6xx PM4 opcodes and events (verified against adreno_pm4.xml / NativeAdrenoRing.cpp / NativeAdrenoCpInit.cpp).
+#define A650_PM4_MEM_WRITE         0x3du
+#define A650_PM4_EVENT_WRITE       0x46u
+#define A650_PM4_ME_INIT           0x48u
+#define A650_EVT_CACHE_FLUSH_TS    0x04u
+#define A650_EVT_CCU_INV_DEPTH     0x18u
+#define A650_EVT_CCU_INV_COLOR     0x19u
+#define A650_EVT_CACHE_INVALIDATE  0x31u
 
 namespace {
 
@@ -356,7 +381,7 @@ void gpu_stage1_thread(void *, wait_result_t) {
            cold_res.load.firmware_version, cold_res.load.hfi_status,
            static_cast<unsigned>(cold_res.protocol_status));
 
-    // 8. Power GX if cold start succeeded.
+    // 8. Power GX if cold start succeeded, then run Stage 1b smoke.
     if (cold_rc == A650GmuSuccess) {
         A650GmuGxResult gx_res;
         memset(&gx_res, 0, sizeof(gx_res));
@@ -364,6 +389,195 @@ void gpu_stage1_thread(void *, wait_result_t) {
         printf("enuma gpu: power gx rc=%u gx_on=%u before=0x%x after=0x%x\n",
                static_cast<unsigned>(gx_rc), gx_res.gx_on,
                gx_res.gx_before, gx_res.gx_after);
+
+        if (gx_rc == A650GmuSuccess && gx_res.gx_on == 1u &&
+            (have_windows & (1u << A650GpuWinGpu)) != 0u) {
+            // Stage 1b: SMMU bank 0 + a650_sqe.fw + A6xx CP_ME_INIT + CP_MEM_WRITE + CACHE_FLUSH_TS.
+            DmaBuffer smmu_tables, sqe_buf, ring_buf, scratch_buf;
+            const size_t sqe_payload_bytes = sizeof(g_a650_sqe_fw) > 4u ? (sizeof(g_a650_sqe_fw) - 4u) : 0u;
+            const size_t sqe_alloc_bytes = (sqe_payload_bytes + 0xfffu) & ~static_cast<size_t>(0xfffu);
+            if (!sqe_payload_bytes || !smmu_tables.alloc(0x10000u) ||
+                !sqe_buf.alloc(sqe_alloc_bytes) || !ring_buf.alloc(0x1000u) ||
+                !scratch_buf.alloc(0x1000u)) {
+                printf("enuma gpu: stage1b dma alloc failed\n");
+                scratch_buf.release(); ring_buf.release(); sqe_buf.release(); smmu_tables.release();
+            } else {
+                memcpy(const_cast<uint32_t *>(sqe_buf.mem.cpu), g_a650_sqe_fw + 4u, sqe_payload_bytes);
+                __asm__ volatile("dsb sy" ::: "memory");
+
+                uint32_t id0 = 0, id2 = 0;
+                if (ctx.win[A650GpuWinSmmu].read32(0x20u, &id0) != 0 ||
+                    ctx.win[A650GpuWinSmmu].read32(0x28u, &id2) != 0) {
+                    printf("enuma gpu: stage1b smmu id read failed\n");
+                    scratch_buf.release(); ring_buf.release(); sqe_buf.release(); smmu_tables.release();
+                } else {
+                    static const unsigned kAddrBits[6] = {32u, 36u, 40u, 42u, 44u, 48u};
+                    const unsigned ubs_code = id2 & 0xfu;
+                    const unsigned oas_code = (id2 >> 4) & 0xfu;
+                    const unsigned ubs = ubs_code < 6u ? kAddrBits[ubs_code] : 36u;
+                    unsigned oas = oas_code < 6u ? kAddrBits[oas_code] : 36u;
+                    if (oas > 40u) oas = 40u;
+                    const unsigned ias = ubs >= 39u ? 39u : ubs;
+
+                    const uint64_t kGpuSqeIova = 0x100000ULL;
+                    const uint64_t kGpuRingIova = 0x200000ULL;
+                    const uint64_t kGpuScratchIova = 0x300000ULL;
+
+                    ArmSmmu4KConfig pt_cfg = {};
+                    pt_cfg.input_bits = ias;
+                    pt_cfg.output_bits = oas;
+                    pt_cfg.table_physical = smmu_tables.mem.iova;
+                    pt_cfg.leaf_budget = 1024u;
+
+                    const ArmSmmu4KRange ranges[3] = {
+                        {kGpuSqeIova, sqe_buf.mem.iova, sqe_buf.mem.bytes,
+                         ArmSmmu4KRead | ArmSmmu4KExecute, 0u, 2u},
+                        {kGpuRingIova, ring_buf.mem.iova, ring_buf.mem.bytes,
+                         ArmSmmu4KRead | ArmSmmu4KWrite, 0u, 2u},
+                        {kGpuScratchIova, scratch_buf.mem.iova, scratch_buf.mem.bytes,
+                         ArmSmmu4KRead | ArmSmmu4KWrite, 0u, 2u},
+                    };
+                    ArmSmmu4KResult pt_res = {};
+                    const ArmSmmu4KStatus pt_rc = ArmSmmu4KBuild(
+                        &pt_cfg, ranges, 3u,
+                        reinterpret_cast<uint64_t *>(const_cast<uint32_t *>(smmu_tables.mem.cpu)),
+                        smmu_tables.mem.bytes / 0x1000u, &pt_res);
+                    __asm__ volatile("dsb sy" ::: "memory");
+
+                    ArmSmmu4KMmio smmu_mmio = {ctx.win[A650GpuWinSmmu].base, ctx.win[A650GpuWinSmmu].bytes};
+                    ArmSmmu4KIo smmu_io = {};
+                    const ArmSmmu4KStatus bind_rc = (pt_rc == ArmSmmu4KSuccess)
+                        ? ArmSmmu4KBindMmio(&smmu_mmio, &smmu_io)
+                        : pt_rc;
+
+                    ArmSmmu4KContextConfig cb_cfg = {};
+                    cb_cfg.lower = &pt_cfg;
+                    cb_cfg.lower_tables = &pt_res;
+                    cb_cfg.id0 = id0;
+                    cb_cfg.id2 = id2;
+                    cb_cfg.asid = 1u;
+                    cb_cfg.coherent_walk = 0u;
+
+                    ArmSmmu4KProgramResult prog_res = {};
+                    const ArmSmmu4KStatus prog_rc = (bind_rc == ArmSmmu4KSuccess)
+                        ? ArmSmmu4KProgramDisabledContext(&smmu_io, 0u, &cb_cfg, 1000u, &prog_res)
+                        : bind_rc;
+
+                    unsigned free_slots[2] = {0u, 1u};
+                    unsigned found_slots = 0u;
+                    unsigned nsmr = A650GpuSmmuNumSmrs(id0);
+                    if (nsmr > A650_SMMU_MAX_SMR) nsmr = A650_SMMU_MAX_SMR;
+                    for (unsigned n = 0u; n < nsmr && found_slots < 2u; ++n) {
+                        uint32_t smr = 0u, s2cr = 0u;
+                        if (ctx.win[A650GpuWinSmmu].read32(0x800u + n * 4u, &smr) == 0 &&
+                            ctx.win[A650GpuWinSmmu].read32(A650_SMMU_S2CR(n), &s2cr) == 0 &&
+                            (smr & (1u << 31)) == 0u && ((s2cr >> 16) & 3u) == 2u) {
+                            free_slots[found_slots++] = n;
+                        }
+                    }
+
+                    ArmSmmu4KStreamState stream_state = {};
+                    ArmSmmu4KStreamResult stream_res = {};
+                    const ArmSmmu4KStream streams[2] = {
+                        {free_slots[0], 0x0000u},
+                        {free_slots[1], 0x0401u},
+                    };
+                    const ArmSmmu4KStatus attach_rc = (prog_rc == ArmSmmu4KSuccess)
+                        ? ArmSmmu4KAttachStreams(&smmu_io, &stream_state, streams, 2u, 0u, &cb_cfg, &stream_res)
+                        : prog_rc;
+
+                    if (attach_rc != ArmSmmu4KSuccess) {
+                        printf("enuma gpu: stage1b smmu failed pt=%u bind=%u prog=%u attach=%u\n",
+                               static_cast<unsigned>(pt_rc), static_cast<unsigned>(bind_rc),
+                               static_cast<unsigned>(prog_rc), static_cast<unsigned>(attach_rc));
+                        if (prog_rc != ArmSmmu4KSuccess) {
+                            scratch_buf.release(); ring_buf.release(); sqe_buf.release(); smmu_tables.release();
+                        }
+                    } else {
+                        auto gpu_w32 = [&](uint32_t reg, uint32_t val) {
+                            return ctx.win[A650GpuWinGpu].write32(static_cast<size_t>(reg) * 4u, val);
+                        };
+                        auto gpu_r32 = [&](uint32_t reg, uint32_t *out) {
+                            return ctx.win[A650GpuWinGpu].read32(static_cast<size_t>(reg) * 4u, out);
+                        };
+
+                        // Program A650 CP registers and unhalt SQE.
+                        const uint32_t rb_cntl = 9u | (2u << 8) | (1u << 27); // 4 KiB ring, 32B block, NO_UPDATE
+                        gpu_w32(A650_CP_SQE_INSTR_BASE, static_cast<uint32_t>(kGpuSqeIova));
+                        gpu_w32(A650_CP_SQE_INSTR_BASE + 1u, static_cast<uint32_t>(kGpuSqeIova >> 32));
+                        gpu_w32(A650_CP_RB_BASE, static_cast<uint32_t>(kGpuRingIova));
+                        gpu_w32(A650_CP_RB_BASE + 1u, static_cast<uint32_t>(kGpuRingIova >> 32));
+                        gpu_w32(A650_CP_RB_CNTL, rb_cntl);
+                        gpu_w32(A650_CP_RB_RPTR_ADDR, static_cast<uint32_t>(kGpuScratchIova));
+                        gpu_w32(A650_CP_RB_RPTR_ADDR + 1u, static_cast<uint32_t>(kGpuScratchIova >> 32));
+                        gpu_w32(A650_CP_RB_WPTR, 0u);
+                        gpu_w32(A650_RBBM_INT_0_MASK, 0x03d0e242u);
+                        gpu_w32(A650_CP_SQE_CNTL, 1u);
+
+                        // Emit A6xx CP_ME_INIT (8 dwords), 6-word prologue, CP_MEM_WRITE, CACHE_FLUSH_TS.
+                        volatile uint32_t *rb = ring_buf.mem.cpu;
+                        uint32_t wptr = 0u;
+                        uint32_t hdr = 0u;
+                        bool pm4_ok = true;
+
+                        auto emit7 = [&](uint32_t op, const uint32_t *pl, uint32_t cnt) {
+                            if (!pm4_ok || AdrenoPM4Type7(op, cnt, &hdr) != AdrenoPM4Success) {
+                                pm4_ok = false;
+                                return;
+                            }
+                            rb[wptr++] = hdr;
+                            for (uint32_t i = 0u; i < cnt; ++i) rb[wptr++] = pl[i];
+                        };
+
+                        const uint32_t me_init[7] = {0x0000002fu, 0x00000003u, 0x20000000u,
+                                                     0x00000002u, 0u, 0u, 0u};
+                        emit7(A650_PM4_ME_INIT, me_init, 7u);
+
+                        const uint32_t evt_inv = A650_EVT_CACHE_INVALIDATE;
+                        const uint32_t evt_depth = A650_EVT_CCU_INV_DEPTH;
+                        const uint32_t evt_color = A650_EVT_CCU_INV_COLOR;
+                        emit7(A650_PM4_EVENT_WRITE, &evt_inv, 1u);
+                        emit7(A650_PM4_EVENT_WRITE, &evt_depth, 1u);
+                        emit7(A650_PM4_EVENT_WRITE, &evt_color, 1u);
+
+                        const uint64_t scratch_iova = kGpuScratchIova + 64ULL;
+                        const uint32_t mem_wr[3] = {
+                            static_cast<uint32_t>(scratch_iova),
+                            static_cast<uint32_t>(scratch_iova >> 32),
+                            0xa6500c0du,
+                        };
+                        emit7(A650_PM4_MEM_WRITE, mem_wr, 3u);
+
+                        const uint64_t fence_iova = kGpuScratchIova + 4ULL;
+                        const uint32_t flush_ts[4] = {
+                            A650_EVT_CACHE_FLUSH_TS,
+                            static_cast<uint32_t>(fence_iova),
+                            static_cast<uint32_t>(fence_iova >> 32),
+                            1u,
+                        };
+                        emit7(A650_PM4_EVENT_WRITE, flush_ts, 4u);
+
+                        __asm__ volatile("dsb sy" ::: "memory");
+                        if (pm4_ok) {
+                            gpu_w32(A650_CP_RB_WPTR, wptr);
+                        }
+
+                        uint32_t scratch_val = 0u, fence_val = 0u, rptr_val = 0u;
+                        for (unsigned ms = 0u; pm4_ok && ms < 500u; ++ms) {
+                            __asm__ volatile("dsb sy" ::: "memory");
+                            scratch_val = scratch_buf.mem.cpu[16];
+                            fence_val = scratch_buf.mem.cpu[1];
+                            if (scratch_val == 0xa6500c0du && fence_val == 1u) break;
+                            IODelay(1000u);
+                        }
+                        gpu_r32(A650_CP_RB_RPTR, &rptr_val);
+                        const unsigned stage1b_ok = (pm4_ok && scratch_val == 0xa6500c0du && fence_val == 1u) ? 1u : 0u;
+                        printf("enuma gpu: stage1b ok=%u scratch=0x%x fence=0x%x rptr=%u wptr=%u\n",
+                               stage1b_ok, scratch_val, fence_val, rptr_val, wptr);
+                    }
+                }
+            }
+        }
     }
 
     if (cold_rc != A650GmuSuccess) {

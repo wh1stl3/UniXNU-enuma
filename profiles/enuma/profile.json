@@ -3515,6 +3515,66 @@
         {
           "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/XnuPrelink",
           "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/AdrenoPM4/AdrenoPM4.h",
+          "sha256": "357857993349392cbca3007b911129f80c89d9593e385125ed7f6815c0c2063c",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/AdrenoPM4/AdrenoPM4.c",
+          "sha256": "182d7487e70345595ba5253af0f0eeb4a0ac4d552b0e7180152963515b19cb69",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/ArmSmmu4K/ArmSmmu4K.h",
+          "sha256": "072dd519129de32da171fa528c14c6131659a064497f47fc4ea8ae90cc4f9e85",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/ArmSmmu4K/ArmSmmu4K.c",
+          "sha256": "6b684b230ee5a6204b236c71e719f89ac5ebcffe3e6883d1f0b0782752d4e8ac",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/ArmSmmu4K/ArmSmmu4KContext.h",
+          "sha256": "d87cea017119f55126ef4e923d94a94269cc9df6eedae8c5f978ca99d84979a7",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/ArmSmmu4K/ArmSmmu4KContext.c",
+          "sha256": "2f379a5218c2e407da1bae2739e38f51cc58c19859cdd49b587a5e2236eb8971",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/ArmSmmu4K/ArmSmmu4KMmio.h",
+          "sha256": "e405ad4a907eacbbccdc0f2f4d9de76b8b155491295ae05aec2c78b175d82791",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/ArmSmmu4K/ArmSmmu4KMmio.c",
+          "sha256": "218cb45dadc11f02f55e849bf9e32e1c6b05cb2432fb2b0884378fc4a21c7c30",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/ArmSmmu4K/ArmSmmu4KProgram.h",
+          "sha256": "49c966330080e8a6501deb7ffcf7a409652d7b1ea716c4f48d8dc97acee90616",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/ArmSmmu4K/ArmSmmu4KProgram.c",
+          "sha256": "865371059d6841ffbf74cbd35359a2ad7bb3a5872e7ab87b96bdb9166c5ea4ee",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/ArmSmmu4K/ArmSmmu4KStreams.h",
+          "sha256": "637f2cc7260bef70c8b64f59ec480e1febbacb62aa63f2ee49a75b399db65b3b",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/ArmSmmu4K/ArmSmmu4KStreams.c",
+          "sha256": "0f25c9524c510d9c4f15d023212facbd34acd1719c9c32fad39e76a7bd393cc4",
+          "kind": "source"
         }
       ],
       "outputs": [
@@ -3816,7 +3876,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "31ec2bdac6f64a37338fdca5b43a509d876ae515f1e5bcd626b810e6a30ba372"
+          "sha256": "18e4e2103b582f34b1bf495e9b04e5ba9524b3ee89ea407d3c1f7d979f94c180"
         },
         {
           "path": "profiles/enuma/adt-arkv.toml",
@@ -3914,7 +3974,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "31ec2bdac6f64a37338fdca5b43a509d876ae515f1e5bcd626b810e6a30ba372"
+          "sha256": "18e4e2103b582f34b1bf495e9b04e5ba9524b3ee89ea407d3c1f7d979f94c180"
         }
       ],
       "outputs": [
@@ -3941,7 +4001,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "31ec2bdac6f64a37338fdca5b43a509d876ae515f1e5bcd626b810e6a30ba372"
+          "sha256": "18e4e2103b582f34b1bf495e9b04e5ba9524b3ee89ea407d3c1f7d979f94c180"
         },
         {
           "path": "configs/enuma_ufs_boot.toml",
