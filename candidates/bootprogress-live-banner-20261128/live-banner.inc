@@ -360,16 +360,15 @@ enuma_live_sample(void)
 	}
 	enuma_live_log_lines();
 	{
-		extern volatile uint32_t enuma_touch_diag[6];
+		extern volatile uint32_t enuma_gpu_diag[6];
 		snprintf(enuma_live_rows[5], LIVE_COLS,
-		    "TOUCH st=%u rc=%d id=%06x dl=%04x f=%u rep=%u xy=%u,%u",
-		    enuma_touch_diag[0], (int)enuma_touch_diag[1], enuma_touch_diag[2],
-		    enuma_touch_diag[3], enuma_touch_diag[4], native_touch_hid_reports,
-		    enuma_touch_diag[5] >> 16, enuma_touch_diag[5] & 0xFFFFu);
+		    "GPU st=%u rc=%x ph=%u gx=%x fn=%x pub=%x",
+		    enuma_gpu_diag[0], enuma_gpu_diag[1], enuma_gpu_diag[3],
+		    enuma_gpu_diag[2], enuma_gpu_diag[4], enuma_gpu_diag[5]);
 	}
 }
 
-__attribute__((weak)) volatile uint32_t enuma_touch_diag[6];
+__attribute__((weak)) volatile uint32_t enuma_gpu_diag[6];
 
 static void
 enuma_live_sample_trace(uint64_t generation[ENUMA_WAIT_ROOTS])

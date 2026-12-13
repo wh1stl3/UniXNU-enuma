@@ -727,7 +727,7 @@
         },
         {
           "path": "profiles/enuma/arkv-objects.py",
-          "sha256": "baa1f2045ce139342c1c4f341803717f4c0b72fd05490b93d6aa3037caaf5fba",
+          "sha256": "62e5890e8224f9440251cccd41d860f94f190b6853b0dcb4a60ca8cfe42baf2a",
           "kind": "source"
         },
         {
@@ -892,7 +892,7 @@
         },
         {
           "path": "candidates/bootprogress-live-banner-20261128/live-banner.inc",
-          "sha256": "c0a4cdacd28b76e2e78085a05a13c51b58c49a10dfc04fef92f49979f1d9c6b8",
+          "sha256": "07413adf336f0ef532f940c81b81ecee08ebfb2e902c301393b2d030875ecabd",
           "kind": "source"
         },
         {

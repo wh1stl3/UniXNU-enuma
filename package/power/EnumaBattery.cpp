@@ -332,11 +332,12 @@ void EnumaBattery::pollBattery()
     if (full_mah == 0u) full_mah = ENUMA_BAT_DESIGN_TOTAL_MAH;
 
     bool usb_in = readUsbinPresent();
-    bool ext = usb_in || (curr_ma > 0);
+    bool ext = usb_in;
     bool full = (soc_pct >= 100u);
 
     setBatteryInstalled(true);
     setExternalConnected(ext);
+    setProperty("ExternalChargeCapable", ext);
     setIsCharging(ext && !full);
     if (ext) {
         OSDictionary *adapter = OSDictionary::withCapacity(5);
