@@ -15,9 +15,9 @@ extern "C" kern_return_t OSKextLoadKextWithIdentifier(const char *);
 extern "C" void enuma_hid_static_init(void) __asm__("__GLOBAL__sub_I_NativeHidInput.cpp");
 extern "C" IOService *native_hid_input_allocate(void);
 extern "C" void enuma_touch_start(void);
+extern "C" void enuma_buttons_start(void);
 
 extern "C" {
-void native_buttons_set_sink(void (*)(void *, uint32_t), void *) {}
 void native_hid_input_observed(unsigned, int) {}
 bool native_hid_input_requested(void) { return false; }
 }
@@ -130,6 +130,7 @@ extern "C" void enuma_hid_standin_start(void)
     if (resource) {
         startStandin(resource);
         enuma_touch_start();
+        enuma_buttons_start();
     }
     OSSafeReleaseNULL(resource);
     OSSafeReleaseNULL(match);

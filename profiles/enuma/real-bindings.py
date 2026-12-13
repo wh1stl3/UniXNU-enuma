@@ -249,6 +249,7 @@ def build_hid(prelink, output, record):
     hid["compile_cxx"](record, source, obj, out, call)
     hid["compile_cxx"](record, out / "EnumaHidStandin.cpp", out / "EnumaHidStandin.o", out, call)
     hid["compile_cxx"](record, touch_dir / "EnumaTouchDriver.cpp", out / "EnumaTouchDriver.o", out, call)
+    hid["compile_cxx"](record, touch_dir / "EnumaButtonsDriver.cpp", out / "EnumaButtonsDriver.o", out, call)
     compile_c(record, touch_dir / "Nvt36523.c", out / "Nvt36523.o", (out,), call)
     compile_c(record, geni_dir / "GeniSpi.c", out / "GeniSpi.o", (out,), call)
     bindings, table, owned = hid["check_object"](obj.read_bytes(), donor)
@@ -264,7 +265,8 @@ def build_hid(prelink, output, record):
             "late HID ABI changed")
     run("hid-archive", ["llvm-ar", "rcsD", output / "libShengHidInputStandin.a",
                         late, binding, out / "EnumaHidStandin.o",
-                        out / "EnumaTouchDriver.o", out / "Nvt36523.o", out / "GeniSpi.o"], output, output)
+                        out / "EnumaTouchDriver.o", out / "EnumaButtonsDriver.o",
+                        out / "Nvt36523.o", out / "GeniSpi.o"], output, output)
     shutil.copyfile(binding, output / "hid-bindings.o")
     report = {"source_revision": HID_REVISION, "bindings": {name: hex(value) for name, value in bindings.items()},
               "slots": table, "owned": owned, "first_prelink_sha256": sha(prelink[0]),

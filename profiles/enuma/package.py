@@ -45,7 +45,7 @@ KERNEL_ARGS = (
     "offline-legacy-gop=1", "offline-legacy-pm=1", "offline-legacy-validate=1",
     "offline-legacy-transfer=1", "offline-legacy-cpu-present=1", "sheng-vsync=60",
     "sheng-aks=1", "amfi_get_out_of_my_way=1", "sheng-disable-watchdogd=1", "sheng-lite=2",
-    "sheng-touch-hid=1", "dk=0", "sheng-smp=1", "cpus=2", "armcpu-diagnostics=1",
+    "sheng-touch-hid=1", "dk=0", "sheng-smp=1", "armcpu-diagnostics=1",
     "armcpu-self-ipi=1", "boot-progress=2", "trace=1", "trace_wrap=1",
     "trace_typefilter=S0x2b8a", "text-fixup0=backboardd,23bcc,03cd0114,c0035fd6",
     "text-fixup1=backboardd,8ba08,452f0094,1f2003d5", "sheng-data-persist=2",

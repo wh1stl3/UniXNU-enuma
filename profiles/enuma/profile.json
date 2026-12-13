@@ -3400,6 +3400,9 @@
           "kind": "source"
         },
         {
+          "path": "package/touch/EnumaButtonsDriver.cpp"
+        },
+        {
           "path": "package/touch/Nvt36523.c",
           "kind": "source"
         },
@@ -3738,7 +3741,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "8e435768d4dba2cde8e45fff365040357610cafa35f29f2b5d2395cd0bb943a6"
+          "sha256": "2c173f6d8dc258bdc0d38806b92c84fea040ac7ba4bcc65af363590bb6adfa72"
         },
         {
           "path": "profiles/enuma/adt-arkv.toml",
@@ -3836,7 +3839,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "8e435768d4dba2cde8e45fff365040357610cafa35f29f2b5d2395cd0bb943a6"
+          "sha256": "2c173f6d8dc258bdc0d38806b92c84fea040ac7ba4bcc65af363590bb6adfa72"
         }
       ],
       "outputs": [
@@ -3863,7 +3866,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "8e435768d4dba2cde8e45fff365040357610cafa35f29f2b5d2395cd0bb943a6"
+          "sha256": "2c173f6d8dc258bdc0d38806b92c84fea040ac7ba4bcc65af363590bb6adfa72"
         },
         {
           "path": "configs/enuma_ufs_boot.toml",
