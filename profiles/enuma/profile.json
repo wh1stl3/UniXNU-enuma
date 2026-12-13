@@ -3403,6 +3403,22 @@
           "path": "package/touch/EnumaButtonsDriver.cpp"
         },
         {
+          "path": "package/power/EnumaGeniI2c.h",
+          "kind": "source"
+        },
+        {
+          "path": "package/power/EnumaGeniI2c.c",
+          "kind": "source"
+        },
+        {
+          "path": "package/power/EnumaBacklight.cpp",
+          "kind": "source"
+        },
+        {
+          "path": "package/power/EnumaBattery.cpp",
+          "kind": "source"
+        },
+        {
           "path": "package/touch/Nvt36523.c",
           "kind": "source"
         },

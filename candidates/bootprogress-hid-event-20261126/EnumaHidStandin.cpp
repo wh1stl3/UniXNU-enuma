@@ -17,6 +17,8 @@ extern "C" IOService *native_hid_input_allocate(void);
 extern "C" void enuma_touch_start(void);
 extern "C" void enuma_buttons_start(void);
 extern "C" void enuma_gpu_start(void);
+extern "C" void enuma_backlight_start(void);
+extern "C" void enuma_battery_start(void);
 
 extern "C" {
 void native_hid_input_observed(unsigned, int) {}
@@ -133,6 +135,8 @@ extern "C" void enuma_hid_standin_start(void)
         enuma_touch_start();
         enuma_buttons_start();
         enuma_gpu_start();
+        enuma_backlight_start();
+        enuma_battery_start();
     }
     OSSafeReleaseNULL(resource);
     OSSafeReleaseNULL(match);

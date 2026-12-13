@@ -265,6 +265,8 @@ def build_hid(prelink, output, record):
     write_fw_blob_header(fw_path, out / "nvt36523_fw_blob.h")
     shutil.copyfile(geni_dir / "GeniSpi.h", out / "GeniSpi.h")
     shutil.copyfile(touch_dir / "Nvt36523.h", out / "Nvt36523.h")
+    power_dir = DEVICE / "package/power"
+    shutil.copyfile(power_dir / "EnumaGeniI2c.h", out / "EnumaGeniI2c.h")
     gpu_dir = DEVICE / "package/gpu"
     sm8250_gpu_dir = DEVICE.parent / "UniXNU-sm8250-common/kits/Sm8250Platform"
     adreno_fw_dir = BASE / "kits/AdrenoFirmware"
@@ -287,6 +289,8 @@ def build_hid(prelink, output, record):
     hid["compile_cxx"](record, out / "EnumaHidStandin.cpp", out / "EnumaHidStandin.o", out, call)
     hid["compile_cxx"](record, touch_dir / "EnumaTouchDriver.cpp", out / "EnumaTouchDriver.o", out, call)
     hid["compile_cxx"](record, touch_dir / "EnumaButtonsDriver.cpp", out / "EnumaButtonsDriver.o", out, call)
+    hid["compile_cxx"](record, power_dir / "EnumaBacklight.cpp", out / "EnumaBacklight.o", out, call)
+    hid["compile_cxx"](record, power_dir / "EnumaBattery.cpp", out / "EnumaBattery.o", out, call)
     hid["compile_cxx"](record, gpu_dir / "EnumaGpuStage1.cpp", out / "EnumaGpuStage1.o", out, call)
     hid["compile_cxx"](record, gpu_dir / "EnumaGpuAccelerator.cpp", out / "EnumaGpuAccelerator.o", out, call)
     accel_obj = out / "NativeAdrenoAccelerator.o"
@@ -308,6 +312,7 @@ def build_hid(prelink, output, record):
                              adreno_asm, "-o", adreno_binding], output)
     compile_c(record, touch_dir / "Nvt36523.c", out / "Nvt36523.o", (out,), call)
     compile_c(record, geni_dir / "GeniSpi.c", out / "GeniSpi.o", (out,), call)
+    compile_c(record, power_dir / "EnumaGeniI2c.c", out / "EnumaGeniI2c.o", (out,), call)
     gpu_c_objs = []
     for name in ("A650Gmu", "A650GmuPower", "A650GmuRegions"):
         c_obj = out / (name + ".o")
@@ -340,9 +345,10 @@ def build_hid(prelink, output, record):
     run("hid-archive", ["llvm-ar", "rcsD", output / "libShengHidInputStandin.a",
                         late, binding, out / "EnumaHidStandin.o",
                         out / "EnumaTouchDriver.o", out / "EnumaButtonsDriver.o",
+                        out / "EnumaBacklight.o", out / "EnumaBattery.o",
                         out / "EnumaGpuStage1.o", out / "EnumaGpuAccelerator.o",
                         accel_late, adreno_binding,
-                        out / "Nvt36523.o", out / "GeniSpi.o", *gpu_c_objs], output, output)
+                        out / "Nvt36523.o", out / "GeniSpi.o", out / "EnumaGeniI2c.o", *gpu_c_objs], output, output)
     shutil.copyfile(binding, output / "hid-bindings.o")
     report = {"source_revision": HID_REVISION, "bindings": {name: hex(value) for name, value in bindings.items()},
               "slots": table, "owned": owned, "first_prelink_sha256": sha(prelink[0]),

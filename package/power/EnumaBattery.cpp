@@ -1,0 +1,288 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Dual TI bq27z561 battery driver (IOPMPowerSource) for enuma (Xiaomi Pad 5 Pro 5G, SM8250-AC).
+// Hardware:
+//   Master pack: bq27z561 @ 0x55 on i2c@a94000 (QUPv3 wrap1 SE5 / qup13, GPIO 36-37), 4300 mAh
+//   Slave  pack: bq27z561 @ 0x55 on i2c@980000 (QUPv3 wrap0 SE0 / qup0,  GPIO 28-29), 4300 mAh
+#include <IOKit/IOLib.h>
+#include <IOKit/IOMemoryDescriptor.h>
+#include <IOKit/IOService.h>
+#include <IOKit/IOTimerEventSource.h>
+#include <IOKit/IOWorkLoop.h>
+#include <IOKit/pwr_mgt/IOPMPowerSource.h>
+#include <stdint.h>
+
+extern "C" {
+#include "EnumaGeniI2c.h"
+}
+
+#define ENUMA_BAT_MASTER_I2C_PHYS   0x00A94000ULL  // qup13: wrap1 SE5
+#define ENUMA_BAT_MASTER_WRAP       1u
+#define ENUMA_BAT_MASTER_SE         5u
+
+#define ENUMA_BAT_SLAVE_I2C_PHYS    0x00980000ULL  // qup0: wrap0 SE0
+#define ENUMA_BAT_SLAVE_WRAP        0u
+#define ENUMA_BAT_SLAVE_SE          0u
+
+#define ENUMA_BAT_I2C_SIZE          0x00004000ULL
+#define BQ27Z561_I2C_ADDR           0x55u
+
+#define BQ27Z561_REG_TEMP           0x06u  // 0.1 K
+#define BQ27Z561_REG_VOLT           0x08u  // mV
+#define BQ27Z561_REG_CURR           0x0Cu  // signed mA
+#define BQ27Z561_REG_REM_CAP        0x10u  // mAh
+#define BQ27Z561_REG_FULL_CAP       0x12u  // mAh
+#define BQ27Z561_REG_RSOC           0x2Cu  // %
+
+#define ENUMA_BAT_DESIGN_EACH_MAH   4300u
+#define ENUMA_BAT_DESIGN_TOTAL_MAH  8600u
+#define ENUMA_BAT_POLL_MS           10000u
+
+static uint32_t bat_mmio_rd(void *ctx, uint32_t reg)
+{
+    return static_cast<volatile uint32_t *>(ctx)[reg / 4u];
+}
+
+static void bat_mmio_wr(void *ctx, uint32_t reg, uint32_t val)
+{
+    static_cast<volatile uint32_t *>(ctx)[reg / 4u] = val;
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
+static void bat_delay_us(void *, unsigned us)
+{
+    IODelay(us);
+}
+
+struct bq_pack_bus {
+    IOMemoryDescriptor *desc = nullptr;
+    IOMemoryMap *map = nullptr;
+    struct enuma_geni_i2c i2c = {};
+    bool ready = false;
+};
+
+struct bq_pack_sample {
+    uint16_t temp_dk;
+    uint16_t volt_mv;
+    int16_t curr_ma;
+    uint16_t rem_mah;
+    uint16_t full_mah;
+    uint16_t rsoc_pct;
+};
+
+class EnumaBattery : public IOPMPowerSource {
+    OSDeclareDefaultStructors(EnumaBattery)
+
+private:
+    IOWorkLoop *m_workLoop = nullptr;
+    IOTimerEventSource *m_timer = nullptr;
+    struct bq_pack_bus m_master = {};
+    struct bq_pack_bus m_slave = {};
+
+    bool initPackBus(struct bq_pack_bus *pack, uint64_t phys, unsigned wrap, unsigned se);
+    void releasePackBus(struct bq_pack_bus *pack);
+    bool readPack(struct bq_pack_bus *pack, struct bq_pack_sample *out);
+    void pollBattery();
+    static void timerFired(OSObject *owner, IOTimerEventSource *sender);
+
+public:
+    virtual bool start(IOService *provider) override;
+    virtual void stop(IOService *provider) override;
+};
+
+OSDefineMetaClassAndStructors(EnumaBattery, IOPMPowerSource)
+
+bool EnumaBattery::initPackBus(struct bq_pack_bus *pack, uint64_t phys, unsigned wrap, unsigned se)
+{
+    IOMemoryDescriptor *gccDesc = IOMemoryDescriptor::withPhysicalAddress(
+        ENUMA_GCC_BASE_PHYS, ENUMA_GCC_SIZE, kIODirectionInOut);
+    IOMemoryMap *gccMap = gccDesc ? gccDesc->map(kIOMapInhibitCache) : nullptr;
+    if (!gccMap) {
+        OSSafeReleaseNULL(gccDesc);
+        return false;
+    }
+    struct enuma_geni_io gcc = {
+        reinterpret_cast<void *>(gccMap->getVirtualAddress()),
+        bat_mmio_rd, bat_mmio_wr, bat_delay_us
+    };
+    int clk_rc = enuma_geni_i2c_enable_clocks(&gcc, wrap, se);
+    OSSafeReleaseNULL(gccMap);
+    OSSafeReleaseNULL(gccDesc);
+    if (clk_rc != 0)
+        return false;
+
+    pack->desc = IOMemoryDescriptor::withPhysicalAddress(phys, ENUMA_BAT_I2C_SIZE, kIODirectionInOut);
+    pack->map = pack->desc ? pack->desc->map(kIOMapInhibitCache) : nullptr;
+    if (!pack->map) {
+        OSSafeReleaseNULL(pack->desc);
+        return false;
+    }
+
+    pack->i2c.se.ctx = reinterpret_cast<void *>(pack->map->getVirtualAddress());
+    pack->i2c.se.rd = bat_mmio_rd;
+    pack->i2c.se.wr = bat_mmio_wr;
+    pack->i2c.se.delay_us = bat_delay_us;
+    pack->i2c.poll_limit = 3000u;
+
+    if (enuma_geni_i2c_init(&pack->i2c) != 0) {
+        releasePackBus(pack);
+        return false;
+    }
+    pack->ready = true;
+    return true;
+}
+
+void EnumaBattery::releasePackBus(struct bq_pack_bus *pack)
+{
+    pack->ready = false;
+    OSSafeReleaseNULL(pack->map);
+    OSSafeReleaseNULL(pack->desc);
+}
+
+bool EnumaBattery::readPack(struct bq_pack_bus *pack, struct bq_pack_sample *out)
+{
+    if (!pack->ready || !out)
+        return false;
+    uint16_t raw_curr = 0u;
+    if (enuma_geni_i2c_reg_read16_le(&pack->i2c, BQ27Z561_I2C_ADDR, BQ27Z561_REG_VOLT, &out->volt_mv) != 0)
+        return false;
+    if (enuma_geni_i2c_reg_read16_le(&pack->i2c, BQ27Z561_I2C_ADDR, BQ27Z561_REG_RSOC, &out->rsoc_pct) != 0)
+        return false;
+    if (enuma_geni_i2c_reg_read16_le(&pack->i2c, BQ27Z561_I2C_ADDR, BQ27Z561_REG_REM_CAP, &out->rem_mah) != 0)
+        return false;
+    if (enuma_geni_i2c_reg_read16_le(&pack->i2c, BQ27Z561_I2C_ADDR, BQ27Z561_REG_FULL_CAP, &out->full_mah) != 0)
+        return false;
+    if (enuma_geni_i2c_reg_read16_le(&pack->i2c, BQ27Z561_I2C_ADDR, BQ27Z561_REG_CURR, &raw_curr) != 0)
+        return false;
+    if (enuma_geni_i2c_reg_read16_le(&pack->i2c, BQ27Z561_I2C_ADDR, BQ27Z561_REG_TEMP, &out->temp_dk) != 0)
+        return false;
+    out->curr_ma = static_cast<int16_t>(raw_curr);
+    return true;
+}
+
+void EnumaBattery::pollBattery()
+{
+    struct bq_pack_sample m = {}, s = {};
+    bool okM = readPack(&m_master, &m);
+    bool okS = readPack(&m_slave, &s);
+
+    uint32_t volt_mv = 4200u;
+    int32_t curr_ma = 0;
+    uint32_t rem_mah = ENUMA_BAT_DESIGN_TOTAL_MAH;
+    uint32_t full_mah = ENUMA_BAT_DESIGN_TOTAL_MAH;
+    uint32_t soc_pct = 100u;
+    uint32_t temp_dk = 2981u;  // 25.0 C
+
+    if (okM && okS) {
+        volt_mv = (static_cast<uint32_t>(m.volt_mv) + static_cast<uint32_t>(s.volt_mv)) / 2u;
+        curr_ma = static_cast<int32_t>(m.curr_ma) + static_cast<int32_t>(s.curr_ma);
+        rem_mah = static_cast<uint32_t>(m.rem_mah) + static_cast<uint32_t>(s.rem_mah);
+        full_mah = static_cast<uint32_t>(m.full_mah) + static_cast<uint32_t>(s.full_mah);
+        soc_pct = (static_cast<uint32_t>(m.rsoc_pct) + static_cast<uint32_t>(s.rsoc_pct)) / 2u;
+        temp_dk = (static_cast<uint32_t>(m.temp_dk) + static_cast<uint32_t>(s.temp_dk)) / 2u;
+    } else if (okM) {
+        volt_mv = m.volt_mv;
+        curr_ma = m.curr_ma;
+        rem_mah = m.rem_mah;
+        full_mah = m.full_mah ? m.full_mah : ENUMA_BAT_DESIGN_EACH_MAH;
+        soc_pct = m.rsoc_pct;
+        temp_dk = m.temp_dk;
+    } else if (okS) {
+        volt_mv = s.volt_mv;
+        curr_ma = s.curr_ma;
+        rem_mah = s.rem_mah;
+        full_mah = s.full_mah ? s.full_mah : ENUMA_BAT_DESIGN_EACH_MAH;
+        soc_pct = s.rsoc_pct;
+        temp_dk = s.temp_dk;
+    }
+
+    if (soc_pct > 100u) soc_pct = 100u;
+    if (full_mah == 0u) full_mah = ENUMA_BAT_DESIGN_TOTAL_MAH;
+
+    bool charging = curr_ma > 0;
+    bool full = (soc_pct >= 100u);
+
+    setBatteryInstalled(true);
+    setExternalConnected(charging);
+    setIsCharging(charging && !full);
+    setProperty("FullyCharged", full);
+    setCurrentCapacity(soc_pct);
+    setMaxCapacity(100u);
+    setVoltage(volt_mv);
+    setAmperage(curr_ma);
+    setProperty("AppleRawCurrentCapacity", rem_mah, 32);
+    setProperty("AppleRawMaxCapacity", full_mah, 32);
+    setProperty("DesignCapacity", ENUMA_BAT_DESIGN_TOTAL_MAH, 32);
+    setProperty("Temperature", temp_dk, 32);
+    updateStatus();
+}
+
+void EnumaBattery::timerFired(OSObject *owner, IOTimerEventSource *sender)
+{
+    EnumaBattery *self = OSDynamicCast(EnumaBattery, owner);
+    if (!self) return;
+    self->pollBattery();
+    if (sender)
+        sender->setTimeoutMS(ENUMA_BAT_POLL_MS);
+}
+
+bool EnumaBattery::start(IOService *provider)
+{
+    if (!IOPMPowerSource::start(provider))
+        return false;
+
+    bool mOk = initPackBus(&m_master, ENUMA_BAT_MASTER_I2C_PHYS,
+                           ENUMA_BAT_MASTER_WRAP, ENUMA_BAT_MASTER_SE);
+    bool sOk = initPackBus(&m_slave, ENUMA_BAT_SLAVE_I2C_PHYS,
+                           ENUMA_BAT_SLAVE_WRAP, ENUMA_BAT_SLAVE_SE);
+
+    pollBattery();
+
+    m_workLoop = IOWorkLoop::workLoop();
+    if (m_workLoop) {
+        m_timer = IOTimerEventSource::timerEventSource(this, &EnumaBattery::timerFired);
+        if (m_timer && m_workLoop->addEventSource(m_timer) == kIOReturnSuccess)
+            m_timer->setTimeoutMS(ENUMA_BAT_POLL_MS);
+    }
+
+    printf("enuma battery: EnumaBattery started master=%d slave=%d\n",
+           mOk ? 1 : 0, sOk ? 1 : 0);
+    return true;
+}
+
+void EnumaBattery::stop(IOService *provider)
+{
+    if (m_timer) {
+        m_timer->cancelTimeout();
+        if (m_workLoop)
+            m_workLoop->removeEventSource(m_timer);
+        OSSafeReleaseNULL(m_timer);
+    }
+    OSSafeReleaseNULL(m_workLoop);
+    releasePackBus(&m_master);
+    releasePackBus(&m_slave);
+    IOPMPowerSource::stop(provider);
+}
+
+extern "C" void enuma_battery_start(void)
+{
+    static bool started = false;
+    if (started) return;
+    started = true;
+
+    IOService *resource = IOService::getResourceService();
+    if (!resource) {
+        printf("enuma battery: getResourceService() returned null\n");
+        return;
+    }
+    EnumaBattery *bat = OSTypeAlloc(EnumaBattery);
+    if (!bat || !bat->init()) {
+        OSSafeReleaseNULL(bat);
+        return;
+    }
+    if (!bat->attach(resource) || !bat->start(resource)) {
+        bat->detach(resource);
+        OSSafeReleaseNULL(bat);
+        return;
+    }
+    bat->registerService();
+}
