@@ -1,0 +1,617 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Real SDX55M 5G PCIe2 baseband driver entry for enuma (Xiaomi Pad 5 Pro 5G, SM8250-AC).
+// Pure-data modem support (no AUDIO_VOICE_0): PCIe2 + SMMU + MHI + BHI/Sahara + IPCR/QRTR + software IP_HW0 (QMAP/raw-IP) + QcomBaseband bridge.
+#include <IOKit/IOLib.h>
+#include <IOKit/IOMemoryDescriptor.h>
+#include <IOKit/IOBufferMemoryDescriptor.h>
+#include <kern/thread.h>
+#include <stdint.h>
+#include <string.h>
+
+extern "C" {
+#include "Sm8250Pcie2Modem.h"
+#include "Sdx55Mhi.h"
+#include "QcomBaseband.h"
+}
+
+#define ENUMA_BB_BAR0_MAP_SIZE  0x00100000ULL
+#define ENUMA_BB_LOCAL_NODE     1u
+
+extern "C" {
+// [0]=stage (1=mmio,2=smmu,3=pcie2_init,4=mdm_gpio,5=ep_enum,6=bar0_msi,7=mhi_init,8=mhi_m0,9=bhi_sahara,10=ipcr_iphw0_ready)
+// [1]=last_rc, [2]=ep_vendor_device, [3]=ep_bar0_size,
+// [4]=mhi_ver, [5]=exec_env, [6]=mhi_state, [7]=ready_flag
+volatile uint32_t enuma_baseband_diag[8] = {};
+}
+
+namespace {
+
+struct Pcie2MmioWindows {
+    IOMemoryMap *parf_map;
+    IOMemoryMap *phy_map;
+    IOMemoryMap *dm_core_map;
+    IOMemoryMap *elbi_map;
+    IOMemoryMap *iatu_map;
+    IOMemoryMap *conf_map;
+    IOMemoryMap *mem_map;
+    IOMemoryMap *gcc_map;
+    IOMemoryMap *smmu_map;
+    IOMemoryMap *tlmm_south_map;
+    IOMemoryMap *tlmm_north_map;
+    IOMemoryMap *rsc_map;
+    IOMemoryMap *cmd_db_map;
+
+    volatile uint32_t *parf;
+    volatile uint32_t *phy;
+    volatile uint32_t *dm_core;
+    volatile uint32_t *elbi;
+    volatile uint32_t *iatu;
+    volatile uint32_t *conf;
+    volatile uint32_t *mem;
+    volatile uint32_t *gcc;
+    volatile uint32_t *smmu;
+    volatile uint32_t *tlmm_south;
+    volatile uint32_t *tlmm_north;
+    volatile uint32_t *rsc;
+    const uint8_t *cmd_db;
+};
+
+struct SaharaImageEntry {
+    uint32_t image_id;
+    const char *filename;
+};
+
+// Mapping from Qualcomm Sahara image IDs to .cache/firmware/sdx55m/ files (see modemr.jsn).
+static const SaharaImageEntry k_sahara_image_map[] = {
+    { 0x10u, "aop.mbn" },
+    { 0x11u, "tz.mbn" },
+    { 0x12u, "hyp.mbn" },
+    { 0x14u, "apps.mbn" },
+    { 0x15u, "sbl1.mbn" },
+    { 0x1Cu, "qdsp6sw.mbn" },
+    { 0x1Fu, "acdb.mbn" },
+    { 0x22u, "devcfg.mbn" },
+    { 0x23u, "xbl_cfg.elf" },
+};
+
+static Pcie2MmioWindows g_win = {};
+static struct sm8250_pcie2_modem g_pcie2 = {};
+static struct sdx55_mhi_modem g_modem = {};
+static void (*g_data_rx_cb)(uint32_t mux, const uint8_t *ip, uint32_t length, uint32_t ip_version) = nullptr;
+static sdx55_sahara_image_fn g_fw_provider = nullptr;
+static void *g_fw_provider_ctx = nullptr;
+static uint8_t g_rx_scratch[SDX55_QMAP_MAX_PKT_SIZE + 64u] = {};
+static uint8_t g_tx_scratch[SDX55_QMAP_MAX_PKT_SIZE + 64u] = {};
+static uint8_t g_sahara_rx[4096] = {};
+static uint8_t g_sahara_tx[65536] = {};
+
+static IOMemoryMap *map_phys_window(uint64_t phys, uint64_t size, volatile uint32_t **out_ptr)
+{
+    IOMemoryDescriptor *desc = IOMemoryDescriptor::withPhysicalAddress(
+        static_cast<IOPhysicalAddress>(phys), static_cast<IOByteCount>(size), kIODirectionInOut);
+    if (!desc) return nullptr;
+    IOMemoryMap *map = desc->map(kIOMapInhibitCache);
+    desc->release();
+    if (!map) return nullptr;
+    *out_ptr = reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress());
+    return map;
+}
+
+static void unmap_all_windows(void)
+{
+    if (g_win.cmd_db_map)     { g_win.cmd_db_map->release();     g_win.cmd_db_map = nullptr; }
+    if (g_win.rsc_map)        { g_win.rsc_map->release();        g_win.rsc_map = nullptr; }
+    if (g_win.tlmm_north_map) { g_win.tlmm_north_map->release(); g_win.tlmm_north_map = nullptr; }
+    if (g_win.tlmm_south_map) { g_win.tlmm_south_map->release(); g_win.tlmm_south_map = nullptr; }
+    if (g_win.smmu_map)       { g_win.smmu_map->release();       g_win.smmu_map = nullptr; }
+    if (g_win.gcc_map)        { g_win.gcc_map->release();        g_win.gcc_map = nullptr; }
+    if (g_win.mem_map)        { g_win.mem_map->release();        g_win.mem_map = nullptr; }
+    if (g_win.conf_map)       { g_win.conf_map->release();       g_win.conf_map = nullptr; }
+    if (g_win.iatu_map)       { g_win.iatu_map->release();       g_win.iatu_map = nullptr; }
+    if (g_win.elbi_map)       { g_win.elbi_map->release();       g_win.elbi_map = nullptr; }
+    if (g_win.dm_core_map)    { g_win.dm_core_map->release();    g_win.dm_core_map = nullptr; }
+    if (g_win.phy_map)        { g_win.phy_map->release();        g_win.phy_map = nullptr; }
+    if (g_win.parf_map)       { g_win.parf_map->release();       g_win.parf_map = nullptr; }
+}
+
+static volatile uint32_t *space_base(enum sm8250_pcie2_space space)
+{
+    switch (space) {
+    case SM8250_PCIE2_SPACE_PARF:       return g_win.parf;
+    case SM8250_PCIE2_SPACE_PHY:        return g_win.phy;
+    case SM8250_PCIE2_SPACE_DM_CORE:    return g_win.dm_core;
+    case SM8250_PCIE2_SPACE_ELBI:       return g_win.elbi;
+    case SM8250_PCIE2_SPACE_IATU:       return g_win.iatu;
+    case SM8250_PCIE2_SPACE_CONF:       return g_win.conf;
+    case SM8250_PCIE2_SPACE_GCC:        return g_win.gcc;
+    case SM8250_PCIE2_SPACE_SMMU:       return g_win.smmu;
+    case SM8250_PCIE2_SPACE_TLMM_SOUTH: return g_win.tlmm_south;
+    case SM8250_PCIE2_SPACE_TLMM_NORTH: return g_win.tlmm_north;
+    case SM8250_PCIE2_SPACE_RSC:        return g_win.rsc;
+    default:                            return nullptr;
+    }
+}
+
+static uint32_t pcie2_mmio_rd32(void *, enum sm8250_pcie2_space space, uint32_t off)
+{
+    volatile uint32_t *base = space_base(space);
+    if (!base) return 0xFFFFFFFFu;
+    return base[off / 4u];
+}
+
+static void pcie2_mmio_wr32(void *, enum sm8250_pcie2_space space, uint32_t off, uint32_t val)
+{
+    volatile uint32_t *base = space_base(space);
+    if (!base) return;
+    base[off / 4u] = val;
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
+static enum sm8250_pcie2_space tlmm_tile_for_pin(unsigned gpio)
+{
+    // Verified: PCIe2 pins (85, 86, 87) are in TLMM_NORTH (matching PCIe0 79, 80, 81).
+    // Note: mdm0 sideband pins (1, 3, 56, 57) default to TLMM_SOUTH (pending on-device verification).
+    if (gpio == SM8250_PCIE2_GPIO_PERST || gpio == SM8250_PCIE2_GPIO_CLKREQ || gpio == SM8250_PCIE2_GPIO_WAKE) {
+        return SM8250_PCIE2_SPACE_TLMM_NORTH;
+    }
+    return SM8250_PCIE2_SPACE_TLMM_SOUTH;
+}
+
+static int pcie2_gpio_set(void *, unsigned gpio, int level)
+{
+    if (gpio == SM8250_PCIE2_GPIO_CLKREQ) {
+        return sm8250_pcie2_tlmm_config_gpio(&g_pcie2, SM8250_PCIE2_SPACE_TLMM_NORTH,
+                                             gpio, 1u /* pci_e2 */, SM8250_TLMM_CFG_PULL_UP, 0, 0);
+    }
+    if (gpio == SM8250_PCIE2_GPIO_PERST) {
+        return sm8250_pcie2_tlmm_config_gpio(&g_pcie2, SM8250_PCIE2_SPACE_TLMM_NORTH,
+                                             gpio, 0u, SM8250_TLMM_CFG_PULL_DOWN, 1, level);
+    }
+    return sm8250_pcie2_tlmm_config_gpio(&g_pcie2, tlmm_tile_for_pin(gpio),
+                                         gpio, 0u, SM8250_TLMM_CFG_PULL_NONE, 1, level);
+}
+
+static int pcie2_gpio_get(void *, unsigned gpio)
+{
+    int level = 0;
+    enum sm8250_pcie2_space tile = tlmm_tile_for_pin(gpio);
+    if (sm8250_pcie2_tlmm_get_gpio(&g_pcie2, tile, gpio, &level) != SM8250_PCIE2_OK) {
+        return 0;
+    }
+    return level;
+}
+
+static int pcie2_clock_enable(void *, int enable)
+{
+    return sm8250_pcie2_gcc_power_and_clocks(&g_pcie2, enable);
+}
+
+static int pcie2_regulator_enable(void *, int enable)
+{
+    if (!g_win.cmd_db || !g_win.rsc) return 0;
+    return sm8250_pcie2_power_rails_enable(&g_pcie2, g_win.cmd_db, SM8250_CMD_DB_SIZE, enable);
+}
+
+static void pcie2_delay_us(void *, unsigned us)
+{
+    IODelay(us);
+}
+
+static uint32_t sdx55_bar0_rd32(void *, uint32_t off)
+{
+    if (!g_win.mem || off >= ENUMA_BB_BAR0_MAP_SIZE) return 0xFFFFFFFFu;
+    return g_win.mem[off / 4u];
+}
+
+static void sdx55_bar0_wr32(void *, uint32_t off, uint32_t val)
+{
+    if (!g_win.mem || off >= ENUMA_BB_BAR0_MAP_SIZE) return;
+    g_win.mem[off / 4u] = val;
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
+static void dma_cache_clean_inval(void *addr, size_t size)
+{
+    uintptr_t cur = reinterpret_cast<uintptr_t>(addr) & ~uintptr_t(63u);
+    uintptr_t end = reinterpret_cast<uintptr_t>(addr) + size;
+    while (cur < end) {
+        __asm__ volatile("dc civac, %0" :: "r"(cur) : "memory");
+        cur += 64u;
+    }
+    __asm__ volatile("dsb sy; isb" ::: "memory");
+}
+
+static int sdx55_dma_alloc(void *, size_t size, struct sdx55_dma_buf *out)
+{
+    if (!out || size == 0u) return SDX55_ERR_PARAM;
+    IOBufferMemoryDescriptor *bmd = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
+        kernel_task, kIODirectionInOut | kIOMemoryPhysicallyContiguous,
+        static_cast<mach_vm_size_t>(size), 0x00000000FFFFFFFFULL);
+    if (!bmd) return SDX55_ERR_NOMEM;
+    if (bmd->prepare() != kIOReturnSuccess) {
+        bmd->release();
+        return SDX55_ERR_NOMEM;
+    }
+    IOMemoryMap *map = bmd->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapInhibitCache);
+    if (!map) {
+        bmd->complete();
+        bmd->release();
+        return SDX55_ERR_NOMEM;
+    }
+    IOByteCount seg_len = 0;
+    IOPhysicalAddress phys = bmd->getPhysicalSegment(0, &seg_len);
+    if (!phys || seg_len < size) {
+        map->release();
+        bmd->complete();
+        bmd->release();
+        return SDX55_ERR_NOMEM;
+    }
+    void *cpu = reinterpret_cast<void *>(map->getVirtualAddress());
+    memset(cpu, 0, size);
+    dma_cache_clean_inval(cpu, size);
+
+    out->cpu = cpu;
+    out->iova = static_cast<uint64_t>(phys);
+    out->size = size;
+    out->handle = bmd;
+    out->map_handle = map;
+    return SDX55_OK;
+}
+
+static void sdx55_dma_free(void *, struct sdx55_dma_buf *buf)
+{
+    if (!buf) return;
+    if (buf->map_handle) {
+        static_cast<IOMemoryMap *>(buf->map_handle)->release();
+    }
+    if (buf->handle) {
+        IOBufferMemoryDescriptor *bmd = static_cast<IOBufferMemoryDescriptor *>(buf->handle);
+        bmd->complete();
+        bmd->release();
+    }
+    memset(buf, 0, sizeof(*buf));
+}
+
+static void sdx55_delay_ms(void *, unsigned ms)
+{
+    IOSleep(ms);
+}
+
+static const char *sahara_filename_for_id(uint32_t image_id)
+{
+    for (size_t i = 0; i < sizeof(k_sahara_image_map) / sizeof(k_sahara_image_map[0]); ++i) {
+        if (k_sahara_image_map[i].image_id == image_id) {
+            return k_sahara_image_map[i].filename;
+        }
+    }
+    return "unknown.mbn";
+}
+
+static int sahara_get_image_cb(void *, uint32_t image_id, const uint8_t **out_data, size_t *out_size)
+{
+    if (g_fw_provider) {
+        return g_fw_provider(g_fw_provider_ctx, image_id, out_data, out_size);
+    }
+    IOLog("enuma baseband: Sahara requested image_id=0x%02x (%s) but no firmware provider registered\n",
+          image_id, sahara_filename_for_id(image_id));
+    return SDX55_ERR_IO;
+}
+
+static int run_bhi_and_sahara_if_needed(void)
+{
+    if (g_modem.exec_env == SDX55_MHI_EE_AMSS) {
+        IOLog("enuma baseband: modem already in EE=AMSS, skipping BHI/Sahara\n");
+        return SDX55_OK;
+    }
+
+    if (g_modem.exec_env == SDX55_MHI_EE_PBL && g_fw_provider) {
+        const uint8_t *sbl_data = nullptr;
+        size_t sbl_size = 0u;
+        if (g_fw_provider(g_fw_provider_ctx, 0x15u, &sbl_data, &sbl_size) == SDX55_OK && sbl_data) {
+            int rc = sdx55_bhi_load_image(&g_modem, sbl_data, sbl_size);
+            if (rc != SDX55_OK) return rc;
+        }
+    }
+
+    if (g_modem.exec_env == SDX55_MHI_EE_SBL) {
+        int rc = sdx55_mhi_setup_sahara_rings(&g_modem);
+        if (rc == SDX55_OK) rc = sdx55_mhi_start_channel(&g_modem, SDX55_MHI_CHAN_SAHARA_OUT);
+        if (rc == SDX55_OK) rc = sdx55_mhi_start_channel(&g_modem, SDX55_MHI_CHAN_SAHARA_IN);
+        if (rc != SDX55_OK) return rc;
+
+        for (unsigned poll = 0u; poll < 500u && !g_modem.sahara.image_done; ++poll) {
+            size_t rx_len = 0u;
+            if (sdx55_mhi_poll_chan_rx(&g_modem, SDX55_MHI_CHAN_SAHARA_IN, 1u,
+                                       g_sahara_rx, sizeof(g_sahara_rx), &rx_len) == SDX55_OK) {
+                size_t tx_len = 0u;
+                rc = sdx55_sahara_handle_rx(&g_modem, g_sahara_rx, rx_len,
+                                            sahara_get_image_cb, nullptr,
+                                            g_sahara_tx, sizeof(g_sahara_tx), &tx_len);
+                if (rc != SDX55_OK) return rc;
+                if (tx_len > 0u) {
+                    rc = sdx55_mhi_send_chan(&g_modem, SDX55_MHI_CHAN_SAHARA_OUT, g_sahara_tx, tx_len);
+                    if (rc != SDX55_OK) return rc;
+                }
+            } else {
+                IOSleep(10u);
+            }
+        }
+    }
+    return SDX55_OK;
+}
+
+static void bb_qrtr_send(uint32_t local_port, uint32_t node, uint32_t port, const void *body, uint32_t size)
+{
+    if (enuma_baseband_diag[7] == 0u) return;
+    uint8_t pkt[4096];
+    size_t pkt_len = 0u;
+    if (sdx55_qrtr_encode(pkt, sizeof(pkt), &pkt_len, SDX55_QRTR_TYPE_DATA,
+                          ENUMA_BB_LOCAL_NODE, local_port, node, port, body, size) == SDX55_OK) {
+        (void)sdx55_mhi_send_chan(&g_modem, SDX55_MHI_CHAN_IPCR_OUT, pkt, pkt_len);
+    }
+}
+
+static void bb_qrtr_del_client(uint32_t local_port)
+{
+    if (enuma_baseband_diag[7] == 0u) return;
+    uint8_t pkt[128];
+    size_t pkt_len = 0u;
+    if (sdx55_qrtr_encode_del_client(pkt, sizeof(pkt), &pkt_len, ENUMA_BB_LOCAL_NODE, local_port) == SDX55_OK) {
+        (void)sdx55_mhi_send_chan(&g_modem, SDX55_MHI_CHAN_IPCR_OUT, pkt, pkt_len);
+    }
+}
+
+static int on_qmap_ip_rx(void *, uint32_t mux_id, const uint8_t *ip_pkt, uint32_t ip_len, uint32_t ip_version)
+{
+    g_modem.qmap_rx_packets++;
+    if (g_data_rx_cb) {
+        g_data_rx_cb(mux_id, ip_pkt, ip_len, ip_version);
+    }
+    return SDX55_OK;
+}
+
+static int start_data_and_ipcr_channels(void)
+{
+    int rc = sdx55_mhi_setup_ipcr_rings(&g_modem);
+    if (rc == SDX55_OK) rc = sdx55_mhi_start_channel(&g_modem, SDX55_MHI_CHAN_IPCR_OUT);
+    if (rc == SDX55_OK) rc = sdx55_mhi_start_channel(&g_modem, SDX55_MHI_CHAN_IPCR_IN);
+    if (rc == SDX55_OK) rc = sdx55_mhi_setup_ip_hw0_rings(&g_modem);
+    if (rc == SDX55_OK) rc = sdx55_mhi_start_channel(&g_modem, SDX55_MHI_CHAN_IP_HW0_OUT);
+    if (rc == SDX55_OK) rc = sdx55_mhi_start_channel(&g_modem, SDX55_MHI_CHAN_IP_HW0_IN);
+
+    uint8_t hello_pkt[64];
+    size_t hello_len = 0u;
+    if (rc == SDX55_OK) rc = sdx55_qrtr_encode_hello(hello_pkt, sizeof(hello_pkt), &hello_len, ENUMA_BB_LOCAL_NODE);
+    if (rc == SDX55_OK) rc = sdx55_mhi_send_chan(&g_modem, SDX55_MHI_CHAN_IPCR_OUT, hello_pkt, hello_len);
+    return rc;
+}
+
+static void baseband_pump_once(void)
+{
+    size_t rx_len = 0u;
+    while (sdx55_mhi_poll_chan_rx(&g_modem, SDX55_MHI_CHAN_IPCR_IN, 2u,
+                                  g_rx_scratch, sizeof(g_rx_scratch), &rx_len) == SDX55_OK) {
+        struct sdx55_qrtr_pkt qp = {};
+        if (sdx55_qrtr_decode(g_rx_scratch, rx_len, &qp) == SDX55_OK) {
+            if (qp.type == SDX55_QRTR_TYPE_HELLO) {
+                uint8_t reply[64];
+                size_t reply_len = 0u;
+                if (sdx55_qrtr_encode_hello(reply, sizeof(reply), &reply_len, ENUMA_BB_LOCAL_NODE) == SDX55_OK) {
+                    (void)sdx55_mhi_send_chan(&g_modem, SDX55_MHI_CHAN_IPCR_OUT, reply, reply_len);
+                }
+            } else if (qp.dst_port == SDX55_QRTR_PORT_CTRL) {
+                uint32_t ev_type = 0u;
+                struct sdx55_qrtr_server srv = {};
+                if (sdx55_qrtr_ctrl_process(&g_modem, &qp, &ev_type, &srv) == SDX55_OK) {
+                    if (ev_type == SDX55_QRTR_TYPE_NEW_SERVER) {
+                        coachz_baseband_new_server(srv.service, srv.version_instance, srv.node, srv.port);
+                    } else if (ev_type == SDX55_QRTR_TYPE_DEL_SERVER) {
+                        coachz_baseband_del_server(srv.service, srv.node, srv.port);
+                    }
+                }
+            } else if (qp.type == SDX55_QRTR_TYPE_DATA && qp.payload) {
+                (void)coachz_baseband_qrtr(qp.dst_port, qp.src_node, qp.src_port, qp.payload, qp.payload_len);
+            }
+        }
+    }
+
+    while (sdx55_mhi_poll_chan_rx(&g_modem, SDX55_MHI_CHAN_IP_HW0_IN, 8u,
+                                  g_rx_scratch, sizeof(g_rx_scratch), &rx_len) == SDX55_OK) {
+        (void)sdx55_qmap_decode_iter(g_rx_scratch, rx_len, on_qmap_ip_rx, nullptr);
+    }
+
+    coachz_baseband_poll();
+}
+
+static void baseband_worker(void *, wait_result_t)
+{
+    enuma_baseband_diag[0] = 1u;
+    g_win.parf_map       = map_phys_window(SM8250_PCIE2_PARF_PHYS, SM8250_PCIE2_PARF_SIZE, &g_win.parf);
+    g_win.phy_map        = map_phys_window(SM8250_PCIE2_PHY_PHYS, SM8250_PCIE2_PHY_SIZE, &g_win.phy);
+    g_win.dm_core_map    = map_phys_window(SM8250_PCIE2_DM_CORE_PHYS, SM8250_PCIE2_DM_CORE_SIZE, &g_win.dm_core);
+    g_win.elbi_map       = map_phys_window(SM8250_PCIE2_ELBI_PHYS, SM8250_PCIE2_ELBI_SIZE, &g_win.elbi);
+    g_win.iatu_map       = map_phys_window(SM8250_PCIE2_IATU_PHYS, SM8250_PCIE2_IATU_SIZE, &g_win.iatu);
+    g_win.conf_map       = map_phys_window(SM8250_PCIE2_CONF_PHYS, SM8250_PCIE2_CONF_SIZE, &g_win.conf);
+    g_win.mem_map        = map_phys_window(SM8250_PCIE2_MEM_PHYS, ENUMA_BB_BAR0_MAP_SIZE, &g_win.mem);
+    g_win.gcc_map        = map_phys_window(SM8250_GCC_PHYS, SM8250_GCC_SIZE, &g_win.gcc);
+    g_win.smmu_map       = map_phys_window(SM8250_APPS_SMMU_PHYS, SM8250_APPS_SMMU_GR0_SIZE, &g_win.smmu);
+    g_win.tlmm_south_map = map_phys_window(SM8250_TLMM_SOUTH_PHYS, SM8250_TLMM_TILE_SIZE, &g_win.tlmm_south);
+    g_win.tlmm_north_map = map_phys_window(SM8250_TLMM_NORTH_PHYS, SM8250_TLMM_TILE_SIZE, &g_win.tlmm_north);
+    g_win.rsc_map        = map_phys_window(SM8250_APPS_RSC_DRV2_PHYS, SM8250_APPS_RSC_DRV2_SIZE, &g_win.rsc);
+    volatile uint32_t *cmd_db_ptr = nullptr;
+    g_win.cmd_db_map     = map_phys_window(SM8250_CMD_DB_PHYS, SM8250_CMD_DB_SIZE, &cmd_db_ptr);
+    g_win.cmd_db         = reinterpret_cast<const uint8_t *>(cmd_db_ptr);
+
+    if (!g_win.parf || !g_win.phy || !g_win.dm_core || !g_win.elbi || !g_win.iatu ||
+        !g_win.conf || !g_win.mem || !g_win.gcc || !g_win.smmu || !g_win.tlmm_north || !g_win.tlmm_south) {
+        enuma_baseband_diag[1] = static_cast<uint32_t>(SM8250_PCIE2_ERR_IO);
+        IOLog("enuma baseband: MMIO map failed\n");
+        unmap_all_windows();
+        return;
+    }
+
+    static const struct sm8250_pcie2_ops pcie2_ops = {
+        nullptr, pcie2_mmio_rd32, pcie2_mmio_wr32,
+        pcie2_gpio_set, pcie2_gpio_get, pcie2_clock_enable, pcie2_regulator_enable, pcie2_delay_us,
+    };
+
+    enuma_baseband_diag[0] = 2u;
+    g_pcie2.ops = &pcie2_ops;
+    int rc = sm8250_pcie2_smmu_attach_rc_and_ep(&g_pcie2, SM8250_PCIE2_SMMU_SID_RC,
+                                                SM8250_PCIE2_SMMU_SID_EP, 0u, 1);
+    enuma_baseband_diag[1] = static_cast<uint32_t>(rc);
+    if (rc != SM8250_PCIE2_OK) {
+        IOLog("enuma baseband: SMMU RC/EP attach failed rc=%d\n", rc);
+        return;
+    }
+
+    // Power-on order: regulators -> clocks/PHY -> PERST# release -> link up -> mdm0 handshake.
+    enuma_baseband_diag[0] = 3u;
+    rc = sm8250_pcie2_init(&g_pcie2, &pcie2_ops);
+    enuma_baseband_diag[1] = static_cast<uint32_t>(rc);
+    if (rc != SM8250_PCIE2_OK) {
+        IOLog("enuma baseband: sm8250_pcie2_init failed rc=%d\n", rc);
+        return;
+    }
+
+    enuma_baseband_diag[0] = 4u;
+    rc = sm8250_pcie2_mdm_power_on(&g_pcie2, 3000u);
+    enuma_baseband_diag[1] = static_cast<uint32_t>(rc);
+    if (rc != SM8250_PCIE2_OK) {
+        IOLog("enuma baseband: mdm0 GPIO handshake failed rc=%d\n", rc);
+        return;
+    }
+
+    enuma_baseband_diag[0] = 5u;
+    rc = sm8250_pcie2_enumerate_ep(&g_pcie2, SDX55_DEFAULT_BDF,
+                                   SDX55_PCI_VENDOR_ID, SDX55_PCI_DEVICE_ID);
+    enuma_baseband_diag[1] = static_cast<uint32_t>(rc);
+    enuma_baseband_diag[2] = g_pcie2.ep_vendor_device;
+    if (rc != SM8250_PCIE2_OK) {
+        IOLog("enuma baseband: EP enumerate failed rc=%d id=0x%08x\n", rc, g_pcie2.ep_vendor_device);
+        return;
+    }
+
+    enuma_baseband_diag[0] = 6u;
+    rc = sm8250_pcie2_enable_ep_bar0_and_msi(&g_pcie2, SDX55_DEFAULT_BDF,
+                                             SM8250_PCIE2_MEM_PHYS,
+                                             SM8250_PCIE2_MSI_DOORBELL_PHYS,
+                                             SM8250_PCIE2_MSI_SPI_BASE);
+    enuma_baseband_diag[1] = static_cast<uint32_t>(rc);
+    enuma_baseband_diag[3] = g_pcie2.ep_bar0_size;
+    if (rc != SM8250_PCIE2_OK) {
+        IOLog("enuma baseband: BAR0/MSI config failed rc=%d\n", rc);
+        return;
+    }
+
+    static const struct sdx55_bus_ops bus_ops = {
+        nullptr, sdx55_bar0_rd32, sdx55_bar0_wr32, sdx55_dma_alloc, sdx55_dma_free, sdx55_delay_ms,
+    };
+
+    enuma_baseband_diag[0] = 7u;
+    rc = sdx55_mhi_init(&g_modem, &bus_ops, SDX55_DEFAULT_MHI_BASE);
+    enuma_baseband_diag[1] = static_cast<uint32_t>(rc);
+    enuma_baseband_diag[4] = g_modem.mhi_ver;
+    enuma_baseband_diag[5] = static_cast<uint32_t>(g_modem.exec_env);
+    if (rc != SDX55_OK) {
+        IOLog("enuma baseband: sdx55_mhi_init failed rc=%d\n", rc);
+        return;
+    }
+
+    enuma_baseband_diag[0] = 8u;
+    rc = sdx55_mhi_power_up(&g_modem);
+    enuma_baseband_diag[1] = static_cast<uint32_t>(rc);
+    enuma_baseband_diag[6] = static_cast<uint32_t>(g_modem.mhi_state);
+    if (rc != SDX55_OK) {
+        IOLog("enuma baseband: sdx55_mhi_power_up failed rc=%d\n", rc);
+        return;
+    }
+
+    enuma_baseband_diag[0] = 9u;
+    rc = run_bhi_and_sahara_if_needed();
+    enuma_baseband_diag[1] = static_cast<uint32_t>(rc);
+    if (rc != SDX55_OK) {
+        IOLog("enuma baseband: BHI/Sahara failed rc=%d\n", rc);
+        return;
+    }
+
+    enuma_baseband_diag[0] = 10u;
+    rc = start_data_and_ipcr_channels();
+    enuma_baseband_diag[1] = static_cast<uint32_t>(rc);
+    if (rc != SDX55_OK) {
+        IOLog("enuma baseband: MHI IPCR/IP_HW0 setup failed rc=%d\n", rc);
+        return;
+    }
+
+    coachz_baseband_configure(bb_qrtr_send, bb_qrtr_del_client);
+    enuma_baseband_diag[7] = 1u;
+    IOLog("enuma baseband: SDX55M M0/IPCR/IP_HW0 ready (ver=0x%08x ee=%u)\n",
+          g_modem.mhi_ver, static_cast<unsigned>(g_modem.exec_env));
+
+    unsigned sec = 0u;
+    unsigned ticks = 0u;
+    while (!sm8250_pcie2_mdm_is_errfatal(&g_pcie2)) {
+        if (sdx55_mhi_is_syserr(&g_modem)) {
+            IOLog("enuma baseband: MHI SYS_ERR detected, attempting recovery\n");
+            enuma_baseband_diag[7] = 0u;
+            if (sdx55_mhi_power_up(&g_modem) == SDX55_OK &&
+                start_data_and_ipcr_channels() == SDX55_OK) {
+                enuma_baseband_diag[7] = 1u;
+            } else {
+                break;
+            }
+        }
+        baseband_pump_once();
+        IOSleep(10u);
+        if (++ticks >= 100u) {
+            ticks = 0u;
+            coachz_baseband_report(++sec);
+        }
+    }
+    IOLog("enuma baseband: modem stopped (errfatal=%d)\n",
+          sm8250_pcie2_mdm_is_errfatal(&g_pcie2));
+    enuma_baseband_diag[7] = 0u;
+}
+
+}  // namespace
+
+extern "C" int coachz_modem_data_send(uint32_t mux, const uint8_t *ip, uint32_t length)
+{
+    if (enuma_baseband_diag[7] == 0u || !ip || length == 0u) return -1;
+    size_t frame_len = 0u;
+    if (sdx55_qmap_encode(g_tx_scratch, sizeof(g_tx_scratch), &frame_len, mux, ip, length) != SDX55_OK) {
+        return -1;
+    }
+    if (sdx55_mhi_send_chan(&g_modem, SDX55_MHI_CHAN_IP_HW0_OUT, g_tx_scratch, frame_len) != SDX55_OK) {
+        return -1;
+    }
+    g_modem.qmap_tx_packets++;
+    return 0;
+}
+
+extern "C" void coachz_modem_data_receiver(void (*receiver)(uint32_t mux, const uint8_t *ip, uint32_t length, uint32_t ip_version))
+{
+    g_data_rx_cb = receiver;
+}
+
+extern "C" void enuma_baseband_set_firmware_provider(sdx55_sahara_image_fn provider, void *ctx)
+{
+    g_fw_provider = provider;
+    g_fw_provider_ctx = ctx;
+}
+
+extern "C" void enuma_baseband_start(void)
+{
+    static bool started = false;
+    if (started) return;
+    started = true;
+    thread_t thread = nullptr;
+    if (kernel_thread_start(baseband_worker, nullptr, &thread) == KERN_SUCCESS && thread) {
+        thread_deallocate(thread);
+    }
+}
+
+extern "C" int enuma_baseband_is_ready(void)
+{
+    return (enuma_baseband_diag[7] != 0u) ? 1 : 0;
+}
