@@ -83,6 +83,13 @@ def first_error(text, code):
                 f"command exited {code}")
 
 
+def logical_manifest(payload, work, output):
+    text = json.dumps(payload, indent=2) + "\n"
+    for actual, logical in ((work, "/__enuma_build__/work"), (output, "/__enuma_build__")):
+        text = text.replace(str(actual), logical)
+    return text
+
+
 def build(headers_archive, xnu_archive, output):
     output.mkdir()
     work = output / "work"
@@ -133,7 +140,7 @@ def build(headers_archive, xnu_archive, output):
                 "files": [{"name": path.name, "sha256": sha256(path)}
                           for path in (query, policy, library)],
                 "commands": commands}
-    (output / "direct-board.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    (output / "direct-board.json").write_text(logical_manifest(manifest, work, output))
 
 
 def main():

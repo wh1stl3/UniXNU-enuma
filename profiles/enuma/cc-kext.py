@@ -104,7 +104,7 @@ def build(sdk, sdk_manifest, output):
         "sha256": xnu.sha256(destination),
         "command": {"argv": argv, "cwd": str(tree), "exit": result.returncode},
     }
-    (output / "cc-kext.json").write_text(json.dumps(record, indent=2) + "\n")
+    (output / "cc-kext.json").write_text(direct.logical_manifest(record, work, output))
 
 
 def main():

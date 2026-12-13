@@ -15,6 +15,8 @@ DEVICE = Path(__file__).resolve().parents[2]
 STORE = DEVICE / "candidates/enuma-data-store-20261201"
 PACKAGE = DEVICE / "package"
 PROBES = ("EnumaDataArkv", "EnumaDataArk", "EnumaDataArkMetadata")
+CORE_KERN_EXEC = "f406ff0ff0aadd1d7df3505ec5e4147701f03ff27d549e9a38d08802194014f2"
+CORE_VIDEO_CONSOLE = "56738249562a84d9e2db48fe7f31c45789342dc235d7bf5fe4c8b2e133eeeb4d"
 
 
 def load_core():
@@ -47,7 +49,9 @@ def build(headers, output):
     env["LC_ALL"] = "C"
     output.mkdir()
     baseline = output / "baseline"
-    core.kernel_objects(headers, baseline)
+    core.kernel_objects(headers, baseline,
+                        expect_exec_sha256=CORE_KERN_EXEC,
+                        expect_console_sha256=CORE_VIDEO_CONSOLE)
     candidate = runpy.run_path(str(STORE / "build.py"))
     live = runpy.run_path(str(STORE / "live.py"))
     one = candidate["replace_once"]

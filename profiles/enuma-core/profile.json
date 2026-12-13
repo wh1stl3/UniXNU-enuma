@@ -3,205 +3,962 @@
   "status": "historical-input-baseline",
   "_comment": "Verified baselines are tied to a specific host; byte-for-byte reproduction across host upgrades is not guaranteed. Recheck critical tool hashes and rerun validation after toolchain upgrades. Warning-only directory tree digests participate in node and incremental-workspace cache keys.",
   "toolchain": "unixnu-linux LLVM 24; see individually pinned inputs",
-  "parameters": {"xnu_revision": "d8b80295118ef25ac3a784134bcf95cd8e88109f", "unixnu_revision": "693f5d9cae8a408dd18b39f3f9fdc4228c934241", "ramblock_revision": "4be2d7eb05ef5a98126c91e0302c149140c0e3e1", "iostorage_revision": "e45fbe30a7879e0b16e26dddb78538f1b00e0bff", "config": "ARM64 BCM2837 DEVELOPMENT iOS 17 BUILD_LTO=0"},
-  "source_trees": {"xnu": {"path": "/root/enuma-step10/offline-sources/xnu-b7545ced"}},
+  "parameters": {
+    "xnu_revision": "d8b80295118ef25ac3a784134bcf95cd8e88109f",
+    "unixnu_revision": "693f5d9cae8a408dd18b39f3f9fdc4228c934241",
+    "ramblock_revision": "4be2d7eb05ef5a98126c91e0302c149140c0e3e1",
+    "iostorage_revision": "e45fbe30a7879e0b16e26dddb78538f1b00e0bff",
+    "config": "ARM64 BCM2837 DEVELOPMENT iOS 17 BUILD_LTO=0"
+  },
+  "source_trees": {
+    "xnu": {
+      "path": "/root/enuma-step10/offline-sources/xnu-b7545ced"
+    }
+  },
   "nodes": {
     "headers": {
-      "command": ["python3", "-B", "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/scripts/enuma-core-node-20261202.py", "headers", "--output", "{out}/headers.tar"],
-      "inputs": [
-        {"path": "scripts/enuma-core-node-20261202.py", "sha256": "58923d3ce0a3b6c781191b1419c6c01a7861af59d1553115d9079e5a1f4e3920", "kind": "source"},
-        {"path": "profiles/enuma/regen.py", "kind": "source"},
-        {"tree": "xnu"},
-        {"path": "/root/enuma-step10/offline-sources/AvailabilityVersions-6928d18a", "sha256": "b691ed93a3ed7545446a57a34b49cc0cd02fcd6eb7951de8367f2efccce960a6", "kind": "external"},
-        {"path": "/root/enuma-step10/offline-sources/libplatform-0f31118b", "sha256": "b06d881a676820b38552df01b030c356b17ad8a07bf53f6aa0a8dfe856be5c94", "kind": "external"},
-        {"path": "/root/enuma-step10/offline-sources/libdispatch-d8f167ce", "sha256": "78cbec4b98f4264584e4c54dba3fcd069a1e08a578155560ac402a72162e01a9", "kind": "external"},
-        {"path": "/mnt/d/Code/PortingiOS/UniXNU/scripts", "sha256": "5b46271ee606d189bc1a3957ce79ef8ebe07d19b969a806b8df39fbcdeae1cb5", "kind": "source"},
-        {"path": "/mnt/d/Code/PortingiOS/UniXNU/profiles/arch/arm64/patches/xnu/series", "sha256": "9225f0543400d1c091e71d170e9d2783bc2a7dea0356a3f72a4b4fa110546ccd", "kind": "source"},
-        {"path": "/mnt/d/Code/PortingiOS/UniXNU/patches/xnu", "sha256": "bf8f82a06081bf57016b4ac88810b91fce0ffc14b9f5d16cc30aac09e949aab0", "kind": "patched-source"},
-        {"path": "/mnt/d/Code/PortingiOS/UniXNU/kits/XnuPrelink/patches", "sha256": "ea7c04253d48a633e147e3f6ff30487af9457a900af70b4240d2de28fb812f9b", "kind": "patched-source"},
-        {"path": "/mnt/d/Code/PortingiOS/enuma/UniXNU-sm8250-common/patches/xnu", "sha256": "51f31c2e3c2ef234e6d9a2c8ee7b819b7f73a5a0c13d86e151e9e38e4092ff53", "kind": "patched-source"},
-        {"path": "patches/xnu", "sha256": "fa6b1bb0a02e48ed7046bf9c6e5e31af7956ba502551f0f86a3d2052decb7d04", "kind": "patched-source"},
-        {"path": "patches/xnu/series", "sha256": "4d2d4f5aad69b31dd675760dc876a072e4252b9845b834d626aeab0cb1d8c353", "kind": "source"},
-        {"path": "patches/xnu/os-series", "sha256": "dd4d5b17b42e829e3c3104c5893f4585bf68c4e3155fe3dba92d7008d2256eaf", "kind": "source"},
-        {"path": "/opt/unixnu-linux", "pin": "tree", "sha256": "b4d2ba063b4579fbea32cde45775ce571b7b1537458206f28847a1981cfd8a12", "kind": "external"},
-        {"path": "/opt/unixnu-linux/llvm/bin/clang-24", "sha256": "ef33ad671b357e1542747fd6776e32c36b01c8ad08aa29fe9f95ff7804cca8f0", "kind": "external"},
-        {"path": "/opt/unixnu-linux/CommandLineTools/usr/bin/clang", "sha256": "f9374d4fee38f59f73f6f19c0fad2b0bf4bb5f65a6f74afb8820502368b4a96a", "kind": "external"},
-        {"path": "/opt/unixnu-linux/CommandLineTools/usr/bin/mig", "sha256": "72210518ef314ef0517869283f6fe1cf990844eefaa15e76c007f9b97d4abcdd", "kind": "external"},
-        {"path": "/opt/unixnu-linux/CommandLineTools/usr/libexec/migcom", "sha256": "2e02246b111cd5be58828fa69120fa29c188d8510e4368f76b2ab617aa912987", "kind": "external"},
-        {"path": "/opt/unixnu-linux/CommandLineTools/usr/bin/xnu-host-cc", "sha256": "72f992b68fe6446f80c8728ab78becf38b577e918f71291bc93443e11e117028", "kind": "external"},
-        {"path": "/usr/lib/llvm-14/bin/clang", "sha256": "31925065812631303cf9af9a30b2f56427d2102667a87a9fb4ba03a306104589", "kind": "external"},
-        {"path": "/usr/bin/ld", "sha256": "368d3dde114da59ee3344e4b96d5cdbfc39a363f6ede0abd16921af3c7cd9c16", "kind": "external"},
-        {"path": "/usr/bin/python3", "pin": "version", "version": "Python 3.10.12", "kind": "external"},
-        {"path": "/usr/bin/git", "pin": "version", "version": "git version 2.34.1", "kind": "external"},
-        {"path": "/usr/bin/rsync", "sha256": "29018a14e97133311e2d3126c8fd226d9fe960c8a86b8bfb0d1fe5c003943131", "kind": "external"},
-        {"path": "/usr/bin/make", "pin": "version", "version": "GNU Make 4.3", "kind": "external"},
-        {"path": "/usr/bin/cmake", "pin": "version", "version": "cmake version 3.22.1", "kind": "external"},
-        {"path": "/usr/bin/ninja", "pin": "version", "version": "1.10.1", "kind": "external"},
-        {"path": "/usr/bin/unifdef", "pin": "content", "sha256": "c105b135697557b989295233bdfbbf1c32c56df660e806f9c7fc893472862450", "kind": "external"},
-        {"path": "/usr/local/bin/unifdef", "sha256": "e1fb72e41d56a51890f44c8d3972d0499ce251ab36e01dade9c3d8b45869da35", "kind": "external"},
-        {"path": "inputs/enuma-core-ext/.cache/sources/xnu-driverkit-10063.121.3.json", "sha256": "2ccb2705ea689165d1bc93cfc5b08be705f0b0cd740bf44caf45416489fe7aa1", "kind": "external"},
-        {"path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/71c98a84650a7da3c66618d4306852d3df1c4d60", "sha256": "8dd82930c349cde7023a05281ffb4d76823f20617bc5c45e7733a5688bc3d02d", "kind": "external"},
-        {"path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/f4c43e837eab552e6e308896775dd3b96656fe29", "sha256": "0b322a2b4d81de7346c121c66512828aa3e8a9d9c3a8bc910ab29f548020f958", "kind": "external"},
-        {"path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/7ffc6b73e32ba98616e35c999945d367d2b8751d", "sha256": "3463c83ffccead1f69c474d0d0ffcb5389cdcff923236d35600e31bcdbd229ce", "kind": "external"},
-        {"path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/dd81759a416ba5cc3b5f6b79f843554765053c22", "sha256": "d6b1a66d6e5933416e025efada06367fe15e642b9120eb0c24c13196a76e705f", "kind": "external"},
-        {"path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/e36d37b374d1443c7721ade372a92ccc60d1d129", "sha256": "4767dd8a847d4b7dcff0b74c7a67013f0462f3ea6313e5a483f49fe046f93ab1", "kind": "external"},
-        {"path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/661b05e764addaf97bee13e5f935b85aac3855da", "sha256": "f79e7bf7b97a1afbcb9023a2bc97d4ec3a969182f0dc36d4b9ccc841196266ad", "kind": "external"},
-        {"path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/e413229b982880b91350e82520e4aaa6dfd18124", "sha256": "69c9ba2a35afe782a6de410698ff23d70c11a466b6278fd201153a9c0470f157", "kind": "external"},
-        {"path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/4467f6b6ff2ff3e50f495bcfce751adb82bd72a4", "sha256": "d716a3328942cc179f58c92768e9358e9a90b5a31049a6f4a78ce1f96e0b4f62", "kind": "external"},
-        {"path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/6ea9b1340603fbb5edf7072a276650aed2223f58", "sha256": "9ac2ff2dd2700bde779b1eac359bc3ad252c1743b0b2a51bff8666c4601238df", "kind": "external"},
-        {"path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/04c4df48c508f6c9c1a3f53fbb613130ede06b2f", "sha256": "fa359f42f2ee59354d571fdf9901faaaff9ebd23a34a87386d1cfdd390c24db6", "kind": "external"},
-        {"path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/57e102743d6f6039a27a6ff8310e9ce63d878d0e", "sha256": "2941818ae1b1456aed888f6cf420aadd7da7aca3b3c3506f34913b113cc60292", "kind": "external"},
-        {"path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/fe060a6d72a9f6930071a701caf162d9bf275fff", "sha256": "4354d784f1ebbd393d83df839d21def8329a34a9641d12ad4763843510c8d4e9", "kind": "external"},
-        {"path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/4c7de13f1a5bfe6d130413bde4c9c3de444a93ad", "sha256": "29339515720513ba48414eae0869e80ae1d82bfec28d6b9692dc029d4e9f4255", "kind": "external"},
-        {"path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/9613279e9841fef46f10398d4d5ac0d2c44a589a", "sha256": "40c619ee9a64a23e6a7ba662c83348ab6d7b5cd1199a8a8271db43970491750f", "kind": "external"},
-        {"path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/02fff0602846c259670822c9766424c106ea6a2b", "sha256": "6bf35433d7fab3ea45dd0e19dd0998f59974bf87b2cf2b661be9d45ab3789d24", "kind": "external"},
-        {"path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/1d14efdeb7370869d2360a100ff07125c3055119", "sha256": "c7b422e473562a7ecf5345bd4f739f7cfbfbcf4c7906fe7d6092675f4c12a5fd", "kind": "external"},
-        {"path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/1d4759b1ab36d76e7604adce3939ef5b6a56d12f", "sha256": "24fd13492d10747f8b4f00a7cb5b8973fcf3e3aa780e8c4ce3bf3a4bbc897d7b", "kind": "external"},
-        {"path": "inputs/enuma-core-ext/.cache/sources/xnu-driverkit-crypto-10063.121.3.json", "sha256": "993573f2d25772d3200237e2755525b5e0c7b721294028546cafdf7e54a242e1", "kind": "external"},
-        {"path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/9e962a873c50d4bb5d37fb8e333c77985bbe532e", "sha256": "e217855801b7232726d8e877bd74d07b626b0007193c697d7d976ed949dd6049", "kind": "external"},
-        {"path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/4ecd947d7a61464543059eb6265ec4cc548c84f6", "sha256": "1f33a28ac6fb819ae949ac90d93652e1aa85d76cb149b7d264613d8eea981f1e", "kind": "external"},
-        {"path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/706d10f88a499090bbd9fe2b03b4028a6069f7ca", "sha256": "d84151b54492a1988c68d9a220bd8eccdbc9040bc0498521bfafe90facc8f3ac", "kind": "external"},
-        {"path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/2e93f35d7cc6766f0996014362a7b6c57fa14f19", "sha256": "bf0d9f345cc763fe926d7b9394585df445df146d2f4bc1a844727c8033d2fb94", "kind": "external"},
-        {"path": "inputs/enuma-core-ext/.cache/sources/xnu-trustcache-8796.101.5.json", "sha256": "e2f64e0ab0110a4db00be63640017baaea7b20c191d6cbc672dd50db9f230a62", "kind": "external"},
-        {"path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/d13cddf36560638696223559c210797fa0442f5d", "sha256": "a8e2994a5b6ec61e3aaab6516d82041f629322a76bb4ee1339a172aaea14417a", "kind": "external"},
-        {"path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/16b684e219975b21f954813cad13bc243d2f6fe0", "sha256": "03e945ba48a3b3400012d42fc1b97fb70bc59835985c2921e8173369e40301bf", "kind": "external"},
-        {"path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/440a53c4f85a025155a9ac408b4f31acf04089d8", "sha256": "d15cae97bb0c7cfa690b6ffa71805c7aa0c774e7c0bd23095d6684f564674b44", "kind": "external"},
-        {"path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/f3412f3869c69d1d2e40a0f8883aa9e3f5b3c7ae", "sha256": "68f179189fb0f5e37f6898c8a0daa80e44b4a05c5a7834e4ae68e05f1ef99c4a", "kind": "external"},
-        {"path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/d93e8b09336ea508a968c563f2b2483e074e3cd4", "sha256": "bb46daeff6efe7a7bc701741cbc73690b3ee5036aeac7096cbf269b751f0d1d3", "kind": "external"}
+      "command": [
+        "python3",
+        "-B",
+        "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/scripts/enuma-core-node-20261202.py",
+        "headers",
+        "--output",
+        "{out}/headers.tar"
       ],
-      "outputs": ["{out}/headers.tar"]
+      "inputs": [
+        {
+          "path": "scripts/enuma-core-node-20261202.py",
+          "sha256": "cb492b3018e6a013ba668313331ab4c500de939dfe059d19806214e7c41c4923",
+          "kind": "source"
+        },
+        {
+          "path": "profiles/enuma/regen.py",
+          "kind": "source"
+        },
+        {
+          "tree": "xnu"
+        },
+        {
+          "path": "/root/enuma-step10/offline-sources/AvailabilityVersions-6928d18a",
+          "sha256": "b691ed93a3ed7545446a57a34b49cc0cd02fcd6eb7951de8367f2efccce960a6",
+          "kind": "external"
+        },
+        {
+          "path": "/root/enuma-step10/offline-sources/libplatform-0f31118b",
+          "sha256": "b06d881a676820b38552df01b030c356b17ad8a07bf53f6aa0a8dfe856be5c94",
+          "kind": "external"
+        },
+        {
+          "path": "/root/enuma-step10/offline-sources/libdispatch-d8f167ce",
+          "sha256": "78cbec4b98f4264584e4c54dba3fcd069a1e08a578155560ac402a72162e01a9",
+          "kind": "external"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/scripts",
+          "sha256": "5b46271ee606d189bc1a3957ce79ef8ebe07d19b969a806b8df39fbcdeae1cb5",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/profiles/arch/arm64/patches/xnu/series",
+          "sha256": "9225f0543400d1c091e71d170e9d2783bc2a7dea0356a3f72a4b4fa110546ccd",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/patches/xnu",
+          "sha256": "bf8f82a06081bf57016b4ac88810b91fce0ffc14b9f5d16cc30aac09e949aab0",
+          "kind": "patched-source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/XnuPrelink/patches",
+          "sha256": "ea7c04253d48a633e147e3f6ff30487af9457a900af70b4240d2de28fb812f9b",
+          "kind": "patched-source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/enuma/UniXNU-sm8250-common/patches/xnu",
+          "sha256": "51f31c2e3c2ef234e6d9a2c8ee7b819b7f73a5a0c13d86e151e9e38e4092ff53",
+          "kind": "patched-source"
+        },
+        {
+          "path": "patches/xnu",
+          "sha256": "fa6b1bb0a02e48ed7046bf9c6e5e31af7956ba502551f0f86a3d2052decb7d04",
+          "kind": "patched-source"
+        },
+        {
+          "path": "patches/xnu/series",
+          "sha256": "4d2d4f5aad69b31dd675760dc876a072e4252b9845b834d626aeab0cb1d8c353",
+          "kind": "source"
+        },
+        {
+          "path": "patches/xnu/os-series",
+          "sha256": "dd4d5b17b42e829e3c3104c5893f4585bf68c4e3155fe3dba92d7008d2256eaf",
+          "kind": "source"
+        },
+        {
+          "path": "/opt/unixnu-linux",
+          "pin": "tree",
+          "sha256": "b4d2ba063b4579fbea32cde45775ce571b7b1537458206f28847a1981cfd8a12",
+          "kind": "external"
+        },
+        {
+          "path": "/opt/unixnu-linux/llvm/bin/clang-24",
+          "sha256": "ef33ad671b357e1542747fd6776e32c36b01c8ad08aa29fe9f95ff7804cca8f0",
+          "kind": "external"
+        },
+        {
+          "path": "/opt/unixnu-linux/CommandLineTools/usr/bin/clang",
+          "sha256": "f9374d4fee38f59f73f6f19c0fad2b0bf4bb5f65a6f74afb8820502368b4a96a",
+          "kind": "external"
+        },
+        {
+          "path": "/opt/unixnu-linux/CommandLineTools/usr/bin/mig",
+          "sha256": "72210518ef314ef0517869283f6fe1cf990844eefaa15e76c007f9b97d4abcdd",
+          "kind": "external"
+        },
+        {
+          "path": "/opt/unixnu-linux/CommandLineTools/usr/libexec/migcom",
+          "sha256": "2e02246b111cd5be58828fa69120fa29c188d8510e4368f76b2ab617aa912987",
+          "kind": "external"
+        },
+        {
+          "path": "/opt/unixnu-linux/CommandLineTools/usr/bin/xnu-host-cc",
+          "sha256": "72f992b68fe6446f80c8728ab78becf38b577e918f71291bc93443e11e117028",
+          "kind": "external"
+        },
+        {
+          "path": "/usr/lib/llvm-14/bin/clang",
+          "sha256": "31925065812631303cf9af9a30b2f56427d2102667a87a9fb4ba03a306104589",
+          "kind": "external"
+        },
+        {
+          "path": "/usr/bin/ld",
+          "sha256": "368d3dde114da59ee3344e4b96d5cdbfc39a363f6ede0abd16921af3c7cd9c16",
+          "kind": "external"
+        },
+        {
+          "path": "/usr/bin/python3",
+          "pin": "version",
+          "version": "Python 3.10.12",
+          "kind": "external"
+        },
+        {
+          "path": "/usr/bin/git",
+          "pin": "version",
+          "version": "git version 2.34.1",
+          "kind": "external"
+        },
+        {
+          "path": "/usr/bin/rsync",
+          "sha256": "29018a14e97133311e2d3126c8fd226d9fe960c8a86b8bfb0d1fe5c003943131",
+          "kind": "external"
+        },
+        {
+          "path": "/usr/bin/make",
+          "pin": "version",
+          "version": "GNU Make 4.3",
+          "kind": "external"
+        },
+        {
+          "path": "/usr/bin/cmake",
+          "pin": "version",
+          "version": "cmake version 3.22.1",
+          "kind": "external"
+        },
+        {
+          "path": "/usr/bin/ninja",
+          "pin": "version",
+          "version": "1.10.1",
+          "kind": "external"
+        },
+        {
+          "path": "/usr/bin/unifdef",
+          "pin": "content",
+          "sha256": "c105b135697557b989295233bdfbbf1c32c56df660e806f9c7fc893472862450",
+          "kind": "external"
+        },
+        {
+          "path": "/usr/local/bin/unifdef",
+          "sha256": "e1fb72e41d56a51890f44c8d3972d0499ce251ab36e01dade9c3d8b45869da35",
+          "kind": "external"
+        },
+        {
+          "path": "inputs/enuma-core-ext/.cache/sources/xnu-driverkit-10063.121.3.json",
+          "sha256": "2ccb2705ea689165d1bc93cfc5b08be705f0b0cd740bf44caf45416489fe7aa1",
+          "kind": "external"
+        },
+        {
+          "path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/71c98a84650a7da3c66618d4306852d3df1c4d60",
+          "sha256": "8dd82930c349cde7023a05281ffb4d76823f20617bc5c45e7733a5688bc3d02d",
+          "kind": "external"
+        },
+        {
+          "path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/f4c43e837eab552e6e308896775dd3b96656fe29",
+          "sha256": "0b322a2b4d81de7346c121c66512828aa3e8a9d9c3a8bc910ab29f548020f958",
+          "kind": "external"
+        },
+        {
+          "path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/7ffc6b73e32ba98616e35c999945d367d2b8751d",
+          "sha256": "3463c83ffccead1f69c474d0d0ffcb5389cdcff923236d35600e31bcdbd229ce",
+          "kind": "external"
+        },
+        {
+          "path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/dd81759a416ba5cc3b5f6b79f843554765053c22",
+          "sha256": "d6b1a66d6e5933416e025efada06367fe15e642b9120eb0c24c13196a76e705f",
+          "kind": "external"
+        },
+        {
+          "path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/e36d37b374d1443c7721ade372a92ccc60d1d129",
+          "sha256": "4767dd8a847d4b7dcff0b74c7a67013f0462f3ea6313e5a483f49fe046f93ab1",
+          "kind": "external"
+        },
+        {
+          "path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/661b05e764addaf97bee13e5f935b85aac3855da",
+          "sha256": "f79e7bf7b97a1afbcb9023a2bc97d4ec3a969182f0dc36d4b9ccc841196266ad",
+          "kind": "external"
+        },
+        {
+          "path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/e413229b982880b91350e82520e4aaa6dfd18124",
+          "sha256": "69c9ba2a35afe782a6de410698ff23d70c11a466b6278fd201153a9c0470f157",
+          "kind": "external"
+        },
+        {
+          "path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/4467f6b6ff2ff3e50f495bcfce751adb82bd72a4",
+          "sha256": "d716a3328942cc179f58c92768e9358e9a90b5a31049a6f4a78ce1f96e0b4f62",
+          "kind": "external"
+        },
+        {
+          "path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/6ea9b1340603fbb5edf7072a276650aed2223f58",
+          "sha256": "9ac2ff2dd2700bde779b1eac359bc3ad252c1743b0b2a51bff8666c4601238df",
+          "kind": "external"
+        },
+        {
+          "path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/04c4df48c508f6c9c1a3f53fbb613130ede06b2f",
+          "sha256": "fa359f42f2ee59354d571fdf9901faaaff9ebd23a34a87386d1cfdd390c24db6",
+          "kind": "external"
+        },
+        {
+          "path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/57e102743d6f6039a27a6ff8310e9ce63d878d0e",
+          "sha256": "2941818ae1b1456aed888f6cf420aadd7da7aca3b3c3506f34913b113cc60292",
+          "kind": "external"
+        },
+        {
+          "path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/fe060a6d72a9f6930071a701caf162d9bf275fff",
+          "sha256": "4354d784f1ebbd393d83df839d21def8329a34a9641d12ad4763843510c8d4e9",
+          "kind": "external"
+        },
+        {
+          "path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/4c7de13f1a5bfe6d130413bde4c9c3de444a93ad",
+          "sha256": "29339515720513ba48414eae0869e80ae1d82bfec28d6b9692dc029d4e9f4255",
+          "kind": "external"
+        },
+        {
+          "path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/9613279e9841fef46f10398d4d5ac0d2c44a589a",
+          "sha256": "40c619ee9a64a23e6a7ba662c83348ab6d7b5cd1199a8a8271db43970491750f",
+          "kind": "external"
+        },
+        {
+          "path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/02fff0602846c259670822c9766424c106ea6a2b",
+          "sha256": "6bf35433d7fab3ea45dd0e19dd0998f59974bf87b2cf2b661be9d45ab3789d24",
+          "kind": "external"
+        },
+        {
+          "path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/1d14efdeb7370869d2360a100ff07125c3055119",
+          "sha256": "c7b422e473562a7ecf5345bd4f739f7cfbfbcf4c7906fe7d6092675f4c12a5fd",
+          "kind": "external"
+        },
+        {
+          "path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/1d4759b1ab36d76e7604adce3939ef5b6a56d12f",
+          "sha256": "24fd13492d10747f8b4f00a7cb5b8973fcf3e3aa780e8c4ce3bf3a4bbc897d7b",
+          "kind": "external"
+        },
+        {
+          "path": "inputs/enuma-core-ext/.cache/sources/xnu-driverkit-crypto-10063.121.3.json",
+          "sha256": "993573f2d25772d3200237e2755525b5e0c7b721294028546cafdf7e54a242e1",
+          "kind": "external"
+        },
+        {
+          "path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/9e962a873c50d4bb5d37fb8e333c77985bbe532e",
+          "sha256": "e217855801b7232726d8e877bd74d07b626b0007193c697d7d976ed949dd6049",
+          "kind": "external"
+        },
+        {
+          "path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/4ecd947d7a61464543059eb6265ec4cc548c84f6",
+          "sha256": "1f33a28ac6fb819ae949ac90d93652e1aa85d76cb149b7d264613d8eea981f1e",
+          "kind": "external"
+        },
+        {
+          "path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/706d10f88a499090bbd9fe2b03b4028a6069f7ca",
+          "sha256": "d84151b54492a1988c68d9a220bd8eccdbc9040bc0498521bfafe90facc8f3ac",
+          "kind": "external"
+        },
+        {
+          "path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/2e93f35d7cc6766f0996014362a7b6c57fa14f19",
+          "sha256": "bf0d9f345cc763fe926d7b9394585df445df146d2f4bc1a844727c8033d2fb94",
+          "kind": "external"
+        },
+        {
+          "path": "inputs/enuma-core-ext/.cache/sources/xnu-trustcache-8796.101.5.json",
+          "sha256": "e2f64e0ab0110a4db00be63640017baaea7b20c191d6cbc672dd50db9f230a62",
+          "kind": "external"
+        },
+        {
+          "path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/d13cddf36560638696223559c210797fa0442f5d",
+          "sha256": "a8e2994a5b6ec61e3aaab6516d82041f629322a76bb4ee1339a172aaea14417a",
+          "kind": "external"
+        },
+        {
+          "path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/16b684e219975b21f954813cad13bc243d2f6fe0",
+          "sha256": "03e945ba48a3b3400012d42fc1b97fb70bc59835985c2921e8173369e40301bf",
+          "kind": "external"
+        },
+        {
+          "path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/440a53c4f85a025155a9ac408b4f31acf04089d8",
+          "sha256": "d15cae97bb0c7cfa690b6ffa71805c7aa0c774e7c0bd23095d6684f564674b44",
+          "kind": "external"
+        },
+        {
+          "path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/f3412f3869c69d1d2e40a0f8883aa9e3f5b3c7ae",
+          "sha256": "68f179189fb0f5e37f6898c8a0daa80e44b4a05c5a7834e4ae68e05f1ef99c4a",
+          "kind": "external"
+        },
+        {
+          "path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/d93e8b09336ea508a968c563f2b2483e074e3cd4",
+          "sha256": "bb46daeff6efe7a7bc701741cbc73690b3ee5036aeac7096cbf269b751f0d1d3",
+          "kind": "external"
+        }
+      ],
+      "outputs": [
+        "{out}/headers.tar"
+      ]
     },
     "shengufs": {
-      "command": ["python3", "-B", "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/scripts/enuma-core-node-20261202.py", "shengufs", "--headers", "{node:headers}", "--output", "{out}/result"],
-      "inputs": [
-        {"node": "headers", "kind": "generated"},
-        {"path": "scripts/enuma-core-node-20261202.py", "sha256": "58923d3ce0a3b6c781191b1419c6c01a7861af59d1553115d9079e5a1f4e3920", "kind": "source"},
-        {"path": "scripts/rebuild-sheng-ufs-generated-20261202.py", "sha256": "18a68eddcf5454937e4a56cb627f9d644de1892c97752244a6b7cd1748d2fc75", "kind": "source"},
-        {"path": "/opt/unixnu-linux", "pin": "tree", "sha256": "b4d2ba063b4579fbea32cde45775ce571b7b1537458206f28847a1981cfd8a12", "kind": "external"},
-        {"path": "/opt/unixnu-linux/llvm/bin/clang-24", "sha256": "ef33ad671b357e1542747fd6776e32c36b01c8ad08aa29fe9f95ff7804cca8f0", "kind": "external"},
-        {"path": "/usr/bin/python3", "pin": "version", "version": "Python 3.10.12", "kind": "external"},
-        {"path": "candidates/shengufs-r64-source-20261129/Source", "sha256": "d0369187113026635769ba3d38a2bd1faa27f36141a816c9f065215bf0f7bac6", "kind": "source"},
-        {"path": "/mnt/d/Code/PortingiOS/UniXNU/kits/VerifiedRoot/include/verified_root.h", "sha256": "fef4bdbd541734041c1bd6456cb5aeccb1a1b1fa5912eecf1b8f61bf03d954d4", "kind": "source"},
-        {"path": "/mnt/d/Code/PortingiOS/UniXNU/drivers/VirtioMmioBlock/VerifiedBlockPolicy.h", "sha256": "61788332a5548eb32c9b6f78a30c2a52ac9ea1c2763e979cfd8d9c82f73fc9bf", "kind": "source"},
-        {"path": "/usr/bin/llvm-ar", "pin": "version", "version": "Ubuntu LLVM version 14.0.0", "kind": "external"},
-        {"path": "/root/enuma-step10/offline-sources/IOStorageFamily-67f9003c/IOBlockStorageDevice.h", "sha256": "afe6609327355c84a70f764c55291d41931e47dedbfb49dc9a2b3601902cdd9c", "kind": "external"},
-        {"path": "/root/enuma-step10/offline-sources/IOStorageFamily-67f9003c/IOStorageDeviceCharacteristics.h", "sha256": "eb054c1ac78d6d893b1c60221aeedad4edddec735836a76924aef722469b2be4", "kind": "external"},
-        {"path": "/root/enuma-step10/offline-sources/IOStorageFamily-67f9003c/IOStorageProtocolCharacteristics.h", "sha256": "704a61da21588227bda6e0fdacadf24e763fe36ff2e215da47b7d922cd619649", "kind": "external"},
-        {"path": "/root/enuma-step10/offline-sources/IOStorageFamily-67f9003c/IOStorageControllerCharacteristics.h", "sha256": "5a187d3e33b5a45d1a55b798d80b2973ea5da1b55735f7a6bef5acec024fc844", "kind": "external"},
-        {"path": "/root/enuma-step10/offline-sources/IOStorageFamily-67f9003c/IOMedia.h", "sha256": "f8d96b002ec37bdc32e8b715394b8324e399f73ede88ac5d2d9770780e7a3bab", "kind": "external"},
-        {"path": "/root/enuma-step10/offline-sources/IOStorageFamily-67f9003c/IOStorage.h", "sha256": "9f8125d6b4fc3915185960f571ba5007ff59bbad362199dddd67c005b294f540", "kind": "external"}
+      "command": [
+        "python3",
+        "-B",
+        "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/scripts/enuma-core-node-20261202.py",
+        "shengufs",
+        "--headers",
+        "{node:headers}",
+        "--output",
+        "{out}/result"
       ],
-      "outputs": ["{out}/result/libShengUfs.a"]
+      "inputs": [
+        {
+          "node": "headers",
+          "kind": "generated"
+        },
+        {
+          "path": "scripts/enuma-core-node-20261202.py",
+          "sha256": "cb492b3018e6a013ba668313331ab4c500de939dfe059d19806214e7c41c4923",
+          "kind": "source"
+        },
+        {
+          "path": "scripts/rebuild-sheng-ufs-generated-20261202.py",
+          "sha256": "18a68eddcf5454937e4a56cb627f9d644de1892c97752244a6b7cd1748d2fc75",
+          "kind": "source"
+        },
+        {
+          "path": "/opt/unixnu-linux",
+          "pin": "tree",
+          "sha256": "b4d2ba063b4579fbea32cde45775ce571b7b1537458206f28847a1981cfd8a12",
+          "kind": "external"
+        },
+        {
+          "path": "/opt/unixnu-linux/llvm/bin/clang-24",
+          "sha256": "ef33ad671b357e1542747fd6776e32c36b01c8ad08aa29fe9f95ff7804cca8f0",
+          "kind": "external"
+        },
+        {
+          "path": "/usr/bin/python3",
+          "pin": "version",
+          "version": "Python 3.10.12",
+          "kind": "external"
+        },
+        {
+          "path": "candidates/shengufs-r64-source-20261129/Source",
+          "sha256": "d0369187113026635769ba3d38a2bd1faa27f36141a816c9f065215bf0f7bac6",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/VerifiedRoot/include/verified_root.h",
+          "sha256": "fef4bdbd541734041c1bd6456cb5aeccb1a1b1fa5912eecf1b8f61bf03d954d4",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/drivers/VirtioMmioBlock/VerifiedBlockPolicy.h",
+          "sha256": "61788332a5548eb32c9b6f78a30c2a52ac9ea1c2763e979cfd8d9c82f73fc9bf",
+          "kind": "source"
+        },
+        {
+          "path": "/usr/bin/llvm-ar",
+          "pin": "version",
+          "version": "Ubuntu LLVM version 14.0.0",
+          "kind": "external"
+        },
+        {
+          "path": "/root/enuma-step10/offline-sources/IOStorageFamily-67f9003c/IOBlockStorageDevice.h",
+          "sha256": "afe6609327355c84a70f764c55291d41931e47dedbfb49dc9a2b3601902cdd9c",
+          "kind": "external"
+        },
+        {
+          "path": "/root/enuma-step10/offline-sources/IOStorageFamily-67f9003c/IOStorageDeviceCharacteristics.h",
+          "sha256": "eb054c1ac78d6d893b1c60221aeedad4edddec735836a76924aef722469b2be4",
+          "kind": "external"
+        },
+        {
+          "path": "/root/enuma-step10/offline-sources/IOStorageFamily-67f9003c/IOStorageProtocolCharacteristics.h",
+          "sha256": "704a61da21588227bda6e0fdacadf24e763fe36ff2e215da47b7d922cd619649",
+          "kind": "external"
+        },
+        {
+          "path": "/root/enuma-step10/offline-sources/IOStorageFamily-67f9003c/IOStorageControllerCharacteristics.h",
+          "sha256": "5a187d3e33b5a45d1a55b798d80b2973ea5da1b55735f7a6bef5acec024fc844",
+          "kind": "external"
+        },
+        {
+          "path": "/root/enuma-step10/offline-sources/IOStorageFamily-67f9003c/IOMedia.h",
+          "sha256": "f8d96b002ec37bdc32e8b715394b8324e399f73ede88ac5d2d9770780e7a3bab",
+          "kind": "external"
+        },
+        {
+          "path": "/root/enuma-step10/offline-sources/IOStorageFamily-67f9003c/IOStorage.h",
+          "sha256": "9f8125d6b4fc3915185960f571ba5007ff59bbad362199dddd67c005b294f540",
+          "kind": "external"
+        }
+      ],
+      "outputs": [
+        "{out}/result/libShengUfs.a"
+      ],
+      "expected_outputs": {
+        "{out}/result/libShengUfs.a": "17b1d5727340b3bbd71f1928f906bc67afe184cc2275ea82662a8a18b5c15cdd"
+      }
     },
     "ramblock": {
-      "command": ["python3", "-B", "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/scripts/enuma-core-node-20261202.py", "ramblock", "--headers", "{node:headers}", "--output", "{out}/result"],
-      "inputs": [
-        {"node": "headers", "kind": "generated"},
-        {"path": "scripts/enuma-core-node-20261202.py", "sha256": "58923d3ce0a3b6c781191b1419c6c01a7861af59d1553115d9079e5a1f4e3920", "kind": "source"},
-        {"path": "scripts/rebuild-sheng-ufs-generated-20261202.py", "sha256": "18a68eddcf5454937e4a56cb627f9d644de1892c97752244a6b7cd1748d2fc75", "kind": "source"},
-        {"path": "scripts/rebuild-ramblock-patched-20261202.py", "sha256": "51fd71cbd16d686c24122d27834f31db553f48d10f2334bdaafcbe76ef0da903", "kind": "source"},
-        {"path": "/opt/unixnu-linux", "pin": "tree", "sha256": "b4d2ba063b4579fbea32cde45775ce571b7b1537458206f28847a1981cfd8a12", "kind": "external"},
-        {"path": "/opt/unixnu-linux/llvm/bin/clang-24", "sha256": "ef33ad671b357e1542747fd6776e32c36b01c8ad08aa29fe9f95ff7804cca8f0", "kind": "external"},
-        {"path": "/usr/bin/python3", "pin": "version", "version": "Python 3.10.12", "kind": "external"},
-        {"path": "/mnt/d/Code/PortingiOS/UniXNU/drivers/RamBlock/NativeRamBlock.cpp", "sha256": "b8be57091a0657c41fb12d22c70e4821096209e84533e1602e69e9faadbd8d59", "kind": "source"},
-        {"path": "/mnt/d/Code/PortingiOS/UniXNU/drivers/RamBlock/DirectDisk.h", "sha256": "c17bcf4f740b3d440555e24b9c37d8c95c9313e6c515c1a4894e4876f984764c", "kind": "source"},
-        {"path": "/mnt/d/Code/PortingiOS/UniXNU/drivers/RamBlock/PersistOverlay.h", "sha256": "5b74d81d5f31743624893377b0e037ffeea0cc30caad880c8209e57d79adca83", "kind": "source"},
-        {"path": "/mnt/d/Code/PortingiOS/UniXNU/drivers/RamBlock/SeedDisk.h", "sha256": "e7ec7ef9e6720c18b83a6c79c2f9df07d33013c4a3704d5087f0d699ff207b53", "kind": "source"},
-        {"path": "/mnt/d/Code/PortingiOS/UniXNU/drivers/RamBlock/SparseDisk.h", "sha256": "0875c5bcef4aa7676e622e9e1e00a2eac22647d306d2751bb2afbf7923204729", "kind": "source"},
-        {"path": "/root/enuma-step10/offline-sources/IOStorageFamily-67f9003c/IOBlockStorageDevice.h", "sha256": "afe6609327355c84a70f764c55291d41931e47dedbfb49dc9a2b3601902cdd9c", "kind": "external"},
-        {"path": "/root/enuma-step10/offline-sources/IOStorageFamily-67f9003c/IOStorageDeviceCharacteristics.h", "sha256": "eb054c1ac78d6d893b1c60221aeedad4edddec735836a76924aef722469b2be4", "kind": "external"},
-        {"path": "/root/enuma-step10/offline-sources/IOStorageFamily-67f9003c/IOStorageProtocolCharacteristics.h", "sha256": "704a61da21588227bda6e0fdacadf24e763fe36ff2e215da47b7d922cd619649", "kind": "external"},
-        {"path": "/root/enuma-step10/offline-sources/IOStorageFamily-67f9003c/IOStorageControllerCharacteristics.h", "sha256": "5a187d3e33b5a45d1a55b798d80b2973ea5da1b55735f7a6bef5acec024fc844", "kind": "external"},
-        {"path": "/root/enuma-step10/offline-sources/IOStorageFamily-67f9003c/IOMedia.h", "sha256": "f8d96b002ec37bdc32e8b715394b8324e399f73ede88ac5d2d9770780e7a3bab", "kind": "external"},
-        {"path": "/root/enuma-step10/offline-sources/IOStorageFamily-67f9003c/IOStorage.h", "sha256": "9f8125d6b4fc3915185960f571ba5007ff59bbad362199dddd67c005b294f540", "kind": "external"},
-        {"path": "patches/isolated/ramblock-big-seed-mode1-20261202.patch", "sha256": "dbdb426bbec86396f51ada549c62e176eed28495bb31451b55b4f482c240e3da", "kind": "patched-source"},
-        {"path": "/usr/bin/patch", "pin": "version", "version": "GNU patch 2.7.6", "kind": "external"}
+      "command": [
+        "python3",
+        "-B",
+        "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/scripts/enuma-core-node-20261202.py",
+        "ramblock",
+        "--headers",
+        "{node:headers}",
+        "--output",
+        "{out}/result"
       ],
-      "outputs": ["{out}/result/NativeRamBlock.o"]
+      "inputs": [
+        {
+          "node": "headers",
+          "kind": "generated"
+        },
+        {
+          "path": "scripts/enuma-core-node-20261202.py",
+          "sha256": "cb492b3018e6a013ba668313331ab4c500de939dfe059d19806214e7c41c4923",
+          "kind": "source"
+        },
+        {
+          "path": "scripts/rebuild-sheng-ufs-generated-20261202.py",
+          "sha256": "18a68eddcf5454937e4a56cb627f9d644de1892c97752244a6b7cd1748d2fc75",
+          "kind": "source"
+        },
+        {
+          "path": "scripts/rebuild-ramblock-patched-20261202.py",
+          "sha256": "21a6466c5daeef9f5556246e8e872d316c20ec126cd0be2fc74058c05dffe7d9",
+          "kind": "source"
+        },
+        {
+          "path": "/opt/unixnu-linux",
+          "pin": "tree",
+          "sha256": "b4d2ba063b4579fbea32cde45775ce571b7b1537458206f28847a1981cfd8a12",
+          "kind": "external"
+        },
+        {
+          "path": "/opt/unixnu-linux/llvm/bin/clang-24",
+          "sha256": "ef33ad671b357e1542747fd6776e32c36b01c8ad08aa29fe9f95ff7804cca8f0",
+          "kind": "external"
+        },
+        {
+          "path": "/usr/bin/python3",
+          "pin": "version",
+          "version": "Python 3.10.12",
+          "kind": "external"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/drivers/RamBlock/NativeRamBlock.cpp",
+          "sha256": "b8be57091a0657c41fb12d22c70e4821096209e84533e1602e69e9faadbd8d59",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/drivers/RamBlock/DirectDisk.h",
+          "sha256": "c17bcf4f740b3d440555e24b9c37d8c95c9313e6c515c1a4894e4876f984764c",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/drivers/RamBlock/PersistOverlay.h",
+          "sha256": "5b74d81d5f31743624893377b0e037ffeea0cc30caad880c8209e57d79adca83",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/drivers/RamBlock/SeedDisk.h",
+          "sha256": "e7ec7ef9e6720c18b83a6c79c2f9df07d33013c4a3704d5087f0d699ff207b53",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/drivers/RamBlock/SparseDisk.h",
+          "sha256": "0875c5bcef4aa7676e622e9e1e00a2eac22647d306d2751bb2afbf7923204729",
+          "kind": "source"
+        },
+        {
+          "path": "/root/enuma-step10/offline-sources/IOStorageFamily-67f9003c/IOBlockStorageDevice.h",
+          "sha256": "afe6609327355c84a70f764c55291d41931e47dedbfb49dc9a2b3601902cdd9c",
+          "kind": "external"
+        },
+        {
+          "path": "/root/enuma-step10/offline-sources/IOStorageFamily-67f9003c/IOStorageDeviceCharacteristics.h",
+          "sha256": "eb054c1ac78d6d893b1c60221aeedad4edddec735836a76924aef722469b2be4",
+          "kind": "external"
+        },
+        {
+          "path": "/root/enuma-step10/offline-sources/IOStorageFamily-67f9003c/IOStorageProtocolCharacteristics.h",
+          "sha256": "704a61da21588227bda6e0fdacadf24e763fe36ff2e215da47b7d922cd619649",
+          "kind": "external"
+        },
+        {
+          "path": "/root/enuma-step10/offline-sources/IOStorageFamily-67f9003c/IOStorageControllerCharacteristics.h",
+          "sha256": "5a187d3e33b5a45d1a55b798d80b2973ea5da1b55735f7a6bef5acec024fc844",
+          "kind": "external"
+        },
+        {
+          "path": "/root/enuma-step10/offline-sources/IOStorageFamily-67f9003c/IOMedia.h",
+          "sha256": "f8d96b002ec37bdc32e8b715394b8324e399f73ede88ac5d2d9770780e7a3bab",
+          "kind": "external"
+        },
+        {
+          "path": "/root/enuma-step10/offline-sources/IOStorageFamily-67f9003c/IOStorage.h",
+          "sha256": "9f8125d6b4fc3915185960f571ba5007ff59bbad362199dddd67c005b294f540",
+          "kind": "external"
+        },
+        {
+          "path": "patches/isolated/ramblock-big-seed-mode1-20261202.patch",
+          "sha256": "dbdb426bbec86396f51ada549c62e176eed28495bb31451b55b4f482c240e3da",
+          "kind": "patched-source"
+        },
+        {
+          "path": "/usr/bin/patch",
+          "pin": "version",
+          "version": "GNU patch 2.7.6",
+          "kind": "external"
+        }
+      ],
+      "outputs": [
+        "{out}/result/NativeRamBlock.o"
+      ],
+      "expected_outputs": {
+        "{out}/result/NativeRamBlock.o": "01524ff5137e46a0df72dc0b70870698ecda304d5d76b9828cef68103cbdd38d"
+      }
     },
     "ramblock-bindings": {
-      "command": ["python3", "-B", "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/scripts/enuma-core-node-20261202.py", "ramblock-bindings", "--headers", "{node:headers}", "--native-object", "{node:ramblock}", "--output", "{out}/result"],
-      "inputs": [
-        {"node": "headers", "kind": "generated"},
-        {"path": "scripts/enuma-core-node-20261202.py", "sha256": "58923d3ce0a3b6c781191b1419c6c01a7861af59d1553115d9079e5a1f4e3920", "kind": "source"},
-        {"path": "scripts/rebuild-sheng-ufs-generated-20261202.py", "sha256": "18a68eddcf5454937e4a56cb627f9d644de1892c97752244a6b7cd1748d2fc75", "kind": "source"},
-        {"path": "scripts/rebuild-ramblock-bindings-20261202.py", "sha256": "d48807119c90fd47d02461db015327e5bac8cc5a2561d46cad9199ab46bd6883", "kind": "source"},
-        {"path": "/opt/unixnu-linux", "pin": "tree", "sha256": "b4d2ba063b4579fbea32cde45775ce571b7b1537458206f28847a1981cfd8a12", "kind": "external"},
-        {"path": "/opt/unixnu-linux/llvm/bin/clang-24", "sha256": "ef33ad671b357e1542747fd6776e32c36b01c8ad08aa29fe9f95ff7804cca8f0", "kind": "external"},
-        {"path": "/usr/bin/python3", "pin": "version", "version": "Python 3.10.12", "kind": "external"},
-        {"node": "ramblock", "kind": "generated"},
-        {"path": "/mnt/d/Code/PortingiOS/UniXNU/scripts/build-virtio-mmio-bindings.py", "sha256": "62369f2b88765d06cb2893ca100ed831120dd804175866da63e0f13e5dd89c6f", "kind": "source"},
-        {"path": "/mnt/d/Code/PortingiOS/UniXNU/scripts/kernel_target.py", "sha256": "f2351aebc029a69673ead76e1a0b49845fd940e285da82cd693a89084991c4bf", "kind": "source"},
-        {"path": "/mnt/d/Code/PortingiOS/UniXNU/kits/XnuPrelink/native_prelink.py", "sha256": "a2da7ea8a4431f6c26418ecab9be718c0fbd2f0aa2334ba8d32c2270d2ac81dc", "kind": "source"},
-        {"path": "scripts/data/ram-block-interface-audit.json", "sha256": "04300ff385c249b3c18d4fc4faa407e8997d14e1d818634637689e61a1601500", "kind": "source"},
-        {"path": "/usr/bin/llvm-ar", "pin": "version", "version": "Ubuntu LLVM version 14.0.0", "kind": "external"},
-        {"path": "/usr/bin/llvm-cxxfilt", "sha256": "ef299ee77550b38e2c08ce39e641c73d98f02221fcbb45a1b398e73e53cf28e7", "kind": "external"}
+      "command": [
+        "python3",
+        "-B",
+        "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/scripts/enuma-core-node-20261202.py",
+        "ramblock-bindings",
+        "--headers",
+        "{node:headers}",
+        "--native-object",
+        "{node:ramblock}",
+        "--output",
+        "{out}/result"
       ],
-      "outputs": ["{out}/result/original-bindings.o", "{out}/result/libRamBlock.a"]
+      "inputs": [
+        {
+          "node": "headers",
+          "kind": "generated"
+        },
+        {
+          "path": "scripts/enuma-core-node-20261202.py",
+          "sha256": "cb492b3018e6a013ba668313331ab4c500de939dfe059d19806214e7c41c4923",
+          "kind": "source"
+        },
+        {
+          "path": "scripts/rebuild-sheng-ufs-generated-20261202.py",
+          "sha256": "18a68eddcf5454937e4a56cb627f9d644de1892c97752244a6b7cd1748d2fc75",
+          "kind": "source"
+        },
+        {
+          "path": "scripts/rebuild-ramblock-bindings-20261202.py",
+          "sha256": "5996e3610a6c24054a56dd17b344204c7c201812fa925a0effc7ff65c889ebde",
+          "kind": "source"
+        },
+        {
+          "path": "/opt/unixnu-linux",
+          "pin": "tree",
+          "sha256": "b4d2ba063b4579fbea32cde45775ce571b7b1537458206f28847a1981cfd8a12",
+          "kind": "external"
+        },
+        {
+          "path": "/opt/unixnu-linux/llvm/bin/clang-24",
+          "sha256": "ef33ad671b357e1542747fd6776e32c36b01c8ad08aa29fe9f95ff7804cca8f0",
+          "kind": "external"
+        },
+        {
+          "path": "/usr/bin/python3",
+          "pin": "version",
+          "version": "Python 3.10.12",
+          "kind": "external"
+        },
+        {
+          "node": "ramblock",
+          "kind": "generated"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/scripts/build-virtio-mmio-bindings.py",
+          "sha256": "62369f2b88765d06cb2893ca100ed831120dd804175866da63e0f13e5dd89c6f",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/scripts/kernel_target.py",
+          "sha256": "f2351aebc029a69673ead76e1a0b49845fd940e285da82cd693a89084991c4bf",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/XnuPrelink/native_prelink.py",
+          "sha256": "a2da7ea8a4431f6c26418ecab9be718c0fbd2f0aa2334ba8d32c2270d2ac81dc",
+          "kind": "source"
+        },
+        {
+          "path": "scripts/data/ram-block-interface-audit.json",
+          "sha256": "04300ff385c249b3c18d4fc4faa407e8997d14e1d818634637689e61a1601500",
+          "kind": "source"
+        },
+        {
+          "path": "/usr/bin/llvm-ar",
+          "pin": "version",
+          "version": "Ubuntu LLVM version 14.0.0",
+          "kind": "external"
+        },
+        {
+          "path": "/usr/bin/llvm-cxxfilt",
+          "sha256": "ef299ee77550b38e2c08ce39e641c73d98f02221fcbb45a1b398e73e53cf28e7",
+          "kind": "external"
+        }
+      ],
+      "outputs": [
+        "{out}/result/original-bindings.o",
+        "{out}/result/libRamBlock.a"
+      ],
+      "expected_outputs": {
+        "{out}/result/libRamBlock.a": "34f6e62271a7ebda671468b9b59c9286ae086b6738a25be2f5eb7b41d94fde70"
+      }
     },
     "kernel-objects": {
-      "command": ["python3", "-B", "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/scripts/enuma-core-node-20261202.py", "kernel-objects", "--headers", "{node:headers}", "--output", "{out}/result"],
-      "inputs": [
-        {"node": "headers", "kind": "generated"},
-        {"path": "scripts/enuma-core-node-20261202.py", "sha256": "58923d3ce0a3b6c781191b1419c6c01a7861af59d1553115d9079e5a1f4e3920", "kind": "source"},
-        {"path": "scripts/rebuild-sheng-ufs-generated-20261202.py", "sha256": "18a68eddcf5454937e4a56cb627f9d644de1892c97752244a6b7cd1748d2fc75", "kind": "source"},
-        {"path": "scripts/rebuild-kernel-objects-20261202.py", "sha256": "5bc2cf153e7c5b7535bc08f18e1631b4ec5033bbaaae8cd3bfd4e3fc8e2b41fc", "kind": "source"},
-        {"path": "/opt/unixnu-linux", "pin": "tree", "sha256": "b4d2ba063b4579fbea32cde45775ce571b7b1537458206f28847a1981cfd8a12", "kind": "external"},
-        {"path": "/opt/unixnu-linux/llvm/bin/clang-24", "sha256": "ef33ad671b357e1542747fd6776e32c36b01c8ad08aa29fe9f95ff7804cca8f0", "kind": "external"},
-        {"path": "/usr/bin/python3", "pin": "version", "version": "Python 3.10.12", "kind": "external"},
-        {"path": "patches/isolated/kern-exec-keystore-20261202.patch", "sha256": "a7ceb1c1e168cb8033b25d8824e617dab1e238aaf9a2c64733eab502fcfdeb38", "kind": "patched-source"},
-        {"path": "patches/isolated/video-console-lsw-20261202.patch", "sha256": "b117a1c440a3e98669059d74f2e1e7e99ddab24c7df1b2dc69650bcb20fb572e", "kind": "patched-source"},
-        {"path": "patches/isolated/enuma-core-exec-includes-20261202.patch", "sha256": "3f00fe2d3f3697cc9ac4bee3c4074030d05461aedc596f2a454f0dc4edcfd4f8", "kind": "patched-source"},
-        {"path": "patches/isolated/enuma-core-renderer-20261202.patch", "sha256": "81fdd4265fb208bb5dd526444f1101949e40cc9264534620b478ab935c676edf", "kind": "patched-source"},
-        {"path": "patches/isolated/enuma-core-trace-stage-20261202.patch", "sha256": "04763de5fec02d28085da1f5808d06c6eb08eee607d8e15eab3b61d2aed73460", "kind": "patched-source"},
-        {"path": "candidates/bootprogress-legacy-open-20261126/build.py", "sha256": "41ed18844cf9ddf295a0c5a70b4254a7e75c11840a0962bf9fd380187e4f59f9", "kind": "source"},
-        {"path": "candidates/bootprogress-live-banner-20261128/trace-stage.py", "sha256": "6bc1a122addd386871abf5b6dad977af851d82f87f5eed0a943e9ab140395f86", "kind": "source"},
-        {"path": "/usr/bin/patch", "pin": "version", "version": "GNU patch 2.7.6", "kind": "external"},
-        {"path": "candidates/keystore-panel-20261127/EnumaBbScan.inc", "sha256": "d28bc63774557f86354c2a93ca76e3b4257fa933d1bfd72a62de17f1514f0273", "kind": "source"},
-        {"path": "package/EnumaProcExecReport.inc", "sha256": "12c24d5512d51684946ae1871f91a1a0726d7f4e70d24f1a51a0f5b8455ad36b", "kind": "source"},
-        {"path": "candidates/crash-observe-20261127/proc-events.h", "sha256": "4fc2f0387b14cc77e13e2b93ba102981db4b132958e8f4002bdcba8ebea855e4", "kind": "source"},
-        {"path": "candidates/crash-observe-20261127/proc-recorder.inc", "sha256": "b5158184464827603d08726f11d772ae91bc5426471aaba643b3d82ee96e0a04", "kind": "source"},
-        {"path": "candidates/bootprogress-legacy-open-20261126/record.inc", "sha256": "1bf3397a961d81627d0d4496a2e2707a42b0c0390c16fccaaa2b925a72474d3d", "kind": "source"},
-        {"path": "candidates/bootprogress-legacy-open-20261126/open.h", "sha256": "27d71a1c8a43f2903e43439c003ad631cb32d32dc37d0c93b24b0b90338693c7", "kind": "source"},
-        {"path": "candidates/bootprogress-run-state-20261126/run-state.inc", "sha256": "ee433cb7df6a171dde5387af4b74ab6af6209ce54800c9173e049e2959da0aff", "kind": "source"},
-        {"path": "candidates/bootprogress-run-state-20261126/run-state-result.h", "sha256": "1c8a576c661b9b9591e992320e04caab16215a01224b8fc05cf199627bb87212", "kind": "source"},
-        {"path": "package/EnumaBootProgress2.inc", "sha256": "f67b60bd91911d10e84c7d035449e4d25823ea3bffa553df289bbfecaef755b6", "kind": "source"},
-        {"path": "candidates/bootprogress-20261125/renderer.inc", "sha256": "266388ce5b06a6f412e32c3bbb39111f955b083d74909bf88a1c246c9f12427a", "kind": "source"},
-        {"path": "candidates/bootprogress-live-banner-20261128/live-banner.inc", "sha256": "5453b0fbe6c13d9933bcd75c916c1911526a0e89ae0464436d93d23b7e15b21f", "kind": "source"},
-        {"path": "candidates/bootprogress-live-banner-20261128/boot-panel.h", "sha256": "438e22f2922b26bd38c7e0a782f502971b4381a16947dd0edb9d7fd8f2d96b49", "kind": "source"},
-        {"path": "inputs/enuma-core-ext/sheng-21H461/BootProgress.c", "sha256": "27e1b1e3b56993e656dd4df43c3be7689c74b325a63f3af7d86739af2a11b096", "kind": "external"},
-        {"path": "candidates/crash-observe-20261127/proc-page.inc", "sha256": "ddf776936a8c013f1d1ecc577c712ce598eaea62e099133d3d5eef6cfe226c6f", "kind": "source"},
-        {"path": "candidates/bootprogress-display-events-20261126/display-page.inc", "sha256": "f3f57d2c4e6d986f01bff2adfa2527e4d699c491de8dda1d58d405be8ceabd71", "kind": "source"},
-        {"path": "candidates/bootprogress-display-events-20261126/display-events.h", "sha256": "e8d01c28a9860d27143451cdac8597aad676d33b8c9f32ecc25639670a41851f", "kind": "source"},
-        {"path": "candidates/bootprogress-run-state-20261126/run-state-page.inc", "sha256": "593b76471d5fd9eb472a84f5f1d94dbc8f42f8e2734c55cd2b1e270ad49148e2", "kind": "source"},
-        {"path": "candidates/bootprogress-legacy-open-20261126/page.inc", "sha256": "bcd53cf4e79dd27fd478a510fc66cc2e9c74c7c1a53ebd0fc8bec8c0c5f4ae55", "kind": "source"},
-        {"path": "package/EnumaAksReport.h", "sha256": "ebee20a5b57bad111d97146ccb3af2a065880190332948541fae9c454a4c414c", "kind": "source"},
-        {"path": "candidates/ustack-symbolize-20261128/panel.inc", "sha256": "24c5709d0fde261f2717fc538ce406f8eb598c4d67f32237c0a0730d491fb49f", "kind": "source"},
-        {"path": "candidates/ustack-symbolize-20261128/once-report.h", "sha256": "28eb56d2629e3b51bb4a2c919438c3a27bef1f40227317e090466c12920e0263", "kind": "source"},
-        {"path": "candidates/bb-kdebug-trace-20261128/panel-bb.inc", "sha256": "0714b97929d6a1e31008102dc4f4ad75a4b86f1629184b703a0e396b5a5bd69c", "kind": "source"},
-        {"path": "candidates/bb-kdebug-trace-20261128/bb-trace.h", "sha256": "4a66904b428eebe4188254d42d099b24613ec8af5348e99e81a35ed0bb5eca68", "kind": "source"},
-        {"path": "candidates/bootprogress-live-banner-20261128/wait-probe.inc", "sha256": "b94efcac94d82874953ebd142e64197169e211eb9a0a2fdacd7e4c2812d92ccc", "kind": "source"},
-        {"path": "candidates/bootprogress-live-banner-20261128/wait-chain.h", "sha256": "3617729fdc79e296f33acb5a57c54a743248df8b76c2191cb17414f72799177a", "kind": "source"},
-        {"path": "inputs/enuma-core-ext/sheng-21H461/BootUiTraceCore.h", "sha256": "5b9bfc83e3d97beb35587e59ea06d6c0c35cfb7acbd008d459d76ab2cfb0082c", "kind": "external"},
-        {"path": "inputs/enuma-core-ext/sheng-21H461/BootUiTraceDetails.h", "sha256": "b9c0d9afbc80359a08f2aabb87cf6ee94c5227e64212dffb05ea8d9e08a8473e", "kind": "external"},
-        {"path": "candidates/bootprogress-live-banner-20261128/wait-owner.h", "sha256": "e7c324fa8259ff2f241ab50a528611c0ea82a7f637d58040b4e506b14a0711dd", "kind": "source"},
-        {"path": "inputs/enuma-core-ext/sheng-21H461/BootProcessProbe.c", "sha256": "d694aa0caa007e605660a7d1ef9a27756e3eca33ab9967453165812b80b74337", "kind": "external"},
-        {"path": "inputs/enuma-core-ext/sheng-21H461/BootUiTraceProbe.c", "sha256": "b8ae3ad92d3240037e5462e460827848f148884f32e2e7a0969b6ee2b9e23b02", "kind": "external"},
-        {"path": "candidates/bootprogress-live-banner-20261128/live-gate.h", "sha256": "902ed059a3f8cce94e15dbd1bd00c18a9b9ea96ec3a7e1953eca94779e60e672", "kind": "source"},
-        {"path": "candidates/bootprogress-live-banner-20261128/live-raster.h", "sha256": "33cab6fd0ac92fc668b90708df7b0097cc966402ebaf88a499f038e6b9f67ee0", "kind": "source"},
-        {"path": "candidates/bootprogress-wrap-20261126/refresh.inc", "sha256": "86d9f88022ba30eb3c1fe41ce00577d741ff790bacf55f013f65a350d0bd2479", "kind": "source"},
-        {"tree": "xnu", "path": "osfmk/console/iso_font.c"},
-        {"tree": "xnu", "path": "bsd/kern/kern_exec_internal.h"},
-        {"path": "package/EnumaMatchCount2.inc", "sha256": "7cbe23789d72de7042e8850d17e646954359b7ead982d25735e9ed77d84290fe", "kind": "source"},
-        {"path": "package/EnumaBootProgress62Cpu.inc", "sha256": "6a9bf98a2a362a1243a07f9579f4a1133cf70763989c04ddf44af41ee527c46d", "kind": "source"},
-        {"path": "package/EnumaControl.inc", "sha256": "34c4272f2f3d0d950a99533864e2ea91bba6b8dc1a5b7d19eb8f45412bf57dfe", "kind": "source"},
-        {"path": "package/EnumaAttempt.inc", "sha256": "9cf4fb238e7aa865ed61c3ae755ac4063a9609746bda42630a424b05d5f5cf0b", "kind": "source"},
-        {"path": "package/EnumaIpc.inc", "sha256": "bb2e4707b9f21098b46506c349851ec967e5c3cefd5481b6e343a15c252d7338", "kind": "source"},
-        {"path": "/mnt/d/Code/PortingiOS/UniXNU/scripts/build-xnu-4k-baseline.sh", "sha256": "758342ed1b72afd6e1d914b5764ff43ab77e8815d4d5b73000cdcd6e53831ad1", "kind": "source"},
-        {"path": "candidates/bootprogress-20261125/framebuffer.h", "sha256": "a9995ab2b48c69e245a0505218f0a427abae817eed122d15d0ea0910698b45c9", "kind": "source"},
-        {"path": "/mnt/d/Code/PortingiOS/enuma/uefi-enuma/Silicon/Silicium/SiliciumPkg/Library/FrameBufferSerialPortLib/Font.h", "sha256": "7749b211129f6f669f53fd9ee16b8e8dc9464aad41ba1bb6f7ce9b45c4eb2f1d", "kind": "source"}
+      "command": [
+        "python3",
+        "-B",
+        "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/scripts/enuma-core-node-20261202.py",
+        "kernel-objects",
+        "--headers",
+        "{node:headers}",
+        "--output",
+        "{out}/result"
       ],
-      "outputs": ["{out}/result/kern_exec/kern_exec.o", "{out}/result/video_console/video_console.o"]
+      "inputs": [
+        {
+          "node": "headers",
+          "kind": "generated"
+        },
+        {
+          "path": "scripts/enuma-core-node-20261202.py",
+          "sha256": "cb492b3018e6a013ba668313331ab4c500de939dfe059d19806214e7c41c4923",
+          "kind": "source"
+        },
+        {
+          "path": "scripts/rebuild-sheng-ufs-generated-20261202.py",
+          "sha256": "18a68eddcf5454937e4a56cb627f9d644de1892c97752244a6b7cd1748d2fc75",
+          "kind": "source"
+        },
+        {
+          "path": "scripts/rebuild-kernel-objects-20261202.py",
+          "sha256": "f1ce58badf51c069b507add744952f05be3ab38a8a2a9e636b8d83e16dc6e7be",
+          "kind": "source"
+        },
+        {
+          "path": "/opt/unixnu-linux",
+          "pin": "tree",
+          "sha256": "b4d2ba063b4579fbea32cde45775ce571b7b1537458206f28847a1981cfd8a12",
+          "kind": "external"
+        },
+        {
+          "path": "/opt/unixnu-linux/llvm/bin/clang-24",
+          "sha256": "ef33ad671b357e1542747fd6776e32c36b01c8ad08aa29fe9f95ff7804cca8f0",
+          "kind": "external"
+        },
+        {
+          "path": "/usr/bin/python3",
+          "pin": "version",
+          "version": "Python 3.10.12",
+          "kind": "external"
+        },
+        {
+          "path": "patches/isolated/kern-exec-keystore-20261202.patch",
+          "sha256": "a7ceb1c1e168cb8033b25d8824e617dab1e238aaf9a2c64733eab502fcfdeb38",
+          "kind": "patched-source"
+        },
+        {
+          "path": "patches/isolated/video-console-lsw-20261202.patch",
+          "sha256": "b117a1c440a3e98669059d74f2e1e7e99ddab24c7df1b2dc69650bcb20fb572e",
+          "kind": "patched-source"
+        },
+        {
+          "path": "patches/isolated/enuma-core-exec-includes-20261202.patch",
+          "sha256": "3f00fe2d3f3697cc9ac4bee3c4074030d05461aedc596f2a454f0dc4edcfd4f8",
+          "kind": "patched-source"
+        },
+        {
+          "path": "patches/isolated/enuma-core-renderer-20261202.patch",
+          "sha256": "81fdd4265fb208bb5dd526444f1101949e40cc9264534620b478ab935c676edf",
+          "kind": "patched-source"
+        },
+        {
+          "path": "patches/isolated/enuma-core-trace-stage-20261202.patch",
+          "sha256": "04763de5fec02d28085da1f5808d06c6eb08eee607d8e15eab3b61d2aed73460",
+          "kind": "patched-source"
+        },
+        {
+          "path": "candidates/bootprogress-legacy-open-20261126/build.py",
+          "sha256": "41ed18844cf9ddf295a0c5a70b4254a7e75c11840a0962bf9fd380187e4f59f9",
+          "kind": "source"
+        },
+        {
+          "path": "candidates/bootprogress-live-banner-20261128/trace-stage.py",
+          "sha256": "6bc1a122addd386871abf5b6dad977af851d82f87f5eed0a943e9ab140395f86",
+          "kind": "source"
+        },
+        {
+          "path": "/usr/bin/patch",
+          "pin": "version",
+          "version": "GNU patch 2.7.6",
+          "kind": "external"
+        },
+        {
+          "path": "candidates/keystore-panel-20261127/EnumaBbScan.inc",
+          "sha256": "d28bc63774557f86354c2a93ca76e3b4257fa933d1bfd72a62de17f1514f0273",
+          "kind": "source"
+        },
+        {
+          "path": "package/EnumaProcExecReport.inc",
+          "sha256": "12c24d5512d51684946ae1871f91a1a0726d7f4e70d24f1a51a0f5b8455ad36b",
+          "kind": "source"
+        },
+        {
+          "path": "candidates/crash-observe-20261127/proc-events.h",
+          "sha256": "4fc2f0387b14cc77e13e2b93ba102981db4b132958e8f4002bdcba8ebea855e4",
+          "kind": "source"
+        },
+        {
+          "path": "candidates/crash-observe-20261127/proc-recorder.inc",
+          "sha256": "b5158184464827603d08726f11d772ae91bc5426471aaba643b3d82ee96e0a04",
+          "kind": "source"
+        },
+        {
+          "path": "candidates/bootprogress-legacy-open-20261126/record.inc",
+          "sha256": "1bf3397a961d81627d0d4496a2e2707a42b0c0390c16fccaaa2b925a72474d3d",
+          "kind": "source"
+        },
+        {
+          "path": "candidates/bootprogress-legacy-open-20261126/open.h",
+          "sha256": "27d71a1c8a43f2903e43439c003ad631cb32d32dc37d0c93b24b0b90338693c7",
+          "kind": "source"
+        },
+        {
+          "path": "candidates/bootprogress-run-state-20261126/run-state.inc",
+          "sha256": "ee433cb7df6a171dde5387af4b74ab6af6209ce54800c9173e049e2959da0aff",
+          "kind": "source"
+        },
+        {
+          "path": "candidates/bootprogress-run-state-20261126/run-state-result.h",
+          "sha256": "1c8a576c661b9b9591e992320e04caab16215a01224b8fc05cf199627bb87212",
+          "kind": "source"
+        },
+        {
+          "path": "package/EnumaBootProgress2.inc",
+          "sha256": "f67b60bd91911d10e84c7d035449e4d25823ea3bffa553df289bbfecaef755b6",
+          "kind": "source"
+        },
+        {
+          "path": "candidates/bootprogress-20261125/renderer.inc",
+          "sha256": "266388ce5b06a6f412e32c3bbb39111f955b083d74909bf88a1c246c9f12427a",
+          "kind": "source"
+        },
+        {
+          "path": "candidates/bootprogress-live-banner-20261128/live-banner.inc",
+          "sha256": "5453b0fbe6c13d9933bcd75c916c1911526a0e89ae0464436d93d23b7e15b21f",
+          "kind": "source"
+        },
+        {
+          "path": "candidates/bootprogress-live-banner-20261128/boot-panel.h",
+          "sha256": "438e22f2922b26bd38c7e0a782f502971b4381a16947dd0edb9d7fd8f2d96b49",
+          "kind": "source"
+        },
+        {
+          "path": "inputs/enuma-core-ext/sheng-21H461/BootProgress.c",
+          "sha256": "27e1b1e3b56993e656dd4df43c3be7689c74b325a63f3af7d86739af2a11b096",
+          "kind": "external"
+        },
+        {
+          "path": "candidates/crash-observe-20261127/proc-page.inc",
+          "sha256": "ddf776936a8c013f1d1ecc577c712ce598eaea62e099133d3d5eef6cfe226c6f",
+          "kind": "source"
+        },
+        {
+          "path": "candidates/bootprogress-display-events-20261126/display-page.inc",
+          "sha256": "f3f57d2c4e6d986f01bff2adfa2527e4d699c491de8dda1d58d405be8ceabd71",
+          "kind": "source"
+        },
+        {
+          "path": "candidates/bootprogress-display-events-20261126/display-events.h",
+          "sha256": "e8d01c28a9860d27143451cdac8597aad676d33b8c9f32ecc25639670a41851f",
+          "kind": "source"
+        },
+        {
+          "path": "candidates/bootprogress-run-state-20261126/run-state-page.inc",
+          "sha256": "593b76471d5fd9eb472a84f5f1d94dbc8f42f8e2734c55cd2b1e270ad49148e2",
+          "kind": "source"
+        },
+        {
+          "path": "candidates/bootprogress-legacy-open-20261126/page.inc",
+          "sha256": "bcd53cf4e79dd27fd478a510fc66cc2e9c74c7c1a53ebd0fc8bec8c0c5f4ae55",
+          "kind": "source"
+        },
+        {
+          "path": "package/EnumaAksReport.h",
+          "sha256": "ebee20a5b57bad111d97146ccb3af2a065880190332948541fae9c454a4c414c",
+          "kind": "source"
+        },
+        {
+          "path": "candidates/ustack-symbolize-20261128/panel.inc",
+          "sha256": "24c5709d0fde261f2717fc538ce406f8eb598c4d67f32237c0a0730d491fb49f",
+          "kind": "source"
+        },
+        {
+          "path": "candidates/ustack-symbolize-20261128/once-report.h",
+          "sha256": "28eb56d2629e3b51bb4a2c919438c3a27bef1f40227317e090466c12920e0263",
+          "kind": "source"
+        },
+        {
+          "path": "candidates/bb-kdebug-trace-20261128/panel-bb.inc",
+          "sha256": "0714b97929d6a1e31008102dc4f4ad75a4b86f1629184b703a0e396b5a5bd69c",
+          "kind": "source"
+        },
+        {
+          "path": "candidates/bb-kdebug-trace-20261128/bb-trace.h",
+          "sha256": "4a66904b428eebe4188254d42d099b24613ec8af5348e99e81a35ed0bb5eca68",
+          "kind": "source"
+        },
+        {
+          "path": "candidates/bootprogress-live-banner-20261128/wait-probe.inc",
+          "sha256": "b94efcac94d82874953ebd142e64197169e211eb9a0a2fdacd7e4c2812d92ccc",
+          "kind": "source"
+        },
+        {
+          "path": "candidates/bootprogress-live-banner-20261128/wait-chain.h",
+          "sha256": "3617729fdc79e296f33acb5a57c54a743248df8b76c2191cb17414f72799177a",
+          "kind": "source"
+        },
+        {
+          "path": "inputs/enuma-core-ext/sheng-21H461/BootUiTraceCore.h",
+          "sha256": "5b9bfc83e3d97beb35587e59ea06d6c0c35cfb7acbd008d459d76ab2cfb0082c",
+          "kind": "external"
+        },
+        {
+          "path": "inputs/enuma-core-ext/sheng-21H461/BootUiTraceDetails.h",
+          "sha256": "b9c0d9afbc80359a08f2aabb87cf6ee94c5227e64212dffb05ea8d9e08a8473e",
+          "kind": "external"
+        },
+        {
+          "path": "candidates/bootprogress-live-banner-20261128/wait-owner.h",
+          "sha256": "e7c324fa8259ff2f241ab50a528611c0ea82a7f637d58040b4e506b14a0711dd",
+          "kind": "source"
+        },
+        {
+          "path": "inputs/enuma-core-ext/sheng-21H461/BootProcessProbe.c",
+          "sha256": "d694aa0caa007e605660a7d1ef9a27756e3eca33ab9967453165812b80b74337",
+          "kind": "external"
+        },
+        {
+          "path": "inputs/enuma-core-ext/sheng-21H461/BootUiTraceProbe.c",
+          "sha256": "b8ae3ad92d3240037e5462e460827848f148884f32e2e7a0969b6ee2b9e23b02",
+          "kind": "external"
+        },
+        {
+          "path": "candidates/bootprogress-live-banner-20261128/live-gate.h",
+          "sha256": "902ed059a3f8cce94e15dbd1bd00c18a9b9ea96ec3a7e1953eca94779e60e672",
+          "kind": "source"
+        },
+        {
+          "path": "candidates/bootprogress-live-banner-20261128/live-raster.h",
+          "sha256": "33cab6fd0ac92fc668b90708df7b0097cc966402ebaf88a499f038e6b9f67ee0",
+          "kind": "source"
+        },
+        {
+          "path": "candidates/bootprogress-wrap-20261126/refresh.inc",
+          "sha256": "86d9f88022ba30eb3c1fe41ce00577d741ff790bacf55f013f65a350d0bd2479",
+          "kind": "source"
+        },
+        {
+          "tree": "xnu",
+          "path": "osfmk/console/iso_font.c"
+        },
+        {
+          "tree": "xnu",
+          "path": "bsd/kern/kern_exec_internal.h"
+        },
+        {
+          "path": "package/EnumaMatchCount2.inc",
+          "sha256": "7cbe23789d72de7042e8850d17e646954359b7ead982d25735e9ed77d84290fe",
+          "kind": "source"
+        },
+        {
+          "path": "package/EnumaBootProgress62Cpu.inc",
+          "sha256": "6a9bf98a2a362a1243a07f9579f4a1133cf70763989c04ddf44af41ee527c46d",
+          "kind": "source"
+        },
+        {
+          "path": "package/EnumaControl.inc",
+          "sha256": "34c4272f2f3d0d950a99533864e2ea91bba6b8dc1a5b7d19eb8f45412bf57dfe",
+          "kind": "source"
+        },
+        {
+          "path": "package/EnumaAttempt.inc",
+          "sha256": "9cf4fb238e7aa865ed61c3ae755ac4063a9609746bda42630a424b05d5f5cf0b",
+          "kind": "source"
+        },
+        {
+          "path": "package/EnumaIpc.inc",
+          "sha256": "bb2e4707b9f21098b46506c349851ec967e5c3cefd5481b6e343a15c252d7338",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/scripts/build-xnu-4k-baseline.sh",
+          "sha256": "758342ed1b72afd6e1d914b5764ff43ab77e8815d4d5b73000cdcd6e53831ad1",
+          "kind": "source"
+        },
+        {
+          "path": "candidates/bootprogress-20261125/framebuffer.h",
+          "sha256": "a9995ab2b48c69e245a0505218f0a427abae817eed122d15d0ea0910698b45c9",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/enuma/uefi-enuma/Silicon/Silicium/SiliciumPkg/Library/FrameBufferSerialPortLib/Font.h",
+          "sha256": "7749b211129f6f669f53fd9ee16b8e8dc9464aad41ba1bb6f7ce9b45c4eb2f1d",
+          "kind": "source"
+        }
+      ],
+      "outputs": [
+        "{out}/result/kern_exec/kern_exec.o",
+        "{out}/result/video_console/video_console.o"
+      ],
+      "expected_outputs": {
+        "{out}/result/kern_exec.o": "f406ff0ff0aadd1d7df3505ec5e4147701f03ff27d549e9a38d08802194014f2",
+        "{out}/result/video_console.o": "56738249562a84d9e2db48fe7f31c45789342dc235d7bf5fe4c8b2e133eeeb4d"
+      }
     }
   }
 }

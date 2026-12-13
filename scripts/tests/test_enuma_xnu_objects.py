@@ -95,12 +95,14 @@ class XnuObjectsTests(unittest.TestCase):
             self.assertIsNone(previous)
             (first / "tree").mkdir()
             state.write_text(json.dumps({"status": "complete", "work": first.name,
-                                         "source_digest": "old"}))
+                                         "source_digest": "old",
+                                         "script_digest": xnu.sha256(Path(xnu.__file__))}))
             second, _, previous = xnu.workspace(output)
             self.assertEqual(first, second)
             self.assertEqual(previous, "old")
             third, _, previous = xnu.workspace(output)
-            self.assertNotEqual(second, third)
+            self.assertEqual(second, third)
+            self.assertFalse((third / "tree").exists())
             self.assertIsNone(previous)
 
     def test_unchanged_generated_files_keep_mtime(self):
@@ -335,6 +337,133 @@ class XnuObjectsTests(unittest.TestCase):
         changed_cold, executed = run("changed-cold-off", False)
         self.assertEqual(executed, ["xnu-objects"])
         self.assertEqual(hashes(changed), hashes(changed_cold))
+
+    def test_object_cache_environment_preserves_path_and_wraps_cross_clang(self):
+        tree = self.root / "work/tree"
+        with mock.patch.dict(os.environ, {
+            "PATH": "/tmp/.bk-ccache/xnu-objects:/usr/bin",
+            "BK_OBJECT_CACHE_WRAPPER": "/usr/bin/ccache",
+        }, clear=True):
+            env = xnu.build_environment(self.root / "work")
+            make_env = xnu.make_environment(tree)
+        self.assertTrue(env["PATH"].startswith("/tmp/.bk-ccache/xnu-objects:/usr/bin:"))
+        shim = Path(make_env["CROSS_CLANG"])
+        self.assertTrue(shim.is_file())
+        self.assertNotIn(" ", make_env["CROSS_CLANG"])
+        self.assertTrue(os.access(shim, os.X_OK))
+        shim_text = shim.read_text(encoding="utf-8")
+        self.assertTrue(shim_text.startswith("#!/usr/bin/env python3\n"))
+        self.assertEqual(make_env["CCACHE_BASEDIR"], str(tree))
+        self.assertEqual(make_env["HOST_CC"], f"{xnu.TOOL}/CommandLineTools/usr/bin/xnu-host-cc")
+        self.assertEqual(make_env["CCC_OVERRIDE_OPTIONS"],
+                         "# +-Wno-missing-designated-field-initializers +-Wno-unused-but-set-global")
+
+        with mock.patch.dict(os.environ, {
+            "BK_OBJECT_CACHE_WRAPPER": "/usr/bin/ccache",
+            "CCACHE_BASEDIR": "/custom/basedir",
+        }, clear=True):
+            preserved_env = xnu.make_environment(tree)
+        self.assertEqual(preserved_env["CCACHE_BASEDIR"], "/custom/basedir")
+
+    def test_cross_clang_shim_handles_mj_whitelist_and_ccache(self):
+        fake_tool = self.root / "tool"
+        mock_clang = fake_tool / "llvm/bin/clang"
+        mock_clang.parent.mkdir(parents=True)
+        clang_log = self.root / "clang.log"
+        ccache_log = self.root / "ccache.log"
+        mock_clang.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            f"with open({str(clang_log)!r}, 'a', encoding='utf-8') as f:\n"
+            "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n",
+            encoding="utf-8",
+        )
+        mock_clang.chmod(0o755)
+
+        mock_ccache = self.root / "mock-ccache"
+        mock_ccache.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            f"with open({str(ccache_log)!r}, 'a', encoding='utf-8') as f:\n"
+            "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+            "sys.exit(int(os.environ.get('MOCK_CCACHE_RC', '0')))\n",
+            encoding="utf-8",
+        )
+        mock_ccache.chmod(0o755)
+
+        tree = self.root / "shim-tree"
+        with mock.patch.object(xnu, "TOOL", fake_tool), mock.patch.dict(os.environ, {
+            "BK_OBJECT_CACHE_WRAPPER": str(mock_ccache),
+        }, clear=True):
+            make_env = xnu.make_environment(tree)
+        shim = make_env["CROSS_CLANG"]
+        workdir = self.root / "cwd"
+        workdir.mkdir()
+
+        # 1. Whitelist -MJ: invokes clang directly with -MJ preserved, skips ccache.
+        wl_mj = workdir / "sub/IOPlatformExpert.cpo.json"
+        res = subprocess.run(
+            [shim, "-target", "arm64-apple-ios17.0", "-MJ", str(wl_mj),
+             "-c", "IOPlatformExpert.cpp", "-o", "IOPlatformExpert.cpo"],
+            cwd=workdir, check=False,
+        )
+        self.assertEqual(res.returncode, 0)
+        self.assertFalse(ccache_log.exists())
+        clang_calls = [json.loads(line) for line in clang_log.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(len(clang_calls), 1)
+        self.assertIn("-MJ", clang_calls[0])
+        self.assertIn(str(wl_mj), clang_calls[0])
+
+        # 2. Non-whitelist -MJ: strips -MJ, invokes ccache, writes compile record on rc=0.
+        foo_mj = workdir / "nested/foo.o.json"
+        res = subprocess.run(
+            [shim, "-target", "arm64-apple-ios17.0", "-I", "inc",
+             "-MJ", str(foo_mj), "-c", "src/foo.c", "-o", "foo.o"],
+            cwd=workdir, check=False,
+        )
+        self.assertEqual(res.returncode, 0)
+        self.assertEqual(len(clang_log.read_text(encoding="utf-8").splitlines()), 1)
+        ccache_calls = [json.loads(line) for line in ccache_log.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(len(ccache_calls), 1)
+        self.assertEqual(ccache_calls[0][0], str(mock_clang))
+        self.assertNotIn("-MJ", ccache_calls[0])
+        self.assertNotIn(str(foo_mj), ccache_calls[0])
+        record_text = foo_mj.read_text(encoding="utf-8")
+        self.assertTrue(record_text.endswith("\n"))
+        record = json.loads(record_text.rstrip().removesuffix(","))
+        self.assertEqual(record["directory"], str(workdir))
+        self.assertEqual(record["file"], "src/foo.c")
+        self.assertEqual(record["output"], "foo.o")
+        self.assertEqual(record["arguments"], ccache_calls[0])
+
+        # 3. Joined -MJ<file> non-whitelist failure does not write record.
+        bar_mj = workdir / "bar.o.json"
+        fail_env = dict(os.environ, MOCK_CCACHE_RC="2")
+        res = subprocess.run(
+            [shim, f"-MJ{bar_mj}", "-c", "bar.c", "-o", "bar.o"],
+            cwd=workdir, env=fail_env, check=False,
+        )
+        self.assertEqual(res.returncode, 2)
+        self.assertFalse(bar_mj.exists())
+
+        # 4. No -MJ: execs ccache directly.
+        res = subprocess.run(
+            [shim, "-c", "plain.c", "-o", "plain.o"],
+            cwd=workdir, check=False,
+        )
+        self.assertEqual(res.returncode, 0)
+        ccache_calls = [json.loads(line) for line in ccache_log.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(ccache_calls[-1], [str(mock_clang), "-c", "plain.c", "-o", "plain.o"])
+
+    def test_make_environment_without_object_cache_wrapper_leaves_cross_clang_unwrapped(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            env = xnu.build_environment(self.root / "work")
+            make_env = xnu.make_environment(self.root / "work/tree")
+        self.assertEqual(env["PATH"],
+                         f"{xnu.TOOL}/CommandLineTools/usr/bin:{xnu.TOOL}/bin:/usr/local/bin:/usr/bin:/bin")
+        self.assertEqual(make_env["CROSS_CLANG"], f"{xnu.TOOL}/llvm/bin/clang")
+        self.assertEqual(make_env["HOST_CC"], f"{xnu.TOOL}/CommandLineTools/usr/bin/xnu-host-cc")
+        self.assertNotIn("CCACHE_BASEDIR", make_env)
 
 
 if __name__ == "__main__":

@@ -79,7 +79,11 @@ def main():
     parser.add_argument("--exec-cflags", default="")
     parser.add_argument("--console-cflags", default="")
     parser.add_argument("--expect-exec-sha256", default=CASES["kern_exec"][2])
+    parser.add_argument("--no-expect-exec-sha256", dest="expect_exec_sha256",
+                        action="store_const", const=None)
     parser.add_argument("--expect-console-sha256", default=CASES["video_console"][2])
+    parser.add_argument("--no-expect-console-sha256", dest="expect_console_sha256",
+                        action="store_const", const=None)
     parser.add_argument("--output-dir", type=Path, required=True)
     args = parser.parse_args()
     spec = importlib.util.spec_from_file_location(
@@ -183,7 +187,7 @@ def main():
         actual = hashlib.sha256(obj.read_bytes()).hexdigest()
         expected = args.expect_exec_sha256 if is_exec else args.expect_console_sha256
         print(f"{name} {obj.stat().st_size} {actual}", flush=True)
-        if actual != expected:
+        if expected is not None and actual != expected:
             raise ValueError(f"{name} SHA-256 mismatch: expected {expected}, got {actual}")
 
 

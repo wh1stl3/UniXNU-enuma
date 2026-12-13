@@ -113,12 +113,8 @@
           "kind": "source"
         },
         {
-          "path": "profiles/enuma/xnu-objects.py",
-          "kind": "source"
-        },
-        {
           "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "58923d3ce0a3b6c781191b1419c6c01a7861af59d1553115d9079e5a1f4e3920",
+          "sha256": "cb492b3018e6a013ba668313331ab4c500de939dfe059d19806214e7c41c4923",
           "kind": "source"
         },
         {
@@ -327,6 +323,21 @@
           "path": "inputs/enuma-core-ext/.cache/sources/verified-git-blobs/d93e8b09336ea508a968c563f2b2483e074e3cd4",
           "sha256": "bb46daeff6efe7a7bc701741cbc73690b3ee5036aeac7096cbf269b751f0d1d3",
           "kind": "external"
+        },
+        {
+          "path": "/usr/local/bin/unifdef",
+          "sha256": "e1fb72e41d56a51890f44c8d3972d0499ce251ab36e01dade9c3d8b45869da35",
+          "kind": "external"
+        },
+        {
+          "path": "/usr/bin/perl",
+          "sha256": "101f714a771a6ba955c80870da1804e583656910682b3b8c2e8968536492c6d1",
+          "kind": "external"
+        },
+        {
+          "path": "/usr/bin/xcrun",
+          "sha256": "8da8a494abd47a6d484c217ac074c1759792732f048ffce3f65c114c5d641576",
+          "kind": "external"
         }
       ],
       "outputs": [
@@ -355,7 +366,7 @@
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "58923d3ce0a3b6c781191b1419c6c01a7861af59d1553115d9079e5a1f4e3920",
+          "sha256": "cb492b3018e6a013ba668313331ab4c500de939dfe059d19806214e7c41c4923",
           "kind": "source"
         },
         {
@@ -427,7 +438,9 @@
       "outputs": [
         "{out}/result/NativeUfs.o",
         "{out}/result/libShengUfs.a"
-      ]
+      ],
+      "relocatable": true,
+      "object_cache": true
     },
     "store-ramblock": {
       "command": [
@@ -446,12 +459,12 @@
         },
         {
           "path": "profiles/enuma/store-ramblock.py",
-          "sha256": "f964c27be11f5c0bb2ec496885560cc49da63cbbfbdaf2015f30fdc44b571582",
+          "sha256": "734ac0ec5a8cd196b8f24945e87f65281d760914f358f32e168863aecf86c1e5",
           "kind": "source"
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "58923d3ce0a3b6c781191b1419c6c01a7861af59d1553115d9079e5a1f4e3920",
+          "sha256": "cb492b3018e6a013ba668313331ab4c500de939dfe059d19806214e7c41c4923",
           "kind": "source"
         },
         {
@@ -461,12 +474,12 @@
         },
         {
           "path": "scripts/rebuild-ramblock-patched-20261202.py",
-          "sha256": "51fd71cbd16d686c24122d27834f31db553f48d10f2334bdaafcbe76ef0da903",
+          "sha256": "21a6466c5daeef9f5556246e8e872d316c20ec126cd0be2fc74058c05dffe7d9",
           "kind": "source"
         },
         {
           "path": "scripts/rebuild-ramblock-bindings-20261202.py",
-          "sha256": "d48807119c90fd47d02461db015327e5bac8cc5a2561d46cad9199ab46bd6883",
+          "sha256": "5996e3610a6c24054a56dd17b344204c7c201812fa925a0effc7ff65c889ebde",
           "kind": "source"
         },
         {
@@ -569,7 +582,9 @@
         "{out}/result/NativeRamBlock.o",
         "{out}/result/original-bindings.o",
         "{out}/result/libRamBlock.a"
-      ]
+      ],
+      "relocatable": true,
+      "object_cache": true
     },
     "keystore": {
       "command": [
@@ -593,7 +608,7 @@
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "58923d3ce0a3b6c781191b1419c6c01a7861af59d1553115d9079e5a1f4e3920",
+          "sha256": "cb492b3018e6a013ba668313331ab4c500de939dfe059d19806214e7c41c4923",
           "kind": "source"
         },
         {
@@ -603,7 +618,7 @@
         },
         {
           "path": "scripts/rebuild-ramblock-patched-20261202.py",
-          "sha256": "51fd71cbd16d686c24122d27834f31db553f48d10f2334bdaafcbe76ef0da903",
+          "sha256": "21a6466c5daeef9f5556246e8e872d316c20ec126cd0be2fc74058c05dffe7d9",
           "kind": "source"
         },
         {
@@ -691,7 +706,9 @@
         "{out}/result/NativeKeyStoreEvents.late.o",
         "{out}/result/EnumaKeyStoreProbe.o",
         "{out}/result/libAppleKeyStoreState.a"
-      ]
+      ],
+      "relocatable": true,
+      "object_cache": true
     },
     "arkv-objects": {
       "command": [
@@ -710,12 +727,12 @@
         },
         {
           "path": "profiles/enuma/arkv-objects.py",
-          "sha256": "a13290117efde58585117deb6d5a98e9cca89333fe61076de7289966afc72c30",
+          "sha256": "fc0a8911e46f44e9466c75aa58b8266f0edfa89cb18b088a3cc2bc5e036251e1",
           "kind": "source"
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "58923d3ce0a3b6c781191b1419c6c01a7861af59d1553115d9079e5a1f4e3920",
+          "sha256": "cb492b3018e6a013ba668313331ab4c500de939dfe059d19806214e7c41c4923",
           "kind": "source"
         },
         {
@@ -725,7 +742,7 @@
         },
         {
           "path": "scripts/rebuild-kernel-objects-20261202.py",
-          "sha256": "5bc2cf153e7c5b7535bc08f18e1631b4ec5033bbaaae8cd3bfd4e3fc8e2b41fc",
+          "sha256": "f1ce58badf51c069b507add744952f05be3ab38a8a2a9e636b8d83e16dc6e7be",
           "kind": "source"
         },
         {
@@ -940,12 +957,12 @@
         },
         {
           "path": "candidates/bootprogress-live-banner-20261128/wait-probe.inc",
-          "sha256": "b94efcac94d82874953ebd142e64197169e211eb9a0a2fdacd7e4c2812d92ccc",
+          "sha256": "d2e5f885f95e797f8c4cbf4ccbfed3fed9af0daa9c60b6706bb13bcf7b85239d",
           "kind": "source"
         },
         {
           "path": "candidates/bootprogress-live-banner-20261128/wait-chain.h",
-          "sha256": "3617729fdc79e296f33acb5a57c54a743248df8b76c2191cb17414f72799177a",
+          "sha256": "e91789357b3a6ddc747324644338679c379230358c153594228bfdf1f26a56e6",
           "kind": "source"
         },
         {
@@ -1043,7 +1060,9 @@
         "{out}/result/EnumaDataArkv.o",
         "{out}/result/EnumaDataArk.o",
         "{out}/result/EnumaDataArkMetadata.o"
-      ]
+      ],
+      "relocatable": true,
+      "object_cache": true
     },
     "ipc-object": {
       "command": [
@@ -1066,12 +1085,12 @@
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "58923d3ce0a3b6c781191b1419c6c01a7861af59d1553115d9079e5a1f4e3920",
+          "sha256": "cb492b3018e6a013ba668313331ab4c500de939dfe059d19806214e7c41c4923",
           "kind": "source"
         },
         {
           "path": "scripts/rebuild-kernel-objects-20261202.py",
-          "sha256": "5bc2cf153e7c5b7535bc08f18e1631b4ec5033bbaaae8cd3bfd4e3fc8e2b41fc",
+          "sha256": "f1ce58badf51c069b507add744952f05be3ab38a8a2a9e636b8d83e16dc6e7be",
           "kind": "source"
         },
         {
@@ -1091,7 +1110,9 @@
       ],
       "outputs": [
         "{out}/result/ipc_kmsg.o"
-      ]
+      ],
+      "relocatable": true,
+      "object_cache": true
     },
     "mach-msg-object": {
       "command": [
@@ -1118,12 +1139,12 @@
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "58923d3ce0a3b6c781191b1419c6c01a7861af59d1553115d9079e5a1f4e3920",
+          "sha256": "cb492b3018e6a013ba668313331ab4c500de939dfe059d19806214e7c41c4923",
           "kind": "source"
         },
         {
           "path": "scripts/rebuild-kernel-objects-20261202.py",
-          "sha256": "5bc2cf153e7c5b7535bc08f18e1631b4ec5033bbaaae8cd3bfd4e3fc8e2b41fc",
+          "sha256": "f1ce58badf51c069b507add744952f05be3ab38a8a2a9e636b8d83e16dc6e7be",
           "kind": "source"
         },
         {
@@ -1138,7 +1159,9 @@
       ],
       "outputs": [
         "{out}/result/mach_msg.o"
-      ]
+      ],
+      "relocatable": true,
+      "object_cache": true
     },
     "kdebug-object": {
       "command": [
@@ -1161,12 +1184,12 @@
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "58923d3ce0a3b6c781191b1419c6c01a7861af59d1553115d9079e5a1f4e3920",
+          "sha256": "cb492b3018e6a013ba668313331ab4c500de939dfe059d19806214e7c41c4923",
           "kind": "source"
         },
         {
           "path": "scripts/rebuild-kernel-objects-20261202.py",
-          "sha256": "5bc2cf153e7c5b7535bc08f18e1631b4ec5033bbaaae8cd3bfd4e3fc8e2b41fc",
+          "sha256": "f1ce58badf51c069b507add744952f05be3ab38a8a2a9e636b8d83e16dc6e7be",
           "kind": "source"
         },
         {
@@ -1191,7 +1214,9 @@
       ],
       "outputs": [
         "{out}/result/kdebug.o"
-      ]
+      ],
+      "relocatable": true,
+      "object_cache": true
     },
     "sys-ulock-object": {
       "command": [
@@ -1218,12 +1243,12 @@
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "58923d3ce0a3b6c781191b1419c6c01a7861af59d1553115d9079e5a1f4e3920",
+          "sha256": "cb492b3018e6a013ba668313331ab4c500de939dfe059d19806214e7c41c4923",
           "kind": "source"
         },
         {
           "path": "scripts/rebuild-kernel-objects-20261202.py",
-          "sha256": "5bc2cf153e7c5b7535bc08f18e1631b4ec5033bbaaae8cd3bfd4e3fc8e2b41fc",
+          "sha256": "f1ce58badf51c069b507add744952f05be3ab38a8a2a9e636b8d83e16dc6e7be",
           "kind": "source"
         },
         {
@@ -1248,7 +1273,9 @@
       ],
       "outputs": [
         "{out}/result/sys_ulock.o"
-      ]
+      ],
+      "relocatable": true,
+      "object_cache": true
     },
     "vm-unix-object": {
       "command": [
@@ -1275,12 +1302,12 @@
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "58923d3ce0a3b6c781191b1419c6c01a7861af59d1553115d9079e5a1f4e3920",
+          "sha256": "cb492b3018e6a013ba668313331ab4c500de939dfe059d19806214e7c41c4923",
           "kind": "source"
         },
         {
           "path": "scripts/rebuild-kernel-objects-20261202.py",
-          "sha256": "5bc2cf153e7c5b7535bc08f18e1631b4ec5033bbaaae8cd3bfd4e3fc8e2b41fc",
+          "sha256": "f1ce58badf51c069b507add744952f05be3ab38a8a2a9e636b8d83e16dc6e7be",
           "kind": "source"
         },
         {
@@ -1308,7 +1335,9 @@
       ],
       "outputs": [
         "{out}/result/vm_unix.o"
-      ]
+      ],
+      "relocatable": true,
+      "object_cache": true
     },
     "debug-object": {
       "command": [
@@ -1335,12 +1364,12 @@
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "58923d3ce0a3b6c781191b1419c6c01a7861af59d1553115d9079e5a1f4e3920",
+          "sha256": "cb492b3018e6a013ba668313331ab4c500de939dfe059d19806214e7c41c4923",
           "kind": "source"
         },
         {
           "path": "scripts/rebuild-kernel-objects-20261202.py",
-          "sha256": "5bc2cf153e7c5b7535bc08f18e1631b4ec5033bbaaae8cd3bfd4e3fc8e2b41fc",
+          "sha256": "f1ce58badf51c069b507add744952f05be3ab38a8a2a9e636b8d83e16dc6e7be",
           "kind": "source"
         },
         {
@@ -1359,7 +1388,9 @@
       ],
       "outputs": [
         "{out}/result/debug.o"
-      ]
+      ],
+      "relocatable": true,
+      "object_cache": true
     },
     "vm-fault-object": {
       "command": [
@@ -1386,12 +1417,12 @@
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "58923d3ce0a3b6c781191b1419c6c01a7861af59d1553115d9079e5a1f4e3920",
+          "sha256": "cb492b3018e6a013ba668313331ab4c500de939dfe059d19806214e7c41c4923",
           "kind": "source"
         },
         {
           "path": "scripts/rebuild-kernel-objects-20261202.py",
-          "sha256": "5bc2cf153e7c5b7535bc08f18e1631b4ec5033bbaaae8cd3bfd4e3fc8e2b41fc",
+          "sha256": "f1ce58badf51c069b507add744952f05be3ab38a8a2a9e636b8d83e16dc6e7be",
           "kind": "source"
         },
         {
@@ -1410,7 +1441,9 @@
       ],
       "outputs": [
         "{out}/result/vm_fault.o"
-      ]
+      ],
+      "relocatable": true,
+      "object_cache": true
     },
     "ubc-object": {
       "command": [
@@ -1437,12 +1470,12 @@
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "58923d3ce0a3b6c781191b1419c6c01a7861af59d1553115d9079e5a1f4e3920",
+          "sha256": "cb492b3018e6a013ba668313331ab4c500de939dfe059d19806214e7c41c4923",
           "kind": "source"
         },
         {
           "path": "scripts/rebuild-kernel-objects-20261202.py",
-          "sha256": "5bc2cf153e7c5b7535bc08f18e1631b4ec5033bbaaae8cd3bfd4e3fc8e2b41fc",
+          "sha256": "f1ce58badf51c069b507add744952f05be3ab38a8a2a9e636b8d83e16dc6e7be",
           "kind": "source"
         },
         {
@@ -1475,7 +1508,9 @@
       ],
       "outputs": [
         "{out}/result/ubc_subr.o"
-      ]
+      ],
+      "relocatable": true,
+      "object_cache": true
     },
     "kern-exit-object": {
       "command": [
@@ -1502,12 +1537,12 @@
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "58923d3ce0a3b6c781191b1419c6c01a7861af59d1553115d9079e5a1f4e3920",
+          "sha256": "cb492b3018e6a013ba668313331ab4c500de939dfe059d19806214e7c41c4923",
           "kind": "source"
         },
         {
           "path": "scripts/rebuild-kernel-objects-20261202.py",
-          "sha256": "5bc2cf153e7c5b7535bc08f18e1631b4ec5033bbaaae8cd3bfd4e3fc8e2b41fc",
+          "sha256": "f1ce58badf51c069b507add744952f05be3ab38a8a2a9e636b8d83e16dc6e7be",
           "kind": "source"
         },
         {
@@ -1546,7 +1581,9 @@
       ],
       "outputs": [
         "{out}/result/kern_exit.o"
-      ]
+      ],
+      "relocatable": true,
+      "object_cache": true
     },
     "headers-extended": {
       "command": [
@@ -1569,7 +1606,7 @@
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "58923d3ce0a3b6c781191b1419c6c01a7861af59d1553115d9079e5a1f4e3920",
+          "sha256": "cb492b3018e6a013ba668313331ab4c500de939dfe059d19806214e7c41c4923",
           "kind": "source"
         }
       ],
@@ -1598,12 +1635,12 @@
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "58923d3ce0a3b6c781191b1419c6c01a7861af59d1553115d9079e5a1f4e3920",
+          "sha256": "cb492b3018e6a013ba668313331ab4c500de939dfe059d19806214e7c41c4923",
           "kind": "source"
         },
         {
           "path": "scripts/rebuild-kernel-objects-20261202.py",
-          "sha256": "5bc2cf153e7c5b7535bc08f18e1631b4ec5033bbaaae8cd3bfd4e3fc8e2b41fc",
+          "sha256": "f1ce58badf51c069b507add744952f05be3ab38a8a2a9e636b8d83e16dc6e7be",
           "kind": "source"
         },
         {
@@ -1626,7 +1663,9 @@
       ],
       "outputs": [
         "{out}/result/pe_init.o"
-      ]
+      ],
+      "relocatable": true,
+      "object_cache": true
     },
     "oskext-object": {
       "command": [
@@ -1649,12 +1688,12 @@
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "58923d3ce0a3b6c781191b1419c6c01a7861af59d1553115d9079e5a1f4e3920",
+          "sha256": "cb492b3018e6a013ba668313331ab4c500de939dfe059d19806214e7c41c4923",
           "kind": "source"
         },
         {
           "path": "scripts/rebuild-kernel-objects-20261202.py",
-          "sha256": "5bc2cf153e7c5b7535bc08f18e1631b4ec5033bbaaae8cd3bfd4e3fc8e2b41fc",
+          "sha256": "f1ce58badf51c069b507add744952f05be3ab38a8a2a9e636b8d83e16dc6e7be",
           "kind": "source"
         },
         {
@@ -1677,7 +1716,9 @@
       ],
       "outputs": [
         "{out}/result/OSKext.cpo"
-      ]
+      ],
+      "relocatable": true,
+      "object_cache": true
     },
     "iokit-bsd-init-object": {
       "command": [
@@ -1700,12 +1741,12 @@
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "58923d3ce0a3b6c781191b1419c6c01a7861af59d1553115d9079e5a1f4e3920",
+          "sha256": "cb492b3018e6a013ba668313331ab4c500de939dfe059d19806214e7c41c4923",
           "kind": "source"
         },
         {
           "path": "scripts/rebuild-kernel-objects-20261202.py",
-          "sha256": "5bc2cf153e7c5b7535bc08f18e1631b4ec5033bbaaae8cd3bfd4e3fc8e2b41fc",
+          "sha256": "f1ce58badf51c069b507add744952f05be3ab38a8a2a9e636b8d83e16dc6e7be",
           "kind": "source"
         },
         {
@@ -1724,7 +1765,9 @@
       ],
       "outputs": [
         "{out}/result/IOKitBSDInit.cpo"
-      ]
+      ],
+      "relocatable": true,
+      "object_cache": true
     },
     "prepared-sources": {
       "command": [
@@ -1800,7 +1843,8 @@
         },
         {
           "path": "profiles/enuma/bsd-init-object.py",
-          "kind": "source"
+          "kind": "source",
+          "sha256": "b0a1323c8506a7462a85db4a14538fb6cc7e3e92c69414515b2eeede9dcbbbfb"
         },
         {
           "path": "profiles/enuma/kdebug-object.py",
@@ -1808,12 +1852,12 @@
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "58923d3ce0a3b6c781191b1419c6c01a7861af59d1553115d9079e5a1f4e3920",
+          "sha256": "cb492b3018e6a013ba668313331ab4c500de939dfe059d19806214e7c41c4923",
           "kind": "source"
         },
         {
           "path": "scripts/rebuild-kernel-objects-20261202.py",
-          "sha256": "5bc2cf153e7c5b7535bc08f18e1631b4ec5033bbaaae8cd3bfd4e3fc8e2b41fc",
+          "sha256": "f1ce58badf51c069b507add744952f05be3ab38a8a2a9e636b8d83e16dc6e7be",
           "kind": "source"
         },
         {
@@ -1832,7 +1876,9 @@
       ],
       "outputs": [
         "{out}/result/bsd_init.o"
-      ]
+      ],
+      "relocatable": true,
+      "object_cache": true
     },
     "io-user-client-object": {
       "command": [
@@ -1865,12 +1911,12 @@
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "58923d3ce0a3b6c781191b1419c6c01a7861af59d1553115d9079e5a1f4e3920",
+          "sha256": "cb492b3018e6a013ba668313331ab4c500de939dfe059d19806214e7c41c4923",
           "kind": "source"
         },
         {
           "path": "scripts/rebuild-kernel-objects-20261202.py",
-          "sha256": "5bc2cf153e7c5b7535bc08f18e1631b4ec5033bbaaae8cd3bfd4e3fc8e2b41fc",
+          "sha256": "f1ce58badf51c069b507add744952f05be3ab38a8a2a9e636b8d83e16dc6e7be",
           "kind": "source"
         },
         {
@@ -1896,7 +1942,9 @@
       ],
       "outputs": [
         "{out}/result/IOUserClient.cpo"
-      ]
+      ],
+      "relocatable": true,
+      "object_cache": true
     },
     "link-support": {
       "command": [
@@ -2065,7 +2113,8 @@
       "inputs": [
         {
           "path": "profiles/enuma/xnu-objects.py",
-          "kind": "source"
+          "kind": "source",
+          "sha256": "6a0455c641deb6912caa154be424f9ac672e8e5e5c2f33cb70ce2f5d2b4be3bb"
         },
         {
           "path": "profiles/enuma/regen.py",
@@ -2139,7 +2188,8 @@
         "{out}/result/xnu-objects.tar",
         "{out}/result/link.filelist",
         "{out}/result/objects.json"
-      ]
+      ],
+      "object_cache": true
     },
     "ordered-xnu-filelist": {
       "command": [
@@ -2200,7 +2250,7 @@
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "58923d3ce0a3b6c781191b1419c6c01a7861af59d1553115d9079e5a1f4e3920",
+          "sha256": "cb492b3018e6a013ba668313331ab4c500de939dfe059d19806214e7c41c4923",
           "kind": "source"
         },
         {
@@ -2224,7 +2274,9 @@
         "{out}/result/BootWatchdogPolicy.o",
         "{out}/result/libEnumaBootWatchdogPolicy.a",
         "{out}/result/direct-board.json"
-      ]
+      ],
+      "relocatable": true,
+      "object_cache": true
     },
     "mockfs": {
       "command": [
@@ -2257,7 +2309,7 @@
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "58923d3ce0a3b6c781191b1419c6c01a7861af59d1553115d9079e5a1f4e3920",
+          "sha256": "cb492b3018e6a013ba668313331ab4c500de939dfe059d19806214e7c41c4923",
           "kind": "source"
         },
         {
@@ -2291,7 +2343,9 @@
         "{out}/result/mockfs_vnops.o",
         "{out}/result/libmockfs_fixture.a",
         "{out}/result/mockfs.json"
-      ]
+      ],
+      "relocatable": true,
+      "object_cache": true
     },
     "arm-drivers": {
       "command": [
@@ -2324,7 +2378,7 @@
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "58923d3ce0a3b6c781191b1419c6c01a7861af59d1553115d9079e5a1f4e3920",
+          "sha256": "cb492b3018e6a013ba668313331ab4c500de939dfe059d19806214e7c41c4923",
           "kind": "source"
         },
         {
@@ -2412,7 +2466,9 @@
         "{out}/result/software-aes-bindings.o",
         "{out}/result/libSoftwareAES.a",
         "{out}/result/arm-drivers.json"
-      ]
+      ],
+      "relocatable": true,
+      "object_cache": true
     },
     "sdk-headers": {
       "command": [
@@ -2429,7 +2485,8 @@
         },
         {
           "path": "profiles/enuma/xnu-objects.py",
-          "kind": "source"
+          "kind": "source",
+          "sha256": "6a0455c641deb6912caa154be424f9ac672e8e5e5c2f33cb70ce2f5d2b4be3bb"
         },
         {
           "path": "profiles/enuma/regen.py",
@@ -2525,7 +2582,8 @@
         },
         {
           "path": "profiles/enuma/xnu-objects.py",
-          "kind": "source"
+          "kind": "source",
+          "sha256": "6a0455c641deb6912caa154be424f9ac672e8e5e5c2f33cb70ce2f5d2b4be3bb"
         },
         {
           "path": "profiles/enuma/arm-drivers.py",
@@ -2567,7 +2625,9 @@
       "outputs": [
         "{out}/result/libcc_kext.a",
         "{out}/result/cc-kext.json"
-      ]
+      ],
+      "relocatable": true,
+      "object_cache": true
     },
     "firehose": {
       "command": [
@@ -2600,7 +2660,8 @@
         },
         {
           "path": "profiles/enuma/xnu-objects.py",
-          "kind": "source"
+          "kind": "source",
+          "sha256": "6a0455c641deb6912caa154be424f9ac672e8e5e5c2f33cb70ce2f5d2b4be3bb"
         },
         {
           "path": "profiles/enuma/arm-drivers.py",
@@ -2612,7 +2673,7 @@
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "58923d3ce0a3b6c781191b1419c6c01a7861af59d1553115d9079e5a1f4e3920",
+          "sha256": "cb492b3018e6a013ba668313331ab4c500de939dfe059d19806214e7c41c4923",
           "kind": "source"
         },
         {
@@ -2640,7 +2701,9 @@
         "{out}/result/libfirehose_kernel.a",
         "{out}/result/firehose_buffer_private.h",
         "{out}/result/firehose.json"
-      ]
+      ],
+      "relocatable": true,
+      "object_cache": true
     },
     "pmgr-bootstrap-stub": {
       "_comment": "Bootstrap only: omit libShengPlatformPower.a and link this trap object; reject all unresolved symbols. Never include the placeholder in the final link.",
@@ -2753,11 +2816,12 @@
         },
         {
           "path": "profiles/enuma/xnu-objects.py",
-          "kind": "source"
+          "kind": "source",
+          "sha256": "6a0455c641deb6912caa154be424f9ac672e8e5e5c2f33cb70ce2f5d2b4be3bb"
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "58923d3ce0a3b6c781191b1419c6c01a7861af59d1553115d9079e5a1f4e3920",
+          "sha256": "cb492b3018e6a013ba668313331ab4c500de939dfe059d19806214e7c41c4923",
           "kind": "source"
         },
         {
@@ -2790,7 +2854,9 @@
       "outputs": [
         "{out}/result/libpthread_kernel.a",
         "{out}/result/pthread-kernel.json"
-      ]
+      ],
+      "relocatable": true,
+      "object_cache": true
     },
     "corecrypto": {
       "command": [
@@ -2835,7 +2901,8 @@
         },
         {
           "path": "profiles/enuma/xnu-objects.py",
-          "kind": "source"
+          "kind": "source",
+          "sha256": "6a0455c641deb6912caa154be424f9ac672e8e5e5c2f33cb70ce2f5d2b4be3bb"
         },
         {
           "path": "/mnt/d/Code/PortingiOS/UniXNU/scripts/build-corecrypto-14.py",
@@ -2865,7 +2932,9 @@
         "{out}/result/libcorecrypto_kernel_noasm-namespaced.a",
         "{out}/result/namespace.h",
         "{out}/result/corecrypto.json"
-      ]
+      ],
+      "relocatable": true,
+      "object_cache": true
     },
     "verified-root": {
       "command": [
@@ -2904,7 +2973,7 @@
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "58923d3ce0a3b6c781191b1419c6c01a7861af59d1553115d9079e5a1f4e3920",
+          "sha256": "cb492b3018e6a013ba668313331ab4c500de939dfe059d19806214e7c41c4923",
           "kind": "source"
         },
         {
@@ -2970,7 +3039,9 @@
       "outputs": [
         "{out}/result/libVerifiedRootDependencies.a",
         "{out}/result/verified-root.json"
-      ]
+      ],
+      "relocatable": true,
+      "object_cache": true
     },
     "bootstrap-native": {
       "_comment": "First pass only: trap placeholders are forbidden in the final link.",
@@ -3167,7 +3238,8 @@
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
-          "kind": "source"
+          "kind": "source",
+          "sha256": "cb492b3018e6a013ba668313331ab4c500de939dfe059d19806214e7c41c4923"
         },
         {
           "path": "scripts/build-enuma-platform-power.py",
@@ -3253,7 +3325,9 @@
         "{out}/result/display-bindings.o",
         "{out}/result/libEnumaGopLegacy.a",
         "{out}/result/display-audit.tar"
-      ]
+      ],
+      "relocatable": true,
+      "object_cache": true
     },
     "hid-binding": {
       "_comment": "UniXNU/ShengHidInput@71a40e76daeae1bb4127546f96ffa7339c7a06ff, BSD-2-Clause-Patent.",
@@ -3302,7 +3376,8 @@
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
-          "kind": "source"
+          "kind": "source",
+          "sha256": "cb492b3018e6a013ba668313331ab4c500de939dfe059d19806214e7c41c4923"
         },
         {
           "path": "scripts/build-enuma-r23-hid-standin.py",
@@ -3343,7 +3418,9 @@
         "{out}/result/hid-bindings.o",
         "{out}/result/libShengHidInputStandin.a",
         "{out}/result/hid-audit.tar"
-      ]
+      ],
+      "relocatable": true,
+      "object_cache": true
     },
     "pmgr-binding": {
       "_comment": "UniXNU/UniXNU-sheng@6bc0ce1e8c3a3733110a80dd80ddfb2a1ca46555 PMGR source, MIT; builder BSD-2-Clause-Patent.",
@@ -3392,7 +3469,8 @@
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
-          "kind": "source"
+          "kind": "source",
+          "sha256": "cb492b3018e6a013ba668313331ab4c500de939dfe059d19806214e7c41c4923"
         },
         {
           "path": "scripts/build-enuma-platform-power.py",
@@ -3455,7 +3533,9 @@
         "{out}/result/pmgr-bindings.o",
         "{out}/result/libShengPlatformPower.a",
         "{out}/result/pmgr-audit.tar"
-      ]
+      ],
+      "relocatable": true,
+      "object_cache": true
     },
     "final-native": {
       "command": [
@@ -3632,7 +3712,8 @@
         },
         {
           "path": "profiles/enuma/package.py",
-          "kind": "source"
+          "kind": "source",
+          "sha256": "e39a20efa69426f004e6dfe6d2823a6a8a10541327f5d107955ccc0c6133a5c9"
         },
         {
           "path": "profiles/enuma/adt-arkv.toml",
@@ -3640,7 +3721,8 @@
         },
         {
           "path": "configs/enuma_ufs_boot.toml",
-          "kind": "source"
+          "kind": "source",
+          "sha256": "3b72ce121c4c39bfa662b29147b2c5302ef41c1dd0fd6256e0bb85da6c808333"
         },
         {
           "path": "configs/enuma_ufs_boot_defconfig",
@@ -3728,7 +3810,8 @@
         },
         {
           "path": "profiles/enuma/package.py",
-          "kind": "source"
+          "kind": "source",
+          "sha256": "e39a20efa69426f004e6dfe6d2823a6a8a10541327f5d107955ccc0c6133a5c9"
         }
       ],
       "outputs": [
@@ -3754,11 +3837,13 @@
         },
         {
           "path": "profiles/enuma/package.py",
-          "kind": "source"
+          "kind": "source",
+          "sha256": "e39a20efa69426f004e6dfe6d2823a6a8a10541327f5d107955ccc0c6133a5c9"
         },
         {
           "path": "configs/enuma_ufs_boot.toml",
-          "kind": "source"
+          "kind": "source",
+          "sha256": "3b72ce121c4c39bfa662b29147b2c5302ef41c1dd0fd6256e0bb85da6c808333"
         },
         {
           "path": "configs/enuma_ufs_boot_defconfig",

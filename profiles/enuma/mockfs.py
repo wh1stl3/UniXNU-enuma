@@ -106,7 +106,7 @@ def build(headers_archive, xnu_archive, output):
                 "files": [{"name": path.name, "sha256": direct.sha256(path)}
                           for path in (*objects, library)],
                 "commands": commands}
-    (output / "mockfs.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    (output / "mockfs.json").write_text(direct.logical_manifest(manifest, work, output))
 
 
 def main():

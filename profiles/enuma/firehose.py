@@ -94,7 +94,7 @@ def build(headers_archive, sdk, sdk_manifest, output):
         "sdk_sha256": sdk_record["sdk_sha256"], "files": files,
         "command": {"argv": argv, "cwd": str(tree), "exit": result.returncode},
     }
-    (output / "firehose.json").write_text(json.dumps(record, indent=2) + "\n")
+    (output / "firehose.json").write_text(direct.logical_manifest(record, work, output))
 
 
 def main():

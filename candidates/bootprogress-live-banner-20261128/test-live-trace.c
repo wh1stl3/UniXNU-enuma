@@ -258,8 +258,8 @@ test_ls_chain_scan(void)
 	sample->generation = 0x71;
 	sample->ls.hit_tid = 0;
 	refresh();
-	assert(!enuma_live_rows[13][0] && !strstr(enuma_live_rows[16], "last-hit") &&
-	    !enuma_live_rows[17][0]);
+	assert(!strstr(enuma_live_rows[13], "LS0") && strstr(enuma_live_rows[13], "STK0 PC=") &&
+	    !strstr(enuma_live_rows[16], "last-hit") && !enuma_live_rows[17][0]);
 
 	/* LR is frame zero; FP return-address frames start at one. */
 	fake_elapsed = 268000;
@@ -270,6 +270,18 @@ test_ls_chain_scan(void)
 	sample->hop[0].main.entry.lr = sample->ls.hit_address;
 	refresh();
 	assert(!strcmp(enuma_live_rows[17], "MATCH s=L72 LR=123456789 tid=b reg=000000 inst=000000 seed=000000 partial"));
+
+	/* No-hit fallback also formats extra sampled lsd threads in STK1 and STK2. */
+	fake_elapsed = 308000;
+	sample->generation = 0x73;
+	sample->ls.hit_tid = 0;
+	sample->hop[1] = sample->hop[0];
+	sample->hop[1].tid = 0xc;
+	sample->hop[2] = sample->hop[0];
+	sample->hop[2].tid = 0xd;
+	refresh();
+	assert(strstr(enuma_live_rows[14], "STK1") && strstr(enuma_live_rows[15], "tid=c"));
+	assert(strstr(enuma_live_rows[18], "STK2") && strstr(enuma_live_rows[19], "tid=d"));
 }
 
 int

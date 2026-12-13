@@ -397,6 +397,44 @@ test_ls_scan(void)
 	assert(enuma_wait_publish(&channel) && channel.latest.owner[0].same == 2);
 }
 
+static void
+test_ls_no_hit_format(void)
+{
+	struct enuma_wait_snapshot s = {0};
+	s.generation = 3;
+	s.hop[0].status = WAIT_SAMPLED;
+	s.hop[0].tid = 0x55;
+	s.hop[0].sleeping = true;
+	s.hop[0].state = 1;
+	s.hop[0].hint = kThreadWaitUserLock;
+	s.hop[0].main.entry.pc = 0x1111;
+	s.hop[0].main.entry.lr = 0x2222;
+	s.hop[0].main.frames[0] = 0xaaaa;
+	s.hop[0].main.frames[4] = 0xbbbb;
+	assert(!enuma_ls_chain_has_hit(&s));
+	assert(enuma_ls_depth(&s.hop[0]) == 1);
+
+	struct enuma_wait_hop deeper = {.status = WAIT_SAMPLED};
+	deeper.main.frames[0] = 0x1000;
+	deeper.main.frames[1] = 0x2000;
+	deeper.main.frames[2] = 0x3000;
+	assert(enuma_ls_depth(&deeper) > enuma_ls_depth(&s.hop[0]));
+	assert(enuma_ls_depth(&deeper) == 3);
+
+	char rows[ENUMA_WAIT_ROWS][ENUMA_WAIT_COLS] = {{0}};
+	enuma_ls_chain_format(&s, 0, rows);
+	assert(strstr(rows[1], "wait=ULOCK") && strstr(rows[1], "tid=55"));
+	assert(strstr(rows[3], "STK0 PC=1111 LR=2222") && strstr(rows[3], "F1:aaaa"));
+	enuma_ls_chain_format(&s, 1, rows);
+	assert(strstr(rows[3], "STK0 PC=1111 LR=2222") && strstr(rows[3], "F5:bbbb"));
+
+	s.hop[0].status = WAIT_NO_MATCH;
+	s.hop[0].tid = 0;
+	assert(enuma_ls_depth(&s.hop[0]) == 0);
+	enuma_ls_chain_format(&s, 1, rows);
+	assert(strstr(rows[0], "no selected thread") && !rows[3][0]);
+}
+
 static struct enuma_wait_channel channels[ENUMA_WAIT_ROOTS];
 static unsigned stalled, resume;
 
@@ -446,6 +484,7 @@ main(void)
 	test_owner();
 	test_frozen_owner();
 	test_ls_scan();
+	test_ls_no_hit_format();
 	test_channels();
 	for (unsigned i = 0; i < ENUMA_WAIT_HOPS; ++i) {
 		struct enuma_wait_hop *h = &snapshot.hop[i];

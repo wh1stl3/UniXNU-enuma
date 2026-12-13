@@ -77,6 +77,7 @@ def main():
     parser.add_argument("--cache-root", type=Path, default=DEVICE.parent / ".bk-cache")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--keep-work", action="store_true")
+    parser.add_argument("--why-rebuild", action="store_true")
     args = parser.parse_args()
     directory = Path(tempfile.mkdtemp(prefix="enuma-adt-input-", dir=DEVICE / ".cache"))
     profile = prepare_profile(PROFILE, directory, os.urandom(256))
@@ -87,6 +88,8 @@ def main():
                "--cache-root", str(args.cache_root)]
     if args.json:
         command.append("--json")
+    if args.why_rebuild:
+        command.append("--why-rebuild")
     work_root = args.work_root.resolve()
     existing_build_dirs = list_build_dirs(work_root)
     returncode = subprocess.run(command, check=False).returncode

@@ -136,7 +136,7 @@ def build(headers_archive, xnu_archive, output):
                                for name, _, revision, _ in COMPONENTS],
                 "aes_bindings": "pinned UniXNU recorded 21H461 bindings; standalone, no runtime qualification",
                 "files": files, "commands": commands}
-    (output / "arm-drivers.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    (output / "arm-drivers.json").write_text(direct.logical_manifest(manifest, work, output))
 
 
 def main():

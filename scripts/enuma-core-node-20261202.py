@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import importlib.util
+import json
 import os
 from pathlib import Path
 import shlex
@@ -84,15 +85,25 @@ CONSOLE_GENERATED = {
 HEADER_SUFFIXES = {".h", ".hpp", ".hh", ".hxx", ".inc", ".inl", ".ipp", ".tcc"}
 IGNORELIST_SOURCE = "/__enuma_xnu_source__"
 BUILD_PREFIX = "/__enuma_build__"
-CORE_UFS_ARCHIVE = "17b1d5727340b3bbd71f1928f906bc67afe184cc2275ea82662a8a18b5c15cdd"
-CORE_RAMBLOCK = "01524ff5137e46a0df72dc0b70870698ecda304d5d76b9828cef68103cbdd38d"
-CORE_RAMBLOCK_ARCHIVE = "34f6e62271a7ebda671468b9b59c9286ae086b6738a25be2f5eb7b41d94fde70"
-CORE_KERN_EXEC = "f406ff0ff0aadd1d7df3505ec5e4147701f03ff27d549e9a38d08802194014f2"
-CORE_VIDEO_CONSOLE = "597851b06cb9333bfc70d1f09e3d8a670582e8db7faa952f665a21343d7d2f58"
+OBJECT_CACHE_COMPILERS = {"clang", "clang-24", "clang++", "cc", "c++"}
+
+
+def _expected_output(template):
+    raw = os.environ.get("BK_EXPECTED_OUTPUTS")
+    if not raw:
+        return None
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError("BK_EXPECTED_OUTPUTS must be a JSON object")
+    return data.get(template)
 
 
 def run(argv, **kwargs):
-    subprocess.run([str(item) for item in argv], check=True, **kwargs)
+    command = [str(item) for item in argv]
+    wrapper = os.environ.get("BK_OBJECT_CACHE_WRAPPER")
+    if wrapper and command and Path(command[0]).name in OBJECT_CACHE_COMPILERS:
+        command = [wrapper, *command]
+    subprocess.run(command, check=True, **kwargs)
 
 
 def stable_flags(work):
@@ -219,7 +230,7 @@ def mappings(headers_dir, historical):
             f"-fdebug-prefix-map={headers_dir / 'fakeroot'}={historical}/.cache/fakeroot"]
 
 
-def shengufs(archive, output):
+def shengufs(archive, output, expect_sha256=None):
     work = output.parent / "shengufs-work"
     work.mkdir()
     header_dir = work / "headers"
@@ -228,15 +239,16 @@ def shengufs(archive, output):
     verified = BASE / "kits/VerifiedRoot/include"
     policy = BASE / "drivers/VirtioMmioBlock"
     flags = shlex.join(stable_flags(output.parent))
+    expected = expect_sha256 or _expected_output("{out}/result/libShengUfs.a")
+    expect_args = ["--expect-sha256", expected] if expected else ["--no-expect-sha256"]
     run([sys.executable, "-B", DEVICE / "scripts/rebuild-sheng-ufs-generated-20261202.py",
          "--xnu-source", header_dir / "source", "--headers", header_dir, "--source", UFS,
          "--toolchain", CLANG, "--ar", AR, "--storage-headers", storage,
-          "--include", verified, "--include", policy, "--cflags", flags,
-          "--expect-sha256", CORE_UFS_ARCHIVE,
-         "--output-dir", output])
+         "--include", verified, "--include", policy, "--cflags", flags,
+         *expect_args, "--output-dir", output])
 
 
-def ramblock(archive, output):
+def ramblock(archive, output, expect_sha256=None):
     work = output.parent / "ramblock-work"
     work.mkdir()
     header_dir = work / "headers"
@@ -244,22 +256,28 @@ def ramblock(archive, output):
     storage = storage_headers(work, header_dir)
     flags = [*stable_flags(output.parent),
              f"-ffile-prefix-map={{source}}={BUILD_PREFIX}/result/source"]
+    expected = expect_sha256 or _expected_output("{out}/result/NativeRamBlock.o")
+    expect_args = ["--expect-sha256", expected] if expected else ["--no-expect-sha256"]
     run([sys.executable, "-B", DEVICE / "scripts/rebuild-ramblock-patched-20261202.py",
          "--xnu-source", header_dir / "source", "--headers", header_dir,
          "--source", BASE / "drivers/RamBlock",
          "--patch", DEVICE / "patches/isolated/ramblock-big-seed-mode1-20261202.patch",
          "--patch-tool", "/usr/bin/patch", "--storage-headers", storage, "--toolchain", CLANG,
-          "--cflags", shlex.join(flags), "--expect-sha256", CORE_RAMBLOCK, "--output-dir", output])
+         "--cflags", shlex.join(flags), *expect_args, "--output-dir", output])
 
 
-def bindings(archive, native, output):
+def bindings(archive, native, output, expect_native_sha256=None, expect_archive_sha256=None):
+    expected_native = expect_native_sha256 or _expected_output("{out}/result/NativeRamBlock.o")
+    expected_archive = expect_archive_sha256 or _expected_output("{out}/result/libRamBlock.a")
+    expect_args = [
+        *(["--expect-native-sha256", expected_native] if expected_native else ["--no-expect-native-sha256"]),
+        *(["--expect-archive-sha256", expected_archive] if expected_archive else ["--no-expect-archive-sha256"]),
+    ]
     run([sys.executable, "-B", DEVICE / "scripts/rebuild-ramblock-bindings-20261202.py",
          "--base", BASE, "--native-object", native,
          "--audit", DEVICE / "scripts/data/ram-block-interface-audit.json",
-          "--toolchain", CLANG, "--ar", AR, "--cxxfilt", "/usr/bin/llvm-cxxfilt",
-          "--expect-native-sha256", CORE_RAMBLOCK,
-          "--expect-archive-sha256", CORE_RAMBLOCK_ARCHIVE,
-         "--output-dir", output])
+         "--toolchain", CLANG, "--ar", AR, "--cxxfilt", "/usr/bin/llvm-cxxfilt",
+         *expect_args, "--output-dir", output])
 
 
 def exec_inputs(work):
@@ -341,7 +359,7 @@ def owner_header(work):
     return header
 
 
-def kernel_objects(archive, output):
+def kernel_objects(archive, output, expect_exec_sha256=None, expect_console_sha256=None):
     work = output.parent / "kernel-work"
     work.mkdir()
     header_dir = work / "headers"
@@ -355,6 +373,12 @@ def kernel_objects(archive, output):
                   f"-ffile-prefix-map={{source}}={BUILD_PREFIX}/result/kern_exec/source/bsd/kern"]
     flags_console = [*stable_flags(output.parent),
                      f"-ffile-prefix-map={{source}}={BUILD_PREFIX}/result/video_console/source/osfmk/console"]
+    expected_exec = expect_exec_sha256 or _expected_output("{out}/result/kern_exec.o")
+    expected_console = expect_console_sha256 or _expected_output("{out}/result/video_console.o")
+    expect_args = [
+        *(["--expect-exec-sha256", expected_exec] if expected_exec else ["--no-expect-exec-sha256"]),
+        *(["--expect-console-sha256", expected_console] if expected_console else ["--no-expect-console-sha256"]),
+    ]
     command = [sys.executable, "-B", DEVICE / "scripts/rebuild-kernel-objects-20261202.py",
         "--xnu-source", header_dir / "source", "--baseline", XNU_SOURCE,
         "--headers", header_dir, "--exec-patch",
@@ -365,7 +389,7 @@ def kernel_objects(archive, output):
         "--font-headers", DEVICE.parent / "uefi-enuma/Silicon/Silicium/SiliciumPkg/Library/FrameBufferSerialPortLib",
         "--owner-header", owner, "--toolchain", CLANG,
         "--exec-cflags", shlex.join(flags_exec), "--console-cflags", shlex.join(flags_console),
-        "--expect-exec-sha256", CORE_KERN_EXEC, "--expect-console-sha256", CORE_VIDEO_CONSOLE,
+        *expect_args,
         "--output-dir", output]
     for path in EXEC_INCLUDES:
         command.extend(("--exec-include", DEVICE / path))

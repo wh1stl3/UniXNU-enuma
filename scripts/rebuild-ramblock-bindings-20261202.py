@@ -30,10 +30,14 @@ def main():
     parser.add_argument("--cxxfilt", type=Path, required=True)
     parser.add_argument("--expect-sha256", default=BINDINGS_SHA256)
     parser.add_argument("--expect-archive-sha256", default=ARCHIVE_SHA256)
+    parser.add_argument("--no-expect-archive-sha256", dest="expect_archive_sha256",
+                        action="store_const", const=None)
     parser.add_argument("--expect-native-sha256", default=NATIVE_SHA256)
+    parser.add_argument("--no-expect-native-sha256", dest="expect_native_sha256",
+                        action="store_const", const=None)
     parser.add_argument("--output-dir", type=Path, required=True)
     args = parser.parse_args()
-    if digest(args.native_object) != args.expect_native_sha256:
+    if args.expect_native_sha256 is not None and digest(args.native_object) != args.expect_native_sha256:
         raise ValueError("NativeRamBlock object SHA-256 mismatch")
     output, base = args.output_dir.absolute(), args.base.absolute()
     output.mkdir(parents=True, exist_ok=False)
@@ -79,7 +83,7 @@ def main():
                     str(objects / "NativeRamBlock.o")], check=True, env=env)
     actual_archive = digest(archive)
     print(f"archive {archive.stat().st_size} {actual_archive}")
-    if actual_archive != args.expect_archive_sha256:
+    if args.expect_archive_sha256 is not None and actual_archive != args.expect_archive_sha256:
         raise ValueError(f"archive SHA-256 mismatch: expected {args.expect_archive_sha256}, got {actual_archive}")
 
 

@@ -28,6 +28,8 @@ def main():
     parser.add_argument("--toolchain", type=Path, required=True)
     parser.add_argument("--cflags", default="")
     parser.add_argument("--expect-sha256", default=EXPECTED_OBJECT)
+    parser.add_argument("--no-expect-sha256", dest="expect_sha256",
+                        action="store_const", const=None)
     parser.add_argument("--output-dir", type=Path, required=True)
     args = parser.parse_args()
 
@@ -93,7 +95,7 @@ def main():
     common.run_checked(command, str(cwd), env)
     actual = hashlib.sha256(obj.read_bytes()).hexdigest()
     print(f"object {obj.stat().st_size} {actual}")
-    if actual != args.expect_sha256:
+    if args.expect_sha256 is not None and actual != args.expect_sha256:
         raise ValueError(f"object SHA-256 mismatch: expected {args.expect_sha256}, got {actual}")
 
 

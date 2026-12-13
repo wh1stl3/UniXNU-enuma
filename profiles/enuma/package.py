@@ -25,6 +25,10 @@ DTB = DEVICE / ".cache/firmware/dtb/sm8250-xiaomi-enuma.dtb"
 BOOT_BUDGET = 201326592
 # Source: UniXNU/docs/zh/devices/sirius-huajifruit.md#L69,L388-L389
 COREUI_TEXT_FIXUP = "dyld_shared_cache_arm64.11,34f3b84,979701944914d794,e0031faa4914d794"
+# Temporary diagnostic bypass: CoreServices F7 (0x187d8a9a4, Loading handler preferences)
+# bl 0x187d8d610 -> nop so lsd takes the NULL fallback ("Handler prefs NOT found, will use empty array")
+# instead of blocking on com.apple.launchservices.prefs-%p workqueue.
+LS_PREFS_TEXT_FIXUP = "dyld_shared_cache_arm64.03,fde9a4,1b0b0094,1f2003d5"
 KERNEL_ARGS = (
     "-v", "serial=3", "pmgr=2", "native-ufs-root=1", "sheng-pmgr=2",
     "offline-mobile-graphics-load=1", "offline-legacy-register=1", "offline-legacy-phase=4",
@@ -116,8 +120,9 @@ def payload_step(out, kernel, audit, random_file, random_sha256):
     ctx = context(out, "payload", kernel)
     ctx.board["payload"]["kernel_args"] = list(KERNEL_ARGS)
     text_fixups = list(ctx.board["payload"].get("text_fixups", ()))
-    if COREUI_TEXT_FIXUP not in text_fixups:
-        text_fixups.append(COREUI_TEXT_FIXUP)
+    for fixup in (COREUI_TEXT_FIXUP, LS_PREFS_TEXT_FIXUP):
+        if fixup not in text_fixups:
+            text_fixups.append(fixup)
     ctx.board["payload"]["text_fixups"] = text_fixups
     from unixnu import payload
     build_seeded_payload(ctx, kernel, seed)

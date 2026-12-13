@@ -94,6 +94,8 @@ def build(sdk, sdk_manifest, xnu_paths, output):
     for name in SCRIPTS:
         shutil.copyfile(BASE / "scripts" / name, scripts / name)
     env = arm.environment(tree, xnu.build_environment(work))
+    env["CCC_OVERRIDE_OPTIONS"] += (f" +-ffile-prefix-map={work}=/__enuma_build__"
+                                    " +-fdebug-compilation-dir=/__enuma_build__")
     env.update(GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1")
     for path in (SOURCE,):
         actual = subprocess.check_output(["/usr/bin/git", "-C", str(path), "rev-parse", "HEAD"],
@@ -136,7 +138,7 @@ def build(sdk, sdk_manifest, xnu_paths, output):
         "sdk_sha256": sdk_record["sdk_sha256"], "xnu_objects_sha256": xnu.sha256(xnu_paths[0]),
         "files": files, "commands": commands, "runtime_qualified": False,
     }
-    (output / "corecrypto.json").write_text(json.dumps(report, indent=2) + "\n")
+    (output / "corecrypto.json").write_text(direct.logical_manifest(report, work, output))
 
 
 def main():

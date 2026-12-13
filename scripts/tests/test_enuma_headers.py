@@ -15,8 +15,8 @@ class HeaderNodeTests(unittest.TestCase):
     def test_generator_uses_private_environment_and_checks_perl_twice(self):
         parent = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/private/git.config",
                   "GIT_ALLOW_PROTOCOL": "file"}
-        with mock.patch.dict(headers.xnu.os.environ, parent, clear=True), \
-             mock.patch.object(headers.xnu, "check_perl") as perl, \
+        with mock.patch.dict(headers.os.environ, parent, clear=True), \
+             mock.patch.object(headers, "check_perl") as perl, \
              mock.patch.object(headers.subprocess, "run") as run:
             headers.build(Path("/private/result/headers.tar"))
         self.assertEqual(perl.call_count, 2)
@@ -32,18 +32,18 @@ class HeaderNodeTests(unittest.TestCase):
         self.assertTrue(kwargs["check"])
 
     def test_changed_perl_stops_before_generator(self):
-        with mock.patch.dict(headers.xnu.os.environ, {"GIT_CONFIG_NOSYSTEM": "1",
-                                                      "GIT_CONFIG_GLOBAL": "/private/git.config"}), \
-             mock.patch.object(headers.xnu, "check_perl", side_effect=ValueError("changed")), \
+        with mock.patch.dict(headers.os.environ, {"GIT_CONFIG_NOSYSTEM": "1",
+                                                  "GIT_CONFIG_GLOBAL": "/private/git.config"}), \
+             mock.patch.object(headers, "check_perl", side_effect=ValueError("changed")), \
              mock.patch.object(headers.subprocess, "run") as run:
             with self.assertRaisesRegex(ValueError, "changed"):
                 headers.build(Path("/private/result/headers.tar"))
         run.assert_not_called()
 
     def test_changed_perl_stops_after_generator(self):
-        with mock.patch.dict(headers.xnu.os.environ, {"GIT_CONFIG_NOSYSTEM": "1",
-                                                      "GIT_CONFIG_GLOBAL": "/private/git.config"}), \
-             mock.patch.object(headers.xnu, "check_perl", side_effect=[None, ValueError("changed")]), \
+        with mock.patch.dict(headers.os.environ, {"GIT_CONFIG_NOSYSTEM": "1",
+                                                  "GIT_CONFIG_GLOBAL": "/private/git.config"}), \
+             mock.patch.object(headers, "check_perl", side_effect=[None, ValueError("changed")]), \
              mock.patch.object(headers.subprocess, "run") as run:
             with self.assertRaisesRegex(ValueError, "changed"):
                 headers.build(Path("/private/result/headers.tar"))
@@ -56,7 +56,7 @@ class HeaderNodeTests(unittest.TestCase):
         pins = {item["path"]: item.get("sha256") for item in node["inputs"] if "path" in item}
         self.assertEqual(pins["/usr/local/bin/unifdef"],
                          "e1fb72e41d56a51890f44c8d3972d0499ce251ab36e01dade9c3d8b45869da35")
-        self.assertEqual(pins["/usr/bin/perl"], headers.xnu.PERL_SHA256)
+        self.assertEqual(pins["/usr/bin/perl"], headers.PERL_SHA256)
         self.assertEqual(pins["/usr/bin/xcrun"],
                          "8da8a494abd47a6d484c217ac074c1759792732f048ffce3f65c114c5d641576")
 

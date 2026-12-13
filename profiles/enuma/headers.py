@@ -2,7 +2,8 @@
 """Run the existing XNU header generator with a fixed private environment."""
 
 import argparse
-import importlib.util
+import hashlib
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -10,19 +11,34 @@ import sys
 
 DEVICE = Path(__file__).resolve().parents[2]
 CORE = DEVICE / "scripts/enuma-core-node-20261202.py"
-SPEC = importlib.util.spec_from_file_location("enuma_xnu_objects", DEVICE / "profiles/enuma/xnu-objects.py")
-xnu = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(xnu)
+TOOL = Path("/opt/unixnu-linux")
+VERSION_DATE = "Mon Nov  9 22:58:06 CST 2026"
+VERSION_OBJROOT = "ios-obj/DEVELOPMENT_ARM64_BCM2837"
+PERL_SHA256 = "101f714a771a6ba955c80870da1804e583656910682b3b8c2e8968536492c6d1"
+
+
+def check_perl(path):
+    with path.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if digest != PERL_SHA256:
+        raise ValueError(f"Perl tool digest changed: {path}")
+
+
+def build_environment():
+    env = dict(os.environ)
+    env.update(PATH=f"{TOOL}/CommandLineTools/usr/bin:{TOOL}/bin:/usr/local/bin:/usr/bin:/bin",
+               LC_ALL="C", TZ="UTC", PYTHONDONTWRITEBYTECODE="1",
+               KERNEL_BUILD_DATE=VERSION_DATE, KERNEL_BUILD_OBJROOT=VERSION_OBJROOT)
+    return env
 
 
 def build(output):
     output = output.resolve()
-    work = output.parent / "headers-work"
-    env = xnu.build_environment(work)
-    xnu.check_perl(Path("/usr/bin/perl"))
+    env = build_environment()
+    check_perl(Path("/usr/bin/perl"))
     subprocess.run([sys.executable, "-B", str(CORE), "headers", "--output", str(output)],
                    env=env, check=True)
-    xnu.check_perl(Path("/usr/bin/perl"))
+    check_perl(Path("/usr/bin/perl"))
 
 
 def main():

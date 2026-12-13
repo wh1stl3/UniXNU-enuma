@@ -345,6 +345,41 @@ wait_selected_capture(proc_t proc, void *arg)
 }
 
 static void
+wait_ls_clear_fallback(struct enuma_wait_channel *channel)
+{
+	memset(&channel->ls_hit, 0, sizeof(channel->ls_hit));
+	memset(&channel->ls_owner, 0, sizeof(channel->ls_owner));
+	memset(channel->ls_extra, 0, sizeof(channel->ls_extra));
+	memset(channel->ls_extra_owner, 0, sizeof(channel->ls_extra_owner));
+}
+
+static void
+wait_ls_insert_extra(struct enuma_wait_channel *channel, const struct enuma_wait_hop *h,
+    const struct enuma_owner_sample *o)
+{
+	for (unsigned i = 0; i < ENUMA_WAIT_HOPS - 1; ++i)
+		if (channel->ls_extra[i].tid == h->tid)
+			return;
+	unsigned slot = ENUMA_WAIT_HOPS - 1;
+	unsigned min_depth = enuma_ls_depth(h);
+	for (unsigned i = 0; i < ENUMA_WAIT_HOPS - 1; ++i) {
+		if (!channel->ls_extra[i].tid) {
+			slot = i;
+			break;
+		}
+		unsigned d = enuma_ls_depth(&channel->ls_extra[i]);
+		if (d < min_depth) {
+			min_depth = d;
+			slot = i;
+		}
+	}
+	if (slot < ENUMA_WAIT_HOPS - 1) {
+		channel->ls_extra[slot] = *h;
+		channel->ls_extra_owner[slot] = *o;
+	}
+}
+
+static void
 wait_capture_ls(struct enuma_wait_channel *channel, const struct enuma_wait_proc *bound)
 {
 	struct enuma_wait_snapshot *draft = &channel->draft;
@@ -353,8 +388,7 @@ wait_capture_ls(struct enuma_wait_channel *channel, const struct enuma_wait_proc
 	task_t task = bound->task;
 	if (!task || !wait_identity_current(head, bound)) {
 		memset(scan, 0, sizeof(*scan));
-		memset(&channel->ls_hit, 0, sizeof(channel->ls_hit));
-		memset(&channel->ls_owner, 0, sizeof(channel->ls_owner));
+		wait_ls_clear_fallback(channel);
 		return;
 	}
 	uint32_t slide = wait_cache_slide(task);
@@ -384,6 +418,8 @@ wait_capture_ls(struct enuma_wait_channel *channel, const struct enuma_wait_proc
 		memset(scan->matches, 0, sizeof(scan->matches));
 		c->hit = false;
 		c->complete = scan->count == 0;
+		if (!c->hit_tid)
+			wait_ls_clear_fallback(channel);
 	}
 	for (unsigned n = 0; n < ENUMA_LS_BATCH && !c->complete; ++n) {
 		struct enuma_wait_hop *h = &draft->hop[1]; /* scratch, never published */
@@ -398,6 +434,17 @@ wait_capture_ls(struct enuma_wait_channel *channel, const struct enuma_wait_proc
 		if (hit) {
 			channel->ls_hit = *h;
 			channel->ls_owner = *o;
+		} else if (!c->hit_tid && h->status == WAIT_SAMPLED) {
+			if (!channel->ls_hit.tid ||
+			    enuma_ls_depth(h) > enuma_ls_depth(&channel->ls_hit)) {
+				if (channel->ls_hit.tid && channel->ls_hit.tid != h->tid)
+					wait_ls_insert_extra(channel, &channel->ls_hit,
+					    &channel->ls_owner);
+				channel->ls_hit = *h;
+				channel->ls_owner = *o;
+			} else if (h->tid != channel->ls_hit.tid) {
+				wait_ls_insert_extra(channel, h, o);
+			}
 		}
 		memset(h, 0, sizeof(*h));
 		memset(o, 0, sizeof(*o));
@@ -413,16 +460,30 @@ out:
 		enuma_wait_changed(head);
 		memset(&draft->owner[0], 0, sizeof(draft->owner[0]));
 		memset(scan, 0, sizeof(*scan));
-		memset(&channel->ls_hit, 0, sizeof(channel->ls_hit));
-		memset(&channel->ls_owner, 0, sizeof(channel->ls_owner));
+		wait_ls_clear_fallback(channel);
 		return;
 	}
 	if (c->hit_tid) {
 		*head = channel->ls_hit;
 		draft->owner[0] = channel->ls_owner;
+	} else if (channel->ls_hit.tid && channel->ls_hit.status == WAIT_SAMPLED &&
+	    wait_ls_still_listed(task, channel->ls_hit.tid)) {
+		*head = channel->ls_hit;
+		draft->owner[0] = channel->ls_owner;
+		for (unsigned i = 0; i < ENUMA_WAIT_HOPS - 1; ++i) {
+			if (channel->ls_extra[i].tid &&
+			    channel->ls_extra[i].status == WAIT_SAMPLED &&
+			    wait_ls_still_listed(task, channel->ls_extra[i].tid)) {
+				draft->hop[i + 1] = channel->ls_extra[i];
+				draft->owner[i + 1] = channel->ls_extra_owner[i];
+			} else {
+				memset(&channel->ls_extra[i], 0, sizeof(channel->ls_extra[i]));
+				memset(&channel->ls_extra_owner[i], 0,
+				    sizeof(channel->ls_extra_owner[i]));
+			}
+		}
 	} else {
-		memset(&channel->ls_hit, 0, sizeof(channel->ls_hit));
-		memset(&channel->ls_owner, 0, sizeof(channel->ls_owner));
+		wait_ls_clear_fallback(channel);
 	}
 	draft->ls = *c;
 }

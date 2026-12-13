@@ -72,8 +72,8 @@ struct enuma_wait_snapshot {
 struct enuma_wait_channel {
 	struct enuma_wait_snapshot draft, latest;
 	struct enuma_ls_scan ls;
-	struct enuma_wait_hop ls_hit;
-	struct enuma_owner_sample ls_owner;
+	struct enuma_wait_hop ls_hit, ls_extra[ENUMA_WAIT_HOPS - 1];
+	struct enuma_owner_sample ls_owner, ls_extra_owner[ENUMA_WAIT_HOPS - 1];
 	uint64_t generation, active_since;
 	unsigned lock;
 };
@@ -499,6 +499,17 @@ enuma_wait_format(const struct enuma_wait_hop *h, unsigned n, unsigned frame_sli
 	enuma_wait_format_rows(h, n, frame_slice, 0, rows);
 }
 
+static inline unsigned
+enuma_ls_depth(const struct enuma_wait_hop *h)
+{
+	if (!h || h->status != WAIT_SAMPLED)
+		return 0;
+	unsigned n = 0;
+	while (n < ENUMA_OWNER_FRAMES && h->main.frames[n])
+		++n;
+	return n;
+}
+
 static inline bool
 enuma_ls_chain_has_hit(const struct enuma_wait_snapshot *s)
 {
@@ -511,6 +522,8 @@ enuma_ls_chain_format(const struct enuma_wait_snapshot *s, unsigned slice,
 {
 	if (enuma_ls_chain_has_hit(s))
 		enuma_wait_format_rows(&s->hop[0], 0, slice, s->generation, rows);
+	else if (s->hop[0].status == WAIT_SAMPLED && s->hop[0].tid)
+		enuma_wait_format(&s->hop[0], 0, slice, rows);
 	else {
 		enuma_wait_format(&s->hop[0], 0, 0, rows);
 		rows[3][0] = 0;

@@ -199,6 +199,20 @@ class CoreKernelInputsTest(unittest.TestCase):
         self.assertEqual(hashlib.sha256(header.read_bytes()).hexdigest(),
                          "eb84a4f930f092498af381f6d0ee79781a85c27a802f656c2135808914a48f13")
 
+    def test_core_run_wraps_only_compilers_when_object_cache_wrapper_is_set(self):
+        node_path = SCRIPT.parent / "enuma-core-node-20261202.py"
+        node_spec = importlib.util.spec_from_file_location("core_run_test", node_path)
+        node = importlib.util.module_from_spec(node_spec)
+        node_spec.loader.exec_module(node)
+        with mock.patch.dict(node.os.environ, {"BK_OBJECT_CACHE_WRAPPER": "/usr/bin/ccache"}, clear=True), \
+             mock.patch.object(node.subprocess, "run") as run_mock:
+            node.run(["/opt/unixnu-linux/llvm/bin/clang-24", "-c", "a.c"])
+            node.run(["/usr/bin/llvm-ar", "rcsD", "lib.a", "a.o"])
+        self.assertEqual(run_mock.call_args_list[0].args[0],
+                         ["/usr/bin/ccache", "/opt/unixnu-linux/llvm/bin/clang-24", "-c", "a.c"])
+        self.assertEqual(run_mock.call_args_list[1].args[0],
+                         ["/usr/bin/llvm-ar", "rcsD", "lib.a", "a.o"])
+
 
 if __name__ == "__main__":
     unittest.main()

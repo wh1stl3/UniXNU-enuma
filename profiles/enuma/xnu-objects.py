@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -60,10 +61,136 @@ def check_log(log, offset, returncode, cwd=None):
 
 def build_environment(work):
     env = dict(os.environ)
-    env.update(PATH=f"{TOOL}/CommandLineTools/usr/bin:{TOOL}/bin:/usr/local/bin:/usr/bin:/bin",
+    base_path = f"{TOOL}/CommandLineTools/usr/bin:{TOOL}/bin:/usr/local/bin:/usr/bin:/bin"
+    existing_path = os.environ.get("PATH")
+    path = f"{existing_path}{os.pathsep}{base_path}" if existing_path else base_path
+    env.update(PATH=path,
                LC_ALL="C", TZ="UTC", PYTHONDONTWRITEBYTECODE="1",
                KERNEL_BUILD_DATE=VERSION_DATE, KERNEL_BUILD_OBJROOT=VERSION_OBJROOT)
     return env
+
+
+CROSS_CLANG_MJ_WHITELIST = frozenset({
+    "IOPlatformExpert.cpo.json",
+    "prng_random.o.json",
+    "kern_exec.o.json",
+    "vfs_conf.o.json",
+    "bsd_init.o.json",
+})
+
+
+def _cross_clang_shim_source(wrapper, clang):
+    return f"""#!/usr/bin/env python3
+import json
+import os
+import subprocess
+import sys
+
+WRAPPER = {wrapper!r}
+CLANG = {clang!r}
+WHITELIST = {sorted(CROSS_CLANG_MJ_WHITELIST)!r}
+VALUE_FLAGS = frozenset({{
+    "-o", "-target", "-arch", "-x", "-I", "-isysroot", "-isystem",
+    "-iquote", "-idirafter", "-include", "-imacros", "-iprefix",
+    "-iwithprefix", "-iwithprefixbefore", "-F", "-L", "-l", "-D", "-U",
+    "-MF", "-MT", "-MQ", "-mllvm", "-Xclang", "-Xassembler",
+    "-Xpreprocessor", "-Xlinker", "-Wl", "-Wa", "-Wp", "-framework",
+    "-weak_framework", "-serialize-diagnostics", "-dependency-file",
+    "--param", "-aux-info", "-B",
+}})
+SOURCE_EXTS = (".c", ".cc", ".cpp", ".cxx", ".c++", ".m", ".mm", ".s", ".S", ".i", ".ii")
+
+
+def parse_args(args):
+    mj_path = None
+    filtered = []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "-MJ":
+            if i + 1 < len(args):
+                mj_path = args[i + 1]
+                i += 2
+            else:
+                mj_path = ""
+                i += 1
+        elif arg.startswith("-MJ"):
+            mj_path = arg[3:]
+            i += 1
+        else:
+            filtered.append(arg)
+            i += 1
+    return mj_path, filtered
+
+
+def extract_io(args):
+    out = ""
+    positional = []
+    after_double_dash = False
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if after_double_dash:
+            positional.append(arg)
+            i += 1
+            continue
+        if arg == "--":
+            after_double_dash = True
+            i += 1
+            continue
+        if arg == "-o" and i + 1 < len(args):
+            out = args[i + 1]
+            i += 2
+            continue
+        if arg.startswith("-o") and len(arg) > 2:
+            out = arg[2:]
+            i += 1
+            continue
+        if arg in VALUE_FLAGS and i + 1 < len(args):
+            i += 2
+            continue
+        if arg.startswith("-"):
+            i += 1
+            continue
+        positional.append(arg)
+        i += 1
+    src = ""
+    for candidate in reversed(positional):
+        if candidate.endswith(SOURCE_EXTS):
+            src = candidate
+            break
+    if not src and positional:
+        src = positional[-1]
+    return src, out
+
+
+def main():
+    orig_args = sys.argv[1:]
+    mj_path, filtered_args = parse_args(orig_args)
+    if mj_path is not None and os.path.basename(mj_path) in WHITELIST:
+        os.execv(CLANG, [CLANG, *orig_args])
+    if mj_path is None:
+        os.execv(WRAPPER, [WRAPPER, CLANG, *orig_args])
+    result = subprocess.run([WRAPPER, CLANG, *filtered_args])
+    if result.returncode == 0 and mj_path:
+        parent = os.path.dirname(mj_path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        src, out = extract_io(filtered_args)
+        record = {{
+            "directory": os.getcwd(),
+            "file": src,
+            "output": out,
+            "arguments": [CLANG, *filtered_args],
+        }}
+        with open(mj_path, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(record) + "\\n")
+    sys.exit(result.returncode)
+
+
+if __name__ == "__main__":
+    main()
+"""
 
 
 def make_environment(tree):
@@ -73,6 +200,16 @@ def make_environment(tree):
     objpath = objroot / "DEVELOPMENT_ARM64_BCM2837"
     clt = TOOL / "CommandLineTools/usr"
     xct = TOOL / "XcodeDefault.xctoolchain/usr"
+    wrapper = os.environ.get("BK_OBJECT_CACHE_WRAPPER")
+    clang = f"{TOOL}/llvm/bin/clang"
+    if wrapper:
+        shim = tree / ".cache/bk-ccache-cross-clang"
+        shim.parent.mkdir(parents=True, exist_ok=True)
+        shim.write_text(_cross_clang_shim_source(wrapper, clang), encoding="utf-8")
+        shim.chmod(0o755)
+        cross_clang = str(shim)
+    else:
+        cross_clang = clang
     env = dict(os.environ, LC_ALL="C", TZ="UTC", KERNEL_BUILD_DATE=VERSION_DATE,
                KERNEL_BUILD_OBJROOT=VERSION_OBJROOT, PLATFORM="iPhoneOS", SRCROOT=str(xnu),
                VERSDIR=str(xnu), OBJROOT=str(objroot), OBJPATH=str(objpath),
@@ -85,13 +222,15 @@ def make_environment(tree):
                XNU_TOOLCHAIN_BIN=f"{clt}/bin {xct}/bin", UNIXNU_SDKROOT=str(sdk),
                UNIXNU_SDK_VERSION="17.0",
                UNIXNU_PLATFORM_PATH=f"{sdk}/Platforms/iPhoneOS.platform",
-               CROSS_CLANG=f"{TOOL}/llvm/bin/clang", DARWIN_TRIPLE="arm64-apple-ios17.0",
+               CROSS_CLANG=cross_clang, DARWIN_TRIPLE="arm64-apple-ios17.0",
                CROSS_EXTRA_FLAGS="-mllvm -disable-atexit-based-global-dtor-lowering",
                CCC_OVERRIDE_OPTIONS="# +-Wno-missing-designated-field-initializers +-Wno-unused-but-set-global",
                HOST_CC=f"{clt}/bin/xnu-host-cc", MIG=f"{clt}/bin/mig",
                MIGCOM=f"{clt}/libexec/migcom", MIGCC=f"{clt}/bin/clang",
                XNU_AVAILABILITY_PL=f"{sdk}/usr/local/libexec/availability.pl",
                KERNEL_SDKROOT=str(sdk))
+    if wrapper and "CCACHE_BASEDIR" not in env:
+        env["CCACHE_BASEDIR"] = str(tree)
     return env
 
 
@@ -223,16 +362,20 @@ def workspace(output):
         state = json.loads(state_path.read_text())
     except (FileNotFoundError, json.JSONDecodeError):
         state = {}
+    work = family / "work"
     name = state.get("work")
-    if (state.get("status") == "complete" and isinstance(name, str)
-            and re.fullmatch(r"work-[A-Za-z0-9_-]+", name)
-            and (family / name / "tree").is_dir()):
-        work = family / name
+    script_digest = sha256(Path(__file__))
+    if (state.get("status") == "complete" and name == "work"
+            and state.get("script_digest") == script_digest
+            and (work / "tree").is_dir()):
         previous = state.get("source_digest")
     else:
-        work = Path(tempfile.mkdtemp(prefix="work-", dir=family))
+        if work.exists():
+            shutil.rmtree(work)
+        work.mkdir(parents=True, exist_ok=True)
         previous = None
-    state_path.write_text(json.dumps({"status": "building", "work": work.name}) + "\n")
+    state_path.write_text(json.dumps({"status": "building", "work": work.name,
+                                      "script_digest": script_digest}) + "\n")
     return work, state_path, previous
 
 
@@ -248,17 +391,32 @@ def preserve_generated_times(tree):
                 if (not path.is_symlink() and
                         not (objects and path.suffix in (".o", ".cpo", ".json"))):
                     stat = path.stat()
-                    result[path] = (sha256(path), stat.st_atime_ns, stat.st_mtime_ns)
+                    result[path] = (stat.st_size, stat.st_atime_ns, stat.st_mtime_ns, sha256(path))
     return result
 
 
 def restore_unchanged_times(tree, records):
-    for path, (after, _, _) in preserve_generated_times(tree).items():
-        old = records.get(path)
-        if old and after == old[0]:
-            os.utime(path, ns=old[1:])
-        else:
-            os.utime(path, None)
+    for root, objects in ((tree / ".cache/xnu-work", False),
+                          (tree / ".cache/fakeroot", False),
+                          (tree / "build/xnu/ios-obj", True)):
+        for directory, dirs, files in os.walk(root):
+            dirs[:] = [name for name in dirs if name != ".git"]
+            for name in files:
+                path = Path(directory) / name
+                if (not path.is_symlink() and
+                        not (objects and path.suffix in (".o", ".cpo", ".json"))):
+                    old = records.get(path)
+                    if not old:
+                        os.utime(path, None)
+                        continue
+                    stat = path.stat()
+                    old_size, old_atime, old_mtime, old_digest = old
+                    if stat.st_size == old_size and stat.st_mtime_ns == old_mtime:
+                        continue
+                    if stat.st_size == old_size and sha256(path) == old_digest:
+                        os.utime(path, ns=(old_atime, old_mtime))
+                    else:
+                        os.utime(path, None)
 
 
 def build(output):
@@ -339,7 +497,8 @@ def build(output):
     check_perl(Path("/usr/bin/perl"))
     if state_path:
         state_path.write_text(json.dumps({"status": "complete", "work": work.name,
-                                          "source_digest": current}) + "\n")
+                                          "source_digest": current,
+                                          "script_digest": sha256(Path(__file__))}) + "\n")
 
 
 def main():

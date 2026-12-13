@@ -13,6 +13,8 @@ import sys
 
 DEVICE = Path(__file__).resolve().parents[2]
 STORE = DEVICE / "candidates/enuma-data-store-20261201"
+CORE_RAMBLOCK = "01524ff5137e46a0df72dc0b70870698ecda304d5d76b9828cef68103cbdd38d"
+CORE_RAMBLOCK_ARCHIVE = "34f6e62271a7ebda671468b9b59c9286ae086b6738a25be2f5eb7b41d94fde70"
 
 
 def load_core():
@@ -28,8 +30,10 @@ def build(headers, output):
     output.mkdir()
     base = output / "base"
     bindings = output / "bindings"
-    core.ramblock(headers, base)
-    core.bindings(headers, base / "NativeRamBlock.o", bindings)
+    core.ramblock(headers, base, expect_sha256=CORE_RAMBLOCK)
+    core.bindings(headers, base / "NativeRamBlock.o", bindings,
+                  expect_native_sha256=CORE_RAMBLOCK,
+                  expect_archive_sha256=CORE_RAMBLOCK_ARCHIVE)
     candidate = runpy.run_path(str(STORE / "build.py"))
     live = runpy.run_path(str(STORE / "live.py"))
     source = base / "source/NativeRamBlock.cpp"

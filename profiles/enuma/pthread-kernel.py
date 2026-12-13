@@ -58,6 +58,8 @@ def build(headers_archive, sdk, sdk_manifest, xnu_paths, output):
         archive.extractall(cache, filter="data")
     crypto.stage_xnu(tree, xnu_paths, merge)
     env = arm.environment(tree, xnu.build_environment(work))
+    env["CCC_OVERRIDE_OPTIONS"] += (f" +-ffile-prefix-map={work}=/__enuma_build__"
+                                    " +-fdebug-compilation-dir=/__enuma_build__")
     env.update(GIT_NO_LAZY_FETCH="1", GIT_OPTIONAL_LOCKS="0")
     actual = subprocess.check_output(["/usr/bin/git", "-C", str(SOURCE), "rev-parse", "HEAD"],
                                      env=env, text=True).strip()
@@ -119,7 +121,7 @@ def build(headers_archive, sdk, sdk_manifest, xnu_paths, output):
         "command": {"argv": command, "cwd": str(tree), "exit": result.returncode},
         "runtime_qualified": False,
     }
-    (output / "pthread-kernel.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    (output / "pthread-kernel.json").write_text(direct.logical_manifest(manifest, work, output))
 
 
 def main():
