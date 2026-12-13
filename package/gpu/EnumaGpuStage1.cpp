@@ -1,0 +1,391 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Adreno A650 GPU Stage 1 bring-up for enuma (Xiaomi Pad 5 Pro 5G, SM8250-AC):
+// cmd-db parse, SMMU-500 S2CR pre-clear, CX/AHB/SMMU/GMU clocks, GMU regions,
+// A650GmuColdStart, and A650GmuPowerGx.
+#include <IOKit/IOBufferMemoryDescriptor.h>
+#include <IOKit/IOLib.h>
+#include <IOKit/IOMemoryDescriptor.h>
+#include <kern/clock.h>
+#include <kern/thread.h>
+#include <pexpert/pexpert.h>
+#include <stdint.h>
+#include <string.h>
+
+extern "C" {
+#include "A650Gmu.h"
+#include "A650GmuPower.h"
+#include "A650GmuRegions.h"
+#include "AdrenoFirmware.h"
+#include "AdrenoHfi.h"
+#include "AdrenoHfiStartup.h"
+#include "AdrenoHfiVotes.h"
+}
+#include "a650_fw_blobs.h"
+
+#define A650_GPU_BASE_PDC          0x0b290000ULL
+#define A650_SMMU_S2CR_IDLE_BAD    0x000203ffu
+#define A650_SMMU_S2CR_IDLE_CLEAN  0x00020000u
+
+namespace {
+
+struct MmioWindow {
+    IOMemoryDescriptor *desc = nullptr;
+    IOMemoryMap *map = nullptr;
+    volatile uint8_t *base = nullptr;
+    size_t bytes = 0;
+
+    bool init(uint64_t phys, size_t size) {
+        desc = IOMemoryDescriptor::withPhysicalAddress(
+            static_cast<IOPhysicalAddress>(phys), size, kIODirectionInOut);
+        if (!desc) return false;
+        map = desc->createMappingInTask(
+            kernel_task, 0, kIOMapAnywhere | kIOMapInhibitCache);
+        if (!map) {
+            desc->release();
+            desc = nullptr;
+            return false;
+        }
+        base = reinterpret_cast<volatile uint8_t *>(map->getVirtualAddress());
+        bytes = size;
+        return base != nullptr;
+    }
+
+    void release() {
+        if (map) {
+            map->release();
+            map = nullptr;
+        }
+        if (desc) {
+            desc->release();
+            desc = nullptr;
+        }
+        base = nullptr;
+        bytes = 0;
+    }
+
+    int read32(size_t offset, uint32_t *out) const {
+        if (!base || !out || (offset & 3u) != 0 || offset + 4u > bytes)
+            return -1;
+        *out = *reinterpret_cast<const volatile uint32_t *>(base + offset);
+        return 0;
+    }
+
+    int write32(size_t offset, uint32_t val) const {
+        if (!base || (offset & 3u) != 0 || offset + 4u > bytes)
+            return -1;
+        *reinterpret_cast<volatile uint32_t *>(base + offset) = val;
+        __asm__ volatile("dsb sy" ::: "memory");
+        return 0;
+    }
+};
+
+struct GpuStage1Context {
+    MmioWindow win[A650GpuWindows];
+    MmioWindow pdc;
+};
+
+int gpu_io_read32(void *cookie, unsigned window, size_t byte_offset, uint32_t *out) {
+    auto *ctx = static_cast<GpuStage1Context *>(cookie);
+    if (!ctx || window >= A650GpuWindows) return -1;
+    return ctx->win[window].read32(byte_offset, out);
+}
+
+int gpu_io_write32(void *cookie, unsigned window, size_t byte_offset, uint32_t value) {
+    auto *ctx = static_cast<GpuStage1Context *>(cookie);
+    if (!ctx || window >= A650GpuWindows) return -1;
+    return ctx->win[window].write32(byte_offset, value);
+}
+
+int gpu_io_barrier(void *) {
+    __asm__ volatile("dsb sy" ::: "memory");
+    return 0;
+}
+
+void gpu_io_delay_us(void *, unsigned us) {
+    IODelay(us);
+}
+
+const MmioWindow *gmu_window(const GpuStage1Context *ctx, unsigned window) {
+    if (!ctx) return nullptr;
+    switch (window) {
+        case A650GmuCore: return &ctx->win[A650GpuWinGmu];
+        case A650GmuRscc: return &ctx->win[A650GpuWinRscc];
+        case A650GmuPdc:  return &ctx->pdc;
+        default:          return nullptr;
+    }
+}
+
+int gmu_io_read32(void *cookie, unsigned window, size_t byte_offset, uint32_t *out) {
+    const MmioWindow *w = gmu_window(static_cast<GpuStage1Context *>(cookie), window);
+    return w ? w->read32(byte_offset, out) : -1;
+}
+
+int gmu_io_write32(void *cookie, unsigned window, size_t byte_offset, uint32_t value) {
+    const MmioWindow *w = gmu_window(static_cast<GpuStage1Context *>(cookie), window);
+    return w ? w->write32(byte_offset, value) : -1;
+}
+
+int gmu_now_us(void *, uint64_t *out_us) {
+    if (!out_us) return -1;
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    *out_us = ns / 1000ULL;
+    return 0;
+}
+
+int gmu_wait_us(void *, unsigned us) {
+    IODelay(us);
+    return 0;
+}
+
+struct DmaBuffer {
+    IOBufferMemoryDescriptor *desc = nullptr;
+    IOMemoryMap *map = nullptr;
+    A650GmuMemory mem = {nullptr, 0, 0};
+
+    bool alloc(size_t bytes) {
+        desc = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
+            kernel_task,
+            kIODirectionInOut | kIOMemoryPhysicallyContiguous | kIOMemoryMapperNone,
+            bytes, 0x00000000FFFFF000ULL);
+        if (!desc) return false;
+        if (desc->prepare(kIODirectionInOut) != kIOReturnSuccess) {
+            desc->release();
+            desc = nullptr;
+            return false;
+        }
+        map = desc->createMappingInTask(
+            kernel_task, 0, kIOMapAnywhere | kIOMapInhibitCache);
+        IOPhysicalAddress pa = desc->getPhysicalAddress();
+        if (!map || !pa) {
+            if (map) {
+                map->release();
+                map = nullptr;
+            }
+            desc->complete(kIODirectionInOut);
+            desc->release();
+            desc = nullptr;
+            return false;
+        }
+        void *va = reinterpret_cast<void *>(map->getVirtualAddress());
+        memset(va, 0, bytes);
+        __asm__ volatile("dsb sy" ::: "memory");
+        mem.cpu = reinterpret_cast<volatile uint32_t *>(va);
+        mem.bytes = bytes;
+        mem.iova = static_cast<uint64_t>(pa);
+        return true;
+    }
+
+    void release() {
+        if (map) {
+            map->release();
+            map = nullptr;
+        }
+        if (desc) {
+            desc->complete(kIODirectionInOut);
+            desc->release();
+            desc = nullptr;
+        }
+        mem = {nullptr, 0, 0};
+    }
+};
+
+void gpu_stage1_thread(void *, wait_result_t) {
+    printf("enuma gpu: stage1 start (gmu_fw=%zu sqe_fw=%zu zap_fw=%zu)\n",
+           sizeof(g_a650_gmu_fw), sizeof(g_a650_sqe_fw), sizeof(g_a650_zap_fw));
+
+    // 1. Map cmd-db and build HFI startup tables.
+    MmioWindow cmd_db;
+    if (!cmd_db.init(A650_CMD_DB_BASE, A650_CMD_DB_BYTES)) {
+        printf("enuma gpu: cmd-db map failed\n");
+        return;
+    }
+    A650GpuDbResult db_res;
+    memset(&db_res, 0, sizeof(db_res));
+    const A650GpuDbStatus db_rc = A650GpuCommandDbParse(
+        const_cast<const uint8_t *>(reinterpret_cast<const volatile uint8_t *>(cmd_db.base)),
+        cmd_db.bytes, &db_res);
+    printf("enuma gpu: cmd-db parse rc=%u sh0=0x%x mc0=0x%x acv=0x%x cn0=0x%x\n",
+           static_cast<unsigned>(db_rc), db_res.sh0, db_res.mc0, db_res.acv, db_res.cn0);
+    if (db_rc != A650GpuDbSuccess) {
+        cmd_db.release();
+        return;
+    }
+
+    AdrenoHfiStartupConfig startup_cfg;
+    memset(&startup_cfg, 0, sizeof(startup_cfg));
+    const AdrenoHfiStartupStatus build_rc = A650GmuBuildStartup(
+        db_res.gfx, db_res.gfx_bytes, db_res.mx, db_res.mx_bytes,
+        db_res.cx, db_res.cx_bytes, db_res.mc0, db_res.sh0,
+        db_res.acv, db_res.cn0, &startup_cfg);
+    cmd_db.release();
+    printf("enuma gpu: build startup rc=%u\n", static_cast<unsigned>(build_rc));
+    if (build_rc != AdrenoHfiStartupSuccess) return;
+
+    // 2. Map GPU/GMU/SMMU/PDC MMIO windows.
+    static const struct { uint64_t phys; size_t size; } kWins[A650GpuWindows] = {
+        {A650_GPU_BASE_GCC_GPU,  0x00001000u},
+        {A650_GPU_BASE_GCC_VOTE, 0x00001000u},
+        {A650_GPU_BASE_GPUCC,    0x00009000u},
+        {A650_GPU_BASE_SMMU_GR0, 0x00010000u},
+        {A650_GPU_BASE_GPU,      0x00040000u},
+        {A650_GPU_BASE_GMU,      A650_GMU_CORE_BYTES},
+        {A650_GPU_BASE_RSCC,     A650_GMU_RSCC_BYTES},
+    };
+    GpuStage1Context ctx;
+    unsigned have_windows = 0;
+    for (unsigned i = 0; i < A650GpuWindows; ++i) {
+        if (ctx.win[i].init(kWins[i].phys, kWins[i].size))
+            have_windows |= (1u << i);
+        else
+            printf("enuma gpu: map win[%u] 0x%llx failed\n", i,
+                   static_cast<unsigned long long>(kWins[i].phys));
+    }
+    const bool have_pdc = ctx.pdc.init(A650_GPU_BASE_PDC, A650_GMU_PDC_BYTES);
+    if (!have_pdc)
+        printf("enuma gpu: map pdc 0x%llx failed\n", static_cast<unsigned long long>(A650_GPU_BASE_PDC));
+
+    const unsigned required_wins = (1u << A650GpuWinGccGpu) | (1u << A650GpuWinGccVote) |
+                                   (1u << A650GpuWinGpucc) | (1u << A650GpuWinSmmu) |
+                                   (1u << A650GpuWinGmu) | (1u << A650GpuWinRscc);
+    if ((have_windows & required_wins) != required_wins || !have_pdc) {
+        for (unsigned i = 0; i < A650GpuWindows; ++i) ctx.win[i].release();
+        ctx.pdc.release();
+        return;
+    }
+
+    // 3. Bring up CX/AHB/SMMU clocks (mode 3).
+    A650GpuIo gpu_io = {};
+    gpu_io.cookie = &ctx;
+    gpu_io.read32 = gpu_io_read32;
+    gpu_io.write32 = gpu_io_write32;
+    gpu_io.barrier = gpu_io_barrier;
+    gpu_io.delay_us = gpu_io_delay_us;
+
+    A650GpuResult gpu_res;
+    memset(&gpu_res, 0, sizeof(gpu_res));
+    A650GpuBringup(&gpu_io, 3u, have_windows, &gpu_res);
+    printf("enuma gpu: bringup cx=%u clocks=%u ahb=%u io_err=%d smmu_id0=0x%x\n",
+           gpu_res.powered_cx, gpu_res.powered_clocks, gpu_res.enabled_ahb,
+           gpu_res.io_error, gpu_res.id0);
+
+    // 4. Normalize idle SMMU-500 S2CR(n) slots (0x000203ff -> 0x00020000) before GMU attach.
+    uint32_t smmu_id0 = 0;
+    unsigned normalized = 0;
+    if (ctx.win[A650GpuWinSmmu].read32(A650_SMMU_ID0, &smmu_id0) == 0) {
+        unsigned nsmr = A650GpuSmmuNumSmrs(smmu_id0);
+        if (nsmr > A650_SMMU_MAX_SMR) nsmr = A650_SMMU_MAX_SMR;
+        for (unsigned n = 0; n < nsmr; ++n) {
+            uint32_t s2cr = 0;
+            if (ctx.win[A650GpuWinSmmu].read32(A650_SMMU_S2CR(n), &s2cr) == 0 &&
+                s2cr == A650_SMMU_S2CR_IDLE_BAD) {
+                if (ctx.win[A650GpuWinSmmu].write32(A650_SMMU_S2CR(n), A650_SMMU_S2CR_IDLE_CLEAN) == 0)
+                    ++normalized;
+            }
+        }
+    }
+    printf("enuma gpu: smmu s2cr pre-clear normalized=%u\n", normalized);
+
+    // 5. Enable GMU clocks (mode 6).
+    A650GmuClocksResult clk_res;
+    memset(&clk_res, 0, sizeof(clk_res));
+    const int clk_rc = A650GmuClocksEnable(&gpu_io, &gpu_res, &clk_res);
+    printf("enuma gpu: gmu clocks rc=%d step=%u failed=%d\n",
+           clk_rc, clk_res.step, clk_res.failed);
+    if (clk_rc != 0) {
+        for (unsigned i = 0; i < A650GpuWindows; ++i) ctx.win[i].release();
+        ctx.pdc.release();
+        return;
+    }
+
+    // 6. Build clipped GMU firmware region table.
+    AdrenoFirmwareRegion regions[16];
+    size_t region_count = 0;
+    const A650RegionsStatus reg_rc = A650GmuBuildRegions(
+        g_a650_gmu_fw, sizeof(g_a650_gmu_fw), regions, 16, &region_count);
+    printf("enuma gpu: gmu regions rc=%u count=%zu\n",
+           static_cast<unsigned>(reg_rc), region_count);
+    if (reg_rc != A650RegionsSuccess) {
+        for (unsigned i = 0; i < A650GpuWindows; ++i) ctx.win[i].release();
+        ctx.pdc.release();
+        return;
+    }
+
+    // 7. Allocate GMU memory regions and run A650GmuColdStart.
+    DmaBuffer icache, dummy, logbuf, hfibuf;
+    if (!icache.alloc(0x4000u) || !dummy.alloc(0x1000u) ||
+        !logbuf.alloc(0x4000u) || !hfibuf.alloc(0x4000u)) {
+        printf("enuma gpu: gmu dma buffer alloc failed\n");
+        hfibuf.release(); logbuf.release(); dummy.release(); icache.release();
+        for (unsigned i = 0; i < A650GpuWindows; ++i) ctx.win[i].release();
+        ctx.pdc.release();
+        return;
+    }
+
+    A650GmuDevice gmu_dev;
+    memset(&gmu_dev, 0, sizeof(gmu_dev));
+    gmu_dev.io.cookie = &ctx;
+    gmu_dev.io.bytes[A650GmuCore] = A650_GMU_CORE_BYTES;
+    gmu_dev.io.bytes[A650GmuRscc] = A650_GMU_RSCC_BYTES;
+    gmu_dev.io.bytes[A650GmuPdc]  = A650_GMU_PDC_BYTES;
+    gmu_dev.io.read32 = gmu_io_read32;
+    gmu_dev.io.write32 = gmu_io_write32;
+    gmu_dev.io.barrier = gpu_io_barrier;
+    gmu_dev.services.cookie = nullptr;
+    gmu_dev.services.now_us = gmu_now_us;
+    gmu_dev.services.wait_us = gmu_wait_us;
+
+    A650GmuConfig gmu_cfg;
+    memset(&gmu_cfg, 0, sizeof(gmu_cfg));
+    gmu_cfg.chip_id = A650_GMU_CHIP_ID;
+    gmu_cfg.firmware = g_a650_gmu_fw;
+    gmu_cfg.firmware_bytes = sizeof(g_a650_gmu_fw);
+    gmu_cfg.icache = icache.mem;
+    gmu_cfg.dummy = dummy.mem;
+    gmu_cfg.log = logbuf.mem;
+    gmu_cfg.hfi = hfibuf.mem;
+    gmu_cfg.poll_budget = 100u;
+
+    A650GmuStartupLimits limits = {100u, 100u, 10000ULL, 100000ULL};
+    A650GmuStartupResult cold_res;
+    memset(&cold_res, 0, sizeof(cold_res));
+    const A650GmuStatus cold_rc = A650GmuColdStart(
+        &gmu_dev, &gmu_cfg, &startup_cfg, &limits, &cold_res);
+    printf("enuma gpu: cold start rc=%u phase=%u fw_ver=0x%x hfi_st=0x%x proto=%u\n",
+           static_cast<unsigned>(cold_rc), cold_res.load.phase,
+           cold_res.load.firmware_version, cold_res.load.hfi_status,
+           static_cast<unsigned>(cold_res.protocol_status));
+
+    // 8. Power GX if cold start succeeded.
+    if (cold_rc == A650GmuSuccess) {
+        A650GmuGxResult gx_res;
+        memset(&gx_res, 0, sizeof(gx_res));
+        const A650GmuStatus gx_rc = A650GmuPowerGx(&gmu_dev, 1u, &gx_res);
+        printf("enuma gpu: power gx rc=%u gx_on=%u before=0x%x after=0x%x\n",
+               static_cast<unsigned>(gx_rc), gx_res.gx_on,
+               gx_res.gx_before, gx_res.gx_after);
+    }
+
+    if (cold_rc != A650GmuSuccess) {
+        hfibuf.release();
+        logbuf.release();
+        dummy.release();
+        icache.release();
+    }
+    for (unsigned i = 0; i < A650GpuWindows; ++i) ctx.win[i].release();
+    ctx.pdc.release();
+}
+
+}  // namespace
+
+extern "C" void enuma_gpu_start(void) {
+    unsigned mode = 0;
+    if (!PE_parse_boot_argn("enuma-gpu", &mode, sizeof(mode)) || mode < 1u)
+        return;
+    thread_t th = nullptr;
+    if (kernel_thread_start(gpu_stage1_thread, nullptr, &th) == KERN_SUCCESS && th) {
+        thread_deallocate(th);
+    } else {
+        printf("enuma gpu: failed to start stage1 thread\n");
+    }
+}

@@ -199,6 +199,28 @@ def write_fw_blob_header(fw_path, out_path):
     out_path.write_text("\n".join(lines) + "\n")
 
 
+def write_a650_fw_blobs_header(adreno_dir, out_path):
+    blobs = (
+        ("g_a650_gmu_fw", adreno_dir / "a650_gmu.bin"),
+        ("g_a650_sqe_fw", adreno_dir / "a650_sqe.fw"),
+        ("g_a650_zap_fw", adreno_dir / "a650_zap.elf"),
+    )
+    lines = ["// Generated at build time from local .cache/firmware/adreno; do not commit.",
+             "#pragma once", "#include <stdint.h>"]
+    hashes = {}
+    for sym, fw_path in blobs:
+        data = fw_path.read_bytes()
+        require(len(data) >= 0x40, f"invalid Adreno firmware blob: {fw_path}")
+        hashes[fw_path.name] = sha(fw_path)
+        lines.append(f"static const uint8_t {sym}[{len(data)}] = {{")
+        for i in range(0, len(data), 16):
+            chunk = data[i:i + 16]
+            lines.append("    " + ", ".join(f"0x{b:02x}" for b in chunk) + ",")
+        lines.append("};")
+    out_path.write_text("\n".join(lines) + "\n")
+    return hashes
+
+
 def compile_c(record, src, obj, incdirs, call):
     args = iter(record["arguments"])
     cmd = []
@@ -243,6 +265,15 @@ def build_hid(prelink, output, record):
     write_fw_blob_header(fw_path, out / "nvt36523_fw_blob.h")
     shutil.copyfile(geni_dir / "GeniSpi.h", out / "GeniSpi.h")
     shutil.copyfile(touch_dir / "Nvt36523.h", out / "Nvt36523.h")
+    gpu_dir = DEVICE / "package/gpu"
+    sm8250_gpu_dir = DEVICE.parent / "UniXNU-sm8250-common/kits/Sm8250Platform"
+    adreno_fw_dir = BASE / "kits/AdrenoFirmware"
+    gpu_fw_hashes = write_a650_fw_blobs_header(
+        DEVICE / ".cache/firmware/adreno", out / "a650_fw_blobs.h")
+    for hdr in ("A650Gmu.h", "A650GmuPower.h", "A650GmuRegions.h"):
+        shutil.copyfile(sm8250_gpu_dir / hdr, out / hdr)
+    for hdr in ("AdrenoFirmware.h", "AdrenoHfi.h", "AdrenoHfiStartup.h", "AdrenoHfiVotes.h"):
+        shutil.copyfile(adreno_fw_dir / hdr, out / hdr)
     def call(tag, argv, cwd):
         return run("hid-" + tag, argv, cwd, output)
     obj = out / "NativeHidInput.o"
@@ -250,8 +281,18 @@ def build_hid(prelink, output, record):
     hid["compile_cxx"](record, out / "EnumaHidStandin.cpp", out / "EnumaHidStandin.o", out, call)
     hid["compile_cxx"](record, touch_dir / "EnumaTouchDriver.cpp", out / "EnumaTouchDriver.o", out, call)
     hid["compile_cxx"](record, touch_dir / "EnumaButtonsDriver.cpp", out / "EnumaButtonsDriver.o", out, call)
+    hid["compile_cxx"](record, gpu_dir / "EnumaGpuStage1.cpp", out / "EnumaGpuStage1.o", out, call)
     compile_c(record, touch_dir / "Nvt36523.c", out / "Nvt36523.o", (out,), call)
     compile_c(record, geni_dir / "GeniSpi.c", out / "GeniSpi.o", (out,), call)
+    gpu_c_objs = []
+    for name in ("A650Gmu", "A650GmuPower", "A650GmuRegions"):
+        c_obj = out / (name + ".o")
+        compile_c(record, sm8250_gpu_dir / (name + ".c"), c_obj, (out,), call)
+        gpu_c_objs.append(c_obj)
+    for name in ("AdrenoFirmware", "AdrenoHfi", "AdrenoHfiStartup", "AdrenoHfiVotes"):
+        c_obj = out / (name + ".o")
+        compile_c(record, adreno_fw_dir / (name + ".c"), c_obj, (out,), call)
+        gpu_c_objs.append(c_obj)
     bindings, table, owned = hid["check_object"](obj.read_bytes(), donor)
     asm = out / "original-bindings.S"
     asm.write_text("".join(f".globl {name}\n.set {name}, {value:#x}\n"
@@ -266,11 +307,12 @@ def build_hid(prelink, output, record):
     run("hid-archive", ["llvm-ar", "rcsD", output / "libShengHidInputStandin.a",
                         late, binding, out / "EnumaHidStandin.o",
                         out / "EnumaTouchDriver.o", out / "EnumaButtonsDriver.o",
-                        out / "Nvt36523.o", out / "GeniSpi.o"], output, output)
+                        out / "EnumaGpuStage1.o",
+                        out / "Nvt36523.o", out / "GeniSpi.o", *gpu_c_objs], output, output)
     shutil.copyfile(binding, output / "hid-bindings.o")
     report = {"source_revision": HID_REVISION, "bindings": {name: hex(value) for name, value in bindings.items()},
               "slots": table, "owned": owned, "first_prelink_sha256": sha(prelink[0]),
-              "touch_fw_sha256": sha(fw_path)}
+              "touch_fw_sha256": sha(fw_path), "gpu_fw_sha256": gpu_fw_hashes}
     (out / "result.json").write_text(json.dumps(report, indent=2) + "\n")
     return ("hid/result.json", "hid/NativeHidInput.o", "hid/NativeHidInput.late.o")
 

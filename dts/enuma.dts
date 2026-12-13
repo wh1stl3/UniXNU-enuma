@@ -29,6 +29,23 @@
 		reg = <0x0 0x80000000 0x2 0x00000000>;
 	};
 
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		cmd_db: cmd-db@80860000 {
+			compatible = "qcom,cmd-db";
+			reg = <0x0 0x80860000 0x0 0x20000>;
+			no-map;
+		};
+
+		pil_gpu_region: pil_gpu_region@8681a000 {
+			reg = <0x0 0x8681a000 0x0 0x2000>;
+			no-map;
+		};
+	};
+
 	/*
 	 * TODO: reserved-memory 需 enuma 实测 UEFI 内存图逐条补入；[payload.adt] owned_memory_size
 	 *       只是首入口预算（R-001）。
@@ -37,5 +54,17 @@
 };
 
 &ufs {
+	status = "okay";
+};
+
+&gpu {
+	status = "okay";
+};
+
+&gmu {
+	status = "okay";
+};
+
+&gpu_smmu {
 	status = "okay";
 };

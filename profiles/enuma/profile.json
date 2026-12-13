@@ -3424,6 +3424,81 @@
           "kind": "external"
         },
         {
+          "path": "package/gpu/EnumaGpuStage1.cpp",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/enuma/UniXNU-sm8250-common/kits/Sm8250Platform/A650Gmu.c",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/enuma/UniXNU-sm8250-common/kits/Sm8250Platform/A650Gmu.h",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/enuma/UniXNU-sm8250-common/kits/Sm8250Platform/A650GmuPower.c",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/enuma/UniXNU-sm8250-common/kits/Sm8250Platform/A650GmuPower.h",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/enuma/UniXNU-sm8250-common/kits/Sm8250Platform/A650GmuRegions.c",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/enuma/UniXNU-sm8250-common/kits/Sm8250Platform/A650GmuRegions.h",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/AdrenoFirmware/AdrenoFirmware.c",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/AdrenoFirmware/AdrenoFirmware.h",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/AdrenoFirmware/AdrenoHfi.c",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/AdrenoFirmware/AdrenoHfi.h",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/AdrenoFirmware/AdrenoHfiStartup.c",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/AdrenoFirmware/AdrenoHfiStartup.h",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/AdrenoFirmware/AdrenoHfiVotes.c",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/AdrenoFirmware/AdrenoHfiVotes.h",
+          "kind": "source"
+        },
+        {
+          "path": ".cache/firmware/adreno/a650_gmu.bin",
+          "sha256": "df79fa8482fcc7587bb239b9c9e2b24bce4729893b990fe3f82b30da8175b01c",
+          "kind": "external"
+        },
+        {
+          "path": ".cache/firmware/adreno/a650_sqe.fw",
+          "sha256": "b4c27420fd6a5c6b511b254cc0fad8cdd40eea38ceb3418f895a1084f4460487",
+          "kind": "external"
+        },
+        {
+          "path": ".cache/firmware/adreno/a650_zap.elf",
+          "sha256": "58e7423b6d7103408d8f94ae7c3d99e9de5be0d65735267a6a06bb9cdf526cf6",
+          "kind": "external"
+        },
+        {
           "path": "/mnt/d/Code/PortingiOS/enuma/external/enuma-full-ext/hid-71a40e76/NativeHidInput.cpp",
           "sha256": "ea357ccfe634b078cc47a7c0180cd10f01fef099701654eb64dc87afd9f76ac2",
           "kind": "external"
@@ -3741,7 +3816,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "2c173f6d8dc258bdc0d38806b92c84fea040ac7ba4bcc65af363590bb6adfa72"
+          "sha256": "31ec2bdac6f64a37338fdca5b43a509d876ae515f1e5bcd626b810e6a30ba372"
         },
         {
           "path": "profiles/enuma/adt-arkv.toml",
@@ -3839,7 +3914,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "2c173f6d8dc258bdc0d38806b92c84fea040ac7ba4bcc65af363590bb6adfa72"
+          "sha256": "31ec2bdac6f64a37338fdca5b43a509d876ae515f1e5bcd626b810e6a30ba372"
         }
       ],
       "outputs": [
@@ -3866,7 +3941,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "2c173f6d8dc258bdc0d38806b92c84fea040ac7ba4bcc65af363590bb6adfa72"
+          "sha256": "31ec2bdac6f64a37338fdca5b43a509d876ae515f1e5bcd626b810e6a30ba372"
         },
         {
           "path": "configs/enuma_ufs_boot.toml",
