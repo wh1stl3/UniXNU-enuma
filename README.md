@@ -1,5 +1,7 @@
 # UniXNU-enuma
 
+**2026-12-13 `dev` CoreServices `f5ea30` `LS_CONTAINER_WAIT_TEXT_FIXUP` 上机（`self-checked`）**：新增 4 字节 `f5ea30` 绕过（`bc0c6e2b…`）刷入重启后，经 `vision` 转录确认 `lsd` 彻底完成全量扫描与建库并回到正常待机态（`reg=0 total=2 ild=yes ildw=mach`）、`com.apple.datamigrator` 正常退出（`st=0`）、UFS `DS` 再写 `+4,809` 页（`pg=53843/58652`），`SpringBoard` 处于 `MACH-RECV`、画面仍停初始帧（`PREPARE enter=1`），阶段不提升；见[实机记录](docs/dev-ls-container-wait-fixup-20261213-observation.md)。
+
 **2026-12-13 `dev` CoreServices `fde9a4` `text-fixup` 上机（`self-checked`）**：恢复双核基线并加入 4 字节 `CoreServices` `text-fixup`（`8a575195…`）刷入 `boot_a` 重启后，经 `vision` 转录确认 Apple logo 恢复、`lsd` 解卡进入 `reg=1`、首次拉起 `installd`（`ild=yes ildw=mach`）、`SpringBoard` 越过 `ULOCK op=02` 进入 `MACH-RECV`、UFS `DS` 写入 `+9,454` 页（`pg=44121/53597`）；新卡点为 `lsd tid=247` `reg=1` `wait=SEMA`，阶段不提升；见[实机记录](docs/dev-ls-prefs-fixup-20261213-observation.md)。
 
 **2026-12-12 `dev` 无 reset 刷写重启（`CONDITIONAL`）**：`out/dev/out/current/bootimg-0.bin`（`3c066dc9…`）经 `fastboot flash boot_a` + `fastboot reboot` 重启后，经 `vision` 与 `reviewer` 判为 Store `ovl=resumed rd=ok`（`pg=41838/42061`）、`PC n=1`、`ARKV` 一致及 `mobileactivationd` 零崩溃（`e=1 x=0 c=0`）均 `ACCEPT`，但 `lsd` 仍停 `total=2`、`ild=no`、`SpringBoard` 仍卡 `ULOCK op=02`（`REJECT`），且为软件重启非断电冷启，阶段不提升；见[实机记录](docs/dev-ls-dirs-resumed-20261212-observation.md)。

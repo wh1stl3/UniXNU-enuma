@@ -1873,3 +1873,17 @@ completion = ["Symbolize lsd reg=1 wait=SEMA stack frames and advance past regis
 limits = ["Self-checked with vision transcription; stage not promoted; LS_PREFS_TEXT_FIXUP is a temporary diagnostic bypass pending root-cause fix of com.apple.launchservices.prefs workqueue."]
 next_action = ["Symbolize 0x187d0aa34..0x187d09350 in CoreServices and diagnose lsd reg=1 wait=SEMA."]
 evidence = [{ kind = "device", reference = "docs/dev-ls-prefs-fixup-20261213-observation.md", revision = "ee03aa05abaa8a7cc25d7786c12f00b4cee47b30", command = "fastboot -s d0fd0840 flash boot_a out/current/bootimg-0.bin && fastboot -s d0fd0840 reboot", result = "Self-checked via vision (39dc15e8) on VID_20261213_155027.mp4: Apple logo restored, BB seq D1 D2 DD DE, DISPLAY VALIDATE/PREPARE=1, lsd reg=1 hit, ild=yes ildw=mach, SpringBoard wait=MACH-RECV, DS pg=44121/53597, ARKV vol=ok, mobileactivationd e=1 x=0 c=0; new stall lsd tid=247 wait=SEMA." }]
+
+[[area]]
+id = "dev-ls-container-wait-fixup-20261213"
+status = "planned"
+components = ["DarwinBoot", "ShengUfs", "GopFramebuffer"]
+paths = ["profiles/enuma/package.py", "profiles/enuma/profile.json", "docs/dev-ls-container-wait-fixup-20261213-observation.md"]
+inputs = ["out/current/bootimg-0.bin (169951232 bytes, sha256 bc0c6e2ba7326a0dccefb3dd79a4efa3720bcc9651a11e8274db66b54029bd77)."]
+configuration = ["Added temporary 4-byte CoreServices text-fixup LS_CONTAINER_WAIT_TEXT_FIXUP (dyld_shared_cache_arm64.03,f5ea30,0a470394,1f2003d5) alongside COREUI_TEXT_FIXUP and LS_PREFS_TEXT_FIXUP."]
+procedure = ["Flashed out/current/bootimg-0.bin to boot_a on enuma (d0fd0840, claim .cache/enuma-dev-ls-container-wait-fixup-flash-20261213.claimed) and rebooted; extracted 61 frames from VID_20261213_163037.mp4 for vision transcription."]
+findings = ["lsd completed full LaunchServices database rebuild and settled to healthy idle state (LSW reg=0 total=2 ild=yes ildw=mach, main thread MACH-RECV); com.apple.datamigrator exited cleanly (st=0 sig=0); UFS DS grew +4809 pages to pg=53843/58652. SpringBoard tid=10d is in _dispatch_mach_send_with_result_and_wait_for_reply (synchronous XPC); screen remains on initial frame (DISPLAY PREPARE enter=1)."]
+completion = ["Identify SpringBoard tid=10d synchronous XPC caller/callee and advance to interactive lockscreen/desktop."]
+limits = ["Self-checked with vision transcription; stage not promoted; LS_CONTAINER_WAIT_TEXT_FIXUP is a temporary bypass pending root-cause fix of ICLWorkspace->installd completion."]
+next_action = ["Transcribe deeper SB/owner frames (F5..F17) from VID_20261213_163037.mp4 and symbolize the SpringBoard XPC target."]
+evidence = [{ kind = "device", reference = "docs/dev-ls-container-wait-fixup-20261213-observation.md", revision = "f7ff1b574962744da71c4b827214113521a44466", command = "fastboot -s d0fd0840 flash boot_a out/current/bootimg-0.bin && fastboot -s d0fd0840 reboot", result = "Self-checked via vision (cc2e7410) on VID_20261213_163037.mp4: lsd finished rebuild (reg=0 total=2 ild=yes ildw=mach), datamigrator exited st=0, DS pg=53843/58652, SpringBoard tid=10d in _dispatch_mach_send_with_result_and_wait_for_reply." }]

@@ -29,6 +29,10 @@ COREUI_TEXT_FIXUP = "dyld_shared_cache_arm64.11,34f3b84,979701944914d794,e0031fa
 # bl 0x187d8d610 -> nop so lsd takes the NULL fallback ("Handler prefs NOT found, will use empty array")
 # instead of blocking on com.apple.launchservices.prefs-%p workqueue.
 LS_PREFS_TEXT_FIXUP = "dyld_shared_cache_arm64.03,fde9a4,1b0b0094,1f2003d5"
+# Temporary diagnostic bypass: CoreServices block_invoke.752 (0x187d0aa30, LSEnumerateAndRegisterAllBundles)
+# bl dispatch_semaphore_wait(DISPATCH_TIME_FOREVER) -> nop after triggerRegistrationForContainerizedContentWithOptions:completion:
+# (return value is ignored; containerized user content is empty on seed).
+LS_CONTAINER_WAIT_TEXT_FIXUP = "dyld_shared_cache_arm64.03,f5ea30,0a470394,1f2003d5"
 KERNEL_ARGS = (
     "-v", "serial=3", "pmgr=2", "native-ufs-root=1", "sheng-pmgr=2",
     "offline-mobile-graphics-load=1", "offline-legacy-register=1", "offline-legacy-phase=4",
@@ -120,7 +124,7 @@ def payload_step(out, kernel, audit, random_file, random_sha256):
     ctx = context(out, "payload", kernel)
     ctx.board["payload"]["kernel_args"] = list(KERNEL_ARGS)
     text_fixups = list(ctx.board["payload"].get("text_fixups", ()))
-    for fixup in (COREUI_TEXT_FIXUP, LS_PREFS_TEXT_FIXUP):
+    for fixup in (COREUI_TEXT_FIXUP, LS_PREFS_TEXT_FIXUP, LS_CONTAINER_WAIT_TEXT_FIXUP):
         if fixup not in text_fixups:
             text_fixups.append(fixup)
     ctx.board["payload"]["text_fixups"] = text_fixups
