@@ -1,5 +1,7 @@
 # UniXNU-enuma
 
+**2026-12-13 `dev` 首进锁屏（`self-checked`）**：扩展 `SB/chain` 至 24 帧定位 `SpringBoard` 同步 XPC 卡点并依次加入 `MC_CLOUD_UI_TEXT_FIXUP`（`360d2ec`）与 `CHS_WIDGET_SYNC_TEXT_FIXUP`（`6ce374c`）后，刷入 `bootimg-0.bin`（`1c0c7af0…`）重启在真实 UFS 持久根卷上**首次进入 iPadOS 17.7.11 锁屏**；当前 `hid-binding` 仍为 stand-in 不可触控，阶段不提升；见[实机记录](docs/dev-lockscreen-20261213-observation.md)。
+
 **2026-12-13 `dev` CoreServices `f5ea30` `LS_CONTAINER_WAIT_TEXT_FIXUP` 上机（`self-checked`）**：新增 4 字节 `f5ea30` 绕过（`bc0c6e2b…`）刷入重启后，经 `vision` 转录确认 `lsd` 彻底完成全量扫描与建库并回到正常待机态（`reg=0 total=2 ild=yes ildw=mach`）、`com.apple.datamigrator` 正常退出（`st=0`）、UFS `DS` 再写 `+4,809` 页（`pg=53843/58652`），`SpringBoard` 处于 `MACH-RECV`、画面仍停初始帧（`PREPARE enter=1`），阶段不提升；见[实机记录](docs/dev-ls-container-wait-fixup-20261213-observation.md)。
 
 **2026-12-13 `dev` CoreServices `fde9a4` `text-fixup` 上机（`self-checked`）**：恢复双核基线并加入 4 字节 `CoreServices` `text-fixup`（`8a575195…`）刷入 `boot_a` 重启后，经 `vision` 转录确认 Apple logo 恢复、`lsd` 解卡进入 `reg=1`、首次拉起 `installd`（`ild=yes ildw=mach`）、`SpringBoard` 越过 `ULOCK op=02` 进入 `MACH-RECV`、UFS `DS` 写入 `+9,454` 页（`pg=44121/53597`）；新卡点为 `lsd tid=247` `reg=1` `wait=SEMA`，阶段不提升；见[实机记录](docs/dev-ls-prefs-fixup-20261213-observation.md)。

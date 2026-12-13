@@ -727,7 +727,7 @@
         },
         {
           "path": "profiles/enuma/arkv-objects.py",
-          "sha256": "fc0a8911e46f44e9466c75aa58b8266f0edfa89cb18b088a3cc2bc5e036251e1",
+          "sha256": "d80e8b7c7624c36a3761336fa7657481492fc035414d3fe7871638258f9f1901",
           "kind": "source"
         },
         {
@@ -957,12 +957,12 @@
         },
         {
           "path": "candidates/bootprogress-live-banner-20261128/wait-probe.inc",
-          "sha256": "d2e5f885f95e797f8c4cbf4ccbfed3fed9af0daa9c60b6706bb13bcf7b85239d",
+          "sha256": "cd3947f49737dba9edaf94cbeba90992d25624885804c382dfc7fcb5577d5701",
           "kind": "source"
         },
         {
           "path": "candidates/bootprogress-live-banner-20261128/wait-chain.h",
-          "sha256": "e91789357b3a6ddc747324644338679c379230358c153594228bfdf1f26a56e6",
+          "sha256": "c5dd85c02fa11508dcad3728db8a2fd09a4cd3e0907659cbff4bf6c351484865",
           "kind": "source"
         },
         {
@@ -3713,7 +3713,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "626b4046170c1d0558f4832f19d3fb320c1eea14e96419a3f229c33598e25a64"
+          "sha256": "8e435768d4dba2cde8e45fff365040357610cafa35f29f2b5d2395cd0bb943a6"
         },
         {
           "path": "profiles/enuma/adt-arkv.toml",
@@ -3811,7 +3811,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "626b4046170c1d0558f4832f19d3fb320c1eea14e96419a3f229c33598e25a64"
+          "sha256": "8e435768d4dba2cde8e45fff365040357610cafa35f29f2b5d2395cd0bb943a6"
         }
       ],
       "outputs": [
@@ -3838,7 +3838,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "626b4046170c1d0558f4832f19d3fb320c1eea14e96419a3f229c33598e25a64"
+          "sha256": "8e435768d4dba2cde8e45fff365040357610cafa35f29f2b5d2395cd0bb943a6"
         },
         {
           "path": "configs/enuma_ufs_boot.toml",

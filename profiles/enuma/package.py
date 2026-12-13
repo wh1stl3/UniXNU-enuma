@@ -33,6 +33,12 @@ LS_PREFS_TEXT_FIXUP = "dyld_shared_cache_arm64.03,fde9a4,1b0b0094,1f2003d5"
 # bl dispatch_semaphore_wait(DISPATCH_TIME_FOREVER) -> nop after triggerRegistrationForContainerizedContentWithOptions:completion:
 # (return value is ignored; containerized user content is empty on seed).
 LS_CONTAINER_WAIT_TEXT_FIXUP = "dyld_shared_cache_arm64.03,f5ea30,0a470394,1f2003d5"
+# Temporary diagnostic bypass: ManagedConfiguration (0x1a32f12ec, -[MCProfileConnection(CloudConfiguration) shouldShowCloudConfigurationUI])
+# mov w0, #0; ret so SpringBoard SBSetupManager skips synchronous XPC wait on profiled migration.
+MC_CLOUD_UI_TEXT_FIXUP = "dyld_shared_cache_arm64.11,360d2ec,ffc301d1f85f03a9,00008052c0035fd6"
+# Temporary diagnostic bypass: ChronoServices (0x19477b74c, -[CHSWidgetExtensionProvider _lock_loadContentInitiallySynchronouslyIfNecessary])
+# ret (void) so SBHIconManager skips synchronous XPC wait on chronod (disabled under sheng-lite=2).
+CHS_WIDGET_SYNC_TEXT_FIXUP = "dyld_shared_cache_arm64.05,6ce374c,ff8301d1,c0035fd6"
 KERNEL_ARGS = (
     "-v", "serial=3", "pmgr=2", "native-ufs-root=1", "sheng-pmgr=2",
     "offline-mobile-graphics-load=1", "offline-legacy-register=1", "offline-legacy-phase=4",
@@ -124,7 +130,8 @@ def payload_step(out, kernel, audit, random_file, random_sha256):
     ctx = context(out, "payload", kernel)
     ctx.board["payload"]["kernel_args"] = list(KERNEL_ARGS)
     text_fixups = list(ctx.board["payload"].get("text_fixups", ()))
-    for fixup in (COREUI_TEXT_FIXUP, LS_PREFS_TEXT_FIXUP, LS_CONTAINER_WAIT_TEXT_FIXUP):
+    for fixup in (COREUI_TEXT_FIXUP, LS_PREFS_TEXT_FIXUP, LS_CONTAINER_WAIT_TEXT_FIXUP,
+                  MC_CLOUD_UI_TEXT_FIXUP, CHS_WIDGET_SYNC_TEXT_FIXUP):
         if fixup not in text_fixups:
             text_fixups.append(fixup)
     ctx.board["payload"]["text_fixups"] = text_fixups

@@ -16,7 +16,7 @@ STORE = DEVICE / "candidates/enuma-data-store-20261201"
 PACKAGE = DEVICE / "package"
 PROBES = ("EnumaDataArkv", "EnumaDataArk", "EnumaDataArkMetadata")
 CORE_KERN_EXEC = "f406ff0ff0aadd1d7df3505ec5e4147701f03ff27d549e9a38d08802194014f2"
-CORE_VIDEO_CONSOLE = "56738249562a84d9e2db48fe7f31c45789342dc235d7bf5fe4c8b2e133eeeb4d"
+CORE_VIDEO_CONSOLE = "efeadb6e7ea24705fb637a72ebdefd44b4fcb38dd14e31d8ba6258d1dd0591bb"
 
 
 def load_core():

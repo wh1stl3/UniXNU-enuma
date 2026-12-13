@@ -1887,3 +1887,17 @@ completion = ["Identify SpringBoard tid=10d synchronous XPC caller/callee and ad
 limits = ["Self-checked with vision transcription; stage not promoted; LS_CONTAINER_WAIT_TEXT_FIXUP is a temporary bypass pending root-cause fix of ICLWorkspace->installd completion."]
 next_action = ["Transcribe deeper SB/owner frames (F5..F17) from VID_20261213_163037.mp4 and symbolize the SpringBoard XPC target."]
 evidence = [{ kind = "device", reference = "docs/dev-ls-container-wait-fixup-20261213-observation.md", revision = "f7ff1b574962744da71c4b827214113521a44466", command = "fastboot -s d0fd0840 flash boot_a out/current/bootimg-0.bin && fastboot -s d0fd0840 reboot", result = "Self-checked via vision (cc2e7410) on VID_20261213_163037.mp4: lsd finished rebuild (reg=0 total=2 ild=yes ildw=mach), datamigrator exited st=0, DS pg=53843/58652, SpringBoard tid=10d in _dispatch_mach_send_with_result_and_wait_for_reply." }]
+
+[[area]]
+id = "dev-lockscreen-20261213"
+status = "planned"
+components = ["DarwinBoot", "ShengUfs", "GopFramebuffer"]
+paths = ["profiles/enuma/package.py", "profiles/enuma/arkv-objects.py", "profiles/enuma/profile.json", "candidates/bootprogress-live-banner-20261128/wait-probe.inc", "candidates/bootprogress-live-banner-20261128/wait-chain.h", "docs/dev-lockscreen-20261213-observation.md"]
+inputs = ["out/current/bootimg-0.bin (169951232 bytes, sha256 1c0c7af0581f2f24decb121a8165f28ab0073377d6074c4346e9071185ccbd83)."]
+configuration = ["Extended SB/chain banner to 24 frames (F1-F24); added temporary MC_CLOUD_UI_TEXT_FIXUP (360d2ec) and CHS_WIDGET_SYNC_TEXT_FIXUP (6ce374c) to /chosen/text-fixups."]
+procedure = ["Flashed 00525695 (SB/chain 24f), 1078fae5 (MC_CLOUD_UI_TEXT_FIXUP), and 1c0c7af0 (CHS_WIDGET_SYNC_TEXT_FIXUP) to boot_a on enuma (d0fd0840) with fresh atomic claims and rebooted."]
+findings = ["First boot to iPadOS 17.7.11 lock screen on real persistent UFS root + persistent Data Store (DS pg=58676/58821, ARKV vol=ok, lsd reg=0 total=2). Touch is non-interactive because hid-binding still uses EnumaHidStandin. Temporary bypasses MC_CLOUD_UI_TEXT_FIXUP and CHS_WIDGET_SYNC_TEXT_FIXUP are documented in docs/dev-lockscreen-20261213-observation.md."]
+completion = ["Integrate real touch panel driver to replace EnumaHidStandin and complete power-off cold-reboot persistent interactive verification."]
+limits = ["Self-checked; stage not promoted; lock screen not yet touch-interactive; temporary bypasses pending skip-setup plists and chronod."]
+next_action = ["Identify enuma touch panel controller from vendor DTB/firmware and integrate real touch HID driver."]
+evidence = [{ kind = "device", reference = "docs/dev-lockscreen-20261213-observation.md", revision = "79df5909f32322c98d9f2c55eea9d09dff5209a2", command = "fastboot -s d0fd0840 flash boot_a out/current/bootimg-0.bin && fastboot -s d0fd0840 reboot", result = "Self-checked: 1c0c7af0 flashed (4.333s) and rebooted; user confirmed device reached iPadOS 17.7.11 lock screen on persistent UFS root; touch unavailable due to EnumaHidStandin." }]

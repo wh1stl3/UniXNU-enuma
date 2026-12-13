@@ -92,7 +92,7 @@ static inline struct enuma_wait_page
 enuma_wait_page_at(uint64_t elapsed_ms)
 {
 	enum { OWNER_PHASES = ENUMA_WAIT_ROOTS * ENUMA_OWNER_PAGES,
-	    LS_START = OWNER_PHASES + ENUMA_CHAIN_PAGES,
+	    LS_START = OWNER_PHASES + ENUMA_OWNER_PAGES,
 	    PHASES = LS_START + ENUMA_OWNER_PAGES };
 	uint64_t phase = elapsed_ms / 2000;
 	unsigned n = (unsigned)(phase % PHASES);

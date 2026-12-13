@@ -242,7 +242,7 @@ wait_capture_task(struct enuma_wait_hop *h, task_t task, thread_t selected,
 		if (owner && (!ls || enuma_ls_selector_hit(h)))
 			wait_capture_owner(owner, h, thread, switches);
 		if (!ls && !e->error)
-			bt_walk_n(e, read_user, map, h->main.frames, selected ? ENUMA_OWNER_FRAMES : BT_FRAMES);
+			bt_walk_n(e, read_user, map, h->main.frames, ENUMA_OWNER_FRAMES);
 	}
 	if (h->status == WAIT_SAMPLED || h->status == WAIT_NO_REGS) {
 		irq = ml_set_interrupts_enabled(false);
