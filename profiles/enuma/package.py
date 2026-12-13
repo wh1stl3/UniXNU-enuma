@@ -19,6 +19,8 @@ BOARD = DEVICE / "configs/enuma_ufs_boot.toml"
 ADT_PROFILE = DEVICE / "profiles/enuma/adt-arkv.toml"
 LOCAL = BASE / "unixnu.local.toml"
 TRUST = DEVICE / "out/apple-inputs/original-static-system.bundle"
+GPU_ADDON = DEVICE / ".cache/firmware/adreno/gpuaddon.bin"
+OWNER_TRUST = DEVICE / ".cache/firmware/adreno/owner-trust.bundle"
 SEED = DEVICE / "out/apple-inputs/data.ls-dirs-20261201.dbr"
 FD = UEFI / "Build/enumaPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd"
 DTB = DEVICE / ".cache/firmware/dtb/sm8250-xiaomi-enuma.dtb"
@@ -87,7 +89,10 @@ def context(out, step, source):
     common = ["-D", str(overlay), "--out", str(out / "unixnu"), "--config", str(LOCAL),
               "--local-module", f"soc:sm8250={SOC}"]
     if step == "payload":
-        argv = ["payload", *common, "--kernel", str(source), "--trust-cache", str(TRUST),
+        trust_args = (["--owner-trust-cache", str(OWNER_TRUST)]
+                      if OWNER_TRUST.exists() else ["--trust-cache", str(TRUST)])
+        addon_args = ["--gpu-addon", str(GPU_ADDON)] if GPU_ADDON.exists() else []
+        argv = ["payload", *common, "--kernel", str(source), *trust_args, *addon_args,
                 "--data-ramdisk", str(SEED)]
     else:
         argv = ["bootimg", *common, "--uefi", str(UEFI), "--fd", str(FD), "--dtb", str(DTB),
@@ -128,7 +133,10 @@ def payload_step(out, kernel, audit, random_file, random_sha256):
         validate_audit(kernel, audit)
     out.mkdir()
     ctx = context(out, "payload", kernel)
-    ctx.board["payload"]["kernel_args"] = list(KERNEL_ARGS)
+    kernel_args = list(KERNEL_ARGS)
+    if GPU_ADDON.exists() and "sheng-gpu-addon=1" not in kernel_args:
+        kernel_args.append("sheng-gpu-addon=1")
+    ctx.board["payload"]["kernel_args"] = kernel_args
     text_fixups = list(ctx.board["payload"].get("text_fixups", ()))
     for fixup in (COREUI_TEXT_FIXUP, LS_PREFS_TEXT_FIXUP, LS_CONTAINER_WAIT_TEXT_FIXUP,
                   MC_CLOUD_UI_TEXT_FIXUP, CHS_WIDGET_SYNC_TEXT_FIXUP):

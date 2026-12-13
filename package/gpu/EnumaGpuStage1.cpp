@@ -592,10 +592,13 @@ void gpu_stage1_thread(void *, wait_result_t) {
 
 }  // namespace
 
+extern "C" void enuma_gpu_accelerator_publish(void);
+
 extern "C" void enuma_gpu_start(void) {
     unsigned mode = 0;
     if (!PE_parse_boot_argn("enuma-gpu", &mode, sizeof(mode)) || mode < 1u)
         return;
+    enuma_gpu_accelerator_publish();
     thread_t th = nullptr;
     if (kernel_thread_start(gpu_stage1_thread, nullptr, &th) == KERN_SUCCESS && th) {
         thread_deallocate(th);

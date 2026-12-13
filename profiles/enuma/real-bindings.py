@@ -288,6 +288,24 @@ def build_hid(prelink, output, record):
     hid["compile_cxx"](record, touch_dir / "EnumaTouchDriver.cpp", out / "EnumaTouchDriver.o", out, call)
     hid["compile_cxx"](record, touch_dir / "EnumaButtonsDriver.cpp", out / "EnumaButtonsDriver.o", out, call)
     hid["compile_cxx"](record, gpu_dir / "EnumaGpuStage1.cpp", out / "EnumaGpuStage1.o", out, call)
+    hid["compile_cxx"](record, gpu_dir / "EnumaGpuAccelerator.cpp", out / "EnumaGpuAccelerator.o", out, call)
+    accel_obj = out / "NativeAdrenoAccelerator.o"
+    hid["compile_cxx"](record, BASE / "drivers/Adreno740/NativeAdrenoAccelerator.cpp", accel_obj,
+                       BASE / "drivers/AdrenoMetal", call)
+    accel_late = out / "NativeAdrenoAccelerator.late.o"
+    call("accel-late", ["llvm-objcopy", "--remove-section=__DATA,__mod_init_func", accel_obj, accel_late], output)
+    late_globalize(accel_late, "__GLOBAL__sub_I_NativeAdrenoAccelerator.cpp", hid["macho"])
+    adreno_bindings = {
+        "__ZN15IOAcceleratorES10gMetaClassE": 0xfffffff006aeb688,
+        "__ZN15IOAcceleratorESC2EPK11OSMetaClass": 0xfffffff004bd3b20,
+        "__ZN15IOAcceleratorESD2Ev": 0xfffffff004bd3b64,
+    }
+    adreno_asm = out / "adreno-bindings.S"
+    adreno_asm.write_text("".join(f".globl {name}\n.set {name}, {value:#x}\n"
+                                  for name, value in sorted(adreno_bindings.items())))
+    adreno_binding = out / "adreno-bindings.o"
+    call("adreno-bindings", [record["arguments"][0], "--target=arm64-apple-ios17.0", "-c",
+                             adreno_asm, "-o", adreno_binding], output)
     compile_c(record, touch_dir / "Nvt36523.c", out / "Nvt36523.o", (out,), call)
     compile_c(record, geni_dir / "GeniSpi.c", out / "GeniSpi.o", (out,), call)
     gpu_c_objs = []
@@ -322,7 +340,8 @@ def build_hid(prelink, output, record):
     run("hid-archive", ["llvm-ar", "rcsD", output / "libShengHidInputStandin.a",
                         late, binding, out / "EnumaHidStandin.o",
                         out / "EnumaTouchDriver.o", out / "EnumaButtonsDriver.o",
-                        out / "EnumaGpuStage1.o",
+                        out / "EnumaGpuStage1.o", out / "EnumaGpuAccelerator.o",
+                        accel_late, adreno_binding,
                         out / "Nvt36523.o", out / "GeniSpi.o", *gpu_c_objs], output, output)
     shutil.copyfile(binding, output / "hid-bindings.o")
     report = {"source_revision": HID_REVISION, "bindings": {name: hex(value) for name, value in bindings.items()},

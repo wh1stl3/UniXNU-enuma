@@ -3428,6 +3428,18 @@
           "kind": "source"
         },
         {
+          "path": "package/gpu/EnumaGpuAccelerator.cpp",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/drivers/Adreno740/NativeAdrenoAccelerator.cpp",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/drivers/AdrenoMetal/OriginalAcceleratorABI.h",
+          "kind": "source"
+        },
+        {
           "path": "/mnt/d/Code/PortingiOS/enuma/UniXNU-sm8250-common/kits/Sm8250Platform/A650Gmu.c",
           "kind": "source"
         },
@@ -3876,7 +3888,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "18e4e2103b582f34b1bf495e9b04e5ba9524b3ee89ea407d3c1f7d979f94c180"
+          "sha256": "cf7c7983c2131f6a0f9a6ce0a836715fdcab1d3a003a6915ab7bacc6aa044567"
         },
         {
           "path": "profiles/enuma/adt-arkv.toml",
@@ -3974,7 +3986,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "18e4e2103b582f34b1bf495e9b04e5ba9524b3ee89ea407d3c1f7d979f94c180"
+          "sha256": "cf7c7983c2131f6a0f9a6ce0a836715fdcab1d3a003a6915ab7bacc6aa044567"
         }
       ],
       "outputs": [
@@ -4001,7 +4013,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "18e4e2103b582f34b1bf495e9b04e5ba9524b3ee89ea407d3c1f7d979f94c180"
+          "sha256": "cf7c7983c2131f6a0f9a6ce0a836715fdcab1d3a003a6915ab7bacc6aa044567"
         },
         {
           "path": "configs/enuma_ufs_boot.toml",
