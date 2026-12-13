@@ -35,7 +35,20 @@ extern "C" {
 
 #define ENUMA_BAT_DESIGN_EACH_MAH   4300u
 #define ENUMA_BAT_DESIGN_TOTAL_MAH  8600u
-#define ENUMA_BAT_POLL_MS           10000u
+#define ENUMA_BAT_POLL_MS           3000u
+
+// SM8250 SPMI Arbiter v5 for PM8150B USBIN_PLUGIN detection (pm8150b@2/usb@1300).
+#define ENUMA_SPMI_CORE_PHYS        0x0C440000ULL
+#define ENUMA_SPMI_CORE_SIZE        0x00001100ULL
+#define ENUMA_SPMI_OBSRVR_PHYS      0x0E600000ULL
+#define ENUMA_SPMI_OBSRVR_SIZE      0x00010000ULL
+#define SPMI_APID_MAP_OFF           0x900u
+#define SPMI_APID_MAX               512u
+#define SPMI_OBSRVR_STRIDE          0x80u
+#define SPMI_OP_EXT_READL           1u
+#define ENUMA_PPID_USBIN            0x213u
+#define PMIC_INT_RT_STS             0x10u
+#define PMIC_USBIN_PLUGIN_BIT       0x10u
 
 static uint32_t bat_mmio_rd(void *ctx, uint32_t reg)
 {
@@ -77,9 +90,15 @@ private:
     IOTimerEventSource *m_timer = nullptr;
     struct bq_pack_bus m_master = {};
     struct bq_pack_bus m_slave = {};
+    IOMemoryDescriptor *m_spmiObsDesc = nullptr;
+    IOMemoryMap *m_spmiObsMap = nullptr;
+    int m_usbinApid = -1;
 
     bool initPackBus(struct bq_pack_bus *pack, uint64_t phys, unsigned wrap, unsigned se);
     void releasePackBus(struct bq_pack_bus *pack);
+    bool initSpmiUsbin();
+    void releaseSpmiUsbin();
+    bool readUsbinPresent();
     bool readPack(struct bq_pack_bus *pack, struct bq_pack_sample *out);
     void pollBattery();
     static void timerFired(OSObject *owner, IOTimerEventSource *sender);
@@ -136,6 +155,65 @@ void EnumaBattery::releasePackBus(struct bq_pack_bus *pack)
     pack->ready = false;
     OSSafeReleaseNULL(pack->map);
     OSSafeReleaseNULL(pack->desc);
+}
+
+bool EnumaBattery::initSpmiUsbin()
+{
+    IOMemoryDescriptor *coreDesc = IOMemoryDescriptor::withPhysicalAddress(
+        ENUMA_SPMI_CORE_PHYS, ENUMA_SPMI_CORE_SIZE, kIODirectionInOut);
+    IOMemoryMap *coreMap = coreDesc ? coreDesc->map(kIOMapInhibitCache) : nullptr;
+    if (!coreMap) {
+        OSSafeReleaseNULL(coreDesc);
+        return false;
+    }
+    void *core = reinterpret_cast<void *>(coreMap->getVirtualAddress());
+    int found = -1;
+    for (uint32_t apid = 0; apid < SPMI_APID_MAX; ++apid) {
+        uint32_t map = bat_mmio_rd(core, SPMI_APID_MAP_OFF + apid * 4u);
+        if (((map >> 8) & 0xFFFu) == ENUMA_PPID_USBIN)
+            found = static_cast<int>(apid);
+    }
+    OSSafeReleaseNULL(coreMap);
+    OSSafeReleaseNULL(coreDesc);
+    if (found < 0)
+        return false;
+
+    m_spmiObsDesc = IOMemoryDescriptor::withPhysicalAddress(
+        ENUMA_SPMI_OBSRVR_PHYS, ENUMA_SPMI_OBSRVR_SIZE, kIODirectionInOut);
+    m_spmiObsMap = m_spmiObsDesc ? m_spmiObsDesc->map(kIOMapInhibitCache) : nullptr;
+    if (!m_spmiObsMap) {
+        OSSafeReleaseNULL(m_spmiObsDesc);
+        return false;
+    }
+    m_usbinApid = found;
+    return true;
+}
+
+void EnumaBattery::releaseSpmiUsbin()
+{
+    m_usbinApid = -1;
+    OSSafeReleaseNULL(m_spmiObsMap);
+    OSSafeReleaseNULL(m_spmiObsDesc);
+}
+
+bool EnumaBattery::readUsbinPresent()
+{
+    if (m_usbinApid < 0 || !m_spmiObsMap)
+        return false;
+    void *obsrvr = reinterpret_cast<void *>(m_spmiObsMap->getVirtualAddress());
+    uint32_t base = static_cast<uint32_t>(m_usbinApid) * SPMI_OBSRVR_STRIDE;
+    uint32_t cmd = (SPMI_OP_EXT_READL << 27) | (static_cast<uint32_t>(PMIC_INT_RT_STS) << 4);
+    bat_mmio_wr(obsrvr, base + 0x00u, cmd);
+    for (unsigned i = 0; i < 200u; ++i) {
+        uint32_t st = bat_mmio_rd(obsrvr, base + 0x08u);
+        if (st & 1u) {
+            if (st & 0x0Eu) return false;
+            uint8_t val = static_cast<uint8_t>(bat_mmio_rd(obsrvr, base + 0x18u) & 0xFFu);
+            return (val & PMIC_USBIN_PLUGIN_BIT) != 0u;
+        }
+        IODelay(5);
+    }
+    return false;
 }
 
 bool EnumaBattery::readPack(struct bq_pack_bus *pack, struct bq_pack_sample *out)
@@ -198,12 +276,13 @@ void EnumaBattery::pollBattery()
     if (soc_pct > 100u) soc_pct = 100u;
     if (full_mah == 0u) full_mah = ENUMA_BAT_DESIGN_TOTAL_MAH;
 
-    bool charging = curr_ma > 0;
+    bool usb_in = readUsbinPresent();
+    bool ext = usb_in || (curr_ma > 0);
     bool full = (soc_pct >= 100u);
 
     setBatteryInstalled(true);
-    setExternalConnected(charging);
-    setIsCharging(charging && !full);
+    setExternalConnected(ext);
+    setIsCharging(ext && !full);
     setProperty("FullyCharged", full);
     setCurrentCapacity(soc_pct);
     setMaxCapacity(100u);
@@ -234,6 +313,7 @@ bool EnumaBattery::start(IOService *provider)
                            ENUMA_BAT_MASTER_WRAP, ENUMA_BAT_MASTER_SE);
     bool sOk = initPackBus(&m_slave, ENUMA_BAT_SLAVE_I2C_PHYS,
                            ENUMA_BAT_SLAVE_WRAP, ENUMA_BAT_SLAVE_SE);
+    bool uOk = initSpmiUsbin();
 
     pollBattery();
 
@@ -244,8 +324,8 @@ bool EnumaBattery::start(IOService *provider)
             m_timer->setTimeoutMS(ENUMA_BAT_POLL_MS);
     }
 
-    printf("enuma battery: EnumaBattery started master=%d slave=%d\n",
-           mOk ? 1 : 0, sOk ? 1 : 0);
+    printf("enuma battery: EnumaBattery started master=%d slave=%d usbin_apid=%d\n",
+           mOk ? 1 : 0, sOk ? 1 : 0, uOk ? m_usbinApid : -1);
     return true;
 }
 
@@ -260,6 +340,7 @@ void EnumaBattery::stop(IOService *provider)
     OSSafeReleaseNULL(m_workLoop);
     releasePackBus(&m_master);
     releasePackBus(&m_slave);
+    releaseSpmiUsbin();
     IOPMPowerSource::stop(provider);
 }
 

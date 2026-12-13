@@ -91,6 +91,8 @@ void EnumaBacklight::publishDisplayParameters()
     if (ctrl) { params->setObject("backlight-control", ctrl); ctrl->release(); }
     if (brt) { params->setObject("brightness", brt); brt->release(); }
     setProperty("IODisplayParameters", params);
+    setProperty("backlight-control", m_blControl, 32);
+    setProperty("brightness", m_brightness, 32);
     params->release();
 }
 
@@ -271,5 +273,6 @@ extern "C" void enuma_backlight_start(void)
         OSSafeReleaseNULL(bl);
         return;
     }
+    bl->setName("AppleARMBacklight");
     bl->registerService();
 }
