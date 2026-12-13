@@ -9,6 +9,10 @@
 #include <IOKit/IOTimerEventSource.h>
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/pwr_mgt/IOPMPowerSource.h>
+#include <kern/clock.h>
+#include <libkern/c++/OSBoolean.h>
+#include <libkern/c++/OSDictionary.h>
+#include <libkern/c++/OSNumber.h>
 #include <stdint.h>
 
 extern "C" {
@@ -47,8 +51,11 @@ extern "C" {
 #define SPMI_OBSRVR_STRIDE          0x80u
 #define SPMI_OP_EXT_READL           1u
 #define ENUMA_PPID_USBIN            0x213u
+#define ENUMA_PPID_RTC_RW           0x060u
 #define PMIC_INT_RT_STS             0x10u
 #define PMIC_USBIN_PLUGIN_BIT       0x10u
+#define PMIC_RTC_RDATA0             0x48u
+#define ENUMA_RTC_MIN_VALID_EPOCH   1577836800u  // 2020-01-01 00:00:00 UTC
 
 static uint32_t bat_mmio_rd(void *ctx, uint32_t reg)
 {
@@ -93,12 +100,15 @@ private:
     IOMemoryDescriptor *m_spmiObsDesc = nullptr;
     IOMemoryMap *m_spmiObsMap = nullptr;
     int m_usbinApid = -1;
+    int m_rtcApid = -1;
 
     bool initPackBus(struct bq_pack_bus *pack, uint64_t phys, unsigned wrap, unsigned se);
     void releasePackBus(struct bq_pack_bus *pack);
     bool initSpmiUsbin();
     void releaseSpmiUsbin();
+    bool spmiReadByte(int apid, uint8_t reg, uint8_t *out);
     bool readUsbinPresent();
+    void syncRtcFromPmic();
     bool readPack(struct bq_pack_bus *pack, struct bq_pack_sample *out);
     void pollBattery();
     static void timerFired(OSObject *owner, IOTimerEventSource *sender);
@@ -167,15 +177,19 @@ bool EnumaBattery::initSpmiUsbin()
         return false;
     }
     void *core = reinterpret_cast<void *>(coreMap->getVirtualAddress());
-    int found = -1;
+    int found_usbin = -1;
+    int found_rtc = -1;
     for (uint32_t apid = 0; apid < SPMI_APID_MAX; ++apid) {
         uint32_t map = bat_mmio_rd(core, SPMI_APID_MAP_OFF + apid * 4u);
-        if (((map >> 8) & 0xFFFu) == ENUMA_PPID_USBIN)
-            found = static_cast<int>(apid);
+        uint32_t ppid = (map >> 8) & 0xFFFu;
+        if (ppid == ENUMA_PPID_USBIN)
+            found_usbin = static_cast<int>(apid);
+        else if (ppid == ENUMA_PPID_RTC_RW)
+            found_rtc = static_cast<int>(apid);
     }
     OSSafeReleaseNULL(coreMap);
     OSSafeReleaseNULL(coreDesc);
-    if (found < 0)
+    if (found_usbin < 0 && found_rtc < 0)
         return false;
 
     m_spmiObsDesc = IOMemoryDescriptor::withPhysicalAddress(
@@ -185,35 +199,76 @@ bool EnumaBattery::initSpmiUsbin()
         OSSafeReleaseNULL(m_spmiObsDesc);
         return false;
     }
-    m_usbinApid = found;
+    m_usbinApid = found_usbin;
+    m_rtcApid = found_rtc;
     return true;
 }
 
 void EnumaBattery::releaseSpmiUsbin()
 {
     m_usbinApid = -1;
+    m_rtcApid = -1;
     OSSafeReleaseNULL(m_spmiObsMap);
     OSSafeReleaseNULL(m_spmiObsDesc);
 }
 
-bool EnumaBattery::readUsbinPresent()
+bool EnumaBattery::spmiReadByte(int apid, uint8_t reg, uint8_t *out)
 {
-    if (m_usbinApid < 0 || !m_spmiObsMap)
+    if (apid < 0 || !m_spmiObsMap || !out)
         return false;
     void *obsrvr = reinterpret_cast<void *>(m_spmiObsMap->getVirtualAddress());
-    uint32_t base = static_cast<uint32_t>(m_usbinApid) * SPMI_OBSRVR_STRIDE;
-    uint32_t cmd = (SPMI_OP_EXT_READL << 27) | (static_cast<uint32_t>(PMIC_INT_RT_STS) << 4);
+    uint32_t base = static_cast<uint32_t>(apid) * SPMI_OBSRVR_STRIDE;
+    uint32_t cmd = (SPMI_OP_EXT_READL << 27) | (static_cast<uint32_t>(reg) << 4);
     bat_mmio_wr(obsrvr, base + 0x00u, cmd);
     for (unsigned i = 0; i < 200u; ++i) {
         uint32_t st = bat_mmio_rd(obsrvr, base + 0x08u);
         if (st & 1u) {
             if (st & 0x0Eu) return false;
-            uint8_t val = static_cast<uint8_t>(bat_mmio_rd(obsrvr, base + 0x18u) & 0xFFu);
-            return (val & PMIC_USBIN_PLUGIN_BIT) != 0u;
+            *out = static_cast<uint8_t>(bat_mmio_rd(obsrvr, base + 0x18u) & 0xFFu);
+            return true;
         }
         IODelay(5);
     }
     return false;
+}
+
+bool EnumaBattery::readUsbinPresent()
+{
+    uint8_t val = 0u;
+    if (!spmiReadByte(m_usbinApid, PMIC_INT_RT_STS, &val))
+        return false;
+    return (val & PMIC_USBIN_PLUGIN_BIT) != 0u;
+}
+
+void EnumaBattery::syncRtcFromPmic()
+{
+    if (m_rtcApid < 0)
+        return;
+    uint32_t secs1 = 0u, secs2 = 0u;
+    bool stable = false;
+    for (unsigned attempt = 0; attempt < 4u; ++attempt) {
+        uint8_t b1[4] = {}, b2[4] = {};
+        bool ok = true;
+        for (unsigned i = 0; i < 4u && ok; ++i)
+            ok = spmiReadByte(m_rtcApid, static_cast<uint8_t>(PMIC_RTC_RDATA0 + i), &b1[i]);
+        for (unsigned i = 0; i < 4u && ok; ++i)
+            ok = spmiReadByte(m_rtcApid, static_cast<uint8_t>(PMIC_RTC_RDATA0 + i), &b2[i]);
+        if (!ok)
+            return;
+        secs1 = static_cast<uint32_t>(b1[0]) | (static_cast<uint32_t>(b1[1]) << 8) |
+                (static_cast<uint32_t>(b1[2]) << 16) | (static_cast<uint32_t>(b1[3]) << 24);
+        secs2 = static_cast<uint32_t>(b2[0]) | (static_cast<uint32_t>(b2[1]) << 8) |
+                (static_cast<uint32_t>(b2[2]) << 16) | (static_cast<uint32_t>(b2[3]) << 24);
+        if (secs1 == secs2) {
+            stable = true;
+            break;
+        }
+    }
+    if (!stable)
+        return;
+    printf("enuma rtc: ppid=0x60 raw=%u\n", secs1);
+    if (secs1 > ENUMA_RTC_MIN_VALID_EPOCH)
+        clock_set_calendar_microtime(secs1, 0);
 }
 
 bool EnumaBattery::readPack(struct bq_pack_bus *pack, struct bq_pack_sample *out)
@@ -283,6 +338,24 @@ void EnumaBattery::pollBattery()
     setBatteryInstalled(true);
     setExternalConnected(ext);
     setIsCharging(ext && !full);
+    if (ext) {
+        OSDictionary *adapter = OSDictionary::withCapacity(5);
+        if (adapter) {
+            OSNumber *nWatts = OSNumber::withNumber(18u, 32);
+            OSNumber *nCurr = OSNumber::withNumber(2000u, 32);
+            OSNumber *nVolt = OSNumber::withNumber(9000u, 32);
+            OSNumber *nFam = OSNumber::withNumber(0xE000400Au, 32);
+            if (nWatts) { adapter->setObject("Watts", nWatts); nWatts->release(); }
+            if (nCurr) { adapter->setObject("Current", nCurr); nCurr->release(); }
+            if (nVolt) { adapter->setObject("Voltage", nVolt); nVolt->release(); }
+            if (nFam) { adapter->setObject("FamilyCode", nFam); nFam->release(); }
+            adapter->setObject("IsWireless", kOSBooleanFalse);
+            setProperty("AdapterDetails", adapter);
+            adapter->release();
+        }
+    } else {
+        removeProperty("AdapterDetails");
+    }
     setProperty("FullyCharged", full);
     setCurrentCapacity(soc_pct);
     setMaxCapacity(100u);
@@ -314,6 +387,8 @@ bool EnumaBattery::start(IOService *provider)
     bool sOk = initPackBus(&m_slave, ENUMA_BAT_SLAVE_I2C_PHYS,
                            ENUMA_BAT_SLAVE_WRAP, ENUMA_BAT_SLAVE_SE);
     bool uOk = initSpmiUsbin();
+    if (uOk)
+        syncRtcFromPmic();
 
     pollBattery();
 

@@ -727,7 +727,7 @@
         },
         {
           "path": "profiles/enuma/arkv-objects.py",
-          "sha256": "48bb24c8d246ad9a14bb29070a8ef9458e7bb1c81929410c0f3762aba156e914",
+          "sha256": "baa1f2045ce139342c1c4f341803717f4c0b72fd05490b93d6aa3037caaf5fba",
           "kind": "source"
         },
         {
@@ -1002,7 +1002,7 @@
         },
         {
           "path": "candidates/bootprogress-wrap-20261126/refresh.inc",
-          "sha256": "86d9f88022ba30eb3c1fe41ce00577d741ff790bacf55f013f65a350d0bd2479",
+          "sha256": "6b86858f7927a407ff737a253f96f2b7ffadeecc825435173d82a124c8e5d8c6",
           "kind": "source"
         },
         {
