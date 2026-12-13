@@ -14,11 +14,9 @@ extern kmod_info_t g_kernel_kmod_info;
 extern "C" kern_return_t OSKextLoadKextWithIdentifier(const char *);
 extern "C" void enuma_hid_static_init(void) __asm__("__GLOBAL__sub_I_NativeHidInput.cpp");
 extern "C" IOService *native_hid_input_allocate(void);
+extern "C" void enuma_touch_start(void);
 
 extern "C" {
-volatile uint32_t native_touch_seq, native_touch_count, native_touch_hid_reports;
-volatile int native_touch_xs[12], native_touch_ys[12], native_touch_ids[12];
-void native_touch_set_sink(void (*)(void *), void *) {}
 void native_buttons_set_sink(void (*)(void *, uint32_t), void *) {}
 void native_hid_input_observed(unsigned, int) {}
 bool native_hid_input_requested(void) { return false; }
@@ -129,7 +127,10 @@ extern "C" void enuma_hid_standin_start(void)
     OSDictionary *match = IOService::serviceMatching("IOHIDResource");
     IOService *resource = match ? IOService::waitForMatchingService(match, 5000000000ULL) : nullptr;
     printf("enuma HID stand-in: IOHIDResource=%s\n", resource ? "found" : "missing");
-    if (resource) startStandin(resource);
+    if (resource) {
+        startStandin(resource);
+        enuma_touch_start();
+    }
     OSSafeReleaseNULL(resource);
     OSSafeReleaseNULL(match);
 }

@@ -186,6 +186,42 @@ def build_display(prelink, output, headers, tree, record):
             "display-live/NativeLegacyDisplay.late.o")
 
 
+def write_fw_blob_header(fw_path, out_path):
+    data = fw_path.read_bytes()
+    require(len(data) >= 0x40, f"invalid Novatek firmware blob: {fw_path}")
+    lines = ["// Generated at build time from local .cache/firmware/novatek; do not commit.",
+             "#pragma once", "#include <stdint.h>",
+             f"static const uint8_t g_nvt36523_fw_blob[{len(data)}] = {{"]
+    for i in range(0, len(data), 16):
+        chunk = data[i:i + 16]
+        lines.append("    " + ", ".join(f"0x{b:02x}" for b in chunk) + ",")
+    lines.append("};")
+    out_path.write_text("\n".join(lines) + "\n")
+
+
+def compile_c(record, src, obj, incdirs, call):
+    args = iter(record["arguments"])
+    cmd = []
+    for arg in args:
+        if arg == record["file"]:
+            cmd.append(src)
+        elif arg == "-o":
+            next(args)
+            cmd.extend((arg, obj))
+        elif arg in ("-MF", "-MQ", "-MT", "-MJ"):
+            next(args)
+        elif arg == "-xc++":
+            cmd.append("-xc")
+        elif arg.startswith(("-std=c++", "-fno-rtti", "-fno-exceptions", "-stdlib=", "-fapple-kext")):
+            continue
+        elif arg not in ("-MD", "-MMD", "-MP") and (not arg.startswith("-W") or arg.startswith("-Wno-")):
+            cmd.append(arg)
+    cmd.extend(("-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter"))
+    for inc in incdirs:
+        cmd.extend(("-I", inc))
+    call(obj.stem, cmd, record["directory"])
+
+
 def build_hid(prelink, output, record):
     hid = runpy.run_path(str(DEVICE / "scripts/build-enuma-r23-hid-standin.py"))
     donor = hid["check_donor"](prelink[0], json.loads(prelink[1].read_text()))
@@ -201,11 +237,20 @@ def build_hid(prelink, output, record):
     publisher = one(publisher, b, b + "    enuma_once_hid_publish((unsigned int)ok);\n")
     (out / "EnumaHidStandin.cpp").write_text(publisher)
     shutil.copyfile(DEVICE / "candidates/ustack-symbolize-20261128/once-report.h", out / "once-report.h")
+    touch_dir = DEVICE / "package/touch"
+    geni_dir = BASE / "drivers/QcomGeniSpi"
+    fw_path = DEVICE / ".cache/firmware/novatek/novatek_nt36523_k81_fw01.bin"
+    write_fw_blob_header(fw_path, out / "nvt36523_fw_blob.h")
+    shutil.copyfile(geni_dir / "GeniSpi.h", out / "GeniSpi.h")
+    shutil.copyfile(touch_dir / "Nvt36523.h", out / "Nvt36523.h")
     def call(tag, argv, cwd):
         return run("hid-" + tag, argv, cwd, output)
     obj = out / "NativeHidInput.o"
     hid["compile_cxx"](record, source, obj, out, call)
     hid["compile_cxx"](record, out / "EnumaHidStandin.cpp", out / "EnumaHidStandin.o", out, call)
+    hid["compile_cxx"](record, touch_dir / "EnumaTouchDriver.cpp", out / "EnumaTouchDriver.o", out, call)
+    compile_c(record, touch_dir / "Nvt36523.c", out / "Nvt36523.o", (out,), call)
+    compile_c(record, geni_dir / "GeniSpi.c", out / "GeniSpi.o", (out,), call)
     bindings, table, owned = hid["check_object"](obj.read_bytes(), donor)
     asm = out / "original-bindings.S"
     asm.write_text("".join(f".globl {name}\n.set {name}, {value:#x}\n"
@@ -218,10 +263,12 @@ def build_hid(prelink, output, record):
     require(hid["check_object"](late.read_bytes(), donor) == (bindings, table, owned),
             "late HID ABI changed")
     run("hid-archive", ["llvm-ar", "rcsD", output / "libShengHidInputStandin.a",
-                        late, binding, out / "EnumaHidStandin.o"], output, output)
+                        late, binding, out / "EnumaHidStandin.o",
+                        out / "EnumaTouchDriver.o", out / "Nvt36523.o", out / "GeniSpi.o"], output, output)
     shutil.copyfile(binding, output / "hid-bindings.o")
     report = {"source_revision": HID_REVISION, "bindings": {name: hex(value) for name, value in bindings.items()},
-              "slots": table, "owned": owned, "first_prelink_sha256": sha(prelink[0])}
+              "slots": table, "owned": owned, "first_prelink_sha256": sha(prelink[0]),
+              "touch_fw_sha256": sha(fw_path)}
     (out / "result.json").write_text(json.dumps(report, indent=2) + "\n")
     return ("hid/result.json", "hid/NativeHidInput.o", "hid/NativeHidInput.late.o")
 

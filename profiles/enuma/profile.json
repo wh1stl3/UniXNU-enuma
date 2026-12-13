@@ -727,7 +727,7 @@
         },
         {
           "path": "profiles/enuma/arkv-objects.py",
-          "sha256": "d80e8b7c7624c36a3761336fa7657481492fc035414d3fe7871638258f9f1901",
+          "sha256": "8c3aec08f615917546f64384073fd1e911de79b68bfd0b5501fcae86557e5f94",
           "kind": "source"
         },
         {
@@ -892,7 +892,7 @@
         },
         {
           "path": "candidates/bootprogress-live-banner-20261128/live-banner.inc",
-          "sha256": "5453b0fbe6c13d9933bcd75c916c1911526a0e89ae0464436d93d23b7e15b21f",
+          "sha256": "09e1737e42694f97279ead096c9aafaf2d9b59344df5fe098a516bffd0cc3c44",
           "kind": "source"
         },
         {
@@ -3396,6 +3396,31 @@
           "kind": "source"
         },
         {
+          "path": "package/touch/EnumaTouchDriver.cpp",
+          "kind": "source"
+        },
+        {
+          "path": "package/touch/Nvt36523.c",
+          "kind": "source"
+        },
+        {
+          "path": "package/touch/Nvt36523.h",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/drivers/QcomGeniSpi/GeniSpi.c",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/drivers/QcomGeniSpi/GeniSpi.h",
+          "kind": "source"
+        },
+        {
+          "path": ".cache/firmware/novatek/novatek_nt36523_k81_fw01.bin",
+          "sha256": "d2edec0ae3cc70483d6bcd026cdd18c0d4bb96c780971f6868e58f8e4f936b9b",
+          "kind": "external"
+        },
+        {
           "path": "/mnt/d/Code/PortingiOS/enuma/external/enuma-full-ext/hid-71a40e76/NativeHidInput.cpp",
           "sha256": "ea357ccfe634b078cc47a7c0180cd10f01fef099701654eb64dc87afd9f76ac2",
           "kind": "external"
@@ -3722,7 +3747,7 @@
         {
           "path": "configs/enuma_ufs_boot.toml",
           "kind": "source",
-          "sha256": "3b72ce121c4c39bfa662b29147b2c5302ef41c1dd0fd6256e0bb85da6c808333"
+          "sha256": "1458888174d6bda94bee591628c97980fc63f1f80038384600ff8be43e34dc08"
         },
         {
           "path": "configs/enuma_ufs_boot_defconfig",
@@ -3843,7 +3868,7 @@
         {
           "path": "configs/enuma_ufs_boot.toml",
           "kind": "source",
-          "sha256": "3b72ce121c4c39bfa662b29147b2c5302ef41c1dd0fd6256e0bb85da6c808333"
+          "sha256": "1458888174d6bda94bee591628c97980fc63f1f80038384600ff8be43e34dc08"
         },
         {
           "path": "configs/enuma_ufs_boot_defconfig",
