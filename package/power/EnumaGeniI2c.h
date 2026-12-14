@@ -60,6 +60,7 @@ struct enuma_geni_i2c {
     uint32_t last_irq;
 };
 
+void enuma_gcc_vote_bits(const struct enuma_geni_io *gcc, uint32_t reg, uint32_t mask);
 int enuma_geni_i2c_enable_clocks(const struct enuma_geni_io *gcc, unsigned wrap, unsigned se);
 int enuma_geni_i2c_init(struct enuma_geni_i2c *bus);
 int enuma_geni_i2c_write(struct enuma_geni_i2c *bus, uint8_t addr7,

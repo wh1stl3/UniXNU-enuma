@@ -53,6 +53,23 @@ static void se_delay(struct enuma_geni_i2c *bus, unsigned us)
         bus->se.delay_us(bus->se.ctx, us);
 }
 
+static uint32_t g_gcc_vote_lock = 0u;
+
+void enuma_gcc_vote_bits(const struct enuma_geni_io *gcc, uint32_t reg, uint32_t mask)
+{
+    if (!gcc || !gcc->rd || !gcc->wr)
+        return;
+    // Spinlock lives in normal RAM (never exclusive-access Device MMIO) so concurrent
+    // touch/backlight/battery/audio clock votes cannot drop each other's bits.
+    while (__atomic_exchange_n(&g_gcc_vote_lock, 1u, __ATOMIC_ACQUIRE) != 0u) {
+        if (gcc->delay_us)
+            gcc->delay_us(gcc->ctx, 1u);
+    }
+    uint32_t cur = gcc->rd(gcc->ctx, reg);
+    gcc->wr(gcc->ctx, reg, cur | mask);
+    __atomic_store_n(&g_gcc_vote_lock, 0u, __ATOMIC_RELEASE);
+}
+
 int enuma_geni_i2c_enable_clocks(const struct enuma_geni_io *gcc, unsigned wrap, unsigned se)
 {
     if (!gcc || !gcc->rd || !gcc->wr || wrap > 1u || se > 7u)
@@ -72,8 +89,7 @@ int enuma_geni_i2c_enable_clocks(const struct enuma_geni_io *gcc, unsigned wrap,
         halt_regs[1] = ENUMA_GCC_QUPV3_WRAP1_S0_CBCR + se * ENUMA_GCC_QUPV3_SE_CBCR_STRIDE;
     }
 
-    uint32_t cur = gcc->rd(gcc->ctx, ENUMA_GCC_APCS_CLK_ENA_VOTE_1);
-    gcc->wr(gcc->ctx, ENUMA_GCC_APCS_CLK_ENA_VOTE_1, cur | vote_mask);
+    enuma_gcc_vote_bits(gcc, ENUMA_GCC_APCS_CLK_ENA_VOTE_1, vote_mask);
 
     // Poll only non-HWCG m_ahb + SE CBCRs (s_ahb is HWCG-gated while idle).
     for (unsigned r = 0; r < 2u; ++r) {

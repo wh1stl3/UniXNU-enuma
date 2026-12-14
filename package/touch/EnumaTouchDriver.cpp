@@ -8,6 +8,7 @@
 #include <string.h>
 
 extern "C" {
+#include "EnumaGeniI2c.h"
 #include "GeniSpi.h"
 #include "Nvt36523.h"
 }
@@ -137,8 +138,8 @@ static bool enable_qupv3_wrap0_se4_clocks(uint32_t *out_level, uint64_t *out_hz)
         return false;
     }
     void *gcc = reinterpret_cast<void *>(gccMap->getVirtualAddress());
-    mmio_wr(gcc, GCC_APCS_CLK_ENA_VOTE_1,
-            mmio_rd(gcc, GCC_APCS_CLK_ENA_VOTE_1) | GCC_QUPV3_SE4_VOTE_MASK);
+    struct enuma_geni_io gcc_io = { gcc, mmio_rd, mmio_wr, mmio_delay_us };
+    enuma_gcc_vote_bits(&gcc_io, GCC_APCS_CLK_ENA_VOTE_1, GCC_QUPV3_SE4_VOTE_MASK);
     uint32_t fail_mask = 0;
     for (unsigned r = 0; r < sizeof(halt_regs) / sizeof(halt_regs[0]); ++r) {
         bool ready = false;
