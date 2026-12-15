@@ -363,7 +363,7 @@ __attribute__((noinline)) static bool hostWarmSetup (Port &port, uint32_t expect
     return hostWarmFailure (why, "DMA address/complete contiguous allocation");
   }
   DmaExtents extent {{gHost.phys, kDmaBytes}, {gHost.phys + kUcdOffset, 4096},
-    {gHost.phys + kUcdOffset + kPrdtOffset, 16}, {gHost.phys + kDataOffset, kDataMax}};
+    {gHost.phys + kUcdOffset + kPrdtOffset, 32}, {gHost.phys + kDataOffset, kDataMax}};
   if (gHost.phys > UINT64_MAX - kDmaBytes || validateDmaRanges (bypass, extent) != Status::Observed) {
     gWarmDmaDiag.status = "FAIL:DMA_ALIGNMENT_OR_WIDTH";
     return hostWarmFailure (why, "DMA exceeds observed device widths");

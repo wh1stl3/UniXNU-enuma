@@ -1375,8 +1375,9 @@ static void cacheCivac (const void *start, size_t length)
 static void cacheInvalidate (const void *start, size_t length)
 {
   __asm__ volatile ("dsb sy" ::: "memory");
-  uintptr_t address = reinterpret_cast<uintptr_t> (start);
-  for (uintptr_t end = address + length; address < end; address += 64) {
+  uintptr_t address = reinterpret_cast<uintptr_t> (start) & ~uintptr_t (63);
+  uintptr_t end = reinterpret_cast<uintptr_t> (start) + length;
+  for (; address < end; address += 64) {
     __asm__ volatile ("dc ivac, %0" :: "r" (address) : "memory");
   }
   __asm__ volatile ("dsb sy" ::: "memory");
@@ -1961,6 +1962,8 @@ class NativeUfsBlock : public IOBlockStorageDevice {
   struct vr_view verified = {};
   vm_offset_t verifiedStorage = 0;
   vm_size_t verifiedStorageBytes = 0;
+  uint8_t *verifiedBits = nullptr;
+  size_t verifiedBitsBytes = 0;
   bool configureVerification ();
 #endif
 public:
@@ -2129,7 +2132,19 @@ bool NativeUfsBlock::configureVerification ()
   int status = vr_open (reinterpret_cast<const uint8_t *> (verifiedStorage), manifestBytes, key, 1,
                         &vr_xnu_crypto, &verified);
   gRootDiagnostic.verify = static_cast<uint32_t> (status);
-  return status == VR_OK && verified.image_bytes == bytes;
+  if (status != VR_OK || verified.image_bytes != bytes) {
+    return false;
+  }
+  if (verified.block_count > SIZE_MAX - 7) {
+    return false;
+  }
+  verifiedBitsBytes = static_cast<size_t> ((verified.block_count + 7) / 8);
+  verifiedBits = static_cast<uint8_t *> (IOMallocZero (verifiedBitsBytes));
+  if (!verifiedBits) {
+    verifiedBitsBytes = 0;
+    return false;
+  }
+  return true;
 #endif
 }
 
@@ -2237,6 +2252,8 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
     IOMemoryDescriptor *buffer;
 #if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
     const vr_view *view;
+    uint8_t *verifiedBits;
+    uint64_t verifiedBlockCount;
 #endif
     void lock () { IOLockLock (mutex); }
     void unlock () { IOLockUnlock (mutex); }
@@ -2248,6 +2265,10 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
     }
     IOReturn verify (uint64_t index, const void *data, size_t length) {
 #if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
+      if (verifiedBits && index < verifiedBlockCount &&
+          (verifiedBits[index >> 3] & (1u << (index & 7)))) {
+        return kIOReturnSuccess;
+      }
       uint64_t t0 = timerTicks ();
       int status = vr_verify_block (view, index, data, length, &vr_xnu_crypto);
       __atomic_fetch_add (&native_ufs_verify_ticks, timerTicks () - t0, __ATOMIC_RELAXED);
@@ -2256,6 +2277,9 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
         gRootDiagnostic.verify = static_cast<uint32_t> (status);
         __atomic_fetch_add (&native_ufs_integrity_failures, 1, __ATOMIC_RELAXED);
         return kIOReturnNotPrivileged;
+      }
+      if (verifiedBits && index < verifiedBlockCount) {
+        verifiedBits[index >> 3] |= static_cast<uint8_t> (1u << (index & 7));
       }
       __atomic_fetch_add (&native_ufs_verified_blocks, 1, __ATOMIC_RELAXED);
 #if defined(XNU_BOOT_PROGRESS) && XNU_BOOT_PROGRESS
@@ -2273,7 +2297,7 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
     }
   } operations = { windowLock, buffer
 #if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
-    , &verified
+    , &verified, verifiedBits, verified.block_count
 #endif
   };
   UfsWindowResult outcome = ufsReadWindow (operations, absolute, bytes, block, count, bounce);
@@ -2292,6 +2316,11 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
 void NativeUfsBlock::free ()
 {
 #if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
+  if (verifiedBits) {
+    IOFree (verifiedBits, verifiedBitsBytes);
+    verifiedBits = nullptr;
+    verifiedBitsBytes = 0;
+  }
   if (verifiedStorage) {
     kmem_free (kernel_map, verifiedStorage, verifiedStorageBytes);
     verifiedStorage = 0;
