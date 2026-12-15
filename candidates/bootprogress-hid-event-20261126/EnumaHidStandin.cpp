@@ -19,6 +19,7 @@ extern "C" void enuma_buttons_start(void);
 extern "C" void enuma_gpu_start(void);
 extern "C" void enuma_backlight_start(void);
 extern "C" void enuma_battery_start(void);
+extern "C" void enuma_cpufreq_start(void);
 
 extern "C" {
 void native_hid_input_observed(unsigned, int) {}
@@ -137,6 +138,7 @@ extern "C" void enuma_hid_standin_start(void)
         enuma_gpu_start();
         enuma_backlight_start();
         enuma_battery_start();
+        enuma_cpufreq_start();
     }
     OSSafeReleaseNULL(resource);
     OSSafeReleaseNULL(match);

@@ -44,24 +44,6 @@ extern "C" int boot_log_export_put(
     return -1;
 }
 
-extern "C" IOReturn native_gop_handoff_call(
-    uint32_t op, task_t task, const void *in, size_t inSize,
-    void *out, size_t outSize)
-{
-    (void)op;
-    (void)task;
-    (void)in;
-    (void)inSize;
-    (void)out;
-    (void)outSize;
-    return kIOReturnUnsupported;
-}
-
-extern "C" IOMemoryDescriptor *native_gop_handoff_memory(void)
-{
-    return nullptr;
-}
-
 extern "C" uint32_t enuma_gpu_accelerator_publish(void)
 {
     static uint32_t published_rc = 0u;
@@ -110,7 +92,7 @@ extern "C" uint32_t enuma_gpu_accelerator_publish(void)
     const bool p_withhold = accel->setProperty("NativeMetalWithhold", "apple-families");
     const bool p_grant = accel->setProperty(
         "NativeSandboxGrantProcess",
-        "backboardd,SpringBoard,RenderBox,com.apple.WebKit.GPU,PosterBoard");
+        "backboardd,iconservicesagent,Preferences");
     accel->registerService();
     published_rc = 1u;
     printf("enuma gpu: AGXAccelerator published size=%u plugin=%d class=%d dbg=%d wh=%d grant=%d\n",

@@ -153,12 +153,66 @@ def build_display(prelink, output, headers, tree, record):
     namespace["apply_live"](event, live, one, require)
     for name in ("live-copy.h", "live-provider.h", "live-gate.h"):
         shutil.copyfile(path.parent / name, live / name)
-    for unit in ("NativeLegacyDisplay", "EnumaLegacyDisplay"):
+    enuma_disp = (live / "EnumaLegacyDisplay.cpp").read_text()
+    enuma_disp = one(
+        enuma_disp,
+        'void enuma_legacy_static_init(void) __asm__("__GLOBAL__sub_I_NativeLegacyDisplay.cpp");',
+        'void enuma_legacy_static_init(void) __asm__("__GLOBAL__sub_I_NativeLegacyDisplay.cpp");\n'
+        'void native_gop_presenter_static_init(void) __asm__("__GLOBAL__sub_I_NativeGOPPresenter.cpp");\n'
+        'IOService *native_gop_presenter_create(void);\n'
+        'void native_gop_presenter_set_source(IOService *, IOService *);\n'
+        'bool native_gop_gpu_offer(IOService *, void *, IOMemoryDescriptor *, uint64_t, uint32_t, uint32_t, uint32_t);',
+    )
+    enuma_disp = one(
+        enuma_disp,
+        "IOService *displayObject, *displayNub;",
+        "IOService *displayObject, *displayNub;\nstatic IOService *gpuHandoffPresenter;",
+    )
+    enuma_disp = one(
+        enuma_disp,
+        "    enuma_legacy_static_init();\n",
+        "    enuma_legacy_static_init();\n    native_gop_presenter_static_init();\n",
+    )
+    enuma_disp = one(
+        enuma_disp,
+        "    displayObject->registerService();\n    enuma_bp_display_mark(ENUMA_DISPLAY_REGISTERED);\n",
+        "    displayObject->registerService();\n"
+        "    enuma_bp_display_mark(ENUMA_DISPLAY_REGISTERED);\n"
+        "    {\n"
+        "        unsigned gpu = 0;\n"
+        '        if (PE_parse_boot_argn("sheng-fb-gpu", &gpu, sizeof(gpu)) && gpu == 1) {\n'
+        "            IOService *handoff = native_gop_presenter_create();\n"
+        "            IOService *home = IOService::getResourceService();\n"
+        "            bool handoffAttached = false;\n"
+        "            if (handoff && home) native_gop_presenter_set_source(handoff, nub);\n"
+        "            if (handoff && home && handoff->init() &&\n"
+        "                (handoffAttached = handoff->attach(home)) && handoff->start(home)) {\n"
+        "                gpuHandoffPresenter = handoff;\n"
+        "            } else {\n"
+        "                if (handoffAttached) handoff->detach(home);\n"
+        "                OSSafeReleaseNULL(handoff);\n"
+        "            }\n"
+        "        }\n"
+        "    }\n",
+    )
+    enuma_disp = one(
+        enuma_disp,
+        "bool native_legacy_gpu_offer(void *, IOMemoryDescriptor *, uint64_t, uint32_t, uint32_t, uint32_t) { return false; }",
+        "bool native_legacy_gpu_offer(void *display, IOMemoryDescriptor *memory, uint64_t stride, uint32_t width, uint32_t height, uint32_t format) {\n"
+        "    return gpuHandoffPresenter && native_gop_gpu_offer(gpuHandoffPresenter, display, memory, stride, width, height, format);\n"
+        "}",
+    )
+    (live / "EnumaLegacyDisplay.cpp").write_text(enuma_disp)
+    for unit, source_path in (
+        ("NativeLegacyDisplay", live / "NativeLegacyDisplay.cpp"),
+        ("EnumaLegacyDisplay", live / "EnumaLegacyDisplay.cpp"),
+        ("NativeGOPPresenter", BASE / "drivers/GopFramebuffer/NativeGOPPresenter.cpp"),
+    ):
         args = iter(record["arguments"])
         argv = []
         for arg in args:
             if arg == record["file"]:
-                argv.append(live / (unit + ".cpp"))
+                argv.append(source_path)
             elif arg == "-o":
                 next(args)
                 argv.extend(("-o", live / (unit + ".o")))
@@ -166,7 +220,8 @@ def build_display(prelink, output, headers, tree, record):
                 next(args)
             elif arg not in ("-MD", "-MMD", "-MP"):
                 argv.append(arg)
-        argv.extend(("-I", live, "-I", base, "-I", base / "source", "-I", headers / "source/osfmk"))
+        argv.extend(("-I", live, "-I", base, "-I", base / "source",
+                     "-I", BASE / "drivers/GopFramebuffer", "-I", headers / "source/osfmk"))
         run("compile-" + unit, argv, record["directory"], output)
     raw = (live / "NativeLegacyDisplay.o").read_bytes()
     image, symbols = builder["symbols"](raw)
@@ -178,8 +233,12 @@ def build_display(prelink, output, headers, tree, record):
     run("display-late", ["llvm-objcopy", "--remove-section=__DATA,__mod_init_func",
                          live / "NativeLegacyDisplay.o", late], output, output)
     late_globalize(late, "__GLOBAL__sub_I_NativeLegacyDisplay.cpp", builder["macho"])
+    gop_late = live / "NativeGOPPresenter.late.o"
+    run("gop-late", ["llvm-objcopy", "--remove-section=__DATA,__mod_init_func",
+                     live / "NativeGOPPresenter.o", gop_late], output, output)
+    late_globalize(gop_late, "__GLOBAL__sub_I_NativeGOPPresenter.cpp", builder["macho"])
     archive = output / "libEnumaGopLegacy.a"
-    run("display-archive", ["llvm-ar", "rcsD", archive, late, live / "EnumaLegacyDisplay.o",
+    run("display-archive", ["llvm-ar", "rcsD", archive, late, gop_late, live / "EnumaLegacyDisplay.o",
                             base / "original-bindings.o"], output, output)
     shutil.copyfile(base / "original-bindings.o", output / "display-bindings.o")
     return ("display-base/result.json", "display-live/NativeLegacyDisplay.o",
@@ -297,6 +356,7 @@ def build_hid(prelink, output, record):
     hid["compile_cxx"](record, touch_dir / "EnumaButtonsDriver.cpp", out / "EnumaButtonsDriver.o", out, call)
     hid["compile_cxx"](record, power_dir / "EnumaBacklight.cpp", out / "EnumaBacklight.o", out, call)
     hid["compile_cxx"](record, power_dir / "EnumaBattery.cpp", out / "EnumaBattery.o", out, call)
+    hid["compile_cxx"](record, power_dir / "EnumaCpuFreq.cpp", out / "EnumaCpuFreq.o", out, call)
     hid["compile_cxx"](record, gpu_dir / "EnumaGpuStage1.cpp", out / "EnumaGpuStage1.o", out, call)
     hid["compile_cxx"](record, gpu_dir / "EnumaGpuAccelerator.cpp", out / "EnumaGpuAccelerator.o", out, call)
     gpu_cxx_objs = []
@@ -391,7 +451,7 @@ def build_hid(prelink, output, record):
     run("hid-archive", ["llvm-ar", "rcsD", output / "libShengHidInputStandin.a",
                         late, binding, out / "EnumaHidStandin.o",
                         out / "EnumaTouchDriver.o", out / "EnumaButtonsDriver.o",
-                        out / "EnumaBacklight.o", out / "EnumaBattery.o",
+                        out / "EnumaBacklight.o", out / "EnumaBattery.o", out / "EnumaCpuFreq.o",
                         out / "EnumaGpuStage1.o", out / "EnumaGpuAccelerator.o",
                         *gpu_cxx_objs, accel_late, adreno_binding,
                         out / "Nvt36523.o", out / "GeniSpi.o", out / "EnumaGeniI2c.o", *gpu_c_objs], output, output)

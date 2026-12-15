@@ -45,8 +45,10 @@ KERNEL_ARGS = (
     "-v", "serial=3", "pmgr=2", "native-ufs-root=1", "sheng-pmgr=2",
     "offline-mobile-graphics-load=1", "offline-legacy-register=1", "offline-legacy-phase=4",
     "offline-legacy-gop=1", "offline-legacy-pm=1", "offline-legacy-validate=1",
-    "offline-legacy-transfer=1", "offline-legacy-cpu-present=1", "sheng-vsync=60",
-    "sheng-aks=1", "amfi_get_out_of_my_way=1", "sheng-disable-watchdogd=1", "sheng-lite=2",
+    "offline-legacy-transfer=1", "offline-legacy-cpu-present=1", "sheng-vsync=120",
+    "sheng-vsync-fixed=1", "sheng-fb-gpu=1",
+    "sheng-aks=1", "amfi_get_out_of_my_way=1", "sheng-disable-watchdogd=1", "sheng-lite=2", "-no_corpses",
+    "sheng-no-lc=1", "enuma-cpufreq=2",
     "sheng-staged-apps=1", "sheng-touch-hid=1", "dk=0", "sheng-smp=1", "armcpu-diagnostics=1",
     "armcpu-self-ipi=1", "boot-progress=2", "enuma-live-banner=1", "enuma-gpu=1", "trace=1", "trace_wrap=1",
     "trace_typefilter=S0x2b8a", "text-fixup0=backboardd,23bcc,03cd0114,c0035fd6",
@@ -138,7 +140,7 @@ def payload_step(out, kernel, audit, random_file, random_sha256):
         kernel_args.append("sheng-gpu-addon=1")
     ctx.board["payload"]["kernel_args"] = kernel_args
     text_fixups = list(ctx.board["payload"].get("text_fixups", ()))
-    for fixup in (COREUI_TEXT_FIXUP, LS_PREFS_TEXT_FIXUP, LS_CONTAINER_WAIT_TEXT_FIXUP,
+    for fixup in (LS_PREFS_TEXT_FIXUP, LS_CONTAINER_WAIT_TEXT_FIXUP,
                   MC_CLOUD_UI_TEXT_FIXUP, CHS_WIDGET_SYNC_TEXT_FIXUP):
         if fixup not in text_fixups:
             text_fixups.append(fixup)

@@ -32,6 +32,18 @@ def wire_scanout(text, core):
     text = text[:start] + """        noteSurface(surface,memory);
         const bool half=nativeHalf(native_legacy_surface_format(surface),native_legacy_surface_planes(surface));
         stat(7);note(7,-1,request);
+        if(!gpuBypass) {
+            if(!native_legacy_prepare_scanout(&video)) {native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
+            if(native_legacy_gpu_offer(this,memory,sourceStride,width,height,half?halfOfferFormat():NGP_BGRX8888)) {
+                native_legacy_swap_stage(1);
+                shadowValid=false;gpuRequest=request;gpuTraceRequest=traceId(request);gpuLength=length;transferred=true;
+                unsigned early=1;PE_parse_boot_argn("sheng-early-retire",&early,sizeof(early));
+                if(early==1 && retireSwap(request,true)) {
+                    gpuRetired=true;native_legacy_early_retires=native_legacy_early_retires+1;
+                }
+                return;
+            }
+        }
 """ + text[end:]
     text = one(text, '''            if(!native_legacy_prepare_scanout()) {native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
             directToBoot();''', '''            if(!native_legacy_fill_layout(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),

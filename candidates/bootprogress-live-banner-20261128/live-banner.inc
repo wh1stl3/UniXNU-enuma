@@ -339,6 +339,22 @@ panel_sample(struct panel_page *page)
 		    mf / 1000u, (mf % 1000u) / 10u);
 		page->main[46].fg = PANEL_WHITE;
 	}
+	{
+		extern volatile uint32_t enuma_cpufreq_mhz[4];
+		extern volatile uint32_t native_gpu_dcvs[15];
+		extern volatile uint64_t native_gop_gpu_offers;
+		extern volatile uint64_t native_gop_gpu_completions;
+		static const unsigned gpu_mhz_lut[8] = {0u, 305u, 400u, 442u, 490u, 525u, 587u, 670u};
+		const unsigned gpu_lvl = native_gpu_dcvs[1];
+		const unsigned gpu_mhz = gpu_lvl < 8u ? gpu_mhz_lut[gpu_lvl] : 0u;
+		snprintf(page->main[47].text, PANEL_COLS,
+		    "FREQ gpu=%uM(%u) cpu=%u/%u/%uM gop=%u/%u",
+		    gpu_mhz, gpu_lvl,
+		    (unsigned)enuma_cpufreq_mhz[0], (unsigned)enuma_cpufreq_mhz[1],
+		    (unsigned)enuma_cpufreq_mhz[2],
+		    (unsigned)native_gop_gpu_offers, (unsigned)native_gop_gpu_completions);
+		page->main[47].fg = PANEL_CYAN;
+	}
 	unsigned long long up = enuma_diag_ms(mach_absolute_time());
 	snprintf(page->main[0].text, PANEL_COLS,
 	    "UniXNU enuma | boot diagnostics | up=%llu.%03llus sample_up=%llu.%03llus diag+%llu.%03llus",
@@ -409,21 +425,36 @@ enuma_live_sample(void)
 		extern unsigned int real_ncpus;
 		extern uint32_t avenrun[3];
 		extern uint32_t mach_factor[3];
+		extern volatile uint32_t enuma_cpufreq_mhz[4];
+		extern volatile uint32_t native_gpu_dcvs[15];
+		extern volatile uint64_t native_gop_gpu_offers;
+		extern volatile uint64_t native_gop_gpu_completions;
+		static const unsigned gpu_mhz_lut[8] = {0u, 305u, 400u, 442u, 490u, 525u, 587u, 670u};
 		const uint32_t a0 = avenrun[0], a1 = avenrun[1], a2 = avenrun[2];
 		const uint32_t mf = mach_factor[0];
+		const unsigned gpu_lvl = native_gpu_dcvs[1];
+		const unsigned gpu_mhz = gpu_lvl < 8u ? gpu_mhz_lut[gpu_lvl] : 0u;
 		snprintf(enuma_live_rows[5], LIVE_COLS,
-		    "LOAD cpu=%u/%u avg=%u.%02u %u.%02u %u.%02u mf=%u.%02u",
+		    "LOAD cpu=%u/%u avg=%u.%02u %u.%02u %u.%02u mf=%u.%02u | FREQ gpu=%uM(%u) cpu=%u/%u/%uM gop=%u/%u",
 		    (unsigned)processor_avail_count, real_ncpus,
 		    a0 / 1000u, (a0 % 1000u) / 10u,
 		    a1 / 1000u, (a1 % 1000u) / 10u,
 		    a2 / 1000u, (a2 % 1000u) / 10u,
-		    mf / 1000u, (mf % 1000u) / 10u);
+		    mf / 1000u, (mf % 1000u) / 10u,
+		    gpu_mhz, gpu_lvl,
+		    (unsigned)enuma_cpufreq_mhz[0], (unsigned)enuma_cpufreq_mhz[1],
+		    (unsigned)enuma_cpufreq_mhz[2],
+		    (unsigned)native_gop_gpu_offers, (unsigned)native_gop_gpu_completions);
 	}
 }
 
 __attribute__((weak)) volatile uint32_t enuma_gpu_diag[6];
 __attribute__((weak)) volatile uint32_t enuma_gpu_diag2[6];
 __attribute__((weak)) volatile uint32_t enuma_gpu_diag3[6];
+__attribute__((weak)) volatile uint32_t enuma_cpufreq_mhz[4];
+__attribute__((weak)) volatile uint32_t native_gpu_dcvs[15];
+__attribute__((weak)) volatile uint64_t native_gop_gpu_offers;
+__attribute__((weak)) volatile uint64_t native_gop_gpu_completions;
 
 static void
 enuma_live_sample_trace(uint64_t generation[ENUMA_WAIT_ROOTS])

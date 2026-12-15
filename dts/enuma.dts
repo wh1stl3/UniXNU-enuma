@@ -68,3 +68,19 @@
 &gpu_smmu {
 	status = "okay";
 };
+
+/*
+ * SM8250-AC E/P scheduler cluster metadata consumed by devicetree.py -> ADT cluster-type
+ * (native-smp-type-clusters.patch / XNU Edge scheduler):
+ *   cpu0..cpu3: Kryo 585 Silver (Cortex-A55) -> Efficiency ("E")
+ *   cpu4..cpu6: Kryo 585 Gold + cpu7: Gold Prime (Cortex-A77) -> Performance ("P")
+ */
+&cpu0 { unixnu,cluster-type = "E"; };
+&cpu1 { unixnu,cluster-type = "E"; };
+&cpu2 { unixnu,cluster-type = "E"; };
+&cpu3 { unixnu,cluster-type = "E"; };
+
+&cpu4 { unixnu,cluster-type = "P"; };
+&cpu5 { unixnu,cluster-type = "P"; };
+&cpu6 { unixnu,cluster-type = "P"; };
+&cpu7 { unixnu,cluster-type = "P"; };
