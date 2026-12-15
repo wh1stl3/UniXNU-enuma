@@ -4,6 +4,7 @@
 // (subclassing original IOAcceleratorES), and publishes AGXAccelerator with
 // MetalPluginName and NativeSandboxGrantProcess properties.
 #include <IOKit/IOLib.h>
+#include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOService.h>
 #include <IOKit/IOUserClient.h>
 #include <libkern/c++/OSMetaClass.h>
@@ -61,11 +62,11 @@ extern "C" IOMemoryDescriptor *native_gop_handoff_memory(void)
     return nullptr;
 }
 
-extern "C" void enuma_gpu_accelerator_publish(void)
+extern "C" uint32_t enuma_gpu_accelerator_publish(void)
 {
-    static bool published = false;
-    if (published)
-        return;
+    static uint32_t published_rc = 0u;
+    if (published_rc == 1u)
+        return 1u;
 
     const kern_return_t kext_rc = OSKextLoadKextWithIdentifier("com.apple.iokit.IOGPUFamily");
     const OSSymbol *base_name = OSSymbol::withCString("IOAcceleratorES");
@@ -76,39 +77,44 @@ extern "C" void enuma_gpu_accelerator_publish(void)
     if (base_size != 136u) {
         printf("enuma gpu: IOGPUFamily load=0x%x IOAcceleratorES size=%u (expected 136)\n",
                static_cast<unsigned>(kext_rc), base_size);
-        return;
+        return 0xE1u;
     }
 
     void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
     if (!handle) {
         printf("enuma gpu: preModLoad failed for AGXAccelerator\n");
-        return;
+        return 0xE2u;
     }
     enuma_adreno_accelerator_static_init();
     const kern_return_t post_rc = OSMetaClass::postModLoad(handle);
     if (post_rc != KERN_SUCCESS) {
         printf("enuma gpu: postModLoad failed for AGXAccelerator: 0x%x\n",
                static_cast<unsigned>(post_rc));
-        return;
+        return 0xE3u;
     }
 
-    IOService *resource = IOService::getResourceService();
+    IOService *platform = IOService::getPlatform();
     IOService *accel = native_adreno_accelerator_allocate();
     const bool valid = accel && accel->metaCast("IOAcceleratorES") && accel->init();
-    const bool attached = valid && resource && accel->attach(resource);
+    const bool attached = valid && platform && accel->attach(platform);
     if (!attached) {
         printf("enuma gpu: AGXAccelerator init=%d attach=%d\n", valid ? 1 : 0, attached ? 1 : 0);
         if (accel)
             accel->release();
-        return;
+        return 0xE4u;
     }
 
     const bool p_plugin = accel->setProperty("MetalPluginName", "NativeAdrenoMetal");
+    const bool p_class = accel->setProperty("MetalPluginClassName", "NativeAdrenoMetalDevice");
+    const bool p_debug = accel->setProperty("NativeTurnipDebug", "nocb");
+    const bool p_withhold = accel->setProperty("NativeMetalWithhold", "apple-families");
     const bool p_grant = accel->setProperty(
         "NativeSandboxGrantProcess",
         "backboardd,SpringBoard,RenderBox,com.apple.WebKit.GPU,PosterBoard");
     accel->registerService();
-    published = true;
-    printf("enuma gpu: AGXAccelerator published size=%u plugin=%d grant=%d\n",
-           native_adreno_accelerator_instance_size(), p_plugin ? 1 : 0, p_grant ? 1 : 0);
+    published_rc = 1u;
+    printf("enuma gpu: AGXAccelerator published size=%u plugin=%d class=%d dbg=%d wh=%d grant=%d\n",
+           native_adreno_accelerator_instance_size(), p_plugin ? 1 : 0, p_class ? 1 : 0,
+           p_debug ? 1 : 0, p_withhold ? 1 : 0, p_grant ? 1 : 0);
+    return 1u;
 }

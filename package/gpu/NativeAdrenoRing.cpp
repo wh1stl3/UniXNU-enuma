@@ -20,7 +20,7 @@ enum : uint32_t {
     RingFenceOpcode = 0x46,   /* CP_EVENT_WRITE on A6XX */
     RingFenceEvent = 0x04,    /* CACHE_FLUSH_TS on A6XX */
     RingFenceEnable = 0u,
-    RingFenceIrq = 0u,
+    RingFenceIrq = 1u << 31,
     RingRbCntlNoUpdate = 1u << 27,
     RingBlockBytes = 32,
     /* A7XX framing, as a7xx_submit() in the pinned a6xx_gpu.c emits it: CP_THREAD_CONTROL (0x17; THREAD bits 0..1,
@@ -288,6 +288,7 @@ IOReturn NativeAdrenoRing::attach(const NativeAdrenoRingIo *io,const NativeAdren
     ring_bytes_=ring_bytes;ring_iova_=ring_iova;
     fence_=static_cast<volatile uint32_t *>(fence);fence_bytes_=fence_bytes;fence_iova_=fence_iova;
     for(size_t i=0;i<fence_bytes_/4;++i)fence_[i]=0;
+    if(cache_.publish(cache_.cookie,fence_,fence_bytes_))return poison();
     control_=(uint32_t)(ilog2(ring_bytes_/8)&0x3f)|(ilog2(RingBlockBytes/8)<<8)|RingRbCntlNoUpdate;
     IOReturn status=program();
     if(status)return status;
@@ -309,6 +310,7 @@ IOReturn NativeAdrenoRing::attachSecondary(const NativeAdrenoRingIo *io,const Na
     fence_=static_cast<volatile uint32_t *>(fence);fence_bytes_=fence_bytes;fence_iova_=fence_iova;
     for(size_t i=0;i<ring_bytes_/4;++i)ring_[i]=0;
     for(size_t i=0;i<fence_bytes_/4;++i)fence_[i]=0;
+    if(cache_.publish(cache_.cookie,fence_,fence_bytes_))return poison();
     control_=(uint32_t)(ilog2(ring_bytes_/8)&0x3f)|(ilog2(RingBlockBytes/8)<<8)|RingRbCntlNoUpdate;
     next_=0;rptr_shadow_=0;seqno_=0;completed_=0;submissions_=0;
     secondary_=true;current_=false;attached_=true;

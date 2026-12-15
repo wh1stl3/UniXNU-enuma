@@ -8,9 +8,13 @@
 
 #define ENUMA_SPMI_CORE_PHYS    0x0C440000ULL
 #define ENUMA_SPMI_CORE_SIZE    0x00001100ULL
+#define ENUMA_SPMI_CNFG_PHYS    0x0C40A000ULL
+#define ENUMA_SPMI_CNFG_SIZE    0x00001000ULL
 #define ENUMA_SPMI_OBSRVR_PHYS  0x0E600000ULL
 #define ENUMA_SPMI_OBSRVR_SIZE  0x00010000ULL  // EE=0, 512 APIDs * 0x80 = 0x10000
 
+#define SPMI_CORE_FEATURES_OFF  0x004u
+#define SPMI_CNFG_OWNER_OFF     0x700u
 #define SPMI_APID_MAP_OFF       0x900u
 #define SPMI_APID_MAX           512u
 #define SPMI_OBSRVR_STRIDE      0x80u
@@ -50,13 +54,20 @@ static inline void spmi_wr32(void *base, uint32_t off, uint32_t val)
     __asm__ volatile("dsb sy" ::: "memory");
 }
 
-static int spmi_find_apid(void *core, uint32_t ppid)
+static int spmi_find_apid(void *core, void *cnfg, uint32_t max_apids, uint32_t ppid)
 {
     int found = -1;
-    for (uint32_t apid = 0; apid < SPMI_APID_MAX; ++apid) {
+    bool found_ee0 = false;
+    for (uint32_t apid = 0; apid < max_apids; ++apid) {
         uint32_t map = spmi_rd32(core, SPMI_APID_MAP_OFF + apid * 4u);
+        if (!map)
+            continue;
         if (((map >> 8) & 0xFFFu) == ppid) {
-            found = static_cast<int>(apid);
+            bool ee0 = cnfg ? ((spmi_rd32(cnfg, SPMI_CNFG_OWNER_OFF + apid * 4u) & 0x7u) == 0u) : false;
+            if (!found_ee0 || ee0) {
+                found = static_cast<int>(apid);
+                found_ee0 = ee0;
+            }
         }
     }
     return found;
@@ -96,11 +107,23 @@ static void buttons_worker(void *, wait_result_t)
         return;
     }
 
+    IOMemoryDescriptor *cnfgDesc = IOMemoryDescriptor::withPhysicalAddress(
+        ENUMA_SPMI_CNFG_PHYS, ENUMA_SPMI_CNFG_SIZE, kIODirectionInOut);
+    IOMemoryMap *cnfgMap = cnfgDesc ? cnfgDesc->map(kIOMapInhibitCache) : nullptr;
+
     void *core = reinterpret_cast<void *>(coreMap->getVirtualAddress());
+    void *cnfg = cnfgMap ? reinterpret_cast<void *>(cnfgMap->getVirtualAddress()) : nullptr;
     void *obs = reinterpret_cast<void *>(obsMap->getVirtualAddress());
-    int pon_apid = spmi_find_apid(core, ENUMA_PPID_PON);
-    int volup_apid = spmi_find_apid(core, ENUMA_PPID_VOL_UP);
+
+    uint32_t max_apids = spmi_rd32(core, SPMI_CORE_FEATURES_OFF) & 0x7FFu;
+    if (max_apids > SPMI_APID_MAX)
+        max_apids = SPMI_APID_MAX;
+
+    int pon_apid = spmi_find_apid(core, cnfg, max_apids, ENUMA_PPID_PON);
+    int volup_apid = spmi_find_apid(core, cnfg, max_apids, ENUMA_PPID_VOL_UP);
     printf("enuma buttons: pon_apid=%d volup_apid=%d\n", pon_apid, volup_apid);
+    OSSafeReleaseNULL(cnfgMap);
+    OSSafeReleaseNULL(cnfgDesc);
     OSSafeReleaseNULL(coreMap);
     OSSafeReleaseNULL(coreDesc);
     if (pon_apid < 0 && volup_apid < 0) {
@@ -112,18 +135,21 @@ static void buttons_worker(void *, wait_result_t)
     uint32_t prev_mask = 0;
     for (;;) {
         uint32_t mask = 0;
-        uint8_t val = 0;
-        if (pon_apid >= 0 && spmi_read_byte(obs, static_cast<uint32_t>(pon_apid), PMIC_INT_RT_STS, &val)) {
-            if (val & 0x01u) mask |= HID_BTN_POWER;
-            if (val & 0x02u) mask |= HID_BTN_VOL_DOWN;
+        uint8_t pon_val = 0;
+        uint8_t volup_val = 0;
+        if (pon_apid >= 0 && spmi_read_byte(obs, static_cast<uint32_t>(pon_apid), PMIC_INT_RT_STS, &pon_val)) {
+            if (pon_val & 0x01u) mask |= HID_BTN_POWER;
+            if (pon_val & 0x02u) mask |= HID_BTN_VOL_DOWN;
         }
-        if (volup_apid >= 0 && spmi_read_byte(obs, static_cast<uint32_t>(volup_apid), PMIC_INT_RT_STS, &val)) {
-            if ((val & 0x01u) == 0u) mask |= HID_BTN_VOL_UP; // GPIO_ACTIVE_LOW
+        if (volup_apid >= 0 && spmi_read_byte(obs, static_cast<uint32_t>(volup_apid), PMIC_INT_RT_STS, &volup_val)) {
+            if ((volup_val & 0x01u) == 0u) mask |= HID_BTN_VOL_UP; // GPIO_ACTIVE_LOW
         }
         if (mask != prev_mask) {
             prev_mask = mask;
             void (*fn)(void *, uint32_t) = __atomic_load_n(&g_btn_sink, __ATOMIC_ACQUIRE);
             void *ctx = __atomic_load_n(&g_btn_sink_ctx, __ATOMIC_ACQUIRE);
+            printf("enuma buttons: mask=0x%x pon=0x%02x volup=0x%02x sink=%d\n",
+                   mask, pon_val, volup_val, fn != nullptr ? 1 : 0);
             if (fn) fn(ctx, mask);
         }
         IOSleep(ENUMA_BTN_POLL_MS);

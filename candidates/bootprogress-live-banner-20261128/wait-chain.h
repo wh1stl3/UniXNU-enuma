@@ -441,7 +441,7 @@ enuma_wait_format_rows(const struct enuma_wait_hop *h, unsigned n, unsigned fram
 		snprintf(rows[0] + head, c - head, " cache_slide=%08x", h->cache_slide);
 	if (h->status != WAIT_SAMPLED && h->status != WAIT_NO_REGS) {
 		snprintf(rows[1], c, "wait%u state=unavailable", n);
-		snprintf(rows[2], c, "rel=none reason=%s", h->status == WAIT_NO_EDGE ? "no-upstream" : "unavailable");
+		rows[2][0] = 0;
 		rows[3][0] = 0;
 		return;
 	}
@@ -461,12 +461,13 @@ enuma_wait_format_rows(const struct enuma_wait_hop *h, unsigned n, unsigned fram
 			snprintf(tail, c - at, " sys=%lld ev=%llx", (long long)sys,
 			    (unsigned long long)h->event);
 	}
-	at = e->peer_code == PEER_OWNER ?
-	    snprintf(rows[2], c, "rel=%s p%d/%llx k=%s", peer[e->peer_code], h->peer.pid,
-		(unsigned long long)h->peer.task_id, kstack[h->kstatus]) :
-	    snprintf(rows[2], c, "rel=none reason=%s k=%s",
-		h->status == WAIT_NO_REGS && e->peer_code == PEER_OTHER_TRAP ? "no-regs" :
-		peer[e->peer_code], kstack[h->kstatus]);
+	if (e->peer_code == PEER_OWNER)
+		at = snprintf(rows[2], c, "rel=%s p%d/%llx k=%s", peer[e->peer_code], h->peer.pid,
+		    (unsigned long long)h->peer.task_id, kstack[h->kstatus]);
+	else {
+		rows[2][0] = 0;
+		at = 0;
+	}
 	if (at > 0 && (unsigned)at < c) {
 		if (h->kstatus == KSTACK_OK)
 			snprintf(rows[2] + at, c - at, " %llx %llx %llx",

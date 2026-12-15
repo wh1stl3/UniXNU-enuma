@@ -29,6 +29,8 @@ extern "C" {
 #define KTZ8866_I2C_ADDR        0x11u
 #define KTZ8866_REG_BL_LSB      0x04u
 #define KTZ8866_REG_BL_MSB      0x05u
+#define KTZ8866_REG_BL_EN       0x08u
+#define KTZ8866_BL_EN_BIT       (1u << 6)
 
 #define ENUMA_BL_MAX_LEVEL      0x7FFu  // 2047
 #define ENUMA_BL_INIT_LEVEL     0x19Au  // 410
@@ -37,8 +39,10 @@ extern "C" {
 #define ENUMA_BL_MAX_NITS       500u
 #define ENUMA_BL_FADE_STEP_MS   16u
 
+class EnumaBacklight;
 static const OSMetaClass *gAppleClass = nullptr;
 static bool gImpersonating = false;
+static EnumaBacklight *gActiveBacklight = nullptr;
 
 static uint32_t bl_mmio_rd(void *ctx, uint32_t reg)
 {
@@ -81,7 +85,9 @@ private:
     struct enuma_geni_i2c m_i2c = {};
     bool m_i2cReady = false;
     bool m_hwSynced = false;
+    bool m_blEnabled = true;
     uint32_t m_hwLevel = ENUMA_BL_INIT_LEVEL;
+    uint32_t m_lastNonZeroLevel = ENUMA_BL_INIT_LEVEL;
     uint32_t m_fadeFrom = ENUMA_BL_INIT_LEVEL;
     uint32_t m_fadeTo = ENUMA_BL_INIT_LEVEL;
     uint64_t m_fadeStart = 0;
@@ -91,9 +97,11 @@ private:
     bool impersonate();
     void publishCalibration();
     void publishDisplayParameters(uint32_t value);
+    void hwSetBlEnable(bool enable);
     void hwSetBrightness(uint32_t level);
     bool initHardware();
     void beginFade(uint32_t goal, uint32_t milliseconds);
+    void scheduleLevel(uint32_t goal, uint32_t milliseconds);
     static void requestFired(OSObject *owner, IOTimerEventSource *sender);
     static void fadeStep(OSObject *owner, IOTimerEventSource *sender);
 
@@ -101,6 +109,7 @@ public:
     virtual bool start(IOService *provider) override;
     virtual void stop(IOService *provider) override;
     virtual IOReturn setProperties(OSObject *properties) override;
+    void setPower(bool on, uint32_t milliseconds = 0u);
 };
 
 // Present the service as AppleARMBacklight via getMetaClass() so IOObjectConformsTo()
@@ -204,14 +213,39 @@ void EnumaBacklight::publishDisplayParameters(uint32_t value)
     OSSafeReleaseNULL(params);
 }
 
+void EnumaBacklight::hwSetBlEnable(bool enable)
+{
+    if (!m_i2cReady)
+        return;
+    uint8_t reg = 0u;
+    if (enuma_geni_i2c_reg_read(&m_i2c, KTZ8866_I2C_ADDR, KTZ8866_REG_BL_EN, &reg, 1u) != 0)
+        return;
+    uint8_t next = enable
+        ? static_cast<uint8_t>(reg | KTZ8866_BL_EN_BIT)
+        : static_cast<uint8_t>(reg & ~KTZ8866_BL_EN_BIT);
+    if (next != reg)
+        (void)enuma_geni_i2c_reg_write8(&m_i2c, KTZ8866_I2C_ADDR, KTZ8866_REG_BL_EN, next);
+    m_blEnabled = enable;
+}
+
 void EnumaBacklight::hwSetBrightness(uint32_t level)
 {
     if (!m_i2cReady) return;
     if (level > ENUMA_BL_MAX_LEVEL) level = ENUMA_BL_MAX_LEVEL;
-    uint8_t lsb = static_cast<uint8_t>(level & 0x07u);
-    uint8_t msb = static_cast<uint8_t>((level >> 3) & 0xFFu);
-    (void)enuma_geni_i2c_reg_write8(&m_i2c, KTZ8866_I2C_ADDR, KTZ8866_REG_BL_LSB, lsb);
-    (void)enuma_geni_i2c_reg_write8(&m_i2c, KTZ8866_I2C_ADDR, KTZ8866_REG_BL_MSB, msb);
+    if (level == 0u) {
+        (void)enuma_geni_i2c_reg_write8(&m_i2c, KTZ8866_I2C_ADDR, KTZ8866_REG_BL_LSB, 0u);
+        (void)enuma_geni_i2c_reg_write8(&m_i2c, KTZ8866_I2C_ADDR, KTZ8866_REG_BL_MSB, 0u);
+        if (m_blEnabled)
+            hwSetBlEnable(false);
+    } else {
+        m_lastNonZeroLevel = level;
+        uint8_t lsb = static_cast<uint8_t>(level & 0x07u);
+        uint8_t msb = static_cast<uint8_t>((level >> 3) & 0xFFu);
+        (void)enuma_geni_i2c_reg_write8(&m_i2c, KTZ8866_I2C_ADDR, KTZ8866_REG_BL_LSB, lsb);
+        (void)enuma_geni_i2c_reg_write8(&m_i2c, KTZ8866_I2C_ADDR, KTZ8866_REG_BL_MSB, msb);
+        if (!m_blEnabled)
+            hwSetBlEnable(true);
+    }
 }
 
 bool EnumaBacklight::initHardware()
@@ -255,16 +289,19 @@ bool EnumaBacklight::initHardware()
         return false;
     }
 
-    // Probe current brightness from KTZ8866 if it ACKs; keep default otherwise.
-    uint8_t lsb = 0u, msb = 0u;
+    // Probe current brightness and BL_EN from KTZ8866 if it ACKs; keep defaults otherwise.
+    uint8_t lsb = 0u, msb = 0u, bl_en = 0u;
     if (enuma_geni_i2c_reg_read(&m_i2c, KTZ8866_I2C_ADDR, KTZ8866_REG_BL_LSB, &lsb, 1u) == 0 &&
         enuma_geni_i2c_reg_read(&m_i2c, KTZ8866_I2C_ADDR, KTZ8866_REG_BL_MSB, &msb, 1u) == 0) {
         uint32_t cur = (static_cast<uint32_t>(msb) << 3) | (lsb & 0x07u);
         if (cur > 0u && cur <= ENUMA_BL_MAX_LEVEL) {
             m_hwLevel = cur;
+            m_lastNonZeroLevel = cur;
             m_hwSynced = true;
         }
     }
+    if (enuma_geni_i2c_reg_read(&m_i2c, KTZ8866_I2C_ADDR, KTZ8866_REG_BL_EN, &bl_en, 1u) == 0)
+        m_blEnabled = (bl_en & KTZ8866_BL_EN_BIT) != 0u;
     return true;
 }
 
@@ -283,9 +320,14 @@ void EnumaBacklight::fadeStep(OSObject *owner, IOTimerEventSource *sender)
             (delta * static_cast<int64_t>(elapsed)) / static_cast<int64_t>(self->m_fadePeriod));
     }
     if (next != self->m_hwLevel || !self->m_hwSynced) {
+        const uint32_t prev = self->m_hwLevel;
         self->hwSetBrightness(next);
         self->m_hwLevel = next;
         self->m_hwSynced = true;
+        if ((next == 0u && prev != 0u) || (prev == 0u && next > 0u)) {
+            printf("enuma backlight: level %u -> %u (bl_en=%d)\n",
+                   prev, next, self->m_blEnabled ? 1 : 0);
+        }
     }
     if (next != self->m_fadeTo && sender)
         sender->setTimeoutMS(ENUMA_BL_FADE_STEP_MS);
@@ -342,13 +384,18 @@ bool EnumaBacklight::start(IOService *provider)
     }
     publishCalibration();
     publishDisplayParameters(m_hwLevel);
-    printf("enuma backlight: EnumaBacklight started i2c=%d imp=%d brt=%u/%u\n",
-           m_i2cReady ? 1 : 0, impersonated ? 1 : 0, m_hwLevel, ENUMA_BL_MAX_LEVEL);
+    __atomic_store_n(&gActiveBacklight, this, __ATOMIC_RELEASE);
+    printf("enuma backlight: EnumaBacklight started i2c=%d imp=%d brt=%u/%u bl_en=%d\n",
+           m_i2cReady ? 1 : 0, impersonated ? 1 : 0, m_hwLevel, ENUMA_BL_MAX_LEVEL,
+           m_blEnabled ? 1 : 0);
     return true;
 }
 
 void EnumaBacklight::stop(IOService *provider)
 {
+    EnumaBacklight *expected = this;
+    __atomic_compare_exchange_n(&gActiveBacklight, &expected, nullptr, false,
+                                __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
     if (m_requestTimer) {
         m_requestTimer->cancelTimeout();
         if (m_workLoop)
@@ -368,6 +415,76 @@ void EnumaBacklight::stop(IOService *provider)
     IOService::stop(provider);
 }
 
+void EnumaBacklight::scheduleLevel(uint32_t goal, uint32_t milliseconds)
+{
+    if (!m_workLoop)
+        return;
+    if (goal > ENUMA_BL_MAX_LEVEL)
+        goal = ENUMA_BL_MAX_LEVEL;
+    if (milliseconds > 5000u)
+        milliseconds = 5000u;
+
+    struct RequestCtx {
+        uint64_t req;
+        uint32_t goal;
+    } rctx = {
+        (1ULL << 63) | (static_cast<uint64_t>(goal) << 16) | static_cast<uint64_t>(milliseconds),
+        goal,
+    };
+    m_workLoop->runAction(
+        [](OSObject *target, void *arg0, void *, void *, void *) -> IOReturn {
+            EnumaBacklight *self = static_cast<EnumaBacklight *>(target);
+            RequestCtx *c = static_cast<RequestCtx *>(arg0);
+            if (!self || !c)
+                return kIOReturnBadArgument;
+            __atomic_store_n(&self->m_request, c->req, __ATOMIC_RELEASE);
+            if (self->m_requestTimer)
+                self->m_requestTimer->setTimeoutUS(1u);
+            self->publishDisplayParameters(c->goal);
+            return kIOReturnSuccess;
+        },
+        this, &rctx, nullptr, nullptr, nullptr);
+}
+
+void EnumaBacklight::setPower(bool on, uint32_t milliseconds)
+{
+    if (!m_workLoop)
+        return;
+    if (milliseconds > 5000u)
+        milliseconds = 5000u;
+
+    struct PowerCtx {
+        bool on;
+        uint32_t ms;
+    } pctx = { on, milliseconds };
+    m_workLoop->runAction(
+        [](OSObject *target, void *arg0, void *, void *, void *) -> IOReturn {
+            EnumaBacklight *self = static_cast<EnumaBacklight *>(target);
+            PowerCtx *c = static_cast<PowerCtx *>(arg0);
+            if (!self || !c)
+                return kIOReturnBadArgument;
+            uint32_t goal = self->m_hwLevel;
+            bool shouldSchedule = false;
+            if (!c->on) {
+                goal = 0u;
+                shouldSchedule = true;
+            } else if (self->m_hwLevel == 0u) {
+                goal = self->m_lastNonZeroLevel ? self->m_lastNonZeroLevel : ENUMA_BL_INIT_LEVEL;
+                shouldSchedule = true;
+            }
+            if (shouldSchedule) {
+                uint64_t req = (1ULL << 63) | (static_cast<uint64_t>(goal) << 16) |
+                               static_cast<uint64_t>(c->ms);
+                __atomic_store_n(&self->m_request, req, __ATOMIC_RELEASE);
+                if (self->m_requestTimer)
+                    self->m_requestTimer->setTimeoutUS(1u);
+                self->publishDisplayParameters(goal);
+            }
+            return kIOReturnSuccess;
+        },
+        this, &pctx, nullptr, nullptr, nullptr);
+}
+
 IOReturn EnumaBacklight::setProperties(OSObject *properties)
 {
     OSDictionary *dict = OSDynamicCast(OSDictionary, properties);
@@ -376,31 +493,6 @@ IOReturn EnumaBacklight::setProperties(OSObject *properties)
 
     OSDictionary *inner = OSDynamicCast(OSDictionary, dict->getObject("IODisplayParameters"));
     OSDictionary *src = inner ? inner : dict;
-
-    OSObject *brtObj = src->getObject("brightness");
-    if (!brtObj)
-        brtObj = src->getObject("linear-brightness");
-    if (!brtObj)
-        return kIOReturnSuccess;
-
-    int32_t requested = 0;
-    bool valid = false;
-    if (OSNumber *num = OSDynamicCast(OSNumber, brtObj)) {
-        requested = static_cast<int32_t>(num->unsigned32BitValue());
-        valid = true;
-    } else if (OSDictionary *d = OSDynamicCast(OSDictionary, brtObj)) {
-        if (OSNumber *v = OSDynamicCast(OSNumber, d->getObject("value"))) {
-            requested = static_cast<int32_t>(v->unsigned32BitValue());
-            valid = true;
-        }
-    }
-    if (!valid)
-        return kIOReturnSuccess;
-
-    uint32_t goal = requested < 0 ? 0u
-        : (static_cast<uint32_t>(requested) > ENUMA_BL_MAX_LEVEL
-               ? ENUMA_BL_MAX_LEVEL
-               : static_cast<uint32_t>(requested));
 
     OSNumber *fadePeriod = OSDynamicCast(OSNumber, src->getObject("FadePeriod"));
     if (!fadePeriod && inner)
@@ -411,29 +503,61 @@ IOReturn EnumaBacklight::setProperties(OSObject *properties)
     if (milliseconds > 5000ULL)
         milliseconds = 5000ULL;
 
-    if (m_workLoop) {
-        struct RequestCtx {
-            uint64_t req;
-            uint32_t goal;
-        } rctx = {
-            (1ULL << 63) | (static_cast<uint64_t>(goal) << 16) | milliseconds,
-            goal,
-        };
-        m_workLoop->runAction(
-            [](OSObject *target, void *arg0, void *, void *, void *) -> IOReturn {
-                EnumaBacklight *self = static_cast<EnumaBacklight *>(target);
-                RequestCtx *c = static_cast<RequestCtx *>(arg0);
-                if (!self || !c)
-                    return kIOReturnBadArgument;
-                __atomic_store_n(&self->m_request, c->req, __ATOMIC_RELEASE);
-                if (self->m_requestTimer)
-                    self->m_requestTimer->setTimeoutUS(1u);
-                self->publishDisplayParameters(c->goal);
-                return kIOReturnSuccess;
-            },
-            this, &rctx, nullptr, nullptr, nullptr);
+    OSObject *brtObj = src->getObject("brightness");
+    if (!brtObj)
+        brtObj = src->getObject("linear-brightness");
+
+    int32_t requested = 0;
+    bool valid = false;
+    if (brtObj) {
+        if (OSNumber *num = OSDynamicCast(OSNumber, brtObj)) {
+            requested = static_cast<int32_t>(num->unsigned32BitValue());
+            valid = true;
+        } else if (OSDictionary *d = OSDynamicCast(OSDictionary, brtObj)) {
+            if (OSNumber *v = OSDynamicCast(OSNumber, d->getObject("value"))) {
+                requested = static_cast<int32_t>(v->unsigned32BitValue());
+                valid = true;
+            }
+        }
+    }
+
+    if (valid) {
+        uint32_t goal = requested < 0 ? 0u
+            : (static_cast<uint32_t>(requested) > ENUMA_BL_MAX_LEVEL
+                   ? ENUMA_BL_MAX_LEVEL
+                   : static_cast<uint32_t>(requested));
+        scheduleLevel(goal, static_cast<uint32_t>(milliseconds));
+        return kIOReturnSuccess;
+    }
+
+    OSObject *ctrlObj = src->getObject("backlight-control");
+    if (!ctrlObj && inner)
+        ctrlObj = dict->getObject("backlight-control");
+    if (ctrlObj) {
+        bool ctrlOn = false;
+        bool validCtrl = false;
+        if (OSBoolean *b = OSDynamicCast(OSBoolean, ctrlObj)) {
+            ctrlOn = b->getValue();
+            validCtrl = true;
+        } else if (OSNumber *n = OSDynamicCast(OSNumber, ctrlObj)) {
+            ctrlOn = (n->unsigned32BitValue() != 0u);
+            validCtrl = true;
+        }
+        if (validCtrl) {
+            printf("enuma backlight: backlight-control=%d\n", ctrlOn ? 1 : 0);
+            setPower(ctrlOn, static_cast<uint32_t>(milliseconds));
+        }
     }
     return kIOReturnSuccess;
+}
+
+extern "C" void enuma_backlight_set_power(bool on)
+{
+    EnumaBacklight *bl = __atomic_load_n(&gActiveBacklight, __ATOMIC_ACQUIRE);
+    if (!bl)
+        return;
+    printf("enuma backlight: set_power(%d)\n", on ? 1 : 0);
+    bl->setPower(on, 0u);
 }
 
 extern "C" void enuma_backlight_start(void)

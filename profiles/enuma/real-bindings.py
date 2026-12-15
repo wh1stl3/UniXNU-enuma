@@ -276,6 +276,8 @@ def build_hid(prelink, output, record):
         DEVICE / ".cache/firmware/adreno", out / "a650_fw_blobs.h")
     for hdr in ("A650Gmu.h", "A650GmuPower.h", "A650GmuRegions.h"):
         shutil.copyfile(sm8250_gpu_dir / hdr, out / hdr)
+    shutil.copyfile(gpu_dir / "EnumaA650HwInit.h", out / "EnumaA650HwInit.h")
+    shutil.copyfile(gpu_dir / "EnumaA650Zap.h", out / "EnumaA650Zap.h")
     for hdr in ("AdrenoFirmware.h", "AdrenoHfi.h", "AdrenoHfiStartup.h", "AdrenoHfiVotes.h"):
         shutil.copyfile(adreno_fw_dir / hdr, out / hdr)
     shutil.copyfile(adreno_pm4_dir / "AdrenoPM4.h", out / "AdrenoPM4.h")
@@ -284,6 +286,8 @@ def build_hid(prelink, output, record):
     adreno_drv_dir = BASE / "drivers/Adreno740"
     for hdr in list(adreno_drv_dir.glob("*.h")) + list(adreno_drv_dir.glob("*.inc")):
         shutil.copyfile(hdr, out / hdr.name)
+    # Board-override headers must be copied AFTER upstream Adreno740 headers.
+    shutil.copyfile(gpu_dir / "NativeAdrenoGpuContext.h", out / "NativeAdrenoGpuContext.h")
     def call(tag, argv, cwd):
         return run("hid-" + tag, argv, cwd, output)
     obj = out / "NativeHidInput.o"
@@ -301,6 +305,7 @@ def build_hid(prelink, output, record):
         "NativeAdrenoIrq.cpp",
         "NativeAdrenoCpInit.cpp",
         "NativeAdrenoSmmuContext.cpp",
+        "NativeAdrenoGpuContext.cpp",
     )
     adreno_common = (
         "NativeAdrenoPublish.cpp",
@@ -309,7 +314,6 @@ def build_hid(prelink, output, record):
         "NativeAdrenoSubmit.cpp",
         "NativeAdrenoMemory.cpp",
         "NativeAdrenoSmmuMemory.cpp",
-        "NativeAdrenoGpuContext.cpp",
         "NativeAdrenoTimer.cpp",
         "NativeAdrenoSha256.cpp",
         "NativeAdrenoBoard.cpp",
@@ -352,6 +356,10 @@ def build_hid(prelink, output, record):
     compile_c(record, geni_dir / "GeniSpi.c", out / "GeniSpi.o", (out,), call)
     compile_c(record, power_dir / "EnumaGeniI2c.c", out / "EnumaGeniI2c.o", (out,), call)
     gpu_c_objs = []
+    for name in ("EnumaA650HwInit", "EnumaA650Zap"):
+        c_obj = out / (name + ".o")
+        compile_c(record, gpu_dir / (name + ".c"), c_obj, (out,), call)
+        gpu_c_objs.append(c_obj)
     for name in ("A650Gmu", "A650GmuPower", "A650GmuRegions"):
         c_obj = out / (name + ".o")
         compile_c(record, sm8250_gpu_dir / (name + ".c"), c_obj, (out,), call)

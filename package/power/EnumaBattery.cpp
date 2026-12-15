@@ -65,8 +65,12 @@ extern "C" {
 #define PMIC_TYPEC_SNK_STATUS       0x06u
 #define PMIC_TYPEC_SNK_RP_MASK      0x0Eu
 #define PMIC_TYPEC_MISC_STATUS      0x0Bu
-#define PMIC_TYPEC_VBUS_STATUS_BIT  0x20u
+#define PMIC_TYPEC_CC_ATTACHED_BIT  0x01u
+#define PMIC_TYPEC_SNK_SRC_MODE_BIT 0x40u  // 1=Source/OTG, 0=Sink
 #define PMIC_INT_RT_STS             0x10u
+#define PMIC_USBIN_COLLAPSE_BIT     0x01u
+#define PMIC_USBIN_UV_BIT           0x04u
+#define PMIC_USBIN_OV_BIT           0x08u
 #define PMIC_USBIN_PLUGIN_BIT       0x10u
 #define PMIC_RTC_RDATA0             0x48u
 #define ENUMA_RTC_MIN_VALID_EPOCH   1577836800u  // 2020-01-01 00:00:00 UTC
@@ -103,6 +107,15 @@ struct bq_pack_sample {
     uint16_t rsoc_pct;
 };
 
+struct usbin_spmi_sample {
+    uint8_t usbin_rt = 0u;
+    uint8_t snk = 0u;
+    uint8_t misc = 0u;
+    bool usbin_ok = false;
+    bool snk_ok = false;
+    bool misc_ok = false;
+};
+
 class EnumaBattery : public IOPMPowerSource {
     OSDeclareDefaultStructors(EnumaBattery)
 
@@ -126,6 +139,10 @@ private:
     const OSSymbol *m_symTemperature = nullptr;
     bool m_hasExternal = false;
     bool m_lastExternal = false;
+    bool m_hasLogged = false;
+    bool m_lastLoggedExt = false;
+    bool m_lastLoggedChg = false;
+    uint32_t m_pollCount = 0u;
     struct bq_pack_sample m_lastM = {};
     struct bq_pack_sample m_lastS = {};
     bool m_hasLastM = false;
@@ -140,7 +157,7 @@ private:
     bool initSpmiUsbin();
     void releaseSpmiUsbin();
     bool spmiReadByte(int apid, uint8_t reg, uint8_t *out);
-    bool readUsbinPresent();
+    bool readUsbinPresent(struct usbin_spmi_sample *out);
     void syncRtcFromPmic();
     bool readPack(struct bq_pack_bus *pack, struct bq_pack_sample *out);
     void pollBattery();
@@ -345,22 +362,32 @@ bool EnumaBattery::spmiReadByte(int apid, uint8_t reg, uint8_t *out)
     return false;
 }
 
-bool EnumaBattery::readUsbinPresent()
+bool EnumaBattery::readUsbinPresent(struct usbin_spmi_sample *out)
 {
-    uint8_t val = 0u;
-    if (m_usbinApid >= 0 && spmiReadByte(m_usbinApid, PMIC_INT_RT_STS, &val))
-        return (val & PMIC_USBIN_PLUGIN_BIT) != 0u;
-
+    struct usbin_spmi_sample s = {};
+    if (m_usbinApid >= 0)
+        s.usbin_ok = spmiReadByte(m_usbinApid, PMIC_INT_RT_STS, &s.usbin_rt);
     if (m_typecApid >= 0) {
-        uint8_t snk = 0u, misc = 0u;
-        if (spmiReadByte(m_typecApid, PMIC_TYPEC_SNK_STATUS, &snk) &&
-            (snk & PMIC_TYPEC_SNK_RP_MASK) != 0u)
-            return true;
-        if (spmiReadByte(m_typecApid, PMIC_TYPEC_MISC_STATUS, &misc) &&
-            (misc & PMIC_TYPEC_VBUS_STATUS_BIT) != 0u)
-            return true;
+        s.snk_ok = spmiReadByte(m_typecApid, PMIC_TYPEC_SNK_STATUS, &s.snk);
+        s.misc_ok = spmiReadByte(m_typecApid, PMIC_TYPEC_MISC_STATUS, &s.misc);
     }
-    return false;
+    if (out)
+        *out = s;
+
+    if (s.usbin_ok) {
+        bool usbin_in = (s.usbin_rt & PMIC_USBIN_PLUGIN_BIT) != 0u;
+        if (s.misc_ok && (s.misc & PMIC_TYPEC_SNK_SRC_MODE_BIT) != 0u)
+            return false;
+        if (usbin_in &&
+            (s.usbin_rt & (PMIC_USBIN_UV_BIT | PMIC_USBIN_COLLAPSE_BIT)) != 0u &&
+            s.misc_ok && (s.misc & PMIC_TYPEC_CC_ATTACHED_BIT) == 0u)
+            return false;
+        return usbin_in;
+    }
+
+    return s.misc_ok && (s.misc & PMIC_TYPEC_CC_ATTACHED_BIT) != 0u &&
+           (s.misc & PMIC_TYPEC_SNK_SRC_MODE_BIT) == 0u &&
+           s.snk_ok && (s.snk & PMIC_TYPEC_SNK_RP_MASK) != 0u;
 }
 
 void EnumaBattery::syncRtcFromPmic()
@@ -473,16 +500,36 @@ void EnumaBattery::pollBattery()
     if (soc_pct > 100u) soc_pct = 100u;
     if (full_mah == 0u) full_mah = ENUMA_BAT_DESIGN_TOTAL_MAH;
 
-    bool usb_in = readUsbinPresent();
+    struct usbin_spmi_sample spmi = {};
+    bool usb_in = readUsbinPresent(&spmi);
     bool ext = usb_in;
     bool full = (soc_pct >= 100u);
+    uint8_t chgr_sts = 0u;
+    bool chgr_ok = (m_chgrApid >= 0) && spmiReadByte(m_chgrApid, PMIC_CHGR_STATUS, &chgr_sts);
     bool charging = false;
     if (ext && !full) {
-        uint8_t chgr_sts = 0u;
-        bool chgr_ok = (m_chgrApid >= 0) && spmiReadByte(m_chgrApid, PMIC_CHGR_STATUS, &chgr_sts);
         uint8_t stage = chgr_sts & 0x07u;
-        charging = (chgr_ok && stage <= 4u) || (curr_ma > 50);
+        bool stage_active = (stage >= 1u && stage <= 4u) || (stage == 0u && volt_mv < 3200u);
+        bool usbin_healthy = spmi.usbin_ok
+            ? ((spmi.usbin_rt & (PMIC_USBIN_UV_BIT | PMIC_USBIN_OV_BIT)) == 0u)
+            : true;
+        charging = (chgr_ok && stage_active && usbin_healthy) || (curr_ma > 50);
     }
+
+    const bool state_changed = !m_hasLogged || m_lastLoggedExt != ext || m_lastLoggedChg != charging;
+    if (state_changed || (m_pollCount % 10u) == 0u) {
+        printf("enuma battery: poll ext=%d chg=%d usbin=0x%02x(%d) snk=0x%02x(%d) misc=0x%02x(%d) chgr=0x%02x(%d) curr=%d soc=%u\n",
+               ext ? 1 : 0, charging ? 1 : 0,
+               spmi.usbin_rt, spmi.usbin_ok ? 1 : 0,
+               spmi.snk, spmi.snk_ok ? 1 : 0,
+               spmi.misc, spmi.misc_ok ? 1 : 0,
+               chgr_sts, chgr_ok ? 1 : 0,
+               curr_ma, soc_pct);
+        m_hasLogged = true;
+        m_lastLoggedExt = ext;
+        m_lastLoggedChg = charging;
+    }
+    ++m_pollCount;
 
     int32_t temp_centi_c = static_cast<int32_t>(temp_dk) * 10 - 27315;
     int time_rem = 0xFFFF;

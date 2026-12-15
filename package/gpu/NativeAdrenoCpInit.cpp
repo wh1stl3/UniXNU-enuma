@@ -8,7 +8,7 @@
 enum : uint32_t {
     CpSqeInstrBase = 0x0830,
     CpMeInitOpcode = 0x48,
-    CpMeInitWords = 8
+    CpMeInitWords = 9
 };
 IOReturn NativeAdrenoCpInit::poison()
 {
@@ -35,14 +35,15 @@ IOReturn NativeAdrenoCpInit::run(const NativeAdrenoRingIo *io,NativeAdrenoRing *
         io->write32(io->cookie,CpSqeInstrBase+1,(uint32_t)(config->sqe_iova>>32)))
         return poison();
     uint32_t words[CpMeInitWords]={0};
-    if(AdrenoPM4Type7(CpMeInitOpcode,7,&words[0])!=AdrenoPM4Success)return poison();
+    if(AdrenoPM4Type7(CpMeInitOpcode,8,&words[0])!=AdrenoPM4Success)return poison();
     words[1]=meInitMask();
     words[2]=0x00000003u;     /* hardware contexts */
     words[3]=0x20000000u;     /* error detection */
-    words[4]=0x00000002u;     /* operation mode */
+    words[4]=0x00000000u;     /* operation mode (A6xx = 0, not A7xx = 2) */
     words[5]=0u;
     words[6]=0u;
     words[7]=0u;
+    words[8]=0u;
     uint32_t value=0;
     const IOReturn status=fenced?ring->submit(words,CpMeInitWords,&value):ring->submitUnfenced(words,CpMeInitWords);
     if(status)return poison();

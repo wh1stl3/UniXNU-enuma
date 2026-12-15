@@ -381,7 +381,7 @@
         },
         {
           "path": "candidates/enuma-data-store-20261201/live.py",
-          "sha256": "24d724e82270a3cded929a914fd020df39be62c3b40d25830163861d04481e1e",
+          "sha256": "854451817ee9fc0cb8b1072161669b63a9b92d7f4bbe2203c802d23e7573c967",
           "kind": "source"
         },
         {
@@ -391,7 +391,7 @@
         },
         {
           "path": "candidates/shengufs-r64-source-20261129/Source",
-          "sha256": "d0369187113026635769ba3d38a2bd1faa27f36141a816c9f065215bf0f7bac6",
+          "sha256": "f0e680c815d87c5b58ca7ead120013f480773c514a6135ce20f9b878b743aab6",
           "kind": "source"
         },
         {
@@ -489,7 +489,7 @@
         },
         {
           "path": "candidates/enuma-data-store-20261201/live.py",
-          "sha256": "24d724e82270a3cded929a914fd020df39be62c3b40d25830163861d04481e1e",
+          "sha256": "854451817ee9fc0cb8b1072161669b63a9b92d7f4bbe2203c802d23e7573c967",
           "kind": "source"
         },
         {
@@ -727,7 +727,7 @@
         },
         {
           "path": "profiles/enuma/arkv-objects.py",
-          "sha256": "62e5890e8224f9440251cccd41d860f94f190b6853b0dcb4a60ca8cfe42baf2a",
+          "sha256": "37a2a1e6f72f2b48251988870cb5aec8d4479a08dd3b87be4987600ab5ef4573",
           "kind": "source"
         },
         {
@@ -752,7 +752,7 @@
         },
         {
           "path": "candidates/enuma-data-store-20261201/live.py",
-          "sha256": "24d724e82270a3cded929a914fd020df39be62c3b40d25830163861d04481e1e",
+          "sha256": "854451817ee9fc0cb8b1072161669b63a9b92d7f4bbe2203c802d23e7573c967",
           "kind": "source"
         },
         {
@@ -892,7 +892,7 @@
         },
         {
           "path": "candidates/bootprogress-live-banner-20261128/live-banner.inc",
-          "sha256": "07413adf336f0ef532f940c81b81ecee08ebfb2e902c301393b2d030875ecabd",
+          "sha256": "96eda346642d72c26e111e09f6a3c1ae7bc191651c360d12a78f1b83e638b0fb",
           "kind": "source"
         },
         {
@@ -962,7 +962,7 @@
         },
         {
           "path": "candidates/bootprogress-live-banner-20261128/wait-chain.h",
-          "sha256": "c5dd85c02fa11508dcad3728db8a2fd09a4cd3e0907659cbff4bf6c351484865",
+          "sha256": "9ea6deeb1378acb75b4395120783e96fa51ed4c1ec973f40b6021d76cc5f4c27",
           "kind": "source"
         },
         {
@@ -3222,7 +3222,8 @@
         },
         {
           "path": "profiles/enuma/real-bindings.py",
-          "kind": "source"
+          "kind": "source",
+          "sha256": "d69cf9c86a752de269f234b4c5aabc4a6b01cda1783d123183d7ed6597596307"
         },
         {
           "path": "profiles/enuma/direct-board.py",
@@ -3360,7 +3361,8 @@
         },
         {
           "path": "profiles/enuma/real-bindings.py",
-          "kind": "source"
+          "kind": "source",
+          "sha256": "d69cf9c86a752de269f234b4c5aabc4a6b01cda1783d123183d7ed6597596307"
         },
         {
           "path": "profiles/enuma/direct-board.py",
@@ -3643,6 +3645,16 @@
         {
           "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/ArmSmmu4K/ArmSmmu4KTableMemory.c",
           "kind": "source"
+        },
+        {
+          "path": "package/gpu/NativeAdrenoGpuContext.h",
+          "kind": "source",
+          "sha256": "063acc7323f81fd01bf086242761ccde39f37eabc4784029297361646e733af2"
+        },
+        {
+          "path": "package/gpu/NativeAdrenoGpuContext.cpp",
+          "kind": "source",
+          "sha256": "935eee2b69fa71ef723df08bed443a85362db9e1a92b633e920c62194163b557"
         }
       ],
       "outputs": [
@@ -3684,7 +3696,8 @@
         },
         {
           "path": "profiles/enuma/real-bindings.py",
-          "kind": "source"
+          "kind": "source",
+          "sha256": "d69cf9c86a752de269f234b4c5aabc4a6b01cda1783d123183d7ed6597596307"
         },
         {
           "path": "profiles/enuma/direct-board.py",

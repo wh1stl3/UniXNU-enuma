@@ -304,6 +304,41 @@ panel_sample(struct panel_page *page)
 	    __atomic_load_n(&native_touch_hid_reports, __ATOMIC_RELAXED),
 	    enuma_hid_digitizer_sample());
 	page->main[41].fg = PANEL_GREY;
+	{
+		extern volatile uint32_t enuma_gpu_diag[6];
+		extern volatile uint32_t enuma_gpu_diag2[6];
+		extern volatile uint32_t enuma_gpu_diag3[6];
+		snprintf(page->main[39].text, PANEL_COLS,
+		    "GPU1 st=%u rc=%x ph=%x gx=%x fn=%x pub=%x",
+		    enuma_gpu_diag[0], enuma_gpu_diag[1], enuma_gpu_diag[3],
+		    enuma_gpu_diag[2], enuma_gpu_diag[4], enuma_gpu_diag[5]);
+		page->main[39].fg = PANEL_YELLOW;
+		snprintf(page->main[40].text, PANEL_COLS,
+		    "GPU2 g2h=%x q1=%x pkt=%x hfi=%x gx=%x pwr=%x",
+		    enuma_gpu_diag2[0], enuma_gpu_diag2[1], enuma_gpu_diag2[2],
+		    enuma_gpu_diag2[3], enuma_gpu_diag2[4], enuma_gpu_diag2[5]);
+		page->main[40].fg = PANEL_YELLOW;
+		snprintf(page->main[42].text, PANEL_COLS,
+		    "GPU3 %x %x %x %x %x %x",
+		    enuma_gpu_diag3[0], enuma_gpu_diag3[1], enuma_gpu_diag3[2],
+		    enuma_gpu_diag3[3], enuma_gpu_diag3[4], enuma_gpu_diag3[5]);
+		page->main[42].fg = PANEL_YELLOW;
+	}
+	{
+		extern unsigned int real_ncpus;
+		extern uint32_t avenrun[3];
+		extern uint32_t mach_factor[3];
+		const uint32_t a0 = avenrun[0], a1 = avenrun[1], a2 = avenrun[2];
+		const uint32_t mf = mach_factor[0];
+		snprintf(page->main[46].text, PANEL_COLS,
+		    "LOAD cpu=%u/%u avg=%u.%02u %u.%02u %u.%02u mf=%u.%02u",
+		    (unsigned)processor_avail_count, real_ncpus,
+		    a0 / 1000u, (a0 % 1000u) / 10u,
+		    a1 / 1000u, (a1 % 1000u) / 10u,
+		    a2 / 1000u, (a2 % 1000u) / 10u,
+		    mf / 1000u, (mf % 1000u) / 10u);
+		page->main[46].fg = PANEL_WHITE;
+	}
 	unsigned long long up = enuma_diag_ms(mach_absolute_time());
 	snprintf(page->main[0].text, PANEL_COLS,
 	    "UniXNU enuma | boot diagnostics | up=%llu.%03llus sample_up=%llu.%03llus diag+%llu.%03llus",
@@ -334,12 +369,23 @@ enuma_live_sample(void)
 	sequence[used] = '\0';
 	snprintf(enuma_live_rows[0], LIVE_COLS, "UniXNU enuma | live diagnostics | post-handoff");
 	snprintf(enuma_live_rows[1], LIVE_COLS, "BB seq(last16): %s", sequence);
-	enuma_bp_display_sample(&display);
-	snprintf(enuma_live_rows[2], LIVE_COLS, "DISPLAY VALIDATE enter=%u accept=%u reject=%u",
-	    display.seen[ENUMA_DISPLAY_VALIDATE_ENTER], display.seen[ENUMA_DISPLAY_VALIDATE_ACCEPT],
-	    display.seen[ENUMA_DISPLAY_VALIDATE_REJECT]);
-	snprintf(enuma_live_rows[3], LIVE_COLS, "DISPLAY PREPARE enter=%u false=%u",
-	    display.seen[ENUMA_DISPLAY_PREPARE_ENTER], display.seen[ENUMA_DISPLAY_PREPARE_FALSE]);
+	{
+		extern volatile uint32_t enuma_gpu_diag[6];
+		extern volatile uint32_t enuma_gpu_diag2[6];
+		extern volatile uint32_t enuma_gpu_diag3[6];
+		snprintf(enuma_live_rows[2], LIVE_COLS,
+		    "GPU1 st=%u rc=%x ph=%x gx=%x fn=%x pub=%x",
+		    enuma_gpu_diag[0], enuma_gpu_diag[1], enuma_gpu_diag[3],
+		    enuma_gpu_diag[2], enuma_gpu_diag[4], enuma_gpu_diag[5]);
+		snprintf(enuma_live_rows[3], LIVE_COLS,
+		    "GPU2 g2h=%x q1=%x pkt=%x hfi=%x gx=%x pwr=%x",
+		    enuma_gpu_diag2[0], enuma_gpu_diag2[1], enuma_gpu_diag2[2],
+		    enuma_gpu_diag2[3], enuma_gpu_diag2[4], enuma_gpu_diag2[5]);
+		snprintf(enuma_live_rows[4], LIVE_COLS,
+		    "GPU3 %x %x %x %x %x %x",
+		    enuma_gpu_diag3[0], enuma_gpu_diag3[1], enuma_gpu_diag3[2],
+		    enuma_gpu_diag3[3], enuma_gpu_diag3[4], enuma_gpu_diag3[5]);
+	}
 	if (enuma_bp_proc_snapshot(&proc)) {
 		const struct enuma_bp_crash *crash = &proc.crash;
 		unsigned found = 0;
@@ -350,25 +396,34 @@ enuma_live_sample(void)
 				++found;
 		}
 		unsigned ovf = found > ENUMA_BP_DYNAMIC_SLOTS ? found - ENUMA_BP_DYNAMIC_SLOTS : 0;
-		snprintf(enuma_live_rows[4], LIVE_COLS, "CRASH exit=%u crash=%u ovf=%u gen=%u table-drop=%u",
+		snprintf(enuma_live_rows[5], LIVE_COLS, "CRASH exit=%u crash=%u ovf=%u gen=%u table-drop=%u",
 		    crash->exit_total, crash->crash_total, ovf, crash->gen, crash->table_ovf);
 		enuma_bp_entry_line(enuma_live_rows[6], LIVE_COLS, "mobileactivationd",
 		    enuma_bp_find_name(crash, "mobileactivationd"));
 	} else {
-		snprintf(enuma_live_rows[4], LIVE_COLS, "CRASH snapshot busy");
+		snprintf(enuma_live_rows[5], LIVE_COLS, "CRASH snapshot busy");
 		snprintf(enuma_live_rows[6], LIVE_COLS, "mobileactivationd: snapshot busy");
 	}
 	enuma_live_log_lines();
 	{
-		extern volatile uint32_t enuma_gpu_diag[6];
+		extern unsigned int real_ncpus;
+		extern uint32_t avenrun[3];
+		extern uint32_t mach_factor[3];
+		const uint32_t a0 = avenrun[0], a1 = avenrun[1], a2 = avenrun[2];
+		const uint32_t mf = mach_factor[0];
 		snprintf(enuma_live_rows[5], LIVE_COLS,
-		    "GPU st=%u rc=%x ph=%u gx=%x fn=%x pub=%x",
-		    enuma_gpu_diag[0], enuma_gpu_diag[1], enuma_gpu_diag[3],
-		    enuma_gpu_diag[2], enuma_gpu_diag[4], enuma_gpu_diag[5]);
+		    "LOAD cpu=%u/%u avg=%u.%02u %u.%02u %u.%02u mf=%u.%02u",
+		    (unsigned)processor_avail_count, real_ncpus,
+		    a0 / 1000u, (a0 % 1000u) / 10u,
+		    a1 / 1000u, (a1 % 1000u) / 10u,
+		    a2 / 1000u, (a2 % 1000u) / 10u,
+		    mf / 1000u, (mf % 1000u) / 10u);
 	}
 }
 
 __attribute__((weak)) volatile uint32_t enuma_gpu_diag[6];
+__attribute__((weak)) volatile uint32_t enuma_gpu_diag2[6];
+__attribute__((weak)) volatile uint32_t enuma_gpu_diag3[6];
 
 static void
 enuma_live_sample_trace(uint64_t generation[ENUMA_WAIT_ROOTS])

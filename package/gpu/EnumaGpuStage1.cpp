@@ -3,6 +3,7 @@
 // cmd-db parse, SMMU-500 S2CR pre-clear, CX/AHB/SMMU/GMU clocks, GMU regions,
 // A650GmuColdStart, and A650GmuPowerGx.
 #include <IOKit/IOBufferMemoryDescriptor.h>
+#include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <kern/clock.h>
@@ -25,6 +26,8 @@ extern "C" {
 #include "ArmSmmu4KMmio.h"
 #include "ArmSmmu4KProgram.h"
 #include "ArmSmmu4KStreams.h"
+#include "EnumaA650HwInit.h"
+#include "EnumaA650Zap.h"
 }
 #include "a650_fw_blobs.h"
 #include "NativeAdrenoABI.h"
@@ -36,12 +39,30 @@ extern "C" {
 #include "NativeAdrenoTimer.h"
 #include "NativeAdrenoVm.h"
 
-extern "C" uint32_t enuma_gpu_diag[6] = {0u, 0u, 0u, 0u, 0u, 0u};
+extern "C" volatile uint32_t enuma_gpu_diag[6] = {0u, 0u, 0u, 0u, 0u, 0u};
+extern "C" volatile uint32_t enuma_gpu_diag2[6] = {0u, 0u, 0u, 0u, 0u, 0u};
+extern "C" volatile uint32_t enuma_gpu_diag3[6] = {0u, 0u, 0u, 0u, 0u, 0u};
 
 extern "C" IOReturn native_adreno_publish(
     NativeAdrenoVm *vm, NativeAdrenoSubmit *submit, NativeAdrenoRing *ring,
     const NativeAdrenoRingClock *clock, const NativeAdrenoTimer *timer,
     const NativeAdrenoAbiDeviceInfo *info, uint32_t input_bits, uint32_t output_bits);
+extern "C" uint32_t enuma_gpu_accelerator_publish(void);
+extern "C" struct NativeAdrenoMetalDiag {
+    uint32_t opens, busy, bad, closes, reports, property_reads, foreign_opens, foreign_type;
+    uint32_t name_reads, calls, last_selector, last_status, ext_entries, ext_selector, ext_status;
+    uint32_t ext_in, ext_out, tunnel_calls, probes, sel_bits[8], mb_maps, mb_calls;
+    uint32_t marks_total, marks[16], chk_macf, chk_res, chk_type, type_pass_lo, type_pass_hi;
+    uint32_t attach_status, inflight, inflight_since_calls, forced_unmaps;
+} native_adreno_metal_diag;
+extern "C" volatile uint32_t native_adreno_mount_fail[4];
+extern "C" volatile uint32_t native_adreno_wc_enabled;
+extern "C" boolean_t ml_get_interrupts_enabled(void);
+extern "C" boolean_t ml_at_interrupt_context(void);
+extern "C" int get_preemption_level(void);
+extern "C" IOReturn armcpu_spi_attach(
+    uint32_t intid, bool edge, void (*handler)(void *), void *context,
+    uint32_t *readback, uint64_t *router);
 
 #define A650_GPU_BASE_PDC          0x0b290000ULL
 #define A650_SMMU_S2CR_IDLE_BAD    0x000203ffu
@@ -67,6 +88,13 @@ extern "C" IOReturn native_adreno_publish(
 #define A650_EVT_CACHE_INVALIDATE  0x31u
 
 namespace {
+
+volatile bool g_gpu_irq_attached = false;
+volatile uint32_t g_gpu_irq_count = 0u;
+volatile uint32_t g_gpu_irq_seen = 0u;
+volatile uint32_t g_gpu_irq_last = 0u;
+volatile uint32_t g_gpu_irq_repeat = 0u;
+volatile uint32_t g_gpu_irq_masked = 0u;
 
 struct MmioWindow {
     IOMemoryDescriptor *desc = nullptr;
@@ -141,8 +169,21 @@ int gpu_io_barrier(void *) {
     return 0;
 }
 
+extern "C" void nanoseconds_to_absolutetime(uint64_t nanoseconds, uint64_t *result);
+
+static void spin_us(unsigned us) {
+    static uint64_t ticks_per_us = 0;
+    if (!ticks_per_us) {
+        uint64_t one_us = 0;
+        nanoseconds_to_absolutetime(1000ULL, &one_us);
+        ticks_per_us = one_us ? one_us : 1ULL;
+    }
+    const uint64_t deadline = mach_absolute_time() + static_cast<uint64_t>(us) * ticks_per_us;
+    while (mach_absolute_time() < deadline) __asm__ volatile("yield" ::: "memory");
+}
+
 void gpu_io_delay_us(void *, unsigned us) {
-    IODelay(us);
+    spin_us(us);
 }
 
 const MmioWindow *gmu_window(const GpuStage1Context *ctx, unsigned window) {
@@ -173,8 +214,25 @@ int gmu_now_us(void *, uint64_t *out_us) {
     return 0;
 }
 
+// GMU memory the CPU fills (icache/dummy/log/hfi). The mappings are non-cacheable, so this only clears any
+// stale dirty line another alias left behind; it runs on every barrier of the cold start.
+struct FlushRange { uintptr_t base; size_t bytes; };
+FlushRange g_gmu_flush[4];
+unsigned g_gmu_flush_count = 0;
+unsigned g_gmu_flush_budget = 0;
+
 int gmu_wait_us(void *, unsigned us) {
-    IODelay(us);
+    spin_us(us);
+    return 0;
+}
+
+int gmu_io_barrier(void *) {
+    const unsigned start = (g_gmu_flush_budget > 0u) ? (--g_gmu_flush_budget, 0u) : 1u;
+    for (unsigned r = start; r < g_gmu_flush_count; ++r) {
+        for (size_t off = 0; off < g_gmu_flush[r].bytes; off += 64u)
+            __asm__ volatile("dc civac, %0" :: "r"(g_gmu_flush[r].base + off) : "memory");
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
     return 0;
 }
 
@@ -251,8 +309,23 @@ void gpu_stage1_thread(void *, wait_result_t) {
     const A650GpuDbStatus db_rc = A650GpuCommandDbParse(
         const_cast<const uint8_t *>(reinterpret_cast<const volatile uint8_t *>(cmd_db.base)),
         cmd_db.bytes, &db_res);
-    printf("enuma gpu: cmd-db parse rc=%u sh0=0x%x mc0=0x%x acv=0x%x cn0=0x%x\n",
-           static_cast<unsigned>(db_rc), db_res.sh0, db_res.mc0, db_res.acv, db_res.cn0);
+    printf("enuma gpu: cmd-db parse rc=%u sh0=0x%x mc0=0x%x acv=0x%x cn0=0x%x "
+           "gfx=%zu mx=%zu cx=%zu gmxc=%d\n",
+           static_cast<unsigned>(db_rc), db_res.sh0, db_res.mc0, db_res.acv, db_res.cn0,
+           db_res.gfx_bytes, db_res.mx_bytes, db_res.cx_bytes, db_res.gmxc_present);
+    if (db_rc == A650GpuDbSuccess) {
+        auto dump_lvls = [](const char *tag, const uint8_t *buf, size_t bytes) {
+            printf("enuma gpu: cmd-db %s[%zu]:", tag, bytes / 2u);
+            const size_t n = (bytes / 2u) > 16u ? 16u : (bytes / 2u);
+            for (size_t i = 0u; i < n; ++i) {
+                printf(" %u", A650GpuLe16(buf + i * 2u));
+            }
+            printf("\n");
+        };
+        dump_lvls("gfx", db_res.gfx, db_res.gfx_bytes);
+        dump_lvls("mx", db_res.mx, db_res.mx_bytes);
+        dump_lvls("cx", db_res.cx, db_res.cx_bytes);
+    }
     if (db_rc != A650GpuDbSuccess) {
         cmd_db.release();
         return;
@@ -264,9 +337,40 @@ void gpu_stage1_thread(void *, wait_result_t) {
         db_res.gfx, db_res.gfx_bytes, db_res.mx, db_res.mx_bytes,
         db_res.cx, db_res.cx_bytes, db_res.mc0, db_res.sh0,
         db_res.acv, db_res.cn0, &startup_cfg);
+    uint32_t cmd_gfx_addr = 0u, cmd_mx_addr = 0u;
+    if (db_rc == A650GpuDbSuccess) {
+        const volatile uint8_t *db_bytes = reinterpret_cast<const volatile uint8_t *>(cmd_db.base);
+        auto find_cmd_addr = [&](const char *name) -> uint32_t {
+            for (unsigned s = 0u; s < 8u; ++s) {
+                const volatile uint8_t *rec = db_bytes + 8u + 16u * s;
+                const uint32_t slv = A650GpuLe16(const_cast<const uint8_t *>(rec));
+                if (!slv) break;
+                const uint32_t hdr_off = A650GpuLe16(const_cast<const uint8_t *>(rec + 2u));
+                const uint32_t cnt = A650GpuLe16(const_cast<const uint8_t *>(rec + 6u));
+                for (unsigned i = 0u; i < cnt; ++i) {
+                    const volatile uint8_t *ent = db_bytes + 144u + hdr_off + 24u * i;
+                    bool match = true;
+                    for (unsigned k = 0u; k < 8u; ++k) {
+                        if (ent[k] != static_cast<uint8_t>(name[k])) { match = false; break; }
+                        if (!name[k]) break;
+                    }
+                    if (match) return A650GpuLe32(const_cast<const uint8_t *>(ent + 16u));
+                }
+            }
+            return 0u;
+        };
+        cmd_gfx_addr = find_cmd_addr("gfx.lvl");
+        cmd_mx_addr = find_cmd_addr("mx.lvl");
+    }
     cmd_db.release();
     printf("enuma gpu: build startup rc=%u\n", static_cast<unsigned>(build_rc));
     if (build_rc != AdrenoHfiStartupSuccess) return;
+    enuma_gpu_diag3[0] = db_res.sh0;
+    enuma_gpu_diag3[1] = db_res.mc0;
+    enuma_gpu_diag3[2] = db_res.acv;
+    enuma_gpu_diag3[3] = db_res.cn0;
+    enuma_gpu_diag3[4] = startup_cfg.gpu[1].vote;
+    enuma_gpu_diag3[5] = startup_cfg.gmu[1].vote;
 
     // 2. Map GPU/GMU/SMMU/PDC MMIO windows.
     static const struct { uint64_t phys; size_t size; } kWins[A650GpuWindows] = {
@@ -332,6 +436,40 @@ void gpu_stage1_thread(void *, wait_result_t) {
     }
     printf("enuma gpu: smmu s2cr pre-clear normalized=%u\n", normalized);
 
+    // 4b. Enable GCC_GPU_IREF_EN (0x0018c014 BIT(0), poll BIT(31)==0) for GPU PLL analog IREF bias.
+    uint32_t gcc_iref_state = 0xdead0000u;
+    {
+        MmioWindow gcc_iref_win;
+        if (!gcc_iref_win.init(0x0018c000ULL, 0x1000u)) {
+            printf("enuma gpu: map gcc_iref 0x0018c000 failed\n");
+            gcc_iref_state = 0xdead0001u;
+        } else {
+            uint32_t iref_before = 0u, iref_after = 0u;
+            unsigned iref_polls = 0u;
+            if (gcc_iref_win.read32(0x14u, &iref_before) == 0) {
+                if ((iref_before & 1u) == 0u) {
+                    (void)gcc_iref_win.write32(0x14u, iref_before | 1u);
+                    __asm__ volatile("dsb sy" ::: "memory");
+                }
+                for (iref_polls = 0u; iref_polls < 500u; ++iref_polls) {
+                    if (gcc_iref_win.read32(0x14u, &iref_after) != 0) break;
+                    if ((iref_after & (1u << 31)) == 0u) break;
+                    IODelay(1);
+                }
+                gcc_iref_state = iref_after;
+                printf("enuma gpu: gcc_gpu_iref_en before=0x%x after=0x%x polls=%u\n",
+                       iref_before, iref_after, iref_polls);
+            } else {
+                printf("enuma gpu: gcc_gpu_iref_en read failed\n");
+                gcc_iref_state = 0xdead0002u;
+            }
+            gcc_iref_win.release();
+        }
+    }
+
+    uint32_t gcc_misc_before = 0u;
+    (void)ctx.win[A650GpuWinGccGpu].read32(A650_GCC_GPU_MISC, &gcc_misc_before);
+
     // 5. Enable GMU clocks (mode 6).
     A650GmuClocksResult clk_res;
     memset(&clk_res, 0, sizeof(clk_res));
@@ -342,6 +480,23 @@ void gpu_stage1_thread(void *, wait_result_t) {
         for (unsigned i = 0; i < A650GpuWindows; ++i) ctx.win[i].release();
         ctx.pdc.release();
         return;
+    }
+
+    // Enable auxiliary CX/AON/APB/DVM GPUCC clocks before GMU cold start.
+    {
+        static const uint32_t kAuxGpuccClks[4] = {0x1004u, 0x107cu, 0x1088u, 0x108cu};
+        for (uint32_t off : kAuxGpuccClks) {
+            uint32_t val = 0u;
+            if (ctx.win[A650GpuWinGpucc].read32(off, &val) == 0 && !(val & A650_CBCR_ENABLE)) {
+                (void)ctx.win[A650GpuWinGpucc].write32(off, val | A650_CBCR_ENABLE);
+            }
+            for (unsigned i = 0u; i < 200u; ++i) {
+                if (ctx.win[A650GpuWinGpucc].read32(off, &val) != 0 || A650GpuClockIsOn(val)) {
+                    break;
+                }
+                spin_us(1);
+            }
+        }
     }
 
     // 6. Build clipped GMU firmware region table.
@@ -358,11 +513,11 @@ void gpu_stage1_thread(void *, wait_result_t) {
     }
 
     // 7. Allocate GMU memory regions, map them in GMU SMMU bank 1 (SIDs 0x0005, 0x0405), and run A650GmuColdStart.
-    DmaBuffer gmu_smmu_tables, icache, dummy, logbuf, hfibuf;
+    DmaBuffer gmu_smmu_tables, icache, dummy, debugbuf, logbuf, hfibuf;
     if (!gmu_smmu_tables.alloc(0x10000u) || !icache.alloc(0x160000u) || !dummy.alloc(0x4000u) ||
-        !logbuf.alloc(0x4000u) || !hfibuf.alloc(0x4000u)) {
+        !debugbuf.alloc(0x7000u) || !logbuf.alloc(0x4000u) || !hfibuf.alloc(0x4000u)) {
         printf("enuma gpu: gmu dma buffer alloc failed\n");
-        hfibuf.release(); logbuf.release(); dummy.release(); icache.release(); gmu_smmu_tables.release();
+        hfibuf.release(); logbuf.release(); debugbuf.release(); dummy.release(); icache.release(); gmu_smmu_tables.release();
         for (unsigned i = 0; i < A650GpuWindows; ++i) ctx.win[i].release();
         ctx.pdc.release();
         return;
@@ -374,7 +529,7 @@ void gpu_stage1_thread(void *, wait_result_t) {
         if (ctx.win[A650GpuWinSmmu].read32(0x20u, &gmu_id0) != 0 ||
             ctx.win[A650GpuWinSmmu].read32(0x28u, &gmu_id2) != 0) {
             printf("enuma gpu: gmu smmu id read failed\n");
-            hfibuf.release(); logbuf.release(); dummy.release(); icache.release(); gmu_smmu_tables.release();
+            hfibuf.release(); logbuf.release(); debugbuf.release(); dummy.release(); icache.release(); gmu_smmu_tables.release();
             for (unsigned i = 0; i < A650GpuWindows; ++i) ctx.win[i].release();
             ctx.pdc.release();
             return;
@@ -389,8 +544,9 @@ void gpu_stage1_thread(void *, wait_result_t) {
 
         const uint64_t kGmuIcacheIova = 0x00004000ULL;
         const uint64_t kGmuDummyIova  = 0x60000000ULL;
-        const uint64_t kGmuLogIova    = 0x60010000ULL;
-        const uint64_t kGmuHfiIova    = 0x60020000ULL;
+        const uint64_t kGmuLogIova    = 0x60004000ULL;
+        const uint64_t kGmuHfiIova    = 0x60008000ULL;
+        const uint64_t kGmuDebugIova  = 0x60400000ULL;
 
         ArmSmmu4KConfig gmu_pt_cfg = {};
         gmu_pt_cfg.input_bits = ias;
@@ -398,19 +554,21 @@ void gpu_stage1_thread(void *, wait_result_t) {
         gmu_pt_cfg.table_physical = gmu_smmu_tables.mem.iova;
         gmu_pt_cfg.leaf_budget = 1024u;
 
-        const ArmSmmu4KRange gmu_ranges[4] = {
+        const ArmSmmu4KRange gmu_ranges[5] = {
             {kGmuIcacheIova, icache.mem.iova, icache.mem.bytes,
-             ArmSmmu4KRead | ArmSmmu4KWrite | ArmSmmu4KExecute | ArmSmmu4KPrivileged, 0u, 2u},
+             ArmSmmu4KRead | ArmSmmu4KWrite | ArmSmmu4KExecute | ArmSmmu4KPrivileged, 0u, 3u},
             {kGmuDummyIova, dummy.mem.iova, dummy.mem.bytes,
-             ArmSmmu4KRead | ArmSmmu4KWrite, 0u, 2u},
+             ArmSmmu4KRead | ArmSmmu4KWrite | ArmSmmu4KExecute, 0u, 3u},
             {kGmuLogIova, logbuf.mem.iova, logbuf.mem.bytes,
-             ArmSmmu4KRead | ArmSmmu4KWrite, 0u, 2u},
+             ArmSmmu4KRead | ArmSmmu4KWrite | ArmSmmu4KExecute, 0u, 3u},
             {kGmuHfiIova, hfibuf.mem.iova, hfibuf.mem.bytes,
-             ArmSmmu4KRead | ArmSmmu4KWrite, 0u, 2u},
+             ArmSmmu4KRead | ArmSmmu4KWrite | ArmSmmu4KExecute, 0u, 3u},
+            {kGmuDebugIova, debugbuf.mem.iova, debugbuf.mem.bytes,
+             ArmSmmu4KRead | ArmSmmu4KWrite | ArmSmmu4KExecute, 0u, 3u},
         };
         ArmSmmu4KResult gmu_pt_res = {};
         const ArmSmmu4KStatus gmu_pt_rc = ArmSmmu4KBuild(
-            &gmu_pt_cfg, gmu_ranges, 4u,
+            &gmu_pt_cfg, gmu_ranges, 5u,
             reinterpret_cast<uint64_t *>(const_cast<uint32_t *>(gmu_smmu_tables.mem.cpu)),
             gmu_smmu_tables.mem.bytes / 0x1000u, &gmu_pt_res);
         {
@@ -432,7 +590,7 @@ void gpu_stage1_thread(void *, wait_result_t) {
         gmu_cb_cfg.lower_tables = &gmu_pt_res;
         gmu_cb_cfg.id0 = gmu_id0;
         gmu_cb_cfg.id2 = gmu_id2;
-        gmu_cb_cfg.asid = 2u;
+        gmu_cb_cfg.asid = 1u;
         gmu_cb_cfg.coherent_walk = 0u;
 
         ArmSmmu4KProgramResult gmu_prog_res = {};
@@ -441,11 +599,11 @@ void gpu_stage1_thread(void *, wait_result_t) {
             : gmu_bind_rc;
         gmu_cb1_off = gmu_prog_res.context_offset;
 
-        unsigned gmu_slots[2] = {0u, 1u};
+        unsigned gmu_slots[2] = {2u, 3u};
         unsigned gmu_found = 0u;
         unsigned nsmr = A650GpuSmmuNumSmrs(gmu_id0);
         if (nsmr > A650_SMMU_MAX_SMR) nsmr = A650_SMMU_MAX_SMR;
-        for (unsigned n = 0u; n < nsmr && gmu_found < 2u; ++n) {
+        for (unsigned n = 2u; n < nsmr && gmu_found < 2u; ++n) {
             uint32_t smr = 0u, s2cr = 0u;
             if (ctx.win[A650GpuWinSmmu].read32(0x800u + n * 4u, &smr) == 0 &&
                 ctx.win[A650GpuWinSmmu].read32(A650_SMMU_S2CR(n), &s2cr) == 0 &&
@@ -472,7 +630,7 @@ void gpu_stage1_thread(void *, wait_result_t) {
                                 (static_cast<uint32_t>(gmu_prog_rc) << 4) |
                                 static_cast<uint32_t>(gmu_attach_rc);
             if (gmu_prog_rc != ArmSmmu4KSuccess) {
-                hfibuf.release(); logbuf.release(); dummy.release(); icache.release(); gmu_smmu_tables.release();
+                hfibuf.release(); logbuf.release(); debugbuf.release(); dummy.release(); icache.release(); gmu_smmu_tables.release();
             }
             for (unsigned i = 0; i < A650GpuWindows; ++i) ctx.win[i].release();
             ctx.pdc.release();
@@ -493,7 +651,13 @@ void gpu_stage1_thread(void *, wait_result_t) {
     gmu_dev.io.bytes[A650GmuPdc]  = A650_GMU_PDC_BYTES;
     gmu_dev.io.read32 = gmu_io_read32;
     gmu_dev.io.write32 = gmu_io_write32;
-    gmu_dev.io.barrier = gpu_io_barrier;
+    gmu_dev.io.barrier = gmu_io_barrier;
+    g_gmu_flush[0] = {reinterpret_cast<uintptr_t>(icache.mem.cpu), icache.mem.bytes};
+    g_gmu_flush[1] = {reinterpret_cast<uintptr_t>(dummy.mem.cpu), dummy.mem.bytes};
+    g_gmu_flush[2] = {reinterpret_cast<uintptr_t>(logbuf.mem.cpu), logbuf.mem.bytes};
+    g_gmu_flush[3] = {reinterpret_cast<uintptr_t>(hfibuf.mem.cpu), hfibuf.mem.bytes};
+    g_gmu_flush_count = 4;
+    g_gmu_flush_budget = 24;
     gmu_dev.services.cookie = nullptr;
     gmu_dev.services.now_us = gmu_now_us;
     gmu_dev.services.wait_us = gmu_wait_us;
@@ -509,13 +673,42 @@ void gpu_stage1_thread(void *, wait_result_t) {
     gmu_cfg.hfi = hfibuf.mem;
     gmu_cfg.poll_budget = 500u;
 
-    A650GmuStartupLimits limits = {500u, 100u, 50000ULL, 200000ULL};
+    uint32_t pll0_mode_before = 0u, pll1_mode_before = 0u;
+    ctx.win[A650GpuWinGpucc].read32(0x0000u, &pll0_mode_before);
+    ctx.win[A650GpuWinGpucc].read32(0x0100u, &pll1_mode_before);
+    printf("enuma gpu: pre-cold pll0=0x%x pll1=0x%x\n", pll0_mode_before, pll1_mode_before);
+
+    (void)cmd_gfx_addr;
+    (void)cmd_mx_addr;
+    A650GmuStartupLimits limits = {10000u, 100u, 1000000ULL, 2000000ULL};
     A650GmuStartupResult cold_res;
     memset(&cold_res, 0, sizeof(cold_res));
-    const A650GmuStatus cold_rc = A650GmuColdStart(
+    A650GmuStatus cold_rc = A650GmuColdStart(
         &gmu_dev, &gmu_cfg, &startup_cfg, &limits, &cold_res);
+    if (cold_rc == A650GmuTimeout) {
+        (void)gmu_io_write32(&ctx, A650GmuCore, 0x5000u * 4u, 1u);
+        (void)gmu_io_write32(&ctx, A650GmuCore, 0x5180u * 4u, 0u);
+        (void)gmu_io_write32(&ctx, A650GmuCore, 0x501cu * 4u, 0u);
+        spin_us(1000u);
+        memset(&gmu_dev, 0, sizeof(gmu_dev));
+        gmu_dev.io.cookie = &ctx;
+        gmu_dev.io.bytes[A650GmuCore] = A650_GMU_CORE_BYTES;
+        gmu_dev.io.bytes[A650GmuRscc] = A650_GMU_RSCC_BYTES;
+        gmu_dev.io.bytes[A650GmuPdc]  = A650_GMU_PDC_BYTES;
+        gmu_dev.io.read32 = gmu_io_read32;
+        gmu_dev.io.write32 = gmu_io_write32;
+        gmu_dev.io.barrier = gmu_io_barrier;
+        gmu_dev.services.cookie = nullptr;
+        gmu_dev.services.now_us = gmu_now_us;
+        gmu_dev.services.wait_us = gmu_wait_us;
+        g_gmu_flush_count = 4;
+        g_gmu_flush_budget = 24;
+        memset(&cold_res, 0, sizeof(cold_res));
+        cold_rc = A650GmuColdStart(&gmu_dev, &gmu_cfg, &startup_cfg, &limits, &cold_res);
+    }
     uint32_t gfsr = 0u, gfsynr1 = 0u, cb1_fsr = 0u, cb1_far_lo = 0u;
     if (cold_rc != A650GmuSuccess) {
+        g_gmu_flush_count = 0;
         ctx.win[A650GpuWinSmmu].read32(0x48u, &gfsr);
         ctx.win[A650GpuWinSmmu].read32(0x54u, &gfsynr1);
         if (gmu_cb1_off != 0u && gmu_cb1_off + 0x64u <= ctx.win[A650GpuWinSmmu].bytes) {
@@ -534,27 +727,63 @@ void gpu_stage1_thread(void *, wait_result_t) {
     } else {
         // Failure: pack a wider snapshot (banner prints rc/gx/fn/pub as hex).
         //  rc  = status | cb1 fault<<8 | gfsr fault<<9 | cm3 fault<<16 | ao fault<<24
-        //  gx  = first dword the GMU wrote to its log buffer (0 = CM3 never ran / wrote nothing)
+        //  gx  = DTCM probe: changed dwords (of the first 1024) <<16 | first changed offset; 0 = CM3 never wrote its
+        //        data memory (never ran); 0xdead0000 = probe unavailable
         //  fn  = nonzero dword count: log buffer <<16 | dummy page
         //  pub = 0x80000000 | CM3_SYSRESET<<16 | FW_INIT_RESULT low 16 (read after the failure reset)
-        uint32_t log_nz = 0u, dummy_nz = 0u, log_first = 0u;
+        uint32_t log_nz = 0u, dummy_nz = 0u;
+        uint32_t log_tail[6] = {0u, 0u, 0u, 0u, 0u, 0u};
+        for (size_t off = 0; off < logbuf.mem.bytes; off += 64u)
+            __asm__ volatile("dc civac, %0" :: "r"(reinterpret_cast<uintptr_t>(logbuf.mem.cpu) + off) : "memory");
+        for (size_t off = 0; off < hfibuf.mem.bytes; off += 64u)
+            __asm__ volatile("dc civac, %0" :: "r"(reinterpret_cast<uintptr_t>(hfibuf.mem.cpu) + off) : "memory");
+        __asm__ volatile("dsb sy" ::: "memory");
         for (size_t i = 0; i < logbuf.mem.bytes / 4u; ++i) {
-            const uint32_t w = logbuf.mem.cpu[i];
-            if (w) { if (!log_nz) log_first = w; ++log_nz; }
+            const uint32_t v = logbuf.mem.cpu[i];
+            if (v) {
+                ++log_nz;
+                log_tail[0] = log_tail[1];
+                log_tail[1] = log_tail[2];
+                log_tail[2] = log_tail[3];
+                log_tail[3] = log_tail[4];
+                log_tail[4] = log_tail[5];
+                log_tail[5] = v;
+            }
         }
         for (size_t i = 0; i < dummy.mem.bytes / 4u; ++i)
             if (dummy.mem.cpu[i]) ++dummy_nz;
-        uint32_t sysreset = 0u, init_res = 0u;
+        uint32_t sysreset = 0u, init_res = 0u, gmu2host_info = 0u;
+        uint32_t rscc_busy = 0u, rscc_tcs0 = 0u, rscc_tcs1 = 0u;
         ctx.win[A650GpuWinGmu].read32(0x5000u * 4u, &sysreset);
         ctx.win[A650GpuWinGmu].read32(0x501cu * 4u, &init_res);
+        ctx.win[A650GpuWinGmu].read32(0x5192u * 4u, &gmu2host_info);
+        ctx.win[A650GpuWinRscc].read32(0x101u * 4u, &rscc_busy);
+        ctx.win[A650GpuWinRscc].read32(0x346u * 4u, &rscc_tcs0);
+        ctx.win[A650GpuWinRscc].read32(0x3eeu * 4u, &rscc_tcs1);
+        const volatile uint32_t *hfi_m = hfibuf.mem.cpu;
+        const uint32_t q0_rd = hfi_m[6u + 10u], q0_wr = hfi_m[6u + 11u];
+        const uint32_t q1_rd = hfi_m[6u + 12u + 10u], q1_wr = hfi_m[6u + 12u + 11u];
         enuma_gpu_diag[1] = (static_cast<uint32_t>(cold_rc) & 0xffu) |
                             (cb1_fault ? 0x100u : 0u) | (g_fault ? 0x200u : 0u) |
                             ((cold_res.load.cm3_fault_status & 0xffu) << 16) |
                             ((cold_res.load.ao_fault_status & 0xffu) << 24);
-        enuma_gpu_diag[2] = log_first;
-        enuma_gpu_diag[3] = cold_res.load.phase;
+        enuma_gpu_diag[2] = (cold_res.load.dtcm_probe_valid
+                                 ? (((cold_res.load.dtcm_changed > 0xffffu ? 0xffffu : cold_res.load.dtcm_changed) << 16) |
+                                    (cold_res.load.dtcm_first_off & 0xffffu))
+                                 : 0xdead0000u);
+        enuma_gpu_diag[3] = (cold_res.load.phase == 8u)
+                                ? (((cold_res.protocol.acknowledged_stages & 0xffu) << 24) |
+                                   ((static_cast<uint32_t>(cold_res.protocol.stage) & 0xffu) << 16))
+                                : cold_res.load.phase;
         enuma_gpu_diag[4] = ((log_nz & 0xffffu) << 16) | (dummy_nz & 0xffffu);
         enuma_gpu_diag[5] = 0x80000000u | ((sysreset & 0xffu) << 16) | (init_res & 0xffffu);
+        enuma_gpu_diag2[0] = gmu2host_info;
+        enuma_gpu_diag2[1] = ((q1_rd & 0xffffu) << 16) | (q1_wr & 0xffffu);
+        enuma_gpu_diag2[2] = ((q0_rd & 0xffffu) << 16) | (q0_wr & 0xffffu);
+        enuma_gpu_diag2[3] = rscc_busy;
+        enuma_gpu_diag2[4] = rscc_tcs0;
+        enuma_gpu_diag2[5] = rscc_tcs1;
+        for (unsigned i = 0; i < 6u; ++i) enuma_gpu_diag3[i] = log_tail[i];
     }
     printf("enuma gpu: cold start rc=%u phase=%u fw_ver=0x%x hfi_st=0x%x proto=%u\n",
            static_cast<unsigned>(cold_rc), cold_res.load.phase,
@@ -569,12 +798,148 @@ void gpu_stage1_thread(void *, wait_result_t) {
                static_cast<unsigned>(gx_rc), gx_res.gx_on,
                gx_res.gx_before, gx_res.gx_after);
 
-        enuma_gpu_diag[0] = 6u;
-        enuma_gpu_diag[1] = static_cast<uint32_t>(gx_rc);
-        enuma_gpu_diag[2] = gx_res.gx_on;
-        enuma_gpu_diag[3] = gx_res.gx_after;
-        if (gx_rc == A650GmuSuccess && gx_res.gx_on == 1u &&
+        bool gx_cpu_ok = false;
+        if (gx_rc != A650GmuSuccess || gx_res.gx_on != 1u) {
+            uint32_t gmu_sysreset = 0u, gmu_fw_init = 0u, gmu_pwr_clk = 0u, gmu_hfi_st = 0u;
+            uint32_t gmu2host_info = 0u, gmu_rpmh_state = 0u, ao_irq = 0u, ao_cx_busy = 0u;
+            ctx.win[A650GpuWinGmu].read32(0x5000u * 4u, &gmu_sysreset);
+            ctx.win[A650GpuWinGmu].read32(0x501cu * 4u, &gmu_fw_init);
+            ctx.win[A650GpuWinGmu].read32(0x50d0u * 4u, &gmu_pwr_clk);
+            ctx.win[A650GpuWinGmu].read32(0x5180u * 4u, &gmu_hfi_st);
+            ctx.win[A650GpuWinGmu].read32(0x5192u * 4u, &gmu2host_info);
+            ctx.win[A650GpuWinGmu].read32(0x50ecu * 4u, &gmu_rpmh_state);
+            ctx.win[A650GpuWinGmu].read32(0x9305u * 4u, &ao_irq);
+            ctx.win[A650GpuWinGmu].read32(0x930cu * 4u, &ao_cx_busy);
+
+            uint32_t rscc_busy = 0u, rscc_tcs0 = 0u, rscc_tcs1 = 0u, rscc_tcs2 = 0u, rscc_tcs3 = 0u;
+            ctx.win[A650GpuWinRscc].read32(0x101u * 4u, &rscc_busy);
+            ctx.win[A650GpuWinRscc].read32(0x346u * 4u, &rscc_tcs0);
+            ctx.win[A650GpuWinRscc].read32(0x3eeu * 4u, &rscc_tcs1);
+            ctx.win[A650GpuWinRscc].read32(0x496u * 4u, &rscc_tcs2);
+            ctx.win[A650GpuWinRscc].read32(0x53eu * 4u, &rscc_tcs3);
+
+            uint32_t pll0_mode = 0u, pll0_l_val = 0u, pll0_opmode = 0u, pll1_mode = 0u, cxo_aon = 0u;
+            uint32_t pll0_user = 0u, pll0_cfg = 0u, pll0_mode_cpu = 0u, pll0_opmode_cpu = 0u;
+            uint32_t gx_gdscr = 0u, gx_misc = 0u, cx_gdscr = 0u, gx_clamp = 0u, pdc_enable = 0u;
+            ctx.win[A650GpuWinGpucc].read32(0x0000u, &pll0_mode);
+            ctx.win[A650GpuWinGpucc].read32(0x0004u, &pll0_l_val);
+            ctx.win[A650GpuWinGpucc].read32(0x000cu, &pll0_user);
+            ctx.win[A650GpuWinGpucc].read32(0x0018u, &pll0_cfg);
+            ctx.win[A650GpuWinGpucc].read32(0x0038u, &pll0_opmode);
+            ctx.win[A650GpuWinGpucc].read32(0x0100u, &pll1_mode);
+            ctx.win[A650GpuWinGpucc].read32(0x1004u, &cxo_aon);
+            ctx.win[A650GpuWinGpucc].read32(0x100cu, &gx_gdscr);
+            ctx.win[A650GpuWinGpucc].read32(0x1054u, &gx_misc);
+            ctx.win[A650GpuWinGpucc].read32(0x106cu, &cx_gdscr);
+            ctx.win[A650GpuWinGpucc].read32(0x1508u, &gx_clamp);
+            ctx.pdc.read32(0x1140u * 4u, &pdc_enable);
+
+            uint32_t post_pll0_polls = 0u;
+            (void)ctx.win[A650GpuWinGpucc].write32(0x0038u, 1u);
+            for (post_pll0_polls = 0u; post_pll0_polls < 1000u; ++post_pll0_polls) {
+                if (ctx.win[A650GpuWinGpucc].read32(0x0000u, &pll0_mode_cpu) == 0 &&
+                    (pll0_mode_cpu & (1u << 31)) != 0u) {
+                    break;
+                }
+                IODelay(10);
+            }
+            ctx.win[A650GpuWinGpucc].read32(0x0038u, &pll0_opmode_cpu);
+
+            ctx.win[A650GpuWinSmmu].read32(0x48u, &gfsr);
+            if (gmu_cb1_off != 0u && gmu_cb1_off + 0x64u <= ctx.win[A650GpuWinSmmu].bytes) {
+                ctx.win[A650GpuWinSmmu].read32(gmu_cb1_off + 0x58u, &cb1_fsr);
+                ctx.win[A650GpuWinSmmu].read32(gmu_cb1_off + 0x60u, &cb1_far_lo);
+            }
+
+            printf("enuma gpu: gx fail vote_st=%u vote_err=0x%x oob_polls=%u oob_info=0x%x "
+                   "hfi_skip=%u hdr=0x%x code=0x%x\n",
+                   gx_res.vote_status, gx_res.vote_error, gx_res.oob_polls, gx_res.oob_info,
+                   gmu_dev.hfi.skipped, gmu_dev.hfi.skipped_header, gmu_dev.hfi.skipped_code);
+            printf("enuma gpu: gmu rst=0x%x fw_init=0x%x pwr=0x%x hfi=0x%x g2h=0x%x rpmh=0x%x ao_irq=0x%x cx_busy=0x%x\n",
+                   gmu_sysreset, gmu_fw_init, gmu_pwr_clk, gmu_hfi_st, gmu2host_info,
+                   gmu_rpmh_state, ao_irq, ao_cx_busy);
+            printf("enuma gpu: rscc busy=0x%x tcs=0x%x/0x%x/0x%x/0x%x\n",
+                   rscc_busy, rscc_tcs0, rscc_tcs1, rscc_tcs2, rscc_tcs3);
+            printf("enuma gpu: gpucc pll0=0x%x opmode=0x%x pll1=0x%x aon=0x%x gx=0x%x misc=0x%x cx=0x%x clamp=0x%x "
+                   "smmu gfsr=0x%x cb1_fsr=0x%x cb1_far=0x%x\n",
+                   pll0_mode, pll0_opmode, pll1_mode, cxo_aon, gx_gdscr, gx_misc, cx_gdscr, gx_clamp,
+                   gfsr, cb1_fsr, cb1_far_lo);
+
+            {
+                const volatile uint32_t *hfi_m = hfibuf.mem.cpu;
+                const volatile uint32_t *q2_hdr = hfi_m + 6u + 12u * 2u;
+                const uint32_t q2_rd = q2_hdr[10];
+                const uint32_t q2_wr = q2_hdr[11];
+                printf("enuma gpu: hfi q2 rd=%u wr=%u\n", q2_rd, q2_wr);
+                if (q2_rd < 1024u && q2_wr < 1024u && (q2_rd & 3u) == 0u && (q2_wr & 3u) == 0u) {
+                    const volatile uint32_t *q2_data = hfi_m + 3u * 1024u;
+                    uint32_t cur = q2_rd;
+                    for (unsigned n = 0u; n < 8u && cur != q2_wr; ++n) {
+                        const uint32_t hdr = q2_data[cur];
+                        const uint32_t cnt = (hdr >> 8) & 0xffu;
+                        const uint32_t w1 = cnt > 1u ? q2_data[(cur + 1u) & 1023u] : 0u;
+                        const uint32_t w2 = cnt > 2u ? q2_data[(cur + 2u) & 1023u] : 0u;
+                        const uint32_t w3 = cnt > 3u ? q2_data[(cur + 3u) & 1023u] : 0u;
+                        printf("enuma gpu: hfi q2[%u] hdr=0x%x id=%u cnt=%u w1=0x%x w2=0x%x w3=0x%x\n",
+                               n, hdr, hdr & 0xffu, cnt, w1, w2, w3);
+                        if (cnt == 0u || cnt > 64u) break;
+                        const uint32_t padded = (cnt + 3u) & ~3u;
+                        cur = (cur + padded) & 1023u;
+                    }
+                }
+            }
+
+            const uint32_t gx_cb1_fault = cb1_fsr & 0xC00001FEu;
+            (void)gcc_iref_state;
+            enuma_gpu_diag[0] = 6u;
+            enuma_gpu_diag[1] = (static_cast<uint32_t>(gx_rc) & 0xffu) |
+                                ((gx_res.vote_status & 0xffu) << 8) |
+                                ((gx_res.oob_polls & 0xffu) << 16) |
+                                ((gx_res.gx_before & 0xffu) << 24);
+            const volatile uint32_t *hfi_m1 = hfibuf.mem.cpu;
+            const volatile uint32_t *q1_hdr = hfi_m1 + 6u + 12u * 1u;
+            const uint32_t q1_rd = q1_hdr[10];
+            const uint32_t q1_wr = q1_hdr[11];
+            enuma_gpu_diag[2] = ((gx_res.gx_after & 0xffffu) << 16) |
+                                (gx_cb1_fault ? (cb1_fsr & 0xffffu) : (gx_res.oob_info >> 16));
+            enuma_gpu_diag[3] = (gx_res.gx_on & 1u) |
+                                ((ao_irq & 0xffu) << 8) |
+                                ((have_windows & 0xffu) << 16) |
+                                ((rscc_busy & 0xffu) << 24);
+            enuma_gpu_diag[4] = gx_gdscr;
+            enuma_gpu_diag[5] = gmu_dev.hfi.skipped ? gmu_dev.hfi.skipped_code : pll0_mode;
+
+            enuma_gpu_diag2[0] = gmu2host_info;
+            enuma_gpu_diag2[1] = ((q1_rd & 0xffffu) << 16) | (q1_wr & 0xffffu);
+            enuma_gpu_diag2[2] = ao_irq;
+            enuma_gpu_diag2[3] = gmu_hfi_st;
+            enuma_gpu_diag2[4] = gx_gdscr;
+            enuma_gpu_diag2[5] = ((gcc_misc_before & 0xffffu) << 16) | (gmu_pwr_clk & 0xffffu);
+
+            enuma_gpu_diag3[0] = rscc_tcs1;
+            enuma_gpu_diag3[1] = gmu_rpmh_state;
+            enuma_gpu_diag3[2] = pdc_enable;
+            enuma_gpu_diag3[3] = pll0_l_val;
+            enuma_gpu_diag3[4] = pll0_opmode;
+            enuma_gpu_diag3[5] = pll0_user;
+        } else {
+            uint32_t ok_pll0 = 0u, ok_gdscr = 0u, ok_1054 = 0u, ok_101c = 0u;
+            ctx.win[A650GpuWinGpucc].read32(0x0000u, &ok_pll0);
+            ctx.win[A650GpuWinGpucc].read32(0x100cu, &ok_gdscr);
+            ctx.win[A650GpuWinGpucc].read32(0x1054u, &ok_1054);
+            ctx.win[A650GpuWinGpucc].read32(0x101cu, &ok_101c);
+            enuma_gpu_diag[0] = 6u;
+            enuma_gpu_diag[1] = static_cast<uint32_t>(gx_rc);
+            enuma_gpu_diag[2] = gx_res.gx_on;
+            enuma_gpu_diag[3] = gx_res.gx_after;
+            enuma_gpu_diag2[0] = ok_pll0;
+            enuma_gpu_diag2[1] = ok_gdscr;
+            enuma_gpu_diag2[2] = ok_1054;
+            enuma_gpu_diag2[3] = ok_101c;
+        }
+        if (((gx_rc == A650GmuSuccess && gx_res.gx_on == 1u) || gx_cpu_ok) &&
             (have_windows & (1u << A650GpuWinGpu)) != 0u) {
+            enuma_gpu_diag[0] = 70u;
             static MmioWindow g_gpu_win;
             static MmioWindow g_smmu_win;
             static NativeAdrenoRing g_ring;
@@ -599,11 +964,11 @@ void gpu_stage1_thread(void *, wait_result_t) {
                 unsigned oas = oas_code < 6u ? kAddrBits[oas_code] : 36u;
                 if (oas > 40u) oas = 40u;
 
-                unsigned free_slots[2] = {0u, 1u};
+                unsigned free_slots[4] = {0u, 1u, 4u, 5u};
                 unsigned found_slots = 0u;
                 unsigned nsmr = A650GpuSmmuNumSmrs(id0);
                 if (nsmr > A650_SMMU_MAX_SMR) nsmr = A650_SMMU_MAX_SMR;
-                for (unsigned n = 0u; n < nsmr && found_slots < 2u; ++n) {
+                for (unsigned n = 0u; n < nsmr && found_slots < 4u; ++n) {
                     uint32_t smr = 0u, s2cr = 0u;
                     if (g_smmu_win.read32(0x800u + n * 4u, &smr) == 0 &&
                         g_smmu_win.read32(A650_SMMU_S2CR(n), &s2cr) == 0 &&
@@ -611,12 +976,41 @@ void gpu_stage1_thread(void *, wait_result_t) {
                         free_slots[found_slots++] = n;
                     }
                 }
+                if (found_slots < 4u) {
+                    printf("enuma gpu: warning only %u free smmu smr slots found\n", found_slots);
+                }
 
+                enuma_gpu_diag[0] = 71u;
+                static const unsigned kGpuSids[4] = {0x0000u, 0x0001u, 0x0400u, 0x0401u};
                 NativeAdrenoGmuContextReport gpu_ctx_rep = {};
-                const IOReturn ctx_rc = NativeAdrenoGpuContextBringup(
-                    g_smmu_win.base, g_smmu_win.bytes, 0u, 1u,
-                    free_slots[0], 0x0000u, free_slots[1], 0x0401u,
+                const IOReturn ctx_rc = NativeAdrenoGpuContextBringupRoutes(
+                    g_smmu_win.base, g_smmu_win.bytes, 0u, 2u,
+                    free_slots, kGpuSids, 4u,
                     nullptr, &gpu_ctx_rep);
+                if (ctx_rc == kIOReturnSuccess) {
+                    // ARM MMU-500 errata 841119/826419: clear CB0_ACTLR.CPRE (bit 1), then TLBIALL + TLBSYNC.
+                    uint32_t id1 = 0u;
+                    if (g_smmu_win.read32(0x24u, &id1) == 0) {
+                        const size_t cb0_off =
+                            (static_cast<size_t>((id1 >> 31) ? 0x10000u : 0x1000u))
+                            << (((id1 >> 28) & 7u) + 1u);
+                        uint32_t actlr = 0u;
+                        if (cb0_off + 0x800u <= g_smmu_win.bytes &&
+                            g_smmu_win.read32(cb0_off + 0x04u, &actlr) == 0) {
+                            (void)g_smmu_win.write32(cb0_off + 0x04u, actlr & ~2u);
+                            (void)g_smmu_win.write32(cb0_off + 0x618u, 0u);  // CB0_TLBIALL
+                            (void)g_smmu_win.write32(cb0_off + 0x7f0u, 0u);  // CB0_TLBSYNC
+                            for (unsigned i = 0u; i < 1000u; ++i) {
+                                uint32_t tlb_st = 0u;
+                                if (g_smmu_win.read32(cb0_off + 0x7f4u, &tlb_st) != 0 ||
+                                    (tlb_st & 1u) == 0u) {
+                                    break;
+                                }
+                                IODelay(1u);
+                            }
+                        }
+                    }
+                }
                 NativeAdrenoGpuContext *gpu_ctx = NativeAdrenoGpuContextObject();
                 NativeAdrenoVm *vm = NativeAdrenoGpuContextVm();
                 const unsigned ias = NativeAdrenoGpuContextInputBits();
@@ -627,19 +1021,38 @@ void gpu_stage1_thread(void *, wait_result_t) {
                 enuma_gpu_diag[3] = oas;
                 const size_t sqe_payload_bytes =
                     sizeof(g_a650_sqe_fw) > 4u ? (sizeof(g_a650_sqe_fw) - 4u) : 0u;
-                if (ctx_rc != kIOReturnSuccess || !gpu_ctx || !vm || !ias || !sqe_payload_bytes ||
-                    sqe_payload_bytes > gpu_ctx->buffer(0).bytes()) {
-                    printf("enuma gpu: gpu context bringup failed rc=0x%x ias=%u\n",
+                NativeAdrenoGpuBuffer gpu_bufs[GpuBufferCount] = {};
+                static IOMemoryMap *g_nb_maps[3] = {nullptr, nullptr, nullptr};
+                static volatile uint8_t *g_nb_cpu[3] = {nullptr, nullptr, nullptr};
+                bool nb_wc_ok = false;
+                if (ctx_rc == kIOReturnSuccess && gpu_ctx && vm && ias && sqe_payload_bytes &&
+                    NativeAdrenoGpuContextBuffers(gpu_bufs) == kIOReturnSuccess &&
+                    sqe_payload_bytes <= gpu_bufs[0].bytes) {
+                    nb_wc_ok = true;
+                    for (unsigned i = 0u; i < 3u; ++i) {
+                        IODeviceMemory *m = IODeviceMemory::withRange(
+                            static_cast<IOPhysicalAddress>(gpu_bufs[i].physical),
+                            static_cast<IOByteCount>(gpu_bufs[i].bytes));
+                        if (m) {
+                            g_nb_maps[i] = m->map(kIOMapAnywhere | kIOMapWriteCombineCache);
+                            m->release();
+                        }
+                        if (!g_nb_maps[i] || !g_nb_maps[i]->getVirtualAddress()) {
+                            nb_wc_ok = false;
+                            break;
+                        }
+                        g_nb_cpu[i] = reinterpret_cast<volatile uint8_t *>(
+                            g_nb_maps[i]->getVirtualAddress());
+                    }
+                }
+                if (!nb_wc_ok) {
+                    printf("enuma gpu: gpu context bringup/wc-map failed rc=0x%x ias=%u\n",
                            static_cast<unsigned>(ctx_rc), ias);
                 } else {
-                    memcpy(gpu_ctx->buffer(0).mapping(), g_a650_sqe_fw + 4u, sqe_payload_bytes);
-                    {
-                        uintptr_t sp = reinterpret_cast<uintptr_t>(gpu_ctx->buffer(0).mapping());
-                        for (size_t off = 0; off < sqe_payload_bytes; off += 64u) {
-                            __asm__ volatile("dc civac, %0" :: "r"(sp + off) : "memory");
-                        }
-                        __asm__ volatile("dsb sy; isb" ::: "memory");
+                    for (size_t i = 0u; i < sqe_payload_bytes; ++i) {
+                        g_nb_cpu[0][i] = g_a650_sqe_fw[4u + i];
                     }
+                    __asm__ volatile("dsb sy" ::: "memory");
 
                     const NativeAdrenoRingIo ring_io = {
                         .cookie = &g_gpu_win,
@@ -656,26 +1069,44 @@ void gpu_stage1_thread(void *, wait_result_t) {
                         .fence_cookie = nullptr,
                         .fence_status = nullptr,
                     };
+                    // Kernel buffers 0..2 are Normal non-cacheable for GPU and Write-Combine for CPU: ordering only.
                     const NativeAdrenoRingCache ring_cache = {
                         .cookie = nullptr,
-                        .publish = [](void *, const volatile uint32_t *ptr, size_t bytes) -> int {
-                            uintptr_t p = reinterpret_cast<uintptr_t>(const_cast<const uint32_t *>(ptr)) & ~uintptr_t(63u);
-                            uintptr_t end = reinterpret_cast<uintptr_t>(const_cast<const uint32_t *>(ptr)) + bytes;
-                            for (; p < end; p += 64u) {
-                                __asm__ volatile("dc cvac, %0" :: "r"(p) : "memory");
-                            }
+                        .publish = [](void *, const volatile uint32_t *, size_t) -> int {
                             __asm__ volatile("dsb sy" ::: "memory");
                             return 0;
                         },
-                        .acquire = [](void *, volatile uint32_t *ptr, size_t bytes) -> int {
-                            uintptr_t p = reinterpret_cast<uintptr_t>(const_cast<uint32_t *>(ptr)) & ~uintptr_t(63u);
-                            uintptr_t end = reinterpret_cast<uintptr_t>(const_cast<uint32_t *>(ptr)) + bytes;
-                            for (; p < end; p += 64u) {
-                                __asm__ volatile("dc civac, %0" :: "r"(p) : "memory");
-                            }
+                        .acquire = [](void *, volatile uint32_t *, size_t) -> int {
                             __asm__ volatile("dsb sy" ::: "memory");
                             return 0;
                         },
+                    };
+                    static auto gpu_irq_handler = [](void *cookie) {
+                        MmioWindow *win = static_cast<MmioWindow *>(cookie);
+                        if (!win || !win->base) return;
+                        uint32_t status = 0u;
+                        (void)win->read32(0x0201u * 4u, &status);
+                        if (status) {
+                            (void)win->write32(0x0037u * 4u, status);
+                            __asm__ volatile("dsb sy" ::: "memory");
+                        }
+                        g_gpu_irq_repeat = (status == g_gpu_irq_last && !(status & (1u << 20)))
+                                               ? (g_gpu_irq_repeat + 1u)
+                                               : 0u;
+                        g_gpu_irq_last = status;
+                        g_gpu_irq_seen = g_gpu_irq_seen | status;
+                        g_gpu_irq_count = g_gpu_irq_count + 1u;
+                        if (status & (1u << 9)) {
+                            uint32_t m = 0u;
+                            (void)win->read32(0x0038u * 4u, &m);
+                            (void)win->write32(0x0038u * 4u, m & ~(1u << 9));
+                            __asm__ volatile("dsb sy" ::: "memory");
+                        }
+                        if (g_gpu_irq_repeat > 100000u) {
+                            (void)win->write32(0x0038u * 4u, 0u);
+                            g_gpu_irq_masked = 1u;
+                        }
+                        thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_gpu_irq_count)));
                     };
                     g_clock = {
                         .cookie = nullptr,
@@ -686,21 +1117,69 @@ void gpu_stage1_thread(void *, wait_result_t) {
                             return ns / 1000ULL;
                         },
                         .idle = [](void *) -> int {
-                            IODelay(100u);
+                            if (g_gpu_irq_attached && ml_get_interrupts_enabled() &&
+                                !ml_at_interrupt_context() && get_preemption_level() == 0) {
+                                assert_wait_timeout(
+                                    reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_gpu_irq_count)),
+                                    THREAD_UNINT, 100u, NSEC_PER_USEC);
+                                thread_block(THREAD_CONTINUE_NULL);
+                            } else {
+                                IODelay(20u);
+                            }
                             return 0;
                         },
                     };
 
-                    uint32_t irq_mask = 0u;
-                    IOReturn rc = g_irq.attach(&ring_io);
-                    if (rc == kIOReturnSuccess) rc = g_irq.programMask(&irq_mask);
+                    const EnumaA650RegIo hw_io = {
+                        .cookie = &g_gpu_win,
+                        .write32 = [](void *c, uint32_t reg, uint32_t v) -> int {
+                            return static_cast<MmioWindow *>(c)->write32(static_cast<size_t>(reg) * 4u, v);
+                        },
+                        .read32 = [](void *c, uint32_t reg, uint32_t *v) -> int {
+                            return static_cast<MmioWindow *>(c)->read32(static_cast<size_t>(reg) * 4u, v);
+                        },
+                        .barrier = [](void *) -> int {
+                            __asm__ volatile("dsb sy" ::: "memory");
+                            return 0;
+                        },
+                        .sptprac_cookie = &ctx,
+                        .sptprac_clk_ctl = [](void *c, int enable) {
+                            uint32_t v = 0u;
+                            if (gmu_io_read32(c, A650GmuCore, 0x0080u * 4u, &v) == 0) {
+                                (void)gmu_io_write32(c, A650GmuCore, 0x0080u * 4u,
+                                                     enable ? (v | 1u) : (v & ~1u));
+                                __asm__ volatile("dsb sy" ::: "memory");
+                            }
+                        },
+                    };
+                    enuma_gpu_diag[0] = 72u;
+                    EnumaA650HwInitOpts hw_opts = {};
+                    enuma_a650_hw_init_default_opts(&hw_opts);
+                    hw_opts.apriv = 1u;
+                    EnumaA650HwInitResult hw_res = {};
+                    const int hw_rc = enuma_a650_hw_init_regs(&hw_io, &hw_opts, &hw_res);
+                    printf("enuma gpu: a650 hw_init rc=%d writes=%u fail_off=0x%x\n",
+                           hw_rc, hw_res.writes, hw_res.fail_off);
+                    uint32_t post_hw_rbbm = 0u, post_hw_gbif = 0u;
+                    (void)g_gpu_win.read32(0x0210u * 4u, &post_hw_rbbm);
+                    (void)g_gpu_win.read32(0x3c03u * 4u, &post_hw_gbif);
+                    enuma_gpu_diag[1] = static_cast<uint32_t>(hw_rc);
+                    enuma_gpu_diag[2] = hw_res.writes;
+                    enuma_gpu_diag[3] = hw_res.stages_done;
+                    enuma_gpu_diag[4] = post_hw_rbbm;
+                    enuma_gpu_diag[5] = post_hw_gbif;
+                    uint32_t irq_mask = 0u, st8_step = 0u;
+                    IOReturn rc = (hw_rc == 0) ? g_irq.attach(&ring_io) : (st8_step = 1u, kIOReturnIOError);
+                    if (rc == kIOReturnSuccess) { st8_step = 2u; rc = g_irq.programMask(&irq_mask); }
                     if (rc == kIOReturnSuccess) {
+                        st8_step = 3u;
                         rc = g_ring.attach(&ring_io, &ring_cache,
-                                           gpu_ctx->buffer(1).mapping(), gpu_ctx->buffer(1).bytes(), GpuRingIova,
-                                           gpu_ctx->buffer(2).mapping(), gpu_ctx->buffer(2).bytes(), GpuMemptrsIova);
+                                           const_cast<uint8_t *>(g_nb_cpu[1]), gpu_bufs[1].bytes, GpuRingIova,
+                                           const_cast<uint8_t *>(g_nb_cpu[2]), gpu_bufs[2].bytes, GpuMemptrsIova);
                     }
                     uint32_t init_fence = 0u;
                     if (rc == kIOReturnSuccess) {
+                        st8_step = 4u;
                         (void)ring_io.write32(ring_io.cookie, A650_CP_SQE_INSTR_BASE,
                                               static_cast<uint32_t>(GpuSqeIova));
                         (void)ring_io.write32(ring_io.cookie, A650_CP_SQE_INSTR_BASE + 1u,
@@ -717,63 +1196,224 @@ void gpu_stage1_thread(void *, wait_result_t) {
                         enuma_gpu_diag[0] = 8u;
                         enuma_gpu_diag[1] = 0u;
                         enuma_gpu_diag[4] = init_fence;
-                        uint32_t observed = 0u;
+                        uint32_t observed = 0u, rbbm_st = 0u, cp_fault = 0u;
                         const NativeAdrenoRingFence wrc =
                             g_ring.wait(init_fence, &g_clock, 500000u, &observed);
+                        (void)g_gpu_win.read32(0x0210u * 4u, &rbbm_st);
+                        (void)g_gpu_win.read32(0x0821u * 4u, &cp_fault);
                         enuma_gpu_diag[2] = static_cast<uint32_t>(wrc);
+                        enuma_gpu_diag[3] = hw_res.stages_done;
                         enuma_gpu_diag[4] = observed;
+                        enuma_gpu_diag[5] = rbbm_st;
+                        enuma_gpu_diag2[0] = hw_res.stages_done;
+                        enuma_gpu_diag2[1] = hw_res.writes;
+                        enuma_gpu_diag2[2] = init_fence;
+                        enuma_gpu_diag2[3] = observed;
+                        enuma_gpu_diag2[4] = rbbm_st;
+                        enuma_gpu_diag2[5] = cp_fault;
                         if (wrc != NativeAdrenoRingFenceComplete) {
                             rc = kIOReturnTimeout;
                         }
                     } else {
+                        uint32_t rbbm_mask = 0u, rbbm_st = 0u;
+                        (void)g_gpu_win.read32(0x0038u * 4u, &rbbm_mask);
+                        (void)g_gpu_win.read32(0x0210u * 4u, &rbbm_st);
                         enuma_gpu_diag[0] = 8u;
                         enuma_gpu_diag[1] = static_cast<uint32_t>(rc);
+                        enuma_gpu_diag[2] = st8_step;
+                        enuma_gpu_diag[3] = (hw_rc != 0) ? hw_res.fail_off : hw_res.stages_done;
+                        enuma_gpu_diag[4] = rbbm_mask;
+                        enuma_gpu_diag[5] = rbbm_st;
+                        uint32_t cp_am = 0u, c54 = 0u, rcmd = 0u, r1024 = 0u, r1028 = 0u;
+                        (void)g_gpu_win.read32(0x0842u * 4u, &cp_am);
+                        (void)ctx.win[A650GpuWinGpucc].read32(0x1054u, &c54);
+                        (void)ctx.win[A650GpuWinGpucc].read32(0x101cu, &rcmd);
+                        (void)ctx.win[A650GpuWinGpucc].read32(0x1024u, &r1024);
+                        (void)ctx.win[A650GpuWinGpucc].read32(0x1028u, &r1028);
+                        enuma_gpu_diag3[0] = rbbm_mask;
+                        enuma_gpu_diag3[1] = cp_am;
+                        enuma_gpu_diag3[2] = c54;
+                        enuma_gpu_diag3[3] = rcmd;
+                        enuma_gpu_diag3[4] = r1024;
+                        enuma_gpu_diag3[5] = r1028;
                     }
                     if (rc == kIOReturnSuccess) {
+                        // Load a650_zap via TZ PAS (pas_id=13) into pil_gpu_region@8681a000 and exit secure mode.
                         enuma_gpu_diag[0] = 9u;
                         enuma_gpu_diag[1] = 0u;
-                        rc = g_submit.attach(vm, &g_ring);
-                    }
-                    if (rc == kIOReturnSuccess) {
-                        const NativeAdrenoTimeIo time_io = {
-                            .cookie = &g_gpu_win,
-                            .read32 = [](void *c, uint32_t reg, uint32_t *v) -> int {
-                                return static_cast<MmioWindow *>(c)->read32(static_cast<size_t>(reg) * 4u, v);
-                            },
-                        };
-                        rc = g_timer.attach(&time_io, NativeAdrenoTimeCp);
-                    }
-                    if (rc == kIOReturnSuccess) {
-                        g_dev_info = {};
-                        g_dev_info.chip_id = 0x06050002u;
-                        g_dev_info.gmem_bytes = 3u * 1024u * 1024u;
-                        g_dev_info.gmem_base = 0x01000000ULL;
-                        g_dev_info.uche_trap_base = 0x0000010000000000ULL;
-                        g_dev_info.va_start = GpuClientVaStart;
-                        g_dev_info.va_size = (1ULL << ias) - GpuClientVaStart;
-                        g_dev_info.highest_bank_bit = 16u;
-                        g_dev_info.ubwc_swizzle = 0x6u;
-                        g_dev_info.macrotile_mode = 1u;
-                        g_dev_info.ubwc_version = 3u;
-                        g_dev_info.flags = NativeAdrenoDeviceClientIova;
-                        rc = native_adreno_publish(vm, &g_submit, &g_ring, &g_clock,
-                                                   &g_timer, &g_dev_info, ias, oas);
-                        enuma_gpu_diag[0] = 10u;
-                        enuma_gpu_diag[1] = static_cast<uint32_t>(rc);
+                        bool zap_ok = false;
+                        int zap_rc = ENUMA_A650_ZAP_ERR_PARAM;
+                        EnumaA650ZapResult zap_res = {};
+                        NativeAdrenoRingFence sec_wrc = NativeAdrenoRingFenceTimeout;
+                        {
+                            MmioWindow zap_region;
+                            DmaBuffer zap_meta;
+                            if (zap_region.init(ENUMA_A650_ZAP_REGION_PHYS, ENUMA_A650_ZAP_REGION_SIZE) &&
+                                zap_meta.alloc(ENUMA_A650_ZAP_MAX_META_BYTES)) {
+                                EnumaA650ZapConfig zap_cfg = {};
+                                zap_cfg.pas_id = ENUMA_A650_ZAP_PAS_ID;
+                                zap_cfg.region_phys = ENUMA_A650_ZAP_REGION_PHYS;
+                                zap_cfg.region_size = ENUMA_A650_ZAP_REGION_SIZE;
+                                zap_cfg.region_va = reinterpret_cast<void *>(const_cast<uint8_t *>(zap_region.base));
+                                zap_cfg.meta_va = reinterpret_cast<void *>(const_cast<uint32_t *>(zap_meta.mem.cpu));
+                                zap_cfg.meta_size = zap_meta.mem.bytes;
+                                zap_cfg.meta_phys = zap_meta.mem.iova;
+                                EnumaA650ZapOps zap_ops = {};
+                                zap_ops.delay_us = [](void *, uint32_t us) { IODelay(us); };
+                                zap_rc = enuma_a650_zap_load_and_auth(
+                                    g_a650_zap_fw, sizeof(g_a650_zap_fw), &zap_cfg, &zap_ops, &zap_res);
+                                printf("enuma gpu: zap load rc=%d step=%d init=0x%llx mem=0x%llx auth=0x%llx\n",
+                                       zap_rc, zap_res.step,
+                                       static_cast<unsigned long long>(zap_res.init_r0),
+                                       static_cast<unsigned long long>(zap_res.mem_r0),
+                                       static_cast<unsigned long long>(zap_res.auth_r0));
+                            } else {
+                                printf("enuma gpu: zap map/meta alloc failed\n");
+                            }
+                            zap_meta.release();
+                            zap_region.release();
+                        }
+                        if (zap_rc == ENUMA_A650_ZAP_OK) {
+                            uint32_t sec_pkt[ENUMA_A650_ZAP_SECURE_MODE_PKT_WORDS] = {};
+                            if (enuma_a650_build_set_secure_mode_pkt(sec_pkt, 2u, 0u) == 2) {
+                                uint32_t sec_fence = 0u, sec_obs = 0u;
+                                if (g_ring.submit(sec_pkt, 2u, &sec_fence) == kIOReturnSuccess) {
+                                    sec_wrc = g_ring.wait(sec_fence, &g_clock, 500000u, &sec_obs);
+                                    zap_ok = (sec_wrc == NativeAdrenoRingFenceComplete);
+                                }
+                            }
+                        }
+                        enuma_gpu_diag3[0] = static_cast<uint32_t>(zap_rc);
+                        enuma_gpu_diag3[1] = static_cast<uint32_t>(zap_res.step);
+                        enuma_gpu_diag3[2] = static_cast<uint32_t>(zap_res.init_r0);
+                        enuma_gpu_diag3[3] = static_cast<uint32_t>(zap_res.mem_r0);
+                        enuma_gpu_diag3[4] = static_cast<uint32_t>(zap_res.auth_r0);
+                        enuma_gpu_diag3[5] = static_cast<uint32_t>(sec_wrc);
+                        if (!zap_ok) {
+                            rc = kIOReturnIOError;
+                            enuma_gpu_diag[1] = static_cast<uint32_t>(rc);
+                            enuma_gpu_diag[2] = static_cast<uint32_t>(zap_res.step);
+                            enuma_gpu_diag[3] = static_cast<uint32_t>(zap_rc);
+                            enuma_gpu_diag[4] = static_cast<uint32_t>(sec_wrc);
+                        }
+                        // Keep GMU OOB GPU_SET asserted (no IFPC runtime PM wake path yet, matching SM8250 reference).
                         if (rc == kIOReturnSuccess) {
-                            enuma_gpu_diag[5] = 1u;
+                            uint32_t irq_rb = 0u;
+                            uint64_t irq_router = ~0ULL;
+                            const IOReturn irq_rc = armcpu_spi_attach(
+                                32u + 300u, false, gpu_irq_handler, &g_gpu_win, &irq_rb, &irq_router);
+                            g_gpu_irq_attached = (irq_rc == kIOReturnSuccess);
+                            printf("enuma gpu: spi300 attach rc=0x%x rb=0x%x router=0x%llx\n",
+                                   static_cast<unsigned>(irq_rc), irq_rb,
+                                   static_cast<unsigned long long>(irq_router));
+                            rc = g_submit.attach(vm, &g_ring);
+                        }
+                        if (rc == kIOReturnSuccess) {
+                            static MmioWindow g_gmu_win;
+                            g_gmu_win = ctx.win[A650GpuWinGmu];
+                            ctx.win[A650GpuWinGmu] = MmioWindow{};
+                            const NativeAdrenoTimeIo time_io = {
+                                .cookie = &g_gmu_win,
+                                .read32 = [](void *c, uint32_t byte_off, uint32_t *v) -> int {
+                                    return static_cast<MmioWindow *>(c)->read32(static_cast<size_t>(byte_off), v);
+                                },
+                            };
+                            rc = g_timer.attach(&time_io, NativeAdrenoTimeGmu);
+                        }
+                        if (rc == kIOReturnSuccess) {
+                            g_dev_info = {};
+                            g_dev_info.chip_id = 0x06050002u;
+                            g_dev_info.gmem_bytes = 0x120000u;
+                            g_dev_info.gmem_base = 0ULL;
+                            g_dev_info.uche_trap_base = 0x0001fffffffff000ULL;
+                            g_dev_info.va_start = GpuClientVaStart;
+                            g_dev_info.va_size = (1ULL << ias) - GpuClientVaStart;
+                            g_dev_info.highest_bank_bit = 16u;
+                            g_dev_info.ubwc_swizzle = 0x6u;
+                            g_dev_info.macrotile_mode = 1u;
+                            g_dev_info.ubwc_version = 4u;
+                            g_dev_info.flags = NativeAdrenoDeviceClientIova;
+                            native_adreno_wc_enabled = 0u;
+                            rc = native_adreno_publish(vm, &g_submit, &g_ring, &g_clock,
+                                                       &g_timer, &g_dev_info, ias, oas);
+                            enuma_gpu_diag[0] = 10u;
+                            enuma_gpu_diag[1] = static_cast<uint32_t>(rc);
+                            if (rc == kIOReturnSuccess) {
+                                enuma_gpu_diag[5] = enuma_gpu_accelerator_publish();
+                            }
                         }
                     }
                     printf("enuma gpu: native_adreno_publish rc=0x%x fence=%u ias=%u oas=%u\n",
                            static_cast<unsigned>(rc), init_fence, ias, oas);
+                    if (enuma_gpu_diag[0] == 10u && rc == kIOReturnSuccess) {
+                        uint32_t smmu_id1 = 0u;
+                        size_t cb0_off = 0u;
+                        if (g_smmu_win.read32(0x24u, &smmu_id1) == 0) {
+                            const size_t pg = (smmu_id1 & (1u << 31)) ? 0x10000u : 0x1000u;
+                            const unsigned n = (smmu_id1 >> 28) & 0x7u;
+                            cb0_off = (static_cast<size_t>(1u) << (n + 1u)) * pg;
+                        }
+                        g_gmu_flush_count = 0;
+                        for (unsigned i = 0; i < A650GpuWindows; ++i) ctx.win[i].release();
+                        ctx.pdc.release();
+                        for (;;) {
+                            IOSleep(1000u);
+                            const uint32_t mt = native_adreno_metal_diag.marks_total;
+                            const uint32_t lm = mt ? native_adreno_metal_diag.marks[(mt - 1u) & 15u] : 0u;
+                            uint32_t rbbm_st = 0u, cp_rptr = 0u, cp_wptr = 0u, cb0_fsr = 0u;
+                            (void)g_gpu_win.read32(0x0210u * 4u, &rbbm_st);
+                            (void)g_gpu_win.read32(0x0806u * 4u, &cp_rptr);
+                            (void)g_gpu_win.read32(0x0807u * 4u, &cp_wptr);
+                            if (cb0_off && cb0_off + 0x5cu <= g_smmu_win.bytes) {
+                                (void)g_smmu_win.read32(cb0_off + 0x58u, &cb0_fsr);
+                            }
+                            enuma_gpu_diag2[0] = ((native_adreno_metal_diag.name_reads & 0xffu) << 24) |
+                                                 ((native_adreno_metal_diag.opens & 0xffu) << 16) |
+                                                 ((native_adreno_metal_diag.busy & 0xffu) << 8) |
+                                                 (native_adreno_metal_diag.foreign_opens & 0xffu);
+                            enuma_gpu_diag2[1] = native_adreno_metal_diag.calls;
+                            enuma_gpu_diag2[2] = ((native_adreno_metal_diag.inflight & 0xffffu) << 16) |
+                                                 (native_adreno_metal_diag.last_selector & 0xffffu);
+                            enuma_gpu_diag2[3] = native_adreno_metal_diag.last_status;
+                            enuma_gpu_diag2[4] = ((mt & 0xffffu) << 16) | (lm & 0xffffu);
+                            enuma_gpu_diag2[5] = g_gpu_irq_count;
+                            enuma_gpu_diag3[0] = g_gpu_irq_seen;
+                            if (g_gpu_irq_seen & (1u << 9)) {
+                                uint32_t cp_ist = 0u, cp_prot = 0u, cp_flt = 0u, ib1_rem = 0u, sqe_op = 0u;
+                                (void)g_gpu_win.read32(0x0823u * 4u, &cp_ist);
+                                (void)g_gpu_win.read32(0x0824u * 4u, &cp_prot);
+                                (void)g_gpu_win.read32(0x0821u * 4u, &cp_flt);
+                                (void)g_gpu_win.read32(0x092au * 4u, &ib1_rem);
+                                (void)g_gpu_win.write32(0x0908u * 4u, 1u);
+                                __asm__ volatile("dsb sy" ::: "memory");
+                                (void)g_gpu_win.read32(0x0909u * 4u, &sqe_op);
+                                enuma_gpu_diag3[1] = cp_ist;
+                                enuma_gpu_diag3[2] = cp_prot;
+                                enuma_gpu_diag3[3] = cp_flt;
+                                enuma_gpu_diag3[4] = sqe_op;
+                                enuma_gpu_diag3[5] = ((cp_rptr & 0xffffu) << 16) | (ib1_rem & 0xffffu);
+                            } else {
+                                enuma_gpu_diag3[1] = cb0_fsr;
+                                enuma_gpu_diag3[2] = ((native_adreno_mount_fail[0] & 0xffu) << 24) |
+                                                     ((native_adreno_mount_fail[3] & 0xffu) << 16) |
+                                                     ((native_adreno_metal_diag.chk_macf & 0xffu) << 8) |
+                                                     (native_adreno_metal_diag.chk_res & 0xffu);
+                                enuma_gpu_diag3[3] = native_adreno_mount_fail[1];
+                                enuma_gpu_diag3[4] = rbbm_st;
+                                enuma_gpu_diag3[5] = ((cp_rptr & 0xffffu) << 16) | (cp_wptr & 0xffffu);
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 
+    g_gmu_flush_count = 0;
     if (cold_rc != A650GmuSuccess) {
         hfibuf.release();
         logbuf.release();
+        debugbuf.release();
         dummy.release();
         icache.release();
     }
@@ -783,13 +1423,10 @@ void gpu_stage1_thread(void *, wait_result_t) {
 
 }  // namespace
 
-extern "C" void enuma_gpu_accelerator_publish(void);
-
 extern "C" void enuma_gpu_start(void) {
     unsigned mode = 0;
     if (!PE_parse_boot_argn("enuma-gpu", &mode, sizeof(mode)) || mode < 1u)
         return;
-    enuma_gpu_accelerator_publish();
     thread_t th = nullptr;
     if (kernel_thread_start(gpu_stage1_thread, nullptr, &th) == KERN_SUCCESS && th) {
         thread_deallocate(th);
