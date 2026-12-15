@@ -8,12 +8,14 @@
 
 // GENI SE register offsets (matching UniXNU/drivers/QcomGeniSpi/GeniSpi.h).
 #define GENI_I2C_SE_STATUS              0x040u
+#define GENI_I2C_SER_M_CLK_CFG          0x048u
 #define GENI_I2C_FW_REVISION_RO         0x068u
 #define GENI_I2C_SE_DMA_MODE_EN         0x258u
 #define GENI_I2C_SE_TX_PACKING_CFG0     0x260u
 #define GENI_I2C_SE_TX_PACKING_CFG1     0x264u
 #define GENI_I2C_SE_TX_TRANS_LEN        0x26cu
 #define GENI_I2C_SE_RX_TRANS_LEN        0x270u
+#define GENI_I2C_SCL_COUNTERS           0x278u
 #define GENI_I2C_SE_RX_PACKING_CFG0     0x284u
 #define GENI_I2C_SE_RX_PACKING_CFG1     0x288u
 #define GENI_I2C_SE_M_CMD0              0x600u
@@ -40,6 +42,10 @@
 #define ENUMA_GCC_QUPV3_SE_CBCR_STRIDE  0x0012cu
 
 #define GENI_I2C_PROTO_I2C              3u
+#define GENI_I2C_SE_CLK_HZ              19200000u
+#define GENI_I2C_FREQ_STANDARD_HZ       100000u
+#define GENI_I2C_FREQ_FAST_HZ           400000u
+#define GENI_I2C_FREQ_FAST_PLUS_HZ      1000000u
 
 #define GENI_I2C_ERR_PARAM              (-22)
 #define GENI_I2C_ERR_PROTO              (-71)
@@ -63,6 +69,7 @@ struct enuma_geni_i2c {
 void enuma_gcc_vote_bits(const struct enuma_geni_io *gcc, uint32_t reg, uint32_t mask);
 int enuma_geni_i2c_enable_clocks(const struct enuma_geni_io *gcc, unsigned wrap, unsigned se);
 int enuma_geni_i2c_init(struct enuma_geni_i2c *bus);
+int enuma_geni_i2c_set_bus_freq(struct enuma_geni_i2c *bus, uint32_t bus_hz);
 int enuma_geni_i2c_write(struct enuma_geni_i2c *bus, uint8_t addr7,
                          const uint8_t *buf, size_t len, int stop_stretch);
 int enuma_geni_i2c_read(struct enuma_geni_i2c *bus, uint8_t addr7,
