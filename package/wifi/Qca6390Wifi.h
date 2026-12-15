@@ -13,37 +13,43 @@ extern "C" {
 #define QCA6390_PCI_VENDOR_ID           0x17CBu
 #define QCA6390_PCI_DEVICE_ID           0x1101u
 #define QCA6390_DEFAULT_BDF             0x0100u
-#define QCA6390_DEFAULT_MHI_BASE        0x0100u
+#define QCA6390_DEFAULT_MHI_BASE        0x0000u
 
-// MHI MMIO register offsets (relative to mhi_base in BAR0).
+// MHI v1.0 MMIO register offsets (relative to mhi_base in BAR0).
 #define MHI_REGLEN_OFF                  0x0000u
 #define MHI_VER_OFF                     0x0008u
 #define MHI_CFG_OFF                     0x0010u
-#define MHI_ADDR_LOW_OFF                0x0018u
-#define MHI_ADDR_HIGH_OFF               0x001Cu
-#define MHI_BHI_OFFSET_REG              0x0024u
-#define MHI_BHIE_OFFSET_REG             0x0028u
+#define MHI_CHDBOFF_OFF                 0x0018u
+#define MHI_ERDBOFF_OFF                 0x0020u
+#define MHI_BHI_OFFSET_REG              0x0028u
+#define MHI_BHIE_OFFSET_REG             0x002Cu
 #define MHI_CTRL_OFF                    0x0038u
 #define MHI_STATUS_OFF                  0x0048u
 #define MHI_CCABAP_LOWER_OFF            0x0058u
 #define MHI_CCABAP_HIGHER_OFF           0x005Cu
-#define MHI_ECABAP_LOWER_OFF            0x0068u
-#define MHI_ECABAP_HIGHER_OFF           0x006Cu
-#define MHI_CRCBAP_LOWER_OFF            0x0078u
-#define MHI_CRCBAP_HIGHER_OFF           0x007Cu
-#define MHI_CRDB_LOWER_OFF              0x0088u
-#define MHI_CRDB_HIGHER_OFF             0x008Cu
+#define MHI_ECABAP_LOWER_OFF            0x0060u
+#define MHI_ECABAP_HIGHER_OFF           0x0064u
+#define MHI_CRCBAP_LOWER_OFF            0x0068u
+#define MHI_CRCBAP_HIGHER_OFF           0x006Cu
+#define MHI_CRDB_LOWER_OFF              0x0070u
+#define MHI_CRDB_HIGHER_OFF             0x0074u
+#define MHI_CTRLBASE_LOWER_OFF          0x0080u
+#define MHI_CTRLBASE_HIGHER_OFF         0x0084u
+#define MHI_CTRLLIMIT_LOWER_OFF         0x0088u
+#define MHI_CTRLLIMIT_HIGHER_OFF        0x008Cu
+#define MHI_DATABASE_LOWER_OFF          0x0098u
+#define MHI_DATABASE_HIGHER_OFF         0x009Cu
+#define MHI_DATALIMIT_LOWER_OFF         0x00A0u
+#define MHI_DATALIMIT_HIGHER_OFF        0x00A4u
 
-#define MHI_CTRL_READY_MASK             (1u << 0)
 #define MHI_CTRL_RESET_MASK             (1u << 1)
 #define MHI_CTRL_STATE_SHIFT            8u
 #define MHI_CTRL_STATE_MASK             (0xFFu << MHI_CTRL_STATE_SHIFT)
 
-#define MHI_STATUS_RESET_MASK           (1u << 0)
-#define MHI_STATUS_READY_MASK           (1u << 2)
+#define MHI_STATUS_READY_MASK           (1u << 0)
+#define MHI_STATUS_SYSERR_MASK          (1u << 2)
 #define MHI_STATUS_STATE_SHIFT          8u
 #define MHI_STATUS_STATE_MASK           (0xFFu << MHI_STATUS_STATE_SHIFT)
-#define MHI_STATUS_SYSERR_MASK          (1u << 16)
 
 // BHI register offsets (relative to bhi_base in BAR0).
 #define BHI_VERSION_OFF                 0x0000u
@@ -140,12 +146,12 @@ enum qca6390_qmi_state {
     QMI_WLFW_STATE_ERROR,
 };
 
-// QCA6390 BAR0 sliding 512KB window remap (0x80000..0xFFFFF) for SoC CE registers (0x00A00000).
+// QCA6390 BAR0 sliding 512KB window remap (0x80000..0xFFFFF) for SoC CE registers (0x01B80000).
 #define QCA6390_PCIE_REMAP_CTRL_OFF     0x0000310Cu
-#define QCA6390_PCIE_REMAP_ENABLE       (1u << 31)
+#define QCA6390_PCIE_REMAP_ENABLE       (1u << 30)
 #define QCA6390_PCIE_WINDOW_START       0x00080000u
 #define QCA6390_PCIE_WINDOW_MASK        0x0007FFFFu
-#define QCA6390_CE_SOC_BASE             0x00A00000u
+#define QCA6390_CE_SOC_BASE             0x01B80000u
 #define QCA6390_CE_PIPE_STRIDE          0x00001000u
 #define QCA6390_CE_SRNG_SRC_HP_OFF      0x00000400u
 #define QCA6390_CE_SRNG_DST_HP_OFF      0x00000404u
@@ -158,10 +164,17 @@ enum qca6390_qmi_state {
 #define QCA6390_CE_WMI_RX_PIPE          2u
 #define QCA6390_CE_HTT_RX_PIPE          1u
 
-// MHI Command & Doorbell constants.
-#define MHI_ERDB_BASE_OFF               0x0090u
-#define MHI_CHDB_BASE_OFF               0x00A0u
-#define MHI_CMD_START_CHAN              16u
+// MHI Command, TRE & Doorbell constants (MHI v1.0).
+#define MHI_TRE_TYPE_SHIFT              16u
+#define MHI_TRE_TYPE_NOOP               1u
+#define MHI_TRE_TYPE_TRANSFER           2u
+#define MHI_CMD_RESET_CHAN              16u
+#define MHI_CMD_STOP_CHAN               17u
+#define MHI_CMD_START_CHAN              18u
+#define MHI_TRE_CHAIN                   (1u << 0)
+#define MHI_TRE_IEOB                    (1u << 8)
+#define MHI_TRE_IEOT                    (1u << 9)
+#define MHI_TRE_BEI                     (1u << 10)
 
 // HTC & WMI constants (ath11k).
 #define HTC_MSG_READY_ID                0x0001u
@@ -171,8 +184,8 @@ enum qca6390_qmi_state {
 #define HTC_SVC_WMI_CONTROL             0x0100u
 #define HTC_SVC_HTT_DATA_MSG            0x0300u
 
-#define WMI_INIT_CMDID                  0x1001u
-#define WMI_START_SCAN_CMDID            0x3001u
+#define WMI_INIT_CMDID                  0x0001u
+#define WMI_START_SCAN_CMDID            0x3000u
 
 // Error codes.
 #define QCA6390_OK                      0
@@ -200,6 +213,15 @@ struct mhi_event_ctxt {
     uint32_t ertype;
     uint32_t msivec;
     uint32_t rsvd0;
+    uint64_t rbase;
+    uint64_t rlen;
+    uint64_t rp;
+    uint64_t wp;
+    uint64_t rsvd1[2];
+};
+
+struct mhi_cmd_ctxt {
+    uint32_t rsvd0[4];
     uint64_t rbase;
     uint64_t rlen;
     uint64_t rp;
@@ -296,6 +318,8 @@ struct qca6390_wifi {
     uint32_t mhi_base;
     uint32_t bhi_base;
     uint32_t bhie_base;
+    uint32_t chdb_base;
+    uint32_t erdb_base;
     uint32_t mhi_ver;
     enum mhi_ee exec_env;
     enum mhi_state mhi_state;
@@ -309,6 +333,8 @@ struct qca6390_wifi {
     struct qca6390_dma_buf ipcr_tx_pkt;
     uint32_t cmd_ring_wp;
     uint32_t ipcr_tx_wp;
+    uint32_t er_rp_idx[QCA6390_MHI_NUM_EVENT_RINGS];
+    uint32_t er_wp_idx[QCA6390_MHI_NUM_EVENT_RINGS];
     uint32_t remap_window_base;
     struct qca6390_qmi_wlfw qmi;
     struct qca6390_ce_pipe ce_wmi_tx;

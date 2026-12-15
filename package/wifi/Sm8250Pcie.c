@@ -74,6 +74,12 @@ static int validate_pcie(const struct sm8250_pcie *pcie) {
     return SM8250_PCIE_OK;
 }
 
+static int is_valid_tlmm_tile(enum sm8250_pcie_space tile) {
+    return tile == SM8250_PCIE_SPACE_TLMM_WEST ||
+           tile == SM8250_PCIE_SPACE_TLMM_SOUTH ||
+           tile == SM8250_PCIE_SPACE_TLMM_NORTH;
+}
+
 // --- cmd-db (0x80860000) & apps_rsc@18200000 VRM voting ---
 
 static int cmd_db_id_eq(const uint8_t *id, const char *name) {
@@ -117,17 +123,33 @@ int sm8250_rsc_vrm_vote(struct sm8250_pcie *pcie, uint32_t vrm_addr, uint32_t mi
     const uint32_t tcs = SM8250_RSC_TCS_OFFSET;
     uint32_t ncmds = (millivolts > 0u && enable) ? 2u : 1u;
 
-    // Clear IRQ status and program AMC commands (msg_id: write=1, response_req=1, len=8 -> 0x00010108).
-    wr32(pcie, SM8250_PCIE_SPACE_RSC, tcs + SM8250_RSC_TCS_IRQ_STS, 1u);
-    wr32(pcie, SM8250_PCIE_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD0_MSGID, 0x00010108u);
-    wr32(pcie, SM8250_PCIE_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD0_ADDR, vrm_addr + SM8250_VRM_ENABLE_OFF);
-    wr32(pcie, SM8250_PCIE_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD0_DATA, enable ? 1u : 0u);
+    // Poll RSC_DRV_STATUS (+0x18) bit 0 (CONTROLLER_IDLE) before programming AMC commands.
+    int idle = 0;
+    for (unsigned i = 0; i < RSC_POLL_LIMIT; ++i) {
+        if ((rd32(pcie, SM8250_PCIE_SPACE_RSC, tcs + SM8250_RSC_TCS_STATUS) & 1u) != 0u) {
+            idle = 1;
+            break;
+        }
+        delay_us(pcie, 10u);
+    }
+    if (!idle) return SM8250_PCIE_ERR_TIMEOUT;
 
+    // Clear IRQ via RSC_DRV_IRQ_CLEAR (+0x08) and program AMC commands (write=1, resp=1, len=8 -> 0x00010108).
+    // When enabling with voltage, program VRM_VOLTAGE (CMD0) before VRM_ENABLE (CMD1).
+    wr32(pcie, SM8250_PCIE_SPACE_RSC, tcs + SM8250_RSC_TCS_IRQ_CLR, 1u);
     if (ncmds == 2u) {
+        wr32(pcie, SM8250_PCIE_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD0_MSGID, 0x00010108u);
+        wr32(pcie, SM8250_PCIE_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD0_ADDR, vrm_addr + SM8250_VRM_VOLTAGE_OFF);
+        wr32(pcie, SM8250_PCIE_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD0_DATA, millivolts);
+
         wr32(pcie, SM8250_PCIE_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD0_MSGID + SM8250_RSC_TCS_CMD_STRIDE, 0x00010108u);
         wr32(pcie, SM8250_PCIE_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD0_ADDR + SM8250_RSC_TCS_CMD_STRIDE,
-             vrm_addr + SM8250_VRM_VOLTAGE_OFF);
-        wr32(pcie, SM8250_PCIE_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD0_DATA + SM8250_RSC_TCS_CMD_STRIDE, millivolts);
+             vrm_addr + SM8250_VRM_ENABLE_OFF);
+        wr32(pcie, SM8250_PCIE_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD0_DATA + SM8250_RSC_TCS_CMD_STRIDE, 1u);
+    } else {
+        wr32(pcie, SM8250_PCIE_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD0_MSGID, 0x00010108u);
+        wr32(pcie, SM8250_PCIE_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD0_ADDR, vrm_addr + SM8250_VRM_ENABLE_OFF);
+        wr32(pcie, SM8250_PCIE_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD0_DATA, enable ? 1u : 0u);
     }
 
     wr32(pcie, SM8250_PCIE_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD_EN, (1u << ncmds) - 1u);
@@ -135,7 +157,7 @@ int sm8250_rsc_vrm_vote(struct sm8250_pcie *pcie, uint32_t vrm_addr, uint32_t mi
 
     for (unsigned i = 0; i < RSC_POLL_LIMIT; ++i) {
         if (rd32(pcie, SM8250_PCIE_SPACE_RSC, tcs + SM8250_RSC_TCS_IRQ_STS) & 1u) {
-            wr32(pcie, SM8250_PCIE_SPACE_RSC, tcs + SM8250_RSC_TCS_IRQ_STS, 1u);
+            wr32(pcie, SM8250_PCIE_SPACE_RSC, tcs + SM8250_RSC_TCS_IRQ_CLR, 1u);
             return SM8250_PCIE_OK;
         }
         delay_us(pcie, 10u);
@@ -219,39 +241,54 @@ int sm8250_pcie_gcc_power_and_clocks(struct sm8250_pcie *pcie, int enable) {
     wr32(pcie, SM8250_PCIE_SPACE_GCC, SM8250_GCC_PCIE0_PHY_BCR_OFF, 0u);
     wr32(pcie, SM8250_PCIE_SPACE_GCC, SM8250_GCC_PCIE0_BCR_OFF, 0u);
 
-    // Enable all GCC PCIe0 + TBU + PHY REFGEN + LDO clock branches.
+    // Enable GCC PCIe0 + TBU + PHY REFGEN clock branches (pcie_0_pipe_clk is enabled after QMP PHY lock).
     static const uint32_t cbcr_regs[] = {
         SM8250_GCC_AGGRE_PCIE_TBU_CBCR,
         SM8250_GCC_DDRSS_PCIE_TBU_CBCR,
         SM8250_GCC_PCIE_PHY_REFGEN_CBCR,
-        SM8250_GCC_PCIE0_CFG_AHB_CBCR,
-        SM8250_GCC_PCIE0_MSTR_AXI_CBCR,
-        SM8250_GCC_PCIE0_SLV_AXI_CBCR,
         SM8250_GCC_PCIE0_SLV_Q2A_CBCR,
+        SM8250_GCC_PCIE0_SLV_AXI_CBCR,
+        SM8250_GCC_PCIE0_MSTR_AXI_CBCR,
+        SM8250_GCC_PCIE0_CFG_AHB_CBCR,
         SM8250_GCC_PCIE0_AUX_CBCR,
-        SM8250_GCC_PCIE0_LDO_CBCR,
     };
     for (size_t i = 0; i < sizeof(cbcr_regs) / sizeof(cbcr_regs[0]); ++i) {
         rc = enable_cbcr(pcie, cbcr_regs[i], 1);
         if (rc != SM8250_PCIE_OK) return rc;
     }
 
-    uint32_t vote = rd32(pcie, SM8250_PCIE_SPACE_GCC, SM8250_GCC_APCS_CLK_ENA_VOTE_1);
-    wr32(pcie, SM8250_PCIE_SPACE_GCC, SM8250_GCC_APCS_CLK_ENA_VOTE_1,
-         vote | SM8250_GCC_PCIE0_PIPE_VOTE_BIT);
-    (void)enable_cbcr(pcie, SM8250_GCC_PCIE0_PIPE_CBCR, 0);
     return SM8250_PCIE_OK;
 }
 
 // --- TLMM ---
 
-int sm8250_pcie_tlmm_config_gpio(struct sm8250_pcie *pcie, enum sm8250_pcie_space tile,
-                                 unsigned pin, uint32_t func, uint32_t pull, int output, int level) {
+enum sm8250_pcie_space sm8250_pcie_tlmm_find_tile(struct sm8250_pcie *pcie, unsigned pin) {
+    if (validate_pcie(pcie) == SM8250_PCIE_OK && pin < 181u) {
+        static const enum sm8250_pcie_space k_tiles[3] = {
+            SM8250_PCIE_SPACE_TLMM_WEST,
+            SM8250_PCIE_SPACE_TLMM_SOUTH,
+            SM8250_PCIE_SPACE_TLMM_NORTH,
+        };
+        uint32_t id_off = (uint32_t)pin * SM8250_TLMM_GPIO_STRIDE + SM8250_TLMM_GPIO_ID_STATUS_OFF;
+        for (unsigned i = 0u; i < 3u; ++i) {
+            uint32_t st = rd32(pcie, k_tiles[i], id_off);
+            if (st != 0xFFFFFFFFu && (st & 1u) != 0u) {
+                return k_tiles[i];
+            }
+        }
+    }
+    if (pin == SM8250_PCIE0_GPIO_PERST || pin == SM8250_PCIE0_GPIO_CLKREQ ||
+        pin == SM8250_PCIE0_GPIO_WAKE || pin == SM8250_CNSS_GPIO_WLAN_EN) {
+        return SM8250_PCIE_SPACE_TLMM_NORTH;
+    }
+    return SM8250_PCIE_SPACE_TLMM_SOUTH;
+}
+
+int sm8250_pcie_tlmm_config_gpio_drv(struct sm8250_pcie *pcie, enum sm8250_pcie_space tile,
+                                     unsigned pin, uint32_t func, uint32_t pull, uint32_t drv,
+                                     int output, int level) {
     int rc = validate_pcie(pcie);
-    if (rc != SM8250_PCIE_OK || pin >= 181u) return SM8250_PCIE_ERR_PARAM;
-    if (tile != SM8250_PCIE_SPACE_TLMM_WEST &&
-        tile != SM8250_PCIE_SPACE_TLMM_SOUTH &&
-        tile != SM8250_PCIE_SPACE_TLMM_NORTH) {
+    if (rc != SM8250_PCIE_OK || pin >= 181u || !is_valid_tlmm_tile(tile)) {
         return SM8250_PCIE_ERR_PARAM;
     }
 
@@ -260,15 +297,25 @@ int sm8250_pcie_tlmm_config_gpio(struct sm8250_pcie *pcie, enum sm8250_pcie_spac
         wr32(pcie, tile, base + SM8250_TLMM_GPIO_IN_OUT_OFF,
              level ? SM8250_TLMM_GPIO_OUT_BIT : 0u);
     }
-    uint32_t cfg = ((func & 0xFu) << 2) | (pull & 0x3u) | (output ? SM8250_TLMM_CFG_OE : 0u);
+    uint32_t cfg = ((func & 0xFu) << 2) | (pull & 0x3u) |
+                   ((drv & 0x7u) << SM8250_TLMM_CFG_DRV_SHIFT) |
+                   (output ? SM8250_TLMM_CFG_OE : 0u);
     wr32(pcie, tile, base + SM8250_TLMM_GPIO_CFG_OFF, cfg);
     return SM8250_PCIE_OK;
+}
+
+int sm8250_pcie_tlmm_config_gpio(struct sm8250_pcie *pcie, enum sm8250_pcie_space tile,
+                                 unsigned pin, uint32_t func, uint32_t pull, int output, int level) {
+    return sm8250_pcie_tlmm_config_gpio_drv(pcie, tile, pin, func, pull,
+                                            SM8250_TLMM_CFG_DRV_2MA, output, level);
 }
 
 int sm8250_pcie_tlmm_set_gpio(struct sm8250_pcie *pcie, enum sm8250_pcie_space tile,
                               unsigned pin, int level) {
     int rc = validate_pcie(pcie);
-    if (rc != SM8250_PCIE_OK || pin >= 181u) return SM8250_PCIE_ERR_PARAM;
+    if (rc != SM8250_PCIE_OK || pin >= 181u || !is_valid_tlmm_tile(tile)) {
+        return SM8250_PCIE_ERR_PARAM;
+    }
     uint32_t base = (uint32_t)pin * SM8250_TLMM_GPIO_STRIDE;
     wr32(pcie, tile, base + SM8250_TLMM_GPIO_IN_OUT_OFF,
          level ? SM8250_TLMM_GPIO_OUT_BIT : 0u);
@@ -370,8 +417,15 @@ int sm8250_pcie_init(struct sm8250_pcie *pcie, const struct sm8250_pcie_ops *ops
     if (!pcie || !ops || !ops->mmio_read32 || !ops->mmio_write32) {
         return SM8250_PCIE_ERR_PARAM;
     }
+    int saved_smmu = pcie->smmu_configured;
+    unsigned saved_rc_slot = pcie->smmu_rc_slot;
+    unsigned saved_ep_slot = pcie->smmu_ep_slot;
+
     memset(pcie, 0, sizeof(*pcie));
     pcie->ops = ops;
+    pcie->smmu_configured = saved_smmu;
+    pcie->smmu_rc_slot = saved_rc_slot;
+    pcie->smmu_ep_slot = saved_ep_slot;
     pcie->last_bdf = 0xFFFFFFFFu;
     pcie->iova_cursor = SM8250_PCIE0_IOVA_BASE;
 
@@ -386,6 +440,7 @@ int sm8250_pcie_init(struct sm8250_pcie *pcie, const struct sm8250_pcie_ops *ops
 
     if (ops->gpio_set) {
         (void)ops->gpio_set(ops->ctx, SM8250_PCIE0_GPIO_CLKREQ, 1);
+        (void)ops->gpio_set(ops->ctx, SM8250_PCIE0_GPIO_WAKE, 0);
         (void)ops->gpio_set(ops->ctx, SM8250_CNSS_GPIO_WLAN_EN, 1);
         (void)ops->gpio_set(ops->ctx, SM8250_PCIE0_GPIO_PERST, 0);
     }
@@ -430,6 +485,12 @@ int sm8250_pcie_init(struct sm8250_pcie *pcie, const struct sm8250_pcie_ops *ops
         delay_us(pcie, 100u);
     }
     if (!phy_ready) return SM8250_PCIE_ERR_TIMEOUT;
+
+    // Enable PCIE0 PIPE clock only after QMP PHY has locked (PCS_READY).
+    uint32_t pipe_vote = rd32(pcie, SM8250_PCIE_SPACE_GCC, SM8250_GCC_APCS_CLK_ENA_VOTE_1);
+    wr32(pcie, SM8250_PCIE_SPACE_GCC, SM8250_GCC_APCS_CLK_ENA_VOTE_1,
+         pipe_vote | SM8250_GCC_PCIE0_PIPE_VOTE_BIT);
+    (void)enable_cbcr(pcie, SM8250_GCC_PCIE0_PIPE_CBCR, 0);
 
     uint32_t misc = rd32(pcie, SM8250_PCIE_SPACE_DM_CORE, PCIE_MISC_CONTROL_1_OFF);
     wr32(pcie, SM8250_PCIE_SPACE_DM_CORE, PCIE_MISC_CONTROL_1_OFF, misc | PCIE_DBI_RO_WR_EN);

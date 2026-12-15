@@ -10,10 +10,42 @@
 
 #define CTRL_SEG_CHAN_OFF       0x0000u
 #define CTRL_SEG_EVT_OFF        0x0800u
+#define CTRL_SEG_CMD_CTXT_OFF   0x0880u
 #define CTRL_SEG_CMD_RING_OFF   0x0900u
 #define CTRL_SEG_EVT0_RING_OFF  0x0C00u
 #define CTRL_SEG_EVT1_RING_OFF  0x0E00u
 #define CTRL_SEG_TOTAL_SIZE     0x1000u
+
+static void dma_wmb(void) {
+#if defined(__aarch64__)
+    __asm__ volatile("dsb sy" ::: "memory");
+#elif defined(__GNUC__) || defined(__clang__)
+    __sync_synchronize();
+#endif
+}
+
+static void dma_zero(void *dst, size_t n) {
+    volatile uint8_t *p = (volatile uint8_t *)dst;
+    for (size_t i = 0u; i < n; ++i) {
+        p[i] = 0u;
+    }
+}
+
+static void dma_copy_to(void *dst, const void *src, size_t n) {
+    volatile uint8_t *d = (volatile uint8_t *)dst;
+    const uint8_t *s = (const uint8_t *)src;
+    for (size_t i = 0u; i < n; ++i) {
+        d[i] = s[i];
+    }
+}
+
+static void dma_copy_from(void *dst, const void *src, size_t n) {
+    uint8_t *d = (uint8_t *)dst;
+    const volatile uint8_t *s = (const volatile uint8_t *)src;
+    for (size_t i = 0u; i < n; ++i) {
+        d[i] = s[i];
+    }
+}
 
 static uint32_t bar0_rd32(const struct qca6390_wifi *dev, uint32_t off) {
     return dev->ops->bar0_read32(dev->ops->ctx, off);
@@ -21,6 +53,13 @@ static uint32_t bar0_rd32(const struct qca6390_wifi *dev, uint32_t off) {
 
 static void bar0_wr32(const struct qca6390_wifi *dev, uint32_t off, uint32_t val) {
     dev->ops->bar0_write32(dev->ops->ctx, off, val);
+}
+
+// MHI doorbell write order: barrier, high 32-bit first, then low 32-bit triggers the device.
+static void ring_doorbell(const struct qca6390_wifi *dev, uint32_t db_off, uint64_t val) {
+    dma_wmb();
+    bar0_wr32(dev, db_off + 4u, (uint32_t)(val >> 32));
+    bar0_wr32(dev, db_off, (uint32_t)(val & 0xFFFFFFFFu));
 }
 
 static void delay_ms(const struct qca6390_wifi *dev, unsigned ms) {
@@ -77,9 +116,18 @@ int qca6390_wifi_init(struct qca6390_wifi *dev, const struct qca6390_bus_ops *op
 
     dev->mhi_ver = bar0_rd32(dev, dev->mhi_base + MHI_VER_OFF);
     uint32_t bhi_off = bar0_rd32(dev, dev->mhi_base + MHI_BHI_OFFSET_REG);
-    dev->bhi_base = (bhi_off != 0u && bhi_off != 0xFFFFFFFFu) ? bhi_off : (dev->mhi_base + 0x0200u);
+    dev->bhi_base = (bhi_off != 0u && bhi_off != 0xFFFFFFFFu)
+        ? (dev->mhi_base + bhi_off) : (dev->mhi_base + 0x0200u);
     uint32_t bhie_off = bar0_rd32(dev, dev->mhi_base + MHI_BHIE_OFFSET_REG);
-    dev->bhie_base = (bhie_off != 0u && bhie_off != 0xFFFFFFFFu) ? bhie_off : (dev->bhi_base + 0x0100u);
+    dev->bhie_base = (bhie_off != 0u && bhie_off != 0xFFFFFFFFu)
+        ? (dev->mhi_base + bhie_off) : (dev->bhi_base + 0x0100u);
+
+    uint32_t chdboff = bar0_rd32(dev, dev->mhi_base + MHI_CHDBOFF_OFF);
+    dev->chdb_base = (chdboff != 0u && chdboff != 0xFFFFFFFFu)
+        ? (dev->mhi_base + chdboff) : (dev->mhi_base + 0x0800u);
+    uint32_t erdboff = bar0_rd32(dev, dev->mhi_base + MHI_ERDBOFF_OFF);
+    dev->erdb_base = (erdboff != 0u && erdboff != 0xFFFFFFFFu)
+        ? (dev->mhi_base + erdboff) : (dev->mhi_base + 0x0C00u);
 
     uint32_t ee = bar0_rd32(dev, dev->bhi_base + BHI_EXECENV_OFF);
     dev->exec_env = (enum mhi_ee)ee;
@@ -129,12 +177,14 @@ int qca6390_bhi_load_firmware(struct qca6390_wifi *dev, const void *fw_data, siz
     if (rc != 0 || !dev->fw_buf.cpu) {
         return QCA6390_ERR_NOMEM;
     }
-    memcpy(dev->fw_buf.cpu, fw_data, fw_size);
+    dma_copy_to(dev->fw_buf.cpu, fw_data, fw_size);
+    dma_wmb();
 
     bar0_wr32(dev, dev->bhi_base + BHI_INTVEC_OFF, 0u);
     bar0_wr32(dev, dev->bhi_base + BHI_IMGADDR_LOW_OFF, (uint32_t)(dev->fw_buf.iova & 0xFFFFFFFFu));
     bar0_wr32(dev, dev->bhi_base + BHI_IMGADDR_HIGH_OFF, (uint32_t)(dev->fw_buf.iova >> 32));
     bar0_wr32(dev, dev->bhi_base + BHI_IMGSIZE_OFF, (uint32_t)fw_size);
+    dma_wmb();
     bar0_wr32(dev, dev->bhi_base + BHI_IMGTXDB_OFF, 1u);
 
     for (unsigned i = 0; i < BHI_POLL_LIMIT; ++i) {
@@ -169,14 +219,14 @@ int qca6390_bhie_load_segments(struct qca6390_wifi *dev, const void *fw_data, si
 
     rc = dev->ops->dma_alloc(dev->ops->ctx, fw_size, &dev->fw_buf);
     if (rc != 0 || !dev->fw_buf.cpu) return QCA6390_ERR_NOMEM;
-    memcpy(dev->fw_buf.cpu, fw_data, fw_size);
+    dma_copy_to(dev->fw_buf.cpu, fw_data, fw_size);
 
     size_t nseg = (fw_size + BHIE_MAX_SEG_SIZE - 1u) / BHIE_MAX_SEG_SIZE;
     size_t vec_bytes = nseg * sizeof(struct bhie_vec_entry);
     rc = dev->ops->dma_alloc(dev->ops->ctx, vec_bytes, &dev->bhie_vec_buf);
     if (rc != 0 || !dev->bhie_vec_buf.cpu) return QCA6390_ERR_NOMEM;
 
-    struct bhie_vec_entry *vecs = (struct bhie_vec_entry *)dev->bhie_vec_buf.cpu;
+    volatile struct bhie_vec_entry *vecs = (volatile struct bhie_vec_entry *)dev->bhie_vec_buf.cpu;
     size_t rem = fw_size;
     size_t off = 0u;
     for (size_t i = 0; i < nseg; ++i) {
@@ -187,11 +237,13 @@ int qca6390_bhie_load_segments(struct qca6390_wifi *dev, const void *fw_data, si
         rem -= chunk;
     }
 
+    dma_wmb();
     bar0_wr32(dev, dev->bhie_base + BHIE_TXVECADDR_LOW_OFF,
               (uint32_t)(dev->bhie_vec_buf.iova & 0xFFFFFFFFu));
     bar0_wr32(dev, dev->bhie_base + BHIE_TXVECADDR_HIGH_OFF,
               (uint32_t)(dev->bhie_vec_buf.iova >> 32));
     bar0_wr32(dev, dev->bhie_base + BHIE_TXVECSIZE_OFF, (uint32_t)vec_bytes);
+    dma_wmb();
     bar0_wr32(dev, dev->bhie_base + BHIE_TXVECDB_OFF, 1u);
 
     for (unsigned i = 0; i < BHI_POLL_LIMIT; ++i) {
@@ -218,7 +270,7 @@ int qca6390_mhi_power_up(struct qca6390_wifi *dev) {
         rc = dev->ops->dma_alloc(dev->ops->ctx, CTRL_SEG_TOTAL_SIZE, &dev->ctrl_seg);
         if (rc != 0 || !dev->ctrl_seg.cpu) return QCA6390_ERR_NOMEM;
     }
-    memset(dev->ctrl_seg.cpu, 0, CTRL_SEG_TOTAL_SIZE);
+    dma_zero(dev->ctrl_seg.cpu, CTRL_SEG_TOTAL_SIZE);
 
     uint32_t st = bar0_rd32(dev, dev->mhi_base + MHI_STATUS_OFF);
     if (st & MHI_STATUS_SYSERR_MASK) {
@@ -230,11 +282,12 @@ int qca6390_mhi_power_up(struct qca6390_wifi *dev) {
     int ready = 0;
     for (unsigned i = 0; i < MHI_POLL_LIMIT; ++i) {
         st = bar0_rd32(dev, dev->mhi_base + MHI_STATUS_OFF);
+        uint32_t ctrl = bar0_rd32(dev, dev->mhi_base + MHI_CTRL_OFF);
         if (st & MHI_STATUS_SYSERR_MASK) {
             dev->mhi_state = MHI_STATE_SYS_ERR;
             return QCA6390_ERR_IO;
         }
-        if ((st & MHI_STATUS_RESET_MASK) == 0u && (st & MHI_STATUS_READY_MASK) != 0u) {
+        if ((ctrl & MHI_CTRL_RESET_MASK) == 0u && (st & MHI_STATUS_READY_MASK) != 0u) {
             ready = 1;
             break;
         }
@@ -242,37 +295,81 @@ int qca6390_mhi_power_up(struct qca6390_wifi *dev) {
     }
     if (!ready) return QCA6390_ERR_TIMEOUT;
 
-    uint32_t mhicfg = ((uint32_t)QCA6390_MHI_NUM_EVENT_RINGS << 16) | 0x0001u;
+    // RMW MHICFG (0x10): preserve hardware NHWER [31:24] and NHWCH [15:8], set NER [23:16] and NCH [7:0].
+    uint32_t mhicfg = bar0_rd32(dev, dev->mhi_base + MHI_CFG_OFF);
+    mhicfg = (mhicfg & 0xFF00FF00u) |
+             (((uint32_t)QCA6390_MHI_NUM_EVENT_RINGS & 0xFFu) << 16) |
+             ((uint32_t)QCA6390_MHI_MAX_CHANNELS & 0xFFu);
     bar0_wr32(dev, dev->mhi_base + MHI_CFG_OFF, mhicfg);
 
     uint64_t cca = dev->ctrl_seg.iova + CTRL_SEG_CHAN_OFF;
     uint64_t eca = dev->ctrl_seg.iova + CTRL_SEG_EVT_OFF;
-    uint64_t crc = dev->ctrl_seg.iova + CTRL_SEG_CMD_RING_OFF;
+    uint64_t crc = dev->ctrl_seg.iova + CTRL_SEG_CMD_CTXT_OFF;
+    uint64_t cmd_rbase = dev->ctrl_seg.iova + CTRL_SEG_CMD_RING_OFF;
 
-    bar0_wr32(dev, dev->mhi_base + MHI_ADDR_LOW_OFF, (uint32_t)(dev->ctrl_seg.iova & 0xFFFFFFFFu));
-    bar0_wr32(dev, dev->mhi_base + MHI_ADDR_HIGH_OFF, (uint32_t)(dev->ctrl_seg.iova >> 32));
-    bar0_wr32(dev, dev->mhi_base + MHI_CCABAP_LOWER_OFF, (uint32_t)(cca & 0xFFFFFFFFu));
-    bar0_wr32(dev, dev->mhi_base + MHI_CCABAP_HIGHER_OFF, (uint32_t)(cca >> 32));
-    bar0_wr32(dev, dev->mhi_base + MHI_ECABAP_LOWER_OFF, (uint32_t)(eca & 0xFFFFFFFFu));
-    bar0_wr32(dev, dev->mhi_base + MHI_ECABAP_HIGHER_OFF, (uint32_t)(eca >> 32));
-    bar0_wr32(dev, dev->mhi_base + MHI_CRCBAP_LOWER_OFF, (uint32_t)(crc & 0xFFFFFFFFu));
-    bar0_wr32(dev, dev->mhi_base + MHI_CRCBAP_HIGHER_OFF, (uint32_t)(crc >> 32));
+    volatile struct mhi_cmd_ctxt *cmd_c =
+        (volatile struct mhi_cmd_ctxt *)((uint8_t *)dev->ctrl_seg.cpu + CTRL_SEG_CMD_CTXT_OFF);
+    cmd_c->rbase = cmd_rbase;
+    cmd_c->rlen = (uint64_t)QCA6390_MHI_RING_ELEMENTS * sizeof(struct mhi_ring_elem);
+    cmd_c->rp = cmd_rbase;
+    cmd_c->wp = cmd_rbase;
+    dev->cmd_ring_wp = 0u;
 
-    struct mhi_event_ctxt *ectxt =
-        (struct mhi_event_ctxt *)((uint8_t *)dev->ctrl_seg.cpu + CTRL_SEG_EVT_OFF);
+    volatile struct mhi_event_ctxt *ectxt =
+        (volatile struct mhi_event_ctxt *)((uint8_t *)dev->ctrl_seg.cpu + CTRL_SEG_EVT_OFF);
     for (uint32_t er = 0; er < QCA6390_MHI_NUM_EVENT_RINGS; ++er) {
         uint64_t rbase = dev->ctrl_seg.iova + (er == 0u ? CTRL_SEG_EVT0_RING_OFF : CTRL_SEG_EVT1_RING_OFF);
+        uint64_t init_wp = rbase + (uint64_t)(QCA6390_MHI_RING_ELEMENTS - 1u) * sizeof(struct mhi_ring_elem);
         ectxt[er].intmod = 0u;
         ectxt[er].ertype = 1u;
         ectxt[er].msivec = er + 1u;
         ectxt[er].rbase = rbase;
         ectxt[er].rlen = (uint64_t)QCA6390_MHI_RING_ELEMENTS * sizeof(struct mhi_ring_elem);
         ectxt[er].rp = rbase;
-        ectxt[er].wp = rbase;
+        ectxt[er].wp = init_wp;
+        dev->er_rp_idx[er] = 0u;
+        dev->er_wp_idx[er] = QCA6390_MHI_RING_ELEMENTS - 1u;
     }
 
+    uint64_t ctrl_base = dev->ctrl_seg.iova;
+    uint64_t ctrl_limit = dev->ctrl_seg.iova + CTRL_SEG_TOTAL_SIZE - 1u;
+    // Choose MHIDATABASE/LIMIT strictly disjoint from [ctrl_base, ctrl_limit].
+    uint64_t data_base = 0ULL;
+    uint64_t data_limit = 0xFFFFFFFFULL;
+    if (ctrl_limit < 0xFFFFFFFFULL) {
+        if ((0xFFFFFFFFULL - ctrl_limit) >= ctrl_base) {
+            data_base = ctrl_limit + 1ULL;
+            data_limit = 0xFFFFFFFFULL;
+        } else {
+            data_base = 0ULL;
+            data_limit = ctrl_base - 1ULL;
+        }
+    } else if (ctrl_limit < 0xFFFFFFFFFFFFFFFFULL) {
+        data_base = ctrl_limit + 1ULL;
+        data_limit = 0xFFFFFFFFFFFFFFFFULL;
+    } else {
+        data_base = 0ULL;
+        data_limit = (ctrl_base > 0ULL) ? (ctrl_base - 1ULL) : 0ULL;
+    }
+
+    dma_wmb();
+    bar0_wr32(dev, dev->mhi_base + MHI_CCABAP_LOWER_OFF, (uint32_t)(cca & 0xFFFFFFFFu));
+    bar0_wr32(dev, dev->mhi_base + MHI_CCABAP_HIGHER_OFF, (uint32_t)(cca >> 32));
+    bar0_wr32(dev, dev->mhi_base + MHI_ECABAP_LOWER_OFF, (uint32_t)(eca & 0xFFFFFFFFu));
+    bar0_wr32(dev, dev->mhi_base + MHI_ECABAP_HIGHER_OFF, (uint32_t)(eca >> 32));
+    bar0_wr32(dev, dev->mhi_base + MHI_CRCBAP_LOWER_OFF, (uint32_t)(crc & 0xFFFFFFFFu));
+    bar0_wr32(dev, dev->mhi_base + MHI_CRCBAP_HIGHER_OFF, (uint32_t)(crc >> 32));
+    bar0_wr32(dev, dev->mhi_base + MHI_CTRLBASE_LOWER_OFF, (uint32_t)(ctrl_base & 0xFFFFFFFFu));
+    bar0_wr32(dev, dev->mhi_base + MHI_CTRLBASE_HIGHER_OFF, (uint32_t)(ctrl_base >> 32));
+    bar0_wr32(dev, dev->mhi_base + MHI_CTRLLIMIT_LOWER_OFF, (uint32_t)(ctrl_limit & 0xFFFFFFFFu));
+    bar0_wr32(dev, dev->mhi_base + MHI_CTRLLIMIT_HIGHER_OFF, (uint32_t)(ctrl_limit >> 32));
+    bar0_wr32(dev, dev->mhi_base + MHI_DATABASE_LOWER_OFF, (uint32_t)(data_base & 0xFFFFFFFFu));
+    bar0_wr32(dev, dev->mhi_base + MHI_DATABASE_HIGHER_OFF, (uint32_t)(data_base >> 32));
+    bar0_wr32(dev, dev->mhi_base + MHI_DATALIMIT_LOWER_OFF, (uint32_t)(data_limit & 0xFFFFFFFFu));
+    bar0_wr32(dev, dev->mhi_base + MHI_DATALIMIT_HIGHER_OFF, (uint32_t)(data_limit >> 32));
+
     bar0_wr32(dev, dev->mhi_base + MHI_CTRL_OFF,
-              ((uint32_t)MHI_STATE_M0 << MHI_CTRL_STATE_SHIFT) | MHI_CTRL_READY_MASK);
+              ((uint32_t)MHI_STATE_M0 << MHI_CTRL_STATE_SHIFT));
 
     for (unsigned i = 0; i < MHI_POLL_LIMIT; ++i) {
         st = bar0_rd32(dev, dev->mhi_base + MHI_STATUS_OFF);
@@ -283,6 +380,9 @@ int qca6390_mhi_power_up(struct qca6390_wifi *dev) {
         enum mhi_state cur = (enum mhi_state)((st & MHI_STATUS_STATE_MASK) >> MHI_STATUS_STATE_SHIFT);
         if (cur == MHI_STATE_M0) {
             dev->mhi_state = MHI_STATE_M0;
+            for (uint32_t er = 0; er < QCA6390_MHI_NUM_EVENT_RINGS; ++er) {
+                ring_doorbell(dev, dev->erdb_base + er * 8u, ectxt[er].wp);
+            }
             return QCA6390_OK;
         }
         delay_ms(dev, 5u);
@@ -308,11 +408,11 @@ int qca6390_mhi_setup_ipcr_rings(struct qca6390_wifi *dev) {
         rc = dev->ops->dma_alloc(dev->ops->ctx, ring_bytes, &dev->ipcr_rx_ring);
         if (rc != 0 || !dev->ipcr_rx_ring.cpu) return QCA6390_ERR_NOMEM;
     }
-    memset(dev->ipcr_tx_ring.cpu, 0, ring_bytes);
-    memset(dev->ipcr_rx_ring.cpu, 0, ring_bytes);
+    dma_zero(dev->ipcr_tx_ring.cpu, ring_bytes);
+    dma_zero(dev->ipcr_rx_ring.cpu, ring_bytes);
 
-    struct mhi_chan_ctxt *chans =
-        (struct mhi_chan_ctxt *)((uint8_t *)dev->ctrl_seg.cpu + CTRL_SEG_CHAN_OFF);
+    volatile struct mhi_chan_ctxt *chans =
+        (volatile struct mhi_chan_ctxt *)((uint8_t *)dev->ctrl_seg.cpu + CTRL_SEG_CHAN_OFF);
 
     chans[MHI_CHAN_IPCR_OUT].chcfg = 0x00000001u;
     chans[MHI_CHAN_IPCR_OUT].chtype = 1u;
@@ -329,6 +429,7 @@ int qca6390_mhi_setup_ipcr_rings(struct qca6390_wifi *dev) {
     chans[MHI_CHAN_IPCR_IN].rlen = (uint64_t)ring_bytes;
     chans[MHI_CHAN_IPCR_IN].rp = dev->ipcr_rx_ring.iova;
     chans[MHI_CHAN_IPCR_IN].wp = dev->ipcr_rx_ring.iova;
+    dma_wmb();
 
     dev->ipcr_ready = 1;
     return QCA6390_OK;
@@ -366,23 +467,30 @@ int qca6390_mhi_poll_event(struct qca6390_wifi *dev, uint32_t er_idx, struct mhi
     if (rc != QCA6390_OK || !dev->ctrl_seg.cpu || er_idx >= QCA6390_MHI_NUM_EVENT_RINGS || !out_elem) {
         return QCA6390_ERR_PARAM;
     }
-    struct mhi_event_ctxt *ectxt =
-        &((struct mhi_event_ctxt *)((uint8_t *)dev->ctrl_seg.cpu + CTRL_SEG_EVT_OFF))[er_idx];
-    if (ectxt->rp == ectxt->wp) return QCA6390_ERR_TIMEOUT;
+    volatile struct mhi_event_ctxt *ectxt =
+        &((volatile struct mhi_event_ctxt *)((uint8_t *)dev->ctrl_seg.cpu + CTRL_SEG_EVT_OFF))[er_idx];
+    uint64_t rbase = ectxt->rbase;
+    uint64_t rlen = ectxt->rlen;
+    uint64_t dev_rp = ectxt->rp;
+    if (rlen == 0u || dev_rp < rbase || dev_rp >= rbase + rlen) return QCA6390_ERR_PROTO;
 
-    uint64_t off = ectxt->rp - ectxt->rbase;
-    if (off >= ectxt->rlen || (off % sizeof(struct mhi_ring_elem)) != 0u) return QCA6390_ERR_PROTO;
+    uint64_t dev_rp_off = dev_rp - rbase;
+    if ((dev_rp_off % sizeof(struct mhi_ring_elem)) != 0u) return QCA6390_ERR_PROTO;
+    uint32_t dev_rp_idx = (uint32_t)(dev_rp_off / sizeof(struct mhi_ring_elem));
+    if (dev_rp_idx == dev->er_rp_idx[er_idx]) return QCA6390_ERR_TIMEOUT;
 
     uint32_t ring_base_off = (er_idx == 0u) ? CTRL_SEG_EVT0_RING_OFF : CTRL_SEG_EVT1_RING_OFF;
-    const struct mhi_ring_elem *elem =
-        (const struct mhi_ring_elem *)((uint8_t *)dev->ctrl_seg.cpu + ring_base_off + off);
-    *out_elem = *elem;
+    uint64_t elem_off = (uint64_t)dev->er_rp_idx[er_idx] * sizeof(struct mhi_ring_elem);
+    dma_copy_from(out_elem, (const uint8_t *)dev->ctrl_seg.cpu + ring_base_off + elem_off,
+                  sizeof(*out_elem));
 
-    uint64_t next_rp = ectxt->rp + sizeof(struct mhi_ring_elem);
-    if (next_rp >= ectxt->rbase + ectxt->rlen) next_rp = ectxt->rbase;
-    ectxt->rp = next_rp;
-    bar0_wr32(dev, dev->mhi_base + MHI_ERDB_BASE_OFF + er_idx * 8u, (uint32_t)(next_rp & 0xFFFFFFFFu));
-    bar0_wr32(dev, dev->mhi_base + MHI_ERDB_BASE_OFF + er_idx * 8u + 4u, (uint32_t)(next_rp >> 32));
+    // Per MHI v1.0, device owns ectxt->rp; host advances local rp_idx, updates ectxt->wp and rings ERDB with WP.
+    dev->er_rp_idx[er_idx] = (dev->er_rp_idx[er_idx] + 1u) % QCA6390_MHI_RING_ELEMENTS;
+    uint32_t next_wp_idx = (dev->er_rp_idx[er_idx] + QCA6390_MHI_RING_ELEMENTS - 1u) % QCA6390_MHI_RING_ELEMENTS;
+    dev->er_wp_idx[er_idx] = next_wp_idx;
+    uint64_t next_wp = rbase + (uint64_t)next_wp_idx * sizeof(struct mhi_ring_elem);
+    ectxt->wp = next_wp;
+    ring_doorbell(dev, dev->erdb_base + er_idx * 8u, next_wp);
     return QCA6390_OK;
 }
 
@@ -393,18 +501,20 @@ int qca6390_mhi_start_channel(struct qca6390_wifi *dev, uint32_t chan_id) {
     }
     if (dev->mhi_state != MHI_STATE_M0) return QCA6390_ERR_IO;
 
-    struct mhi_ring_elem *cmd_ring =
-        (struct mhi_ring_elem *)((uint8_t *)dev->ctrl_seg.cpu + CTRL_SEG_CMD_RING_OFF);
+    volatile struct mhi_ring_elem *cmd_ring =
+        (volatile struct mhi_ring_elem *)((uint8_t *)dev->ctrl_seg.cpu + CTRL_SEG_CMD_RING_OFF);
     uint32_t idx = dev->cmd_ring_wp % QCA6390_MHI_RING_ELEMENTS;
     cmd_ring[idx].ptr = 0u;
     cmd_ring[idx].dword[0] = 0u;
-    cmd_ring[idx].dword[1] = (chan_id << 24) | (MHI_CMD_START_CHAN << 16);
+    cmd_ring[idx].dword[1] = (chan_id << 24) | ((uint32_t)MHI_CMD_START_CHAN << MHI_TRE_TYPE_SHIFT);
 
     dev->cmd_ring_wp = (idx + 1u) % QCA6390_MHI_RING_ELEMENTS;
     uint64_t wp_iova = dev->ctrl_seg.iova + CTRL_SEG_CMD_RING_OFF +
                        (uint64_t)dev->cmd_ring_wp * sizeof(struct mhi_ring_elem);
-    bar0_wr32(dev, dev->mhi_base + MHI_CRDB_LOWER_OFF, (uint32_t)(wp_iova & 0xFFFFFFFFu));
-    bar0_wr32(dev, dev->mhi_base + MHI_CRDB_HIGHER_OFF, (uint32_t)(wp_iova >> 32));
+    volatile struct mhi_cmd_ctxt *cmd_c =
+        (volatile struct mhi_cmd_ctxt *)((uint8_t *)dev->ctrl_seg.cpu + CTRL_SEG_CMD_CTXT_OFF);
+    cmd_c->wp = wp_iova;
+    ring_doorbell(dev, dev->mhi_base + MHI_CRDB_LOWER_OFF, wp_iova);
 
     struct mhi_ring_elem ev;
     for (unsigned i = 0; i < MHI_POLL_LIMIT; ++i) {
@@ -425,24 +535,21 @@ int qca6390_mhi_send_ipcr(struct qca6390_wifi *dev, const void *data, size_t len
         rc = dev->ops->dma_alloc(dev->ops->ctx, 4096u, &dev->ipcr_tx_pkt);
         if (rc != 0 || !dev->ipcr_tx_pkt.cpu) return QCA6390_ERR_NOMEM;
     }
-    memcpy(dev->ipcr_tx_pkt.cpu, data, len);
+    dma_copy_to(dev->ipcr_tx_pkt.cpu, data, len);
 
-    struct mhi_ring_elem *ring = (struct mhi_ring_elem *)dev->ipcr_tx_ring.cpu;
+    volatile struct mhi_ring_elem *ring = (volatile struct mhi_ring_elem *)dev->ipcr_tx_ring.cpu;
     uint32_t idx = dev->ipcr_tx_wp % QCA6390_MHI_RING_ELEMENTS;
     ring[idx].ptr = dev->ipcr_tx_pkt.iova;
     ring[idx].dword[0] = (uint32_t)len;
-    ring[idx].dword[1] = (1u << 16); // IEOT
+    ring[idx].dword[1] = ((uint32_t)MHI_TRE_TYPE_TRANSFER << MHI_TRE_TYPE_SHIFT) | MHI_TRE_IEOT;
 
     dev->ipcr_tx_wp = (idx + 1u) % QCA6390_MHI_RING_ELEMENTS;
     uint64_t wp_iova = dev->ipcr_tx_ring.iova + (uint64_t)dev->ipcr_tx_wp * sizeof(struct mhi_ring_elem);
-    struct mhi_chan_ctxt *chans =
-        (struct mhi_chan_ctxt *)((uint8_t *)dev->ctrl_seg.cpu + CTRL_SEG_CHAN_OFF);
+    volatile struct mhi_chan_ctxt *chans =
+        (volatile struct mhi_chan_ctxt *)((uint8_t *)dev->ctrl_seg.cpu + CTRL_SEG_CHAN_OFF);
     chans[MHI_CHAN_IPCR_OUT].wp = wp_iova;
 
-    bar0_wr32(dev, dev->mhi_base + MHI_CHDB_BASE_OFF + MHI_CHAN_IPCR_OUT * 8u,
-              (uint32_t)(wp_iova & 0xFFFFFFFFu));
-    bar0_wr32(dev, dev->mhi_base + MHI_CHDB_BASE_OFF + MHI_CHAN_IPCR_OUT * 8u + 4u,
-              (uint32_t)(wp_iova >> 32));
+    ring_doorbell(dev, dev->chdb_base + MHI_CHAN_IPCR_OUT * 8u, wp_iova);
     return QCA6390_OK;
 }
 
@@ -674,7 +781,7 @@ int qca6390_ce_init_pipe(struct qca6390_wifi *dev, struct qca6390_ce_pipe *pipe,
     rc = dev->ops->dma_alloc(dev->ops->ctx, ring_bytes, &pipe->ring);
     if (rc != 0 || !pipe->ring.cpu) return QCA6390_ERR_NOMEM;
 
-    memset(pipe->ring.cpu, 0, ring_bytes);
+    dma_zero(pipe->ring.cpu, ring_bytes);
     pipe->pipe_id = pipe_id;
     pipe->nentries = nentries;
     pipe->hp_reg_off = hp_reg_off;
@@ -690,14 +797,15 @@ int qca6390_ce_send(struct qca6390_wifi *dev, struct qca6390_ce_pipe *pipe,
     uint32_t next_hp = (pipe->hp + 1u) & (pipe->nentries - 1u);
     if (next_hp == pipe->tp) return QCA6390_ERR_NOMEM;
 
-    struct ath11k_ce_srng_src_desc *desc =
-        &((struct ath11k_ce_srng_src_desc *)pipe->ring.cpu)[pipe->hp];
+    volatile struct ath11k_ce_srng_src_desc *desc =
+        &((volatile struct ath11k_ce_srng_src_desc *)pipe->ring.cpu)[pipe->hp];
     desc->buffer_addr_low = (uint32_t)(buf_iova & 0xFFFFFFFFu);
     desc->buffer_addr_high = (uint32_t)(buf_iova >> 32);
     desc->info0 = (uint32_t)len;
     desc->info1 = (uint32_t)meta_data;
 
     pipe->hp = next_hp;
+    dma_wmb();
     qca6390_bar0_remap_write32(dev, pipe->hp_reg_off, pipe->hp);
     return QCA6390_OK;
 }
@@ -710,14 +818,15 @@ int qca6390_ce_recv_submit(struct qca6390_wifi *dev, struct qca6390_ce_pipe *pip
     uint32_t next_hp = (pipe->hp + 1u) & (pipe->nentries - 1u);
     if (next_hp == pipe->tp) return QCA6390_ERR_NOMEM;
 
-    struct ath11k_ce_srng_dst_desc *desc =
-        &((struct ath11k_ce_srng_dst_desc *)pipe->ring.cpu)[pipe->hp];
+    volatile struct ath11k_ce_srng_dst_desc *desc =
+        &((volatile struct ath11k_ce_srng_dst_desc *)pipe->ring.cpu)[pipe->hp];
     desc->buffer_addr_low = (uint32_t)(buf_iova & 0xFFFFFFFFu);
     desc->buffer_addr_high = (uint32_t)(buf_iova >> 32);
     desc->info0 = (uint32_t)cap;
     desc->info1 = 0u;
 
     pipe->hp = next_hp;
+    dma_wmb();
     qca6390_bar0_remap_write32(dev, pipe->hp_reg_off, pipe->hp);
     return QCA6390_OK;
 }

@@ -128,13 +128,21 @@ static void pcie_mmio_wr32(void *, enum sm8250_pcie_space space, uint32_t off, u
 
 static int pcie_gpio_set(void *, unsigned gpio, int level)
 {
-    // Verified against pinctrl-sm8250.c: gpio20 (WLAN_EN), gpio79 (PERST#), gpio80 (CLKREQ) are in NORTH tile.
+    enum sm8250_pcie_space tile = sm8250_pcie_tlmm_find_tile(&g_pcie, gpio);
     if (gpio == SM8250_PCIE0_GPIO_CLKREQ) {
-        return sm8250_pcie_tlmm_config_gpio(&g_pcie, SM8250_PCIE_SPACE_TLMM_NORTH,
-                                            gpio, 1u /* pci_e0 */, SM8250_TLMM_CFG_PULL_UP, 0, 0);
+        return sm8250_pcie_tlmm_config_gpio_drv(&g_pcie, tile, gpio, 1u /* pci_e0 */,
+                                                SM8250_TLMM_CFG_PULL_UP, SM8250_TLMM_CFG_DRV_2MA, 0, 0);
     }
-    return sm8250_pcie_tlmm_config_gpio(&g_pcie, SM8250_PCIE_SPACE_TLMM_NORTH,
-                                        gpio, 0u, SM8250_TLMM_CFG_PULL_DOWN, 1, level);
+    if (gpio == SM8250_CNSS_GPIO_WLAN_EN) {
+        return sm8250_pcie_tlmm_config_gpio_drv(&g_pcie, tile, gpio, 0u,
+                                                SM8250_TLMM_CFG_PULL_UP, SM8250_TLMM_CFG_DRV_16MA, 1, level);
+    }
+    if (gpio == SM8250_PCIE0_GPIO_WAKE) {
+        return sm8250_pcie_tlmm_config_gpio_drv(&g_pcie, tile, gpio, 0u,
+                                                SM8250_TLMM_CFG_PULL_UP, SM8250_TLMM_CFG_DRV_2MA, 0, 0);
+    }
+    return sm8250_pcie_tlmm_config_gpio_drv(&g_pcie, tile, gpio, 0u,
+                                            SM8250_TLMM_CFG_PULL_DOWN, SM8250_TLMM_CFG_DRV_2MA, 1, level);
 }
 
 static int pcie_clock_enable(void *, int enable)
@@ -162,17 +170,22 @@ static uint32_t qca_bar0_rd32(void *, uint32_t off)
 static void qca_bar0_wr32(void *, uint32_t off, uint32_t val)
 {
     if (!g_win.mem || off >= ENUMA_WIFI_BAR0_MAP_SIZE) return;
+    __asm__ volatile("dsb sy" ::: "memory");
     g_win.mem[off / 4u] = val;
     __asm__ volatile("dsb sy" ::: "memory");
 }
 
 static void dma_cache_clean_inval(void *addr, size_t size)
 {
-    uintptr_t cur = reinterpret_cast<uintptr_t>(addr) & ~uintptr_t(63u);
+    uint64_t ctr = 0;
+    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+    uintptr_t line = static_cast<uintptr_t>(4u) << ((ctr >> 16) & 15u);
+    if (line < 16u) line = 64u;
+    uintptr_t cur = reinterpret_cast<uintptr_t>(addr) & ~(line - 1u);
     uintptr_t end = reinterpret_cast<uintptr_t>(addr) + size;
     while (cur < end) {
         __asm__ volatile("dc civac, %0" :: "r"(cur) : "memory");
-        cur += 64u;
+        cur += line;
     }
     __asm__ volatile("dsb sy; isb" ::: "memory");
 }
@@ -203,8 +216,13 @@ static int qca_dma_alloc(void *, size_t size, struct qca6390_dma_buf *out)
         return QCA6390_ERR_NOMEM;
     }
     void *cpu = reinterpret_cast<void *>(map->getVirtualAddress());
-    memset(cpu, 0, size);
+    // Clean/invalidate stale cache lines before zeroing Device-nGnRnE / uncached memory via byte stores.
     dma_cache_clean_inval(cpu, size);
+    volatile uint8_t *p = static_cast<volatile uint8_t *>(cpu);
+    for (size_t i = 0; i < size; ++i) {
+        p[i] = 0u;
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
 
     out->cpu = cpu;
     out->iova = static_cast<uint64_t>(phys);
@@ -254,7 +272,8 @@ static void wifi_worker(void *, wait_result_t)
     g_win.cmd_db         = reinterpret_cast<const uint8_t *>(cmd_db_ptr);
 
     if (!g_win.parf || !g_win.phy || !g_win.dm_core || !g_win.elbi || !g_win.iatu ||
-        !g_win.conf || !g_win.mem || !g_win.gcc || !g_win.smmu || !g_win.tlmm_north) {
+        !g_win.conf || !g_win.mem || !g_win.gcc || !g_win.smmu ||
+        !g_win.tlmm_west || !g_win.tlmm_south || !g_win.tlmm_north) {
         enuma_wifi_diag[1] = static_cast<uint32_t>(SM8250_PCIE_ERR_IO);
         IOLog("enuma wifi: MMIO map failed\n");
         unmap_all_windows();
@@ -273,6 +292,7 @@ static void wifi_worker(void *, wait_result_t)
     enuma_wifi_diag[1] = static_cast<uint32_t>(rc);
     if (rc != SM8250_PCIE_OK) {
         IOLog("enuma wifi: SMMU RC/EP attach failed rc=%d\n", rc);
+        unmap_all_windows();
         return;
     }
 
@@ -281,6 +301,7 @@ static void wifi_worker(void *, wait_result_t)
     enuma_wifi_diag[1] = static_cast<uint32_t>(rc);
     if (rc != SM8250_PCIE_OK) {
         IOLog("enuma wifi: sm8250_pcie_init failed rc=%d\n", rc);
+        unmap_all_windows();
         return;
     }
 
@@ -291,6 +312,7 @@ static void wifi_worker(void *, wait_result_t)
     enuma_wifi_diag[2] = g_pcie.ep_vendor_device;
     if (rc != SM8250_PCIE_OK) {
         IOLog("enuma wifi: EP enumerate failed rc=%d id=0x%08x\n", rc, g_pcie.ep_vendor_device);
+        unmap_all_windows();
         return;
     }
 
@@ -303,6 +325,7 @@ static void wifi_worker(void *, wait_result_t)
     enuma_wifi_diag[3] = g_pcie.ep_bar0_size;
     if (rc != SM8250_PCIE_OK) {
         IOLog("enuma wifi: BAR0/MSI config failed rc=%d\n", rc);
+        unmap_all_windows();
         return;
     }
 
@@ -317,6 +340,7 @@ static void wifi_worker(void *, wait_result_t)
     enuma_wifi_diag[5] = static_cast<uint32_t>(g_wifi.exec_env);
     if (rc != QCA6390_OK) {
         IOLog("enuma wifi: qca6390_wifi_init failed rc=%d\n", rc);
+        unmap_all_windows();
         return;
     }
 
@@ -326,6 +350,8 @@ static void wifi_worker(void *, wait_result_t)
     enuma_wifi_diag[6] = static_cast<uint32_t>(g_wifi.mhi_state);
     if (rc != QCA6390_OK) {
         IOLog("enuma wifi: qca6390_mhi_power_up failed rc=%d\n", rc);
+        qca6390_wifi_deinit(&g_wifi);
+        unmap_all_windows();
         return;
     }
 
@@ -361,6 +387,11 @@ static void wifi_worker(void *, wait_result_t)
         IOLog("enuma wifi: QCA6390 M0/IPCR/QRTR/CE ready (ver=0x%08x ee=%u msa=0x%llx)\n",
               g_wifi.mhi_ver, static_cast<unsigned>(g_wifi.exec_env),
               static_cast<unsigned long long>(g_msa_buf.iova));
+    } else {
+        IOLog("enuma wifi: IPCR/QRTR/CE setup failed rc=%d\n", rc);
+        if (g_msa_buf.cpu) qca_dma_free(nullptr, &g_msa_buf);
+        qca6390_wifi_deinit(&g_wifi);
+        unmap_all_windows();
     }
 }
 

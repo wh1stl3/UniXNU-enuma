@@ -32,11 +32,11 @@ extern "C" {
 #define SM8250_PCIE0_MSI_DOORBELL_PHYS  0x17A10040ULL
 #define SM8250_PCIE0_MSI_SPI_BASE       0x0300u
 #define SM8250_PCIE0_MSI_COUNT          32u
-#define SM8250_PCIE0_INTA_SPI           0x008Cu
-#define SM8250_PCIE0_INTB_SPI           0x0095u
-#define SM8250_PCIE0_INTC_SPI           0x0096u
-#define SM8250_PCIE0_INTD_SPI           0x0097u
-#define SM8250_PCIE0_GLOBAL_SPI         0x0098u
+#define SM8250_PCIE0_GLOBAL_SPI         0x008Cu
+#define SM8250_PCIE0_INTA_SPI           0x0095u
+#define SM8250_PCIE0_INTB_SPI           0x0096u
+#define SM8250_PCIE0_INTC_SPI           0x0097u
+#define SM8250_PCIE0_INTD_SPI           0x0098u
 
 // SMMU-500 (apps-smmu@15000000) & StreamIDs.
 #define SM8250_APPS_SMMU_PHYS           0x15000000ULL
@@ -64,7 +64,12 @@ extern "C" {
 #define SM8250_TLMM_GPIO_STRIDE         0x1000u
 #define SM8250_TLMM_GPIO_CFG_OFF        0x0000u
 #define SM8250_TLMM_GPIO_IN_OUT_OFF     0x0004u
+#define SM8250_TLMM_GPIO_ID_STATUS_OFF  0x0010u
 #define SM8250_TLMM_CFG_OE              (1u << 9)
+#define SM8250_TLMM_CFG_DRV_SHIFT       6u
+#define SM8250_TLMM_CFG_DRV_MASK        (0x7u << SM8250_TLMM_CFG_DRV_SHIFT)
+#define SM8250_TLMM_CFG_DRV_2MA         0u
+#define SM8250_TLMM_CFG_DRV_16MA        7u
 #define SM8250_TLMM_CFG_FUNC_MASK       (0xFu << 2)
 #define SM8250_TLMM_CFG_PULL_NONE       0u
 #define SM8250_TLMM_CFG_PULL_DOWN       1u
@@ -80,20 +85,19 @@ extern "C" {
 #define SM8250_CNSS_GPIO_BT_EN          21u
 #define SM8250_CNSS_GPIO_SW_CTRL        124u
 
-// GCC (0x00100000) registers for PCIe0 GDSC, BCR resets & all 10 clock branches.
+// GCC (0x00100000) registers for PCIe0 GDSC, BCR resets & clock branches (verified against gcc-sm8250.c).
 #define SM8250_GCC_PHYS                 0x00100000ULL
 #define SM8250_GCC_SIZE                 0x000A0000ULL
 #define SM8250_GCC_PCIE0_BCR_OFF        0x0006B000u
 #define SM8250_GCC_PCIE0_GDSC_OFF       0x0006B004u
-#define SM8250_GCC_PCIE0_CFG_AHB_CBCR   0x0006B010u
-#define SM8250_GCC_PCIE0_MSTR_AXI_CBCR  0x0006B014u
-#define SM8250_GCC_PCIE0_SLV_AXI_CBCR   0x0006B018u
-#define SM8250_GCC_PCIE0_SLV_Q2A_CBCR   0x0006B01Cu
-#define SM8250_GCC_PCIE0_AUX_CBCR       0x0006B024u
-#define SM8250_GCC_PCIE0_LDO_CBCR       0x0006B028u
+#define SM8250_GCC_PCIE0_SLV_Q2A_CBCR   0x0006B010u
+#define SM8250_GCC_PCIE0_SLV_AXI_CBCR   0x0006B014u
+#define SM8250_GCC_PCIE0_MSTR_AXI_CBCR  0x0006B01Cu
+#define SM8250_GCC_PCIE0_CFG_AHB_CBCR   0x0006B024u
+#define SM8250_GCC_PCIE0_AUX_CBCR       0x0006B028u
 #define SM8250_GCC_PCIE0_PIPE_CBCR      0x0006B02Cu
 #define SM8250_GCC_PCIE0_PHY_BCR_OFF    0x0006C000u
-#define SM8250_GCC_PCIE_PHY_REFGEN_CBCR 0x0006F02Cu
+#define SM8250_GCC_PCIE_PHY_REFGEN_CBCR 0x0006F034u
 #define SM8250_GCC_DDRSS_PCIE_TBU_CBCR  0x0008D058u
 #define SM8250_GCC_AGGRE_PCIE_TBU_CBCR  0x0009000Cu
 #define SM8250_GCC_APCS_CLK_ENA_VOTE_1  0x00052008u
@@ -113,8 +117,10 @@ extern "C" {
 #define SM8250_APPS_RSC_DRV2_SIZE       0x00010000ULL
 #define SM8250_RSC_TCS_OFFSET           0x0D00u
 #define SM8250_RSC_TCS_IRQ_STS          0x0004u
+#define SM8250_RSC_TCS_IRQ_CLR          0x0008u
 #define SM8250_RSC_TCS_CTRL             0x0014u
-#define SM8250_RSC_TCS_CMD_EN           0x0018u
+#define SM8250_RSC_TCS_STATUS           0x0018u
+#define SM8250_RSC_TCS_CMD_EN           0x001Cu
 #define SM8250_RSC_TCS_CMD0_MSGID       0x0030u
 #define SM8250_RSC_TCS_CMD0_ADDR        0x0034u
 #define SM8250_RSC_TCS_CMD0_DATA        0x0038u
@@ -242,6 +248,10 @@ int sm8250_rsc_vrm_vote(struct sm8250_pcie *pcie, uint32_t vrm_addr, uint32_t mi
 int sm8250_wlan_power_rails_enable(struct sm8250_pcie *pcie, const uint8_t *cmd_db, size_t cmd_db_bytes, int enable);
 
 int sm8250_pcie_gcc_power_and_clocks(struct sm8250_pcie *pcie, int enable);
+enum sm8250_pcie_space sm8250_pcie_tlmm_find_tile(struct sm8250_pcie *pcie, unsigned pin);
+int sm8250_pcie_tlmm_config_gpio_drv(struct sm8250_pcie *pcie, enum sm8250_pcie_space tile,
+                                     unsigned pin, uint32_t func, uint32_t pull, uint32_t drv,
+                                     int output, int level);
 int sm8250_pcie_tlmm_config_gpio(struct sm8250_pcie *pcie, enum sm8250_pcie_space tile,
                                  unsigned pin, uint32_t func, uint32_t pull, int output, int level);
 int sm8250_pcie_tlmm_set_gpio(struct sm8250_pcie *pcie, enum sm8250_pcie_space tile,
