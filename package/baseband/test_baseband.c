@@ -20,6 +20,14 @@ _Static_assert(PCIE_PARF_SID_OFFSET == 0x0234u, "PARF_SID_OFFSET must be 0x234")
 _Static_assert(PCIE_PARF_BDF_TRANSLATE_CFG == 0x024Cu, "PARF_BDF_TRANSLATE_CFG must be 0x24C");
 _Static_assert(PCIE_ELBI_SYS_CTRL == 0x0004u, "ELBI_SYS_CTRL must be 0x04");
 _Static_assert(PCIE_ELBI_RDLH_LINK_UP == (1u << 15), "ELBI_RDLH_LINK_UP must be bit 15");
+_Static_assert(SM8250_TLMM_WEST_PHYS == 0x0F100000ULL, "TLMM_WEST must be 0x0F100000");
+_Static_assert(SM8250_TLMM_GPIO_ID_STATUS_OFF == 0x0010u, "TLMM GPIO_ID_STATUS must be +0x10");
+_Static_assert(SM8250_GCC_PCIE_PHY_REFGEN_CBCR == 0x0006F034u, "PCIe2 REFGEN CBCR must be 0x6F034");
+_Static_assert(SDX55_QRTR_TYPE_DEL_CLIENT == 6u, "QRTR DEL_CLIENT must be 6");
+_Static_assert(SDX55_QRTR_TYPE_RESUME_TX == 7u, "QRTR RESUME_TX must be 7");
+_Static_assert(SDX55_QRTR_TYPE_PING == 9u, "QRTR PING must be 9");
+_Static_assert(SDX55_QRTR_TYPE_NEW_LOOKUP == 10u, "QRTR NEW_LOOKUP must be 10");
+_Static_assert(SDX55_QMAP_CSUM_TRAILER_LEN == 8u, "QMAPv4 DL csum trailer must be 8 bytes");
 
 #define MOCK_SMMU_SIZE  0x4000u
 #define MOCK_BAR0_SIZE  0x10000u
@@ -33,6 +41,7 @@ struct mock_pcie2_hw {
     uint32_t conf[0x1000u / 4u];
     uint32_t gcc[0xA0000u / 4u];
     uint32_t smmu[MOCK_SMMU_SIZE / 4u];
+    uint32_t tlmm_west[0x200000u / 4u];
     uint32_t tlmm_south[0x200000u / 4u];
     uint32_t tlmm_north[0x200000u / 4u];
     uint32_t rsc[0x2000u / 4u];
@@ -40,8 +49,13 @@ struct mock_pcie2_hw {
     int gpio_levels[181];
     unsigned phy_writes;
     unsigned vrm_votes;
+    uint32_t vote_cmd_en[8];
+    uint32_t vote_cmd0_addr[8];
+    uint32_t vote_cmd0_data[8];
+    int pipe_enabled_after_phy;
     int perst_asserted_before_power;
     int regulators_enabled;
+    int regulator_disable_calls;
     int clocks_enabled;
 };
 
@@ -68,6 +82,7 @@ static uint32_t mock_pcie2_rd32(void *ctx, enum sm8250_pcie2_space space, uint32
     case SM8250_PCIE2_SPACE_CONF:       return hw->conf[off / 4u];
     case SM8250_PCIE2_SPACE_GCC:        return hw->gcc[off / 4u];
     case SM8250_PCIE2_SPACE_SMMU:       return hw->smmu[off / 4u];
+    case SM8250_PCIE2_SPACE_TLMM_WEST:  return hw->tlmm_west[off / 4u];
     case SM8250_PCIE2_SPACE_TLMM_SOUTH: return hw->tlmm_south[off / 4u];
     case SM8250_PCIE2_SPACE_TLMM_NORTH: return hw->tlmm_north[off / 4u];
     case SM8250_PCIE2_SPACE_RSC:        return hw->rsc[off / 4u];
@@ -122,6 +137,9 @@ static void mock_pcie2_wr32(void *ctx, enum sm8250_pcie2_space space, uint32_t o
             if (val & SM8250_GCC_PCIE2_MSTR_AXI_VOTE) hw->gcc[SM8250_GCC_PCIE2_MSTR_AXI_CBCR / 4u] &= ~SM8250_GCC_CBCR_CLK_OFF;
             if (val & SM8250_GCC_PCIE2_CFG_AHB_VOTE)  hw->gcc[SM8250_GCC_PCIE2_CFG_AHB_CBCR / 4u] &= ~SM8250_GCC_CBCR_CLK_OFF;
             if (val & SM8250_GCC_PCIE2_AUX_VOTE)      hw->gcc[SM8250_GCC_PCIE2_AUX_CBCR / 4u] &= ~SM8250_GCC_CBCR_CLK_OFF;
+            if ((val & SM8250_GCC_PCIE2_PIPE_VOTE) && hw->phy_writes == PCIE2_PHY_SEQ_LEN) {
+                hw->pipe_enabled_after_phy = 1;
+            }
         }
         if (off == SM8250_GCC_AGGRE_PCIE_TBU_CBCR || off == SM8250_GCC_DDRSS_PCIE_TBU_CBCR ||
             off == SM8250_GCC_PCIE_PHY_REFGEN_CBCR) {
@@ -133,6 +151,9 @@ static void mock_pcie2_wr32(void *ctx, enum sm8250_pcie2_space space, uint32_t o
     case SM8250_PCIE2_SPACE_SMMU:
         hw->smmu[off / 4u] = val;
         break;
+    case SM8250_PCIE2_SPACE_TLMM_WEST:
+        hw->tlmm_west[off / 4u] = val;
+        break;
     case SM8250_PCIE2_SPACE_TLMM_SOUTH:
         hw->tlmm_south[off / 4u] = val;
         break;
@@ -143,6 +164,11 @@ static void mock_pcie2_wr32(void *ctx, enum sm8250_pcie2_space space, uint32_t o
         hw->rsc[off / 4u] = val;
         if (off == SM8250_RSC_TCS_OFFSET + SM8250_RSC_TCS_CTRL && (val & 1u)) {
             hw->rsc[(SM8250_RSC_TCS_OFFSET + SM8250_RSC_TCS_IRQ_STS) / 4u] = 1u;
+            if (hw->vrm_votes < 8u) {
+                hw->vote_cmd_en[hw->vrm_votes] = hw->rsc[(SM8250_RSC_TCS_OFFSET + SM8250_RSC_TCS_CMD_EN) / 4u];
+                hw->vote_cmd0_addr[hw->vrm_votes] = hw->rsc[(SM8250_RSC_TCS_OFFSET + SM8250_RSC_TCS_CMD0_ADDR) / 4u];
+                hw->vote_cmd0_data[hw->vrm_votes] = hw->rsc[(SM8250_RSC_TCS_OFFSET + SM8250_RSC_TCS_CMD0_DATA) / 4u];
+            }
             hw->vrm_votes++;
         }
         break;
@@ -264,20 +290,34 @@ static void test_smmu_and_pcie2_bringup(void) {
 
     assert(sm8250_pcie2_power_rails_enable(&pcie2, hw->cmd_db, sizeof(hw->cmd_db), 1) == SM8250_PCIE2_OK);
     assert(hw->vrm_votes == 3u);
+    // Verify ldoa5 & ldoa9 use VRM (2 cmds, +0x4 enable), while cx.lvl uses ARC (1 cmd, single addr, no +0x4).
+    assert(hw->vote_cmd_en[0] == 3u && hw->vote_cmd0_addr[0] == (0x41000u + SM8250_VRM_ENABLE_OFF));
+    assert(hw->vote_cmd_en[1] == 3u && hw->vote_cmd0_addr[1] == (0x42000u + SM8250_VRM_ENABLE_OFF));
+    assert(hw->vote_cmd_en[2] == 1u && hw->vote_cmd0_addr[2] == 0x43000u && hw->vote_cmd0_data[2] == 0x100u);
+    // Shared rails must not be voted off when enable == 0.
+    assert(sm8250_pcie2_power_rails_enable(&pcie2, hw->cmd_db, sizeof(hw->cmd_db), 0) == SM8250_PCIE2_OK);
+    assert(hw->vrm_votes == 3u);
 
+    // Dynamic TLMM tile probe via GPIO_ID_STATUS (+0x10) bit0 across WEST/SOUTH/NORTH + 16mA drive strength.
+    hw->tlmm_west[(56u * SM8250_TLMM_GPIO_STRIDE + SM8250_TLMM_GPIO_ID_STATUS_OFF) / 4u] = 1u;
+    hw->tlmm_south[(3u * SM8250_TLMM_GPIO_STRIDE + SM8250_TLMM_GPIO_ID_STATUS_OFF) / 4u] = 1u;
+    hw->tlmm_north[(85u * SM8250_TLMM_GPIO_STRIDE + SM8250_TLMM_GPIO_ID_STATUS_OFF) / 4u] = 1u;
+    assert(sm8250_pcie2_tlmm_find_tile(&pcie2, 56u) == SM8250_PCIE2_SPACE_TLMM_WEST);
+    assert(sm8250_pcie2_tlmm_find_tile(&pcie2, 3u) == SM8250_PCIE2_SPACE_TLMM_SOUTH);
+    assert(sm8250_pcie2_tlmm_find_tile(&pcie2, 85u) == SM8250_PCIE2_SPACE_TLMM_NORTH);
+    assert(sm8250_pcie2_tlmm_find_tile(&pcie2, 87u) == SM8250_PCIE2_SPACE_TLMM_NORTH); // static fallback
+    assert(sm8250_pcie2_tlmm_config_gpio_drv(&pcie2, SM8250_PCIE2_SPACE_TLMM_WEST, 56u, 0u,
+                                             SM8250_TLMM_CFG_PULL_NONE, SM8250_TLMM_CFG_DRV_16MA, 1, 1) == SM8250_PCIE2_OK);
+    uint32_t cfg56 = hw->tlmm_west[(56u * SM8250_TLMM_GPIO_STRIDE + SM8250_TLMM_GPIO_CFG_OFF) / 4u];
+    assert(((cfg56 & SM8250_TLMM_CFG_DRV_MASK) >> SM8250_TLMM_CFG_DRV_SHIFT) == SM8250_TLMM_CFG_DRV_16MA);
+    assert((cfg56 & SM8250_TLMM_CFG_OE) != 0u);
+
+    // GCC clocks: PIPE_CLK must NOT be enabled yet (deferred until after QMP PHY lock).
     assert(sm8250_pcie2_gcc_power_and_clocks(&pcie2, 1) == SM8250_PCIE2_OK);
     assert((hw->gcc[SM8250_GCC_PCIE2_GDSC_OFF / 4u] & SM8250_GCC_GDSC_PWR_ON) != 0u);
-    assert((hw->gcc[SM8250_GCC_APCS_CLK_ENA_VOTE_2 / 4u] & SM8250_GCC_PCIE2_PIPE_VOTE) != 0u);
+    assert((hw->gcc[SM8250_GCC_APCS_CLK_ENA_VOTE_2 / 4u] & SM8250_GCC_PCIE2_PIPE_VOTE) == 0u);
 
-    assert(sm8250_pcie2_init(&pcie2, &ops) == SM8250_PCIE2_OK);
-    assert(hw->perst_asserted_before_power == 1);
-    assert(pcie2.link_up == 1);
-    assert(hw->phy_writes == PCIE2_PHY_SEQ_LEN);
-    assert(hw->parf[PCIE_PARF_SID_OFFSET / 4u] == SM8250_PCIE2_SMMU_SID_RC);
-    assert(hw->parf[PCIE_PARF_BDF_TRANSLATE_CFG / 4u] == (((uint32_t)SM8250_PCIE2_SMMU_SID_EP << 16) | 0x0100u));
-    assert(hw->gpio_levels[SM8250_PCIE2_GPIO_PERST] == 1);
-
-    // mdm0 errfatal & normal handshake.
+    // mdm0 errfatal & normal handshake BEFORE sm8250_pcie2_init().
     hw->gpio_levels[SM8250_MDM_GPIO_MDM2AP_ERRFATAL] = 1;
     assert(sm8250_pcie2_mdm_power_on(&pcie2, 10u) == SM8250_PCIE2_ERR_MODEM_FATAL);
     assert(sm8250_pcie2_mdm_is_errfatal(&pcie2) == 1);
@@ -285,6 +325,18 @@ static void test_smmu_and_pcie2_bringup(void) {
     hw->gpio_levels[SM8250_MDM_GPIO_MDM2AP_ERRFATAL] = 0;
     hw->gpio_levels[SM8250_MDM_GPIO_MDM2AP_STATUS] = 1;
     assert(sm8250_pcie2_mdm_power_on(&pcie2, 10u) == SM8250_PCIE2_OK);
+    assert(pcie2.mdm_ready == 1);
+
+    assert(sm8250_pcie2_init(&pcie2, &ops) == SM8250_PCIE2_OK);
+    assert(pcie2.mdm_ready == 1); // preserved across pcie2_init
+    assert(hw->perst_asserted_before_power == 1);
+    assert(pcie2.link_up == 1);
+    assert(hw->phy_writes == PCIE2_PHY_SEQ_LEN);
+    assert(hw->pipe_enabled_after_phy == 1);
+    assert((hw->gcc[SM8250_GCC_APCS_CLK_ENA_VOTE_2 / 4u] & SM8250_GCC_PCIE2_PIPE_VOTE) != 0u);
+    assert(hw->parf[PCIE_PARF_SID_OFFSET / 4u] == SM8250_PCIE2_SMMU_SID_RC);
+    assert(hw->parf[PCIE_PARF_BDF_TRANSLATE_CFG / 4u] == (((uint32_t)SM8250_PCIE2_SMMU_SID_EP << 16) | 0x0100u));
+    assert(hw->gpio_levels[SM8250_PCIE2_GPIO_PERST] == 1);
 
     assert(sm8250_pcie2_enumerate_ep(&pcie2, SDX55_DEFAULT_BDF, SDX55_PCI_VENDOR_ID, SDX55_PCI_DEVICE_ID) == SM8250_PCIE2_OK);
     assert(sm8250_pcie2_enable_ep_bar0_and_msi(&pcie2, SDX55_DEFAULT_BDF,
@@ -298,6 +350,13 @@ static void test_smmu_and_pcie2_bringup(void) {
     uint32_t msi_msg_ctrl = (hw->conf[0x50u / 4u] >> 16) & 0xFFFFu;
     assert((msi_msg_ctrl & 1u) == 1u);
     assert(((msi_msg_ctrl >> 4) & 0x7u) == 3u); // MME == MMC == 3
+
+    // Verify deinit does not disable shared TBU/REFGEN clocks or shared regulators.
+    sm8250_pcie2_deinit(&pcie2);
+    assert((hw->gcc[SM8250_GCC_AGGRE_PCIE_TBU_CBCR / 4u] & SM8250_GCC_CBCR_CLK_ENABLE) != 0u);
+    assert((hw->gcc[SM8250_GCC_DDRSS_PCIE_TBU_CBCR / 4u] & SM8250_GCC_CBCR_CLK_ENABLE) != 0u);
+    assert((hw->gcc[SM8250_GCC_PCIE_PHY_REFGEN_CBCR / 4u] & SM8250_GCC_CBCR_CLK_ENABLE) != 0u);
+    assert(hw->vrm_votes == 3u);
 
     free(hw);
 }
@@ -328,7 +387,9 @@ static void mock_bar0_wr32(void *ctx, uint32_t off, uint32_t val) {
             hw->reset_writes++;
             hw->bar0[off / 4u] &= ~SDX55_MHI_CTRL_RESET_MASK;
             hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_STATUS_OFF) / 4u] = SDX55_MHI_STATUS_READY_MASK;
-        } else if (val & SDX55_MHI_CTRL_READY_MASK) {
+        } else if (((val & SDX55_MHI_CTRL_STATE_MASK) >> SDX55_MHI_CTRL_STATE_SHIFT) == SDX55_MHI_STATE_M0) {
+            // Verify host does not set fake bit 0 in MHICTRL.
+            assert((val & 1u) == 0u);
             hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_STATUS_OFF) / 4u] =
                 (SDX55_MHI_STATE_M0 << SDX55_MHI_STATUS_STATE_SHIFT) | SDX55_MHI_STATUS_READY_MASK;
         }
@@ -421,6 +482,7 @@ static void test_mhi_sahara_qrtr_and_qmap(void) {
     struct mock_mhi_hw *hw = (struct mock_mhi_hw *)calloc(1, sizeof(*hw));
     assert(hw != NULL);
     hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_VER_OFF) / 4u] = 0x01000000u;
+    hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_CFG_OFF) / 4u] = 0x04001000u; // NHWER=4, NHWCH=16
     hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_BHI_OFFSET_REG) / 4u] = 0x0200u;
     hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_CHDBOFF_OFF) / 4u] = 0x0300u;
     hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_ERDBOFF_OFF) / 4u] = 0x0700u;
@@ -441,6 +503,38 @@ static void test_mhi_sahara_qrtr_and_qmap(void) {
     assert(sdx55_mhi_power_up(&dev) == SDX55_OK);
     assert(hw->reset_writes == 0u);
     assert(dev.mhi_state == SDX55_MHI_STATE_M0);
+
+    // Verify MHICFG preserved NHWER/NHWCH and wrote NER=9, NCH=112.
+    uint32_t mhicfg = hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_CFG_OFF) / 4u];
+    assert((mhicfg & 0xFF00FF00u) == 0x04001000u);
+    assert(((mhicfg >> 16) & 0xFFu) == SDX55_MHI_NUM_EVENT_RINGS);
+    assert((mhicfg & 0xFFu) == SDX55_MHI_MAX_CHANNELS);
+
+    // Verify MHICTRLBASE/LIMIT covers all control contexts + cmd/ev rings, and MHIDATA is disjoint.
+    uint64_t ctrl_base = (uint64_t)hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_CTRLBASE_LOWER_OFF) / 4u] |
+                         ((uint64_t)hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_CTRLBASE_HIGHER_OFF) / 4u] << 32);
+    uint64_t ctrl_limit = (uint64_t)hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_CTRLLIMIT_LOWER_OFF) / 4u] |
+                          ((uint64_t)hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_CTRLLIMIT_HIGHER_OFF) / 4u] << 32);
+    uint64_t data_base = (uint64_t)hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_DATABASE_LOWER_OFF) / 4u] |
+                         ((uint64_t)hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_DATABASE_HIGHER_OFF) / 4u] << 32);
+    uint64_t data_limit = (uint64_t)hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_DATALIMIT_LOWER_OFF) / 4u] |
+                          ((uint64_t)hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_DATALIMIT_HIGHER_OFF) / 4u] << 32);
+    assert(ctrl_base <= dev.chan_ctxt_buf.iova && ctrl_limit >= dev.chan_ctxt_buf.iova + dev.chan_ctxt_buf.size - 1u);
+    assert(ctrl_base <= dev.ev_ctxt_buf.iova && ctrl_limit >= dev.ev_ctxt_buf.iova + dev.ev_ctxt_buf.size - 1u);
+    assert(ctrl_base <= dev.cmd_ctxt_buf.iova && ctrl_limit >= dev.cmd_ctxt_buf.iova + dev.cmd_ctxt_buf.size - 1u);
+    assert(ctrl_base <= dev.cmd_ring.ring_buf.iova && ctrl_limit >= dev.cmd_ring.ring_buf.iova + dev.cmd_ring.ring_buf.size - 1u);
+    for (uint32_t i = 0u; i < SDX55_MHI_NUM_EVENT_RINGS; ++i) {
+        assert(ctrl_base <= dev.ev_rings[i].ring_buf.iova);
+        assert(ctrl_limit >= dev.ev_rings[i].ring_buf.iova + dev.ev_rings[i].ring_buf.size - 1u);
+    }
+    assert(data_base <= data_limit);
+    assert(data_limit < ctrl_base || data_base > ctrl_limit);
+
+    // PCIe link loss (0xFFFFFFFF) must NOT be misclassified as SYS_ERR.
+    uint32_t saved_st = hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_STATUS_OFF) / 4u];
+    hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_STATUS_OFF) / 4u] = 0xFFFFFFFFu;
+    assert(sdx55_mhi_is_syserr(&dev) == 0);
+    hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_STATUS_OFF) / 4u] = saved_st;
 
     // SYS_ERR -> is_syserr == 1 and power_up DOES issue MHICTRL.RESET.
     hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_STATUS_OFF) / 4u] |= SDX55_MHI_STATUS_SYSERR_MASK;
@@ -534,24 +628,55 @@ static void test_mhi_sahara_qrtr_and_qmap(void) {
     }
     // Ring is now full; without TX_COMP it returns NOMEM.
     assert(sdx55_mhi_send_chan(&dev, SDX55_MHI_CHAN_IP_HW0_OUT, qmap1, qlen1) == SDX55_ERR_NOMEM);
-    // Inject one TX_COMP on ER7 -> next send reclaims and succeeds!
+    // Inject two consecutive TX_COMPs on ER7 -> verify both are reclaimed without skipping and ev_c[7].rp is untouched!
     struct sdx55_mhi_ring *er7 = &dev.ev_rings[7];
+    struct sdx55_mhi_ev_ctxt *ev_c = (struct sdx55_mhi_ev_ctxt *)dev.ev_ctxt_buf.cpu;
+    uint64_t initial_er7_rp = ev_c[7].rp;
     struct sdx55_mhi_tre *ev7 = (struct sdx55_mhi_tre *)er7->ring_buf.cpu;
-    ev7[er7->rp_idx].dword1 = (SDX55_MHI_CHAN_IP_HW0_OUT << 24) |
-                              (SDX55_MHI_TRE_TYPE_TX_COMP << SDX55_MHI_TRE_TYPE_SHIFT);
+    size_t s0 = er7->rp_idx;
+    size_t s1 = (er7->rp_idx + 1u) % er7->nelem;
+    ev7[s0].dword1 = (SDX55_MHI_CHAN_IP_HW0_OUT << 24) |
+                     (SDX55_MHI_TRE_TYPE_TX_COMP << SDX55_MHI_TRE_TYPE_SHIFT);
+    ev7[s1].dword1 = (SDX55_MHI_CHAN_IP_HW0_OUT << 24) |
+                     (SDX55_MHI_TRE_TYPE_TX_COMP << SDX55_MHI_TRE_TYPE_SHIFT);
     assert(sdx55_mhi_send_chan(&dev, SDX55_MHI_CHAN_IP_HW0_OUT, qmap1, qlen1) == SDX55_OK);
+    assert(sdx55_mhi_send_chan(&dev, SDX55_MHI_CHAN_IP_HW0_OUT, qmap1, qlen1) == SDX55_OK);
+    assert(ev_c[7].rp == initial_er7_rp); // host must never overwrite ev_c[er].rp
+    assert(er7->rp_idx == (s1 + 1u) % er7->nelem);
 
-    // QMAPv4 RX with CSUM_FLAG (0x40) + 4-byte checksum trailer.
-    uint8_t csum_rx[32];
-    memset(csum_rx, 0, sizeof(csum_rx));
-    csum_rx[0] = SDX55_QMAP_CSUM_FLAG | 3u;
-    csum_rx[1] = 2u;
-    csum_rx[2] = 0u;
-    csum_rx[3] = 28u; // 21B IP + 3B pad + 4B csum trailer
-    csum_rx[4] = 0x45u;
+    // Test SYS_ERR recovery clears configured/started/rp_idx/wp_idx on channel rings.
+    hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_STATUS_OFF) / 4u] |= SDX55_MHI_STATUS_SYSERR_MASK;
+    assert(sdx55_mhi_power_up(&dev) == SDX55_OK);
+    assert(dev.chan_rings[SDX55_MHI_CHAN_IP_HW0_OUT].configured == 0);
+    assert(dev.chan_rings[SDX55_MHI_CHAN_IP_HW0_OUT].started == 0);
+    assert(dev.chan_rings[SDX55_MHI_CHAN_IP_HW0_OUT].rp_idx == 0u);
+    assert(dev.chan_rings[SDX55_MHI_CHAN_IP_HW0_OUT].wp_idx == 0u);
+    assert(sdx55_mhi_setup_ip_hw0_rings(&dev) == SDX55_OK);
+    assert(sdx55_mhi_start_channel(&dev, SDX55_MHI_CHAN_IP_HW0_OUT) == SDX55_OK);
+
+    // QMAPv4 RX: bit 0x40 (QMAPv5 NEXT_HDR) must NOT be treated as QMAPv4 DL csum flag.
+    uint8_t plain_rx[28];
+    memset(plain_rx, 0, sizeof(plain_rx));
+    plain_rx[0] = SDX55_QMAP_NEXT_HDR_FLAG | 3u;
+    plain_rx[1] = 2u;
+    plain_rx[2] = 0u;
+    plain_rx[3] = 24u; // 21B IP + 3B pad (no DL csum trailer)
+    plain_rx[4] = 0x45u;
     struct qmap_rx_capture cap;
     memset(&cap, 0, sizeof(cap));
-    assert(sdx55_qmap_decode_iter(csum_rx, 32u, capture_qmap_ip, &cap) == 1);
+    assert(sdx55_qmap_decode_iter(plain_rx, 28u, capture_qmap_ip, &cap) == 1);
+    assert(cap.count == 1 && cap.mux[0] == 2u && cap.ver[0] == 4u && cap.len[0] == 21u);
+
+    // QMAPv4 RX with 8-byte DL checksum trailer (explicit has_dl_csum=1).
+    uint8_t csum_rx[36];
+    memset(csum_rx, 0, sizeof(csum_rx));
+    csum_rx[0] = 3u;
+    csum_rx[1] = 2u;
+    csum_rx[2] = 0u;
+    csum_rx[3] = 32u; // 21B IP + 3B pad + 8B QMAPv4 DL csum trailer
+    csum_rx[4] = 0x45u;
+    memset(&cap, 0, sizeof(cap));
+    assert(sdx55_qmap_decode_iter_ex(csum_rx, 36u, 1, capture_qmap_ip, &cap) == 1);
     assert(cap.count == 1 && cap.mux[0] == 2u && cap.ver[0] == 4u && cap.len[0] == 21u);
 
     sdx55_mhi_deinit(&dev);

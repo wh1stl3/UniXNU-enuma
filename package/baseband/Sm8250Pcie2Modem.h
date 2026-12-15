@@ -54,14 +54,20 @@ extern "C" {
 #define SM8250_PCIE2_SMMU_SID_RC        0x1D00u
 #define SM8250_PCIE2_SMMU_SID_EP        0x1D01u
 
-// Kona TLMM south & north tiles (sm8250.dtsi: south=0x0f500000, north=0x0f900000).
+// Kona TLMM west, south & north tiles (sm8250.dtsi: west=0x0f100000, south=0x0f500000, north=0x0f900000).
+#define SM8250_TLMM_WEST_PHYS           0x0F100000ULL
 #define SM8250_TLMM_SOUTH_PHYS          0x0F500000ULL
 #define SM8250_TLMM_NORTH_PHYS          0x0F900000ULL
 #define SM8250_TLMM_TILE_SIZE           0x00300000ULL
 #define SM8250_TLMM_GPIO_STRIDE         0x1000u
 #define SM8250_TLMM_GPIO_CFG_OFF        0x0000u
 #define SM8250_TLMM_GPIO_IN_OUT_OFF     0x0004u
+#define SM8250_TLMM_GPIO_ID_STATUS_OFF  0x0010u
 #define SM8250_TLMM_CFG_OE              (1u << 9)
+#define SM8250_TLMM_CFG_DRV_SHIFT       6u
+#define SM8250_TLMM_CFG_DRV_MASK        (0x7u << SM8250_TLMM_CFG_DRV_SHIFT)
+#define SM8250_TLMM_CFG_DRV_2MA         0u
+#define SM8250_TLMM_CFG_DRV_16MA        7u
 #define SM8250_TLMM_CFG_FUNC_MASK       (0xFu << 2)
 #define SM8250_TLMM_CFG_PULL_NONE       0u
 #define SM8250_TLMM_CFG_PULL_DOWN       1u
@@ -109,7 +115,7 @@ extern "C" {
 #define SM8250_GCC_PCIE2_AUX_CMD_RCGR   0x00006038u
 #define SM8250_GCC_PCIE2_PHY_BCR_OFF    0x0001F01Cu
 #define SM8250_GCC_APCS_CLK_ENA_VOTE_2  0x00052010u
-#define SM8250_GCC_PCIE_PHY_REFGEN_CBCR 0x0006F02Cu
+#define SM8250_GCC_PCIE_PHY_REFGEN_CBCR 0x0006F034u
 #define SM8250_GCC_DDRSS_PCIE_TBU_CBCR  0x0008D058u
 #define SM8250_GCC_AGGRE_PCIE_TBU_CBCR  0x0009000Cu
 
@@ -198,6 +204,7 @@ enum sm8250_pcie2_space {
     SM8250_PCIE2_SPACE_CONF,
     SM8250_PCIE2_SPACE_GCC,
     SM8250_PCIE2_SPACE_SMMU,
+    SM8250_PCIE2_SPACE_TLMM_WEST,
     SM8250_PCIE2_SPACE_TLMM_SOUTH,
     SM8250_PCIE2_SPACE_TLMM_NORTH,
     SM8250_PCIE2_SPACE_RSC,
@@ -231,9 +238,14 @@ struct sm8250_pcie2_modem {
 
 int sm8250_pcie2_cmd_db_lookup_addr(const uint8_t *db, size_t db_bytes, const char *name, uint32_t *out_addr);
 int sm8250_pcie2_rsc_vrm_vote(struct sm8250_pcie2_modem *pcie, uint32_t vrm_addr, uint32_t millivolts, int enable);
+int sm8250_pcie2_rsc_arc_vote(struct sm8250_pcie2_modem *pcie, uint32_t arc_addr, uint32_t corner_level);
 int sm8250_pcie2_power_rails_enable(struct sm8250_pcie2_modem *pcie, const uint8_t *cmd_db, size_t cmd_db_bytes, int enable);
 
 int sm8250_pcie2_gcc_power_and_clocks(struct sm8250_pcie2_modem *pcie, int enable);
+enum sm8250_pcie2_space sm8250_pcie2_tlmm_find_tile(struct sm8250_pcie2_modem *pcie, unsigned pin);
+int sm8250_pcie2_tlmm_config_gpio_drv(struct sm8250_pcie2_modem *pcie, enum sm8250_pcie2_space tile,
+                                      unsigned pin, uint32_t func, uint32_t pull, uint32_t drv,
+                                      int output, int level);
 int sm8250_pcie2_tlmm_config_gpio(struct sm8250_pcie2_modem *pcie, enum sm8250_pcie2_space tile,
                                   unsigned pin, uint32_t func, uint32_t pull, int output, int level);
 int sm8250_pcie2_tlmm_set_gpio(struct sm8250_pcie2_modem *pcie, enum sm8250_pcie2_space tile,

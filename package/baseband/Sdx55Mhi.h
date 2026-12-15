@@ -44,7 +44,6 @@ extern "C" {
 #define SDX55_MHI_DATALIMIT_LOWER_OFF   0x00A0u
 #define SDX55_MHI_DATALIMIT_HIGHER_OFF  0x00A4u
 
-#define SDX55_MHI_CTRL_READY_MASK       (1u << 0)
 #define SDX55_MHI_CTRL_RESET_MASK       (1u << 1)
 #define SDX55_MHI_CTRL_STATE_SHIFT      8u
 #define SDX55_MHI_CTRL_STATE_MASK       (0xFFu << SDX55_MHI_CTRL_STATE_SHIFT)
@@ -150,7 +149,7 @@ enum sdx55_mhi_ee {
 #define SDX55_SAHARA_CMD_MEMORY_DEBUG64 0x10u
 #define SDX55_SAHARA_CMD_READ_DATA_64   0x12u
 
-// QRTR v1 constants.
+// QRTR v1 constants (aligned with Linux include/uapi/linux/qrtr.h).
 #define SDX55_QRTR_VERSION_1            1u
 #define SDX55_QRTR_PORT_CTRL            0xFFFFFFFEu
 #define SDX55_QRTR_TYPE_DATA            1u
@@ -158,8 +157,10 @@ enum sdx55_mhi_ee {
 #define SDX55_QRTR_TYPE_BYE             3u
 #define SDX55_QRTR_TYPE_NEW_SERVER      4u
 #define SDX55_QRTR_TYPE_DEL_SERVER      5u
-#define SDX55_QRTR_TYPE_NEW_LOOKUP      7u
-#define SDX55_QRTR_TYPE_DEL_CLIENT      9u
+#define SDX55_QRTR_TYPE_DEL_CLIENT      6u
+#define SDX55_QRTR_TYPE_RESUME_TX       7u
+#define SDX55_QRTR_TYPE_PING            9u
+#define SDX55_QRTR_TYPE_NEW_LOOKUP      10u
 #define SDX55_QRTR_HDR_SIZE             32u
 #define SDX55_QRTR_CTRL_PKT_SIZE        20u
 
@@ -182,9 +183,9 @@ enum sdx55_mhi_ee {
 
 // QMAP / QMAPv4 framing constants.
 #define SDX55_QMAP_HDR_SIZE             4u
-#define SDX55_QMAP_V4_CSUM_SIZE         4u
+#define SDX55_QMAP_CSUM_TRAILER_LEN     8u
 #define SDX55_QMAP_CMD_FLAG             0x80u
-#define SDX55_QMAP_CSUM_FLAG            0x40u
+#define SDX55_QMAP_NEXT_HDR_FLAG        0x40u
 #define SDX55_QMAP_PAD_MASK             0x3Fu
 #define SDX55_QMAP_MAX_PKT_SIZE         32768u
 
@@ -363,6 +364,8 @@ int sdx55_qrtr_core_services_ready(const struct sdx55_mhi_modem *dev);
 // QMAP / QMAPv4 / raw-IP framing for IP_HW0 (chan 100/101).
 int sdx55_qmap_encode(uint8_t *out, size_t cap, size_t *out_len,
                       uint32_t mux_id, const uint8_t *ip_pkt, uint32_t ip_len);
+int sdx55_qmap_decode_iter_ex(const uint8_t *buf, size_t len, int has_dl_csum,
+                              sdx55_qmap_ip_fn on_ip, void *ctx);
 int sdx55_qmap_decode_iter(const uint8_t *buf, size_t len, sdx55_qmap_ip_fn on_ip, void *ctx);
 
 #ifdef __cplusplus

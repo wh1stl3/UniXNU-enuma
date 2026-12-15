@@ -8,6 +8,37 @@
 #define SDX55_IPCR_BUF_SIZE     4096u
 #define SDX55_IP_HW0_BUF_SIZE   32768u
 
+static void dma_zero(void *dst, size_t n) {
+    volatile uint8_t *p = (volatile uint8_t *)dst;
+    for (size_t i = 0u; i < n; ++i) {
+        p[i] = 0u;
+    }
+}
+
+static void dma_copy_to(void *dst, const void *src, size_t n) {
+    volatile uint8_t *d = (volatile uint8_t *)dst;
+    const uint8_t *s = (const uint8_t *)src;
+    for (size_t i = 0u; i < n; ++i) {
+        d[i] = s[i];
+    }
+}
+
+static void dma_copy_from(void *dst, const void *src, size_t n) {
+    uint8_t *d = (uint8_t *)dst;
+    const volatile uint8_t *s = (const volatile uint8_t *)src;
+    for (size_t i = 0u; i < n; ++i) {
+        d[i] = s[i];
+    }
+}
+
+static void extend_iova_range(uint64_t *lo, uint64_t *hi, const struct sdx55_dma_buf *b) {
+    if (!b || b->size == 0u) return;
+    uint64_t start = b->iova;
+    uint64_t end = b->iova + (uint64_t)b->size - 1u;
+    if (start < *lo) *lo = start;
+    if (end > *hi) *hi = end;
+}
+
 static uint16_t rd_be16(const uint8_t *p) {
     return (uint16_t)(((uint16_t)p[0] << 8) | (uint16_t)p[1]);
 }
@@ -76,7 +107,7 @@ static int alloc_ring(struct sdx55_mhi_modem *dev, struct sdx55_mhi_ring *ring,
     size_t meta_bytes = with_pkt_meta ? (nelem * sizeof(struct sdx55_dma_buf)) : 0u;
     int rc = dev->ops->dma_alloc(dev->ops->ctx, tre_bytes + meta_bytes, &ring->ring_buf);
     if (rc != SDX55_OK) return rc;
-    memset(ring->ring_buf.cpu, 0, tre_bytes + meta_bytes);
+    dma_zero(ring->ring_buf.cpu, tre_bytes + meta_bytes);
     ring->nelem = nelem;
     ring->wp_idx = 0u;
     ring->rp_idx = 0u;
@@ -93,14 +124,17 @@ static void ring_doorbell(const struct sdx55_mhi_modem *dev, uint32_t db_off, ui
     bar0_wr32(dev, db_off, (uint32_t)(val & 0xFFFFFFFFu));
 }
 
+// Per MHI v1.0, the device owns ev_c[er].rp after initialization; host only advances
+// local rp_idx, updates ev_c[er].wp and rings ERDB to replenish event slots.
 static void advance_er_rp(struct sdx55_mhi_modem *dev, uint32_t er_idx, size_t next_rp_idx) {
     struct sdx55_mhi_ring *er = &dev->ev_rings[er_idx];
     struct sdx55_mhi_ev_ctxt *ev_c = (struct sdx55_mhi_ev_ctxt *)dev->ev_ctxt_buf.cpu;
     er->rp_idx = next_rp_idx % er->nelem;
     size_t next_wp_idx = (er->rp_idx + er->nelem - 1u) % er->nelem;
-    ev_c[er_idx].rp = er->ring_buf.iova + er->rp_idx * sizeof(struct sdx55_mhi_tre);
-    ev_c[er_idx].wp = er->ring_buf.iova + next_wp_idx * sizeof(struct sdx55_mhi_tre);
-    ring_doorbell(dev, er->db_off, ev_c[er_idx].wp);
+    er->wp_idx = next_wp_idx;
+    uint64_t next_wp = er->ring_buf.iova + next_wp_idx * sizeof(struct sdx55_mhi_tre);
+    ev_c[er_idx].wp = next_wp;
+    ring_doorbell(dev, er->db_off, next_wp);
 }
 
 int sdx55_mhi_init(struct sdx55_mhi_modem *dev, const struct sdx55_bus_ops *ops, uint32_t mhi_base) {
@@ -131,16 +165,16 @@ int sdx55_mhi_init(struct sdx55_mhi_modem *dev, const struct sdx55_bus_ops *ops,
     int rc = ops->dma_alloc(ops->ctx, SDX55_MHI_MAX_CHANNELS * sizeof(struct sdx55_mhi_chan_ctxt),
                             &dev->chan_ctxt_buf);
     if (rc != SDX55_OK) goto fail;
-    memset(dev->chan_ctxt_buf.cpu, 0, dev->chan_ctxt_buf.size);
+    dma_zero(dev->chan_ctxt_buf.cpu, dev->chan_ctxt_buf.size);
 
     rc = ops->dma_alloc(ops->ctx, SDX55_MHI_NUM_EVENT_RINGS * sizeof(struct sdx55_mhi_ev_ctxt),
                         &dev->ev_ctxt_buf);
     if (rc != SDX55_OK) goto fail;
-    memset(dev->ev_ctxt_buf.cpu, 0, dev->ev_ctxt_buf.size);
+    dma_zero(dev->ev_ctxt_buf.cpu, dev->ev_ctxt_buf.size);
 
     rc = ops->dma_alloc(ops->ctx, sizeof(struct sdx55_mhi_cmd_ctxt), &dev->cmd_ctxt_buf);
     if (rc != SDX55_OK) goto fail;
-    memset(dev->cmd_ctxt_buf.cpu, 0, dev->cmd_ctxt_buf.size);
+    dma_zero(dev->cmd_ctxt_buf.cpu, dev->cmd_ctxt_buf.size);
 
     rc = alloc_ring(dev, &dev->cmd_ring, SDX55_MHI_CTRL_RING_ELEMENTS, 0);
     if (rc != SDX55_OK) goto fail;
@@ -165,6 +199,8 @@ int sdx55_mhi_init(struct sdx55_mhi_modem *dev, const struct sdx55_bus_ops *ops,
         ev_c[i].rlen = dev->ev_rings[i].nelem * sizeof(struct sdx55_mhi_tre);
         ev_c[i].rp = ev_c[i].rbase;
         ev_c[i].wp = ev_c[i].rbase + (dev->ev_rings[i].nelem - 1u) * sizeof(struct sdx55_mhi_tre);
+        dev->ev_rings[i].rp_idx = 0u;
+        dev->ev_rings[i].wp_idx = dev->ev_rings[i].nelem - 1u;
     }
 
     dev->initialized = 1;
@@ -197,7 +233,48 @@ void sdx55_mhi_deinit(struct sdx55_mhi_modem *dev) {
 int sdx55_mhi_is_syserr(const struct sdx55_mhi_modem *dev) {
     if (!dev || !dev->initialized) return 0;
     uint32_t st = bar0_rd32(dev, dev->mhi_base + SDX55_MHI_STATUS_OFF);
+    if (st == 0xFFFFFFFFu) return 0; // PCIe link lost / unmapped BAR0, not MHI SYS_ERR
     return (st & SDX55_MHI_STATUS_SYSERR_MASK) != 0u;
+}
+
+static void reset_rings_for_syserr_recovery(struct sdx55_mhi_modem *dev) {
+    for (uint32_t i = 0u; i < SDX55_MHI_MAX_CHANNELS; ++i) {
+        if (dev->chan_rings[i].configured) {
+            free_ring(dev, &dev->chan_rings[i]);
+        } else {
+            dev->chan_rings[i].configured = 0;
+            dev->chan_rings[i].started = 0;
+            dev->chan_rings[i].rp_idx = 0u;
+            dev->chan_rings[i].wp_idx = 0u;
+        }
+    }
+    if (dev->chan_ctxt_buf.cpu) {
+        dma_zero(dev->chan_ctxt_buf.cpu, dev->chan_ctxt_buf.size);
+    }
+    if (dev->cmd_ring.ring_buf.cpu) {
+        dma_zero(dev->cmd_ring.ring_buf.cpu, dev->cmd_ring.ring_buf.size);
+    }
+    dev->cmd_ring.rp_idx = 0u;
+    dev->cmd_ring.wp_idx = 0u;
+    struct sdx55_mhi_cmd_ctxt *cmd_c = (struct sdx55_mhi_cmd_ctxt *)dev->cmd_ctxt_buf.cpu;
+    if (cmd_c) {
+        cmd_c->rbase = dev->cmd_ring.ring_buf.iova;
+        cmd_c->rlen = dev->cmd_ring.nelem * sizeof(struct sdx55_mhi_tre);
+        cmd_c->rp = cmd_c->rbase;
+        cmd_c->wp = cmd_c->rbase;
+    }
+    struct sdx55_mhi_ev_ctxt *ev_c = (struct sdx55_mhi_ev_ctxt *)dev->ev_ctxt_buf.cpu;
+    for (uint32_t i = 0u; i < SDX55_MHI_NUM_EVENT_RINGS; ++i) {
+        if (dev->ev_rings[i].ring_buf.cpu) {
+            dma_zero(dev->ev_rings[i].ring_buf.cpu, dev->ev_rings[i].ring_buf.size);
+        }
+        dev->ev_rings[i].rp_idx = 0u;
+        dev->ev_rings[i].wp_idx = dev->ev_rings[i].nelem - 1u;
+        if (ev_c) {
+            ev_c[i].rp = ev_c[i].rbase;
+            ev_c[i].wp = ev_c[i].rbase + (dev->ev_rings[i].nelem - 1u) * sizeof(struct sdx55_mhi_tre);
+        }
+    }
 }
 
 int sdx55_mhi_reset_and_ready(struct sdx55_mhi_modem *dev) {
@@ -205,15 +282,18 @@ int sdx55_mhi_reset_and_ready(struct sdx55_mhi_modem *dev) {
     if (rc != SDX55_OK || !dev->initialized) return SDX55_ERR_STATE;
 
     uint32_t st = bar0_rd32(dev, dev->mhi_base + SDX55_MHI_STATUS_OFF);
+    if (st == 0xFFFFFFFFu) return SDX55_ERR_IO;
     if (st & SDX55_MHI_STATUS_SYSERR_MASK) {
         bar0_wr32(dev, dev->mhi_base + SDX55_MHI_CTRL_OFF, SDX55_MHI_CTRL_RESET_MASK);
+        reset_rings_for_syserr_recovery(dev);
     }
 
     int ready_ok = 0;
     for (unsigned i = 0u; i < SDX55_MHI_POLL_LIMIT; ++i) {
         st = bar0_rd32(dev, dev->mhi_base + SDX55_MHI_STATUS_OFF);
         uint32_t ctrl = bar0_rd32(dev, dev->mhi_base + SDX55_MHI_CTRL_OFF);
-        if ((ctrl & SDX55_MHI_CTRL_RESET_MASK) == 0u &&
+        if (st != 0xFFFFFFFFu && ctrl != 0xFFFFFFFFu &&
+            (ctrl & SDX55_MHI_CTRL_RESET_MASK) == 0u &&
             (st & SDX55_MHI_STATUS_READY_MASK) != 0u &&
             (st & SDX55_MHI_STATUS_SYSERR_MASK) == 0u) {
             ready_ok = 1;
@@ -224,8 +304,32 @@ int sdx55_mhi_reset_and_ready(struct sdx55_mhi_modem *dev) {
     if (!ready_ok) return SDX55_ERR_TIMEOUT;
 
     uint64_t ctrl_base = dev->chan_ctxt_buf.iova;
-    uint64_t ctrl_limit = dev->cmd_ring.ring_buf.iova + dev->cmd_ring.ring_buf.size - 1u;
-    if (dev->ev_ctxt_buf.iova < ctrl_base) ctrl_base = dev->ev_ctxt_buf.iova;
+    uint64_t ctrl_limit = dev->chan_ctxt_buf.iova + (uint64_t)dev->chan_ctxt_buf.size - 1u;
+    extend_iova_range(&ctrl_base, &ctrl_limit, &dev->ev_ctxt_buf);
+    extend_iova_range(&ctrl_base, &ctrl_limit, &dev->cmd_ctxt_buf);
+    extend_iova_range(&ctrl_base, &ctrl_limit, &dev->cmd_ring.ring_buf);
+    for (uint32_t i = 0u; i < SDX55_MHI_NUM_EVENT_RINGS; ++i) {
+        extend_iova_range(&ctrl_base, &ctrl_limit, &dev->ev_rings[i].ring_buf);
+    }
+
+    // Choose MHIDATABASE/LIMIT strictly disjoint from [ctrl_base, ctrl_limit].
+    uint64_t data_base = 0ULL;
+    uint64_t data_limit = 0xFFFFFFFFULL;
+    if (ctrl_limit < 0xFFFFFFFFULL) {
+        if ((0xFFFFFFFFULL - ctrl_limit) >= ctrl_base) {
+            data_base = ctrl_limit + 1ULL;
+            data_limit = 0xFFFFFFFFULL;
+        } else {
+            data_base = 0ULL;
+            data_limit = ctrl_base - 1ULL;
+        }
+    } else if (ctrl_limit < 0xFFFFFFFFFFFFFFFFULL) {
+        data_base = ctrl_limit + 1ULL;
+        data_limit = 0xFFFFFFFFFFFFFFFFULL;
+    } else {
+        data_base = 0ULL;
+        data_limit = (ctrl_base > 0ULL) ? (ctrl_base - 1ULL) : 0ULL;
+    }
 
     bar0_wr32(dev, dev->mhi_base + SDX55_MHI_CCABAP_LOWER_OFF, (uint32_t)dev->chan_ctxt_buf.iova);
     bar0_wr32(dev, dev->mhi_base + SDX55_MHI_CCABAP_HIGHER_OFF, (uint32_t)(dev->chan_ctxt_buf.iova >> 32));
@@ -237,15 +341,19 @@ int sdx55_mhi_reset_and_ready(struct sdx55_mhi_modem *dev) {
     bar0_wr32(dev, dev->mhi_base + SDX55_MHI_CTRLBASE_HIGHER_OFF, (uint32_t)(ctrl_base >> 32));
     bar0_wr32(dev, dev->mhi_base + SDX55_MHI_CTRLLIMIT_LOWER_OFF, (uint32_t)ctrl_limit);
     bar0_wr32(dev, dev->mhi_base + SDX55_MHI_CTRLLIMIT_HIGHER_OFF, (uint32_t)(ctrl_limit >> 32));
-    bar0_wr32(dev, dev->mhi_base + SDX55_MHI_DATABASE_LOWER_OFF, 0x00000000u);
-    bar0_wr32(dev, dev->mhi_base + SDX55_MHI_DATABASE_HIGHER_OFF, 0u);
-    bar0_wr32(dev, dev->mhi_base + SDX55_MHI_DATALIMIT_LOWER_OFF, 0xFFFFFFFFu);
-    bar0_wr32(dev, dev->mhi_base + SDX55_MHI_DATALIMIT_HIGHER_OFF, 0u);
+    bar0_wr32(dev, dev->mhi_base + SDX55_MHI_DATABASE_LOWER_OFF, (uint32_t)data_base);
+    bar0_wr32(dev, dev->mhi_base + SDX55_MHI_DATABASE_HIGHER_OFF, (uint32_t)(data_base >> 32));
+    bar0_wr32(dev, dev->mhi_base + SDX55_MHI_DATALIMIT_LOWER_OFF, (uint32_t)data_limit);
+    bar0_wr32(dev, dev->mhi_base + SDX55_MHI_DATALIMIT_HIGHER_OFF, (uint32_t)(data_limit >> 32));
 
-    uint32_t cfg = (SDX55_MHI_NUM_EVENT_RINGS << 16) | 0x0001u;
+    // RMW MHICFG (0x10): preserve hardware NHWER [31:24] and NHWCH [15:8], set NER and NCH.
+    uint32_t cfg = bar0_rd32(dev, dev->mhi_base + SDX55_MHI_CFG_OFF);
+    cfg = (cfg & 0xFF00FF00u) |
+          (((uint32_t)SDX55_MHI_NUM_EVENT_RINGS & 0xFFu) << 16) |
+          ((uint32_t)SDX55_MHI_MAX_CHANNELS & 0xFFu);
     bar0_wr32(dev, dev->mhi_base + SDX55_MHI_CFG_OFF, cfg);
     bar0_wr32(dev, dev->mhi_base + SDX55_MHI_CTRL_OFF,
-              (SDX55_MHI_STATE_M0 << SDX55_MHI_CTRL_STATE_SHIFT) | SDX55_MHI_CTRL_READY_MASK);
+              (SDX55_MHI_STATE_M0 << SDX55_MHI_CTRL_STATE_SHIFT));
 
     for (unsigned i = 0u; i < SDX55_MHI_POLL_LIMIT; ++i) {
         st = bar0_rd32(dev, dev->mhi_base + SDX55_MHI_STATUS_OFF);
@@ -284,7 +392,7 @@ int sdx55_bhi_load_image(struct sdx55_mhi_modem *dev, const void *image, size_t 
     struct sdx55_dma_buf img_buf = { 0 };
     rc = dev->ops->dma_alloc(dev->ops->ctx, size, &img_buf);
     if (rc != SDX55_OK) return rc;
-    memcpy(img_buf.cpu, image, size);
+    dma_copy_to(img_buf.cpu, image, size);
 
     bar0_wr32(dev, dev->bhi_base + SDX55_BHI_IMGADDR_LOW_OFF, (uint32_t)img_buf.iova);
     bar0_wr32(dev, dev->bhi_base + SDX55_BHI_IMGADDR_HIGH_OFF, (uint32_t)(img_buf.iova >> 32));
@@ -440,7 +548,7 @@ static int setup_one_channel(struct sdx55_mhi_modem *dev, uint32_t chan, uint32_
             free_ring(dev, ring);
             return rc;
         }
-        memset(ring->pkt_bufs[i].cpu, 0, buf_sz);
+        dma_zero(ring->pkt_bufs[i].cpu, buf_sz);
         if (dir == SDX55_MHI_CH_TYPE_INBOUND) {
             tres[i].ptr = ring->pkt_bufs[i].iova;
             tres[i].dword0 = (uint32_t)buf_sz;
@@ -512,13 +620,13 @@ int sdx55_mhi_start_channel(struct sdx55_mhi_modem *dev, uint32_t chan) {
     struct sdx55_mhi_tre *ev_tres = (struct sdx55_mhi_tre *)er0->ring_buf.cpu;
     for (unsigned poll = 0u; poll < SDX55_MHI_POLL_LIMIT; ++poll) {
         for (size_t e = 0u; e < er0->nelem; ++e) {
-            size_t slot = (er0->rp_idx + e) % er0->nelem;
+            size_t slot = er0->rp_idx;
             uint32_t d1 = ev_tres[slot].dword1;
             uint32_t type = (d1 >> SDX55_MHI_TRE_TYPE_SHIFT) & 0xFFu;
             if (type == 0u) break;
             ev_tres[slot].dword1 = 0u;
+            advance_er_rp(dev, 0u, slot + 1u);
             if (type == SDX55_MHI_TRE_TYPE_CMD_COMP) {
-                advance_er_rp(dev, 0u, slot + 1u);
                 struct sdx55_mhi_chan_ctxt *ch_c = (struct sdx55_mhi_chan_ctxt *)dev->chan_ctxt_buf.cpu;
                 ch_c[chan].chcfg = SDX55_MHI_CH_STATE_RUNNING;
                 dev->chan_rings[chan].started = 1;
@@ -527,8 +635,6 @@ int sdx55_mhi_start_channel(struct sdx55_mhi_modem *dev, uint32_t chan) {
                 }
                 return SDX55_OK;
             }
-            // Clear non-target event (e.g. STATE_CHG / EE_CHG) and advance ER0 RP.
-            advance_er_rp(dev, 0u, slot + 1u);
         }
         delay_ms(dev, 2u);
     }
@@ -542,7 +648,7 @@ static void reclaim_outbound_tx(struct sdx55_mhi_modem *dev, uint32_t chan) {
 
     struct sdx55_mhi_tre *ev_tres = (struct sdx55_mhi_tre *)er->ring_buf.cpu;
     for (size_t e = 0u; e < er->nelem; ++e) {
-        size_t slot = (er->rp_idx + e) % er->nelem;
+        size_t slot = er->rp_idx;
         uint32_t d1 = ev_tres[slot].dword1;
         uint32_t type = (d1 >> SDX55_MHI_TRE_TYPE_SHIFT) & 0xFFu;
         uint32_t ev_chan = (d1 >> 24) & 0xFFu;
@@ -551,6 +657,8 @@ static void reclaim_outbound_tx(struct sdx55_mhi_modem *dev, uint32_t chan) {
             ev_tres[slot].dword1 = 0u;
             ring->rp_idx = (ring->rp_idx + 1u) % ring->nelem;
             advance_er_rp(dev, ring->er_index, slot + 1u);
+        } else {
+            break;
         }
     }
 }
@@ -573,7 +681,7 @@ int sdx55_mhi_send_chan(struct sdx55_mhi_modem *dev, uint32_t chan, const void *
     size_t idx = ring->wp_idx;
     if (len > ring->pkt_bufs[idx].size) return SDX55_ERR_NOMEM;
 
-    memcpy(ring->pkt_bufs[idx].cpu, buf, len);
+    dma_copy_to(ring->pkt_bufs[idx].cpu, buf, len);
     struct sdx55_mhi_tre *tres = (struct sdx55_mhi_tre *)ring->ring_buf.cpu;
     tres[idx].ptr = ring->pkt_bufs[idx].iova;
     tres[idx].dword0 = (uint32_t)len;
@@ -602,7 +710,7 @@ int sdx55_mhi_poll_chan_rx(struct sdx55_mhi_modem *dev, uint32_t chan, uint32_t 
 
     struct sdx55_mhi_tre *ev_tres = (struct sdx55_mhi_tre *)er->ring_buf.cpu;
     for (size_t e = 0u; e < er->nelem; ++e) {
-        size_t slot = (er->rp_idx + e) % er->nelem;
+        size_t slot = er->rp_idx;
         uint32_t d1 = ev_tres[slot].dword1;
         uint32_t type = (d1 >> SDX55_MHI_TRE_TYPE_SHIFT) & 0xFFu;
         uint32_t ev_chan = (d1 >> 24) & 0xFFu;
@@ -620,7 +728,7 @@ int sdx55_mhi_poll_chan_rx(struct sdx55_mhi_modem *dev, uint32_t chan, uint32_t 
             if (len > cap || len > in_ring->pkt_bufs[pkt_idx].size) {
                 return SDX55_ERR_NOMEM;
             }
-            memcpy(out, in_ring->pkt_bufs[pkt_idx].cpu, len);
+            dma_copy_from(out, in_ring->pkt_bufs[pkt_idx].cpu, len);
             *out_len = len;
             ev_tres[slot].dword1 = 0u;
             advance_er_rp(dev, er_idx, slot + 1u);
@@ -835,7 +943,8 @@ int sdx55_qmap_encode(uint8_t *out, size_t cap, size_t *out_len,
     return SDX55_OK;
 }
 
-int sdx55_qmap_decode_iter(const uint8_t *buf, size_t len, sdx55_qmap_ip_fn on_ip, void *ctx) {
+int sdx55_qmap_decode_iter_ex(const uint8_t *buf, size_t len, int has_dl_csum,
+                              sdx55_qmap_ip_fn on_ip, void *ctx) {
     if (!buf || !on_ip) return SDX55_ERR_PARAM;
     size_t pos = 0u;
     int count = 0;
@@ -851,7 +960,8 @@ int sdx55_qmap_decode_iter(const uint8_t *buf, size_t len, sdx55_qmap_ip_fn on_i
 
         if ((cd_pad & SDX55_QMAP_CMD_FLAG) == 0u) {
             uint32_t pad = (uint32_t)(cd_pad & SDX55_QMAP_PAD_MASK);
-            uint32_t csum_bytes = (cd_pad & SDX55_QMAP_CSUM_FLAG) ? SDX55_QMAP_V4_CSUM_SIZE : 0u;
+            // QMAPv4 DL checksum trailer is 8 bytes (negotiated via WDA, never indicated by QMAPv5 0x40 bit).
+            uint32_t csum_bytes = has_dl_csum ? SDX55_QMAP_CSUM_TRAILER_LEN : 0u;
             if (pad + csum_bytes >= (uint32_t)pkt_len) return SDX55_ERR_PROTO;
             uint32_t ip_len = (uint32_t)pkt_len - pad - csum_bytes;
             const uint8_t *ip = buf + pos;
@@ -865,4 +975,8 @@ int sdx55_qmap_decode_iter(const uint8_t *buf, size_t len, sdx55_qmap_ip_fn on_i
         pos += (size_t)pkt_len;
     }
     return count;
+}
+
+int sdx55_qmap_decode_iter(const uint8_t *buf, size_t len, sdx55_qmap_ip_fn on_ip, void *ctx) {
+    return sdx55_qmap_decode_iter_ex(buf, len, 0, on_ip, ctx);
 }

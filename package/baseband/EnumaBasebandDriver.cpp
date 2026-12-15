@@ -18,7 +18,7 @@ extern "C" {
 #define ENUMA_BB_LOCAL_NODE     1u
 
 extern "C" {
-// [0]=stage (1=mmio,2=smmu,3=pcie2_init,4=mdm_gpio,5=ep_enum,6=bar0_msi,7=mhi_init,8=mhi_m0,9=bhi_sahara,10=ipcr_iphw0_ready)
+// [0]=stage (1=mmio,2=smmu,3=mdm_gpio,4=pcie2_init,5=ep_enum,6=bar0_msi,7=mhi_init,8=mhi_m0,9=bhi_sahara,10=ipcr_iphw0_ready)
 // [1]=last_rc, [2]=ep_vendor_device, [3]=ep_bar0_size,
 // [4]=mhi_ver, [5]=exec_env, [6]=mhi_state, [7]=ready_flag
 volatile uint32_t enuma_baseband_diag[8] = {};
@@ -36,6 +36,7 @@ struct Pcie2MmioWindows {
     IOMemoryMap *mem_map;
     IOMemoryMap *gcc_map;
     IOMemoryMap *smmu_map;
+    IOMemoryMap *tlmm_west_map;
     IOMemoryMap *tlmm_south_map;
     IOMemoryMap *tlmm_north_map;
     IOMemoryMap *rsc_map;
@@ -50,6 +51,7 @@ struct Pcie2MmioWindows {
     volatile uint32_t *mem;
     volatile uint32_t *gcc;
     volatile uint32_t *smmu;
+    volatile uint32_t *tlmm_west;
     volatile uint32_t *tlmm_south;
     volatile uint32_t *tlmm_north;
     volatile uint32_t *rsc;
@@ -103,6 +105,7 @@ static void unmap_all_windows(void)
     if (g_win.rsc_map)        { g_win.rsc_map->release();        g_win.rsc_map = nullptr; }
     if (g_win.tlmm_north_map) { g_win.tlmm_north_map->release(); g_win.tlmm_north_map = nullptr; }
     if (g_win.tlmm_south_map) { g_win.tlmm_south_map->release(); g_win.tlmm_south_map = nullptr; }
+    if (g_win.tlmm_west_map)  { g_win.tlmm_west_map->release();  g_win.tlmm_west_map = nullptr; }
     if (g_win.smmu_map)       { g_win.smmu_map->release();       g_win.smmu_map = nullptr; }
     if (g_win.gcc_map)        { g_win.gcc_map->release();        g_win.gcc_map = nullptr; }
     if (g_win.mem_map)        { g_win.mem_map->release();        g_win.mem_map = nullptr; }
@@ -125,6 +128,7 @@ static volatile uint32_t *space_base(enum sm8250_pcie2_space space)
     case SM8250_PCIE2_SPACE_CONF:       return g_win.conf;
     case SM8250_PCIE2_SPACE_GCC:        return g_win.gcc;
     case SM8250_PCIE2_SPACE_SMMU:       return g_win.smmu;
+    case SM8250_PCIE2_SPACE_TLMM_WEST:  return g_win.tlmm_west;
     case SM8250_PCIE2_SPACE_TLMM_SOUTH: return g_win.tlmm_south;
     case SM8250_PCIE2_SPACE_TLMM_NORTH: return g_win.tlmm_north;
     case SM8250_PCIE2_SPACE_RSC:        return g_win.rsc;
@@ -149,32 +153,39 @@ static void pcie2_mmio_wr32(void *, enum sm8250_pcie2_space space, uint32_t off,
 
 static enum sm8250_pcie2_space tlmm_tile_for_pin(unsigned gpio)
 {
-    // Verified: PCIe2 pins (85, 86, 87) are in TLMM_NORTH (matching PCIe0 79, 80, 81).
-    // Note: mdm0 sideband pins (1, 3, 56, 57) default to TLMM_SOUTH (pending on-device verification).
-    if (gpio == SM8250_PCIE2_GPIO_PERST || gpio == SM8250_PCIE2_GPIO_CLKREQ || gpio == SM8250_PCIE2_GPIO_WAKE) {
-        return SM8250_PCIE2_SPACE_TLMM_NORTH;
-    }
-    return SM8250_PCIE2_SPACE_TLMM_SOUTH;
+    return sm8250_pcie2_tlmm_find_tile(&g_pcie2, gpio);
 }
 
 static int pcie2_gpio_set(void *, unsigned gpio, int level)
 {
+    enum sm8250_pcie2_space tile = tlmm_tile_for_pin(gpio);
     if (gpio == SM8250_PCIE2_GPIO_CLKREQ) {
-        return sm8250_pcie2_tlmm_config_gpio(&g_pcie2, SM8250_PCIE2_SPACE_TLMM_NORTH,
-                                             gpio, 1u /* pci_e2 */, SM8250_TLMM_CFG_PULL_UP, 0, 0);
+        return sm8250_pcie2_tlmm_config_gpio_drv(&g_pcie2, tile, gpio, 1u /* pci_e2 */,
+                                                 SM8250_TLMM_CFG_PULL_UP, SM8250_TLMM_CFG_DRV_2MA, 0, 0);
     }
     if (gpio == SM8250_PCIE2_GPIO_PERST) {
-        return sm8250_pcie2_tlmm_config_gpio(&g_pcie2, SM8250_PCIE2_SPACE_TLMM_NORTH,
-                                             gpio, 0u, SM8250_TLMM_CFG_PULL_DOWN, 1, level);
+        return sm8250_pcie2_tlmm_config_gpio_drv(&g_pcie2, tile, gpio, 0u,
+                                                 SM8250_TLMM_CFG_PULL_DOWN, SM8250_TLMM_CFG_DRV_2MA, 1, level);
     }
-    return sm8250_pcie2_tlmm_config_gpio(&g_pcie2, tlmm_tile_for_pin(gpio),
-                                         gpio, 0u, SM8250_TLMM_CFG_PULL_NONE, 1, level);
+    if (gpio == SM8250_PCIE2_GPIO_WAKE) {
+        return sm8250_pcie2_tlmm_config_gpio_drv(&g_pcie2, tile, gpio, 0u,
+                                                 SM8250_TLMM_CFG_PULL_UP, SM8250_TLMM_CFG_DRV_2MA, 0, 0);
+    }
+    if (gpio == SM8250_MDM_GPIO_AP2MDM_STATUS || gpio == SM8250_MDM_GPIO_AP2MDM_ERRFATAL) {
+        return sm8250_pcie2_tlmm_config_gpio_drv(&g_pcie2, tile, gpio, 0u,
+                                                 SM8250_TLMM_CFG_PULL_NONE, SM8250_TLMM_CFG_DRV_16MA, 1, level);
+    }
+    return sm8250_pcie2_tlmm_config_gpio_drv(&g_pcie2, tile, gpio, 0u,
+                                             SM8250_TLMM_CFG_PULL_NONE, SM8250_TLMM_CFG_DRV_2MA, 1, level);
 }
 
 static int pcie2_gpio_get(void *, unsigned gpio)
 {
     int level = 0;
     enum sm8250_pcie2_space tile = tlmm_tile_for_pin(gpio);
+    if (gpio == SM8250_MDM_GPIO_MDM2AP_ERRFATAL || gpio == SM8250_MDM_GPIO_MDM2AP_STATUS) {
+        (void)sm8250_pcie2_tlmm_config_gpio(&g_pcie2, tile, gpio, 0u, SM8250_TLMM_CFG_PULL_NONE, 0, 0);
+    }
     if (sm8250_pcie2_tlmm_get_gpio(&g_pcie2, tile, gpio, &level) != SM8250_PCIE2_OK) {
         return 0;
     }
@@ -188,7 +199,7 @@ static int pcie2_clock_enable(void *, int enable)
 
 static int pcie2_regulator_enable(void *, int enable)
 {
-    if (!g_win.cmd_db || !g_win.rsc) return 0;
+    if (!g_win.cmd_db || !g_win.rsc) return SM8250_PCIE2_ERR_IO;
     return sm8250_pcie2_power_rails_enable(&g_pcie2, g_win.cmd_db, SM8250_CMD_DB_SIZE, enable);
 }
 
@@ -206,17 +217,22 @@ static uint32_t sdx55_bar0_rd32(void *, uint32_t off)
 static void sdx55_bar0_wr32(void *, uint32_t off, uint32_t val)
 {
     if (!g_win.mem || off >= ENUMA_BB_BAR0_MAP_SIZE) return;
+    __asm__ volatile("dsb sy" ::: "memory");
     g_win.mem[off / 4u] = val;
     __asm__ volatile("dsb sy" ::: "memory");
 }
 
 static void dma_cache_clean_inval(void *addr, size_t size)
 {
-    uintptr_t cur = reinterpret_cast<uintptr_t>(addr) & ~uintptr_t(63u);
+    uint64_t ctr = 0;
+    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+    uintptr_t line = static_cast<uintptr_t>(4u) << ((ctr >> 16) & 15u);
+    if (line < 16u) line = 64u;
+    uintptr_t cur = reinterpret_cast<uintptr_t>(addr) & ~(line - 1u);
     uintptr_t end = reinterpret_cast<uintptr_t>(addr) + size;
     while (cur < end) {
         __asm__ volatile("dc civac, %0" :: "r"(cur) : "memory");
-        cur += 64u;
+        cur += line;
     }
     __asm__ volatile("dsb sy; isb" ::: "memory");
 }
@@ -247,8 +263,13 @@ static int sdx55_dma_alloc(void *, size_t size, struct sdx55_dma_buf *out)
         return SDX55_ERR_NOMEM;
     }
     void *cpu = reinterpret_cast<void *>(map->getVirtualAddress());
-    memset(cpu, 0, size);
+    // Clean/invalidate stale cache lines before zeroing Device-nGnRnE / uncached memory via byte stores.
     dma_cache_clean_inval(cpu, size);
+    volatile uint8_t *p = static_cast<volatile uint8_t *>(cpu);
+    for (size_t i = 0; i < size; ++i) {
+        p[i] = 0u;
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
 
     out->cpu = cpu;
     out->iova = static_cast<uint64_t>(phys);
@@ -399,6 +420,8 @@ static void baseband_pump_once(void)
                 if (sdx55_qrtr_encode_hello(reply, sizeof(reply), &reply_len, ENUMA_BB_LOCAL_NODE) == SDX55_OK) {
                     (void)sdx55_mhi_send_chan(&g_modem, SDX55_MHI_CHAN_IPCR_OUT, reply, reply_len);
                 }
+            } else if (qp.type == SDX55_QRTR_TYPE_RESUME_TX) {
+                // Flow-control resume indication (QRTR_TYPE_RESUME_TX = 7); synchronous TX needs no action.
             } else if (qp.dst_port == SDX55_QRTR_PORT_CTRL) {
                 uint32_t ev_type = 0u;
                 struct sdx55_qrtr_server srv = {};
@@ -435,6 +458,7 @@ static void baseband_worker(void *, wait_result_t)
     g_win.mem_map        = map_phys_window(SM8250_PCIE2_MEM_PHYS, ENUMA_BB_BAR0_MAP_SIZE, &g_win.mem);
     g_win.gcc_map        = map_phys_window(SM8250_GCC_PHYS, SM8250_GCC_SIZE, &g_win.gcc);
     g_win.smmu_map       = map_phys_window(SM8250_APPS_SMMU_PHYS, SM8250_APPS_SMMU_GR0_SIZE, &g_win.smmu);
+    g_win.tlmm_west_map  = map_phys_window(SM8250_TLMM_WEST_PHYS, SM8250_TLMM_TILE_SIZE, &g_win.tlmm_west);
     g_win.tlmm_south_map = map_phys_window(SM8250_TLMM_SOUTH_PHYS, SM8250_TLMM_TILE_SIZE, &g_win.tlmm_south);
     g_win.tlmm_north_map = map_phys_window(SM8250_TLMM_NORTH_PHYS, SM8250_TLMM_TILE_SIZE, &g_win.tlmm_north);
     g_win.rsc_map        = map_phys_window(SM8250_APPS_RSC_DRV2_PHYS, SM8250_APPS_RSC_DRV2_SIZE, &g_win.rsc);
@@ -443,7 +467,8 @@ static void baseband_worker(void *, wait_result_t)
     g_win.cmd_db         = reinterpret_cast<const uint8_t *>(cmd_db_ptr);
 
     if (!g_win.parf || !g_win.phy || !g_win.dm_core || !g_win.elbi || !g_win.iatu ||
-        !g_win.conf || !g_win.mem || !g_win.gcc || !g_win.smmu || !g_win.tlmm_north || !g_win.tlmm_south) {
+        !g_win.conf || !g_win.mem || !g_win.gcc || !g_win.smmu ||
+        !g_win.tlmm_west || !g_win.tlmm_north || !g_win.tlmm_south) {
         enuma_baseband_diag[1] = static_cast<uint32_t>(SM8250_PCIE2_ERR_IO);
         IOLog("enuma baseband: MMIO map failed\n");
         unmap_all_windows();
@@ -465,20 +490,26 @@ static void baseband_worker(void *, wait_result_t)
         return;
     }
 
-    // Power-on order: regulators -> clocks/PHY -> PERST# release -> link up -> mdm0 handshake.
+    // Power-on order: configure mdm0 & WAKE# GPIOs -> confirm MDM2AP_STATUS -> PCIe2 regulators/clocks/PHY/link.
     enuma_baseband_diag[0] = 3u;
-    rc = sm8250_pcie2_init(&g_pcie2, &pcie2_ops);
-    enuma_baseband_diag[1] = static_cast<uint32_t>(rc);
-    if (rc != SM8250_PCIE2_OK) {
-        IOLog("enuma baseband: sm8250_pcie2_init failed rc=%d\n", rc);
-        return;
-    }
-
-    enuma_baseband_diag[0] = 4u;
+    (void)sm8250_pcie2_tlmm_config_gpio(&g_pcie2, tlmm_tile_for_pin(SM8250_MDM_GPIO_MDM2AP_ERRFATAL),
+                                        SM8250_MDM_GPIO_MDM2AP_ERRFATAL, 0u, SM8250_TLMM_CFG_PULL_NONE, 0, 0);
+    (void)sm8250_pcie2_tlmm_config_gpio(&g_pcie2, tlmm_tile_for_pin(SM8250_MDM_GPIO_MDM2AP_STATUS),
+                                        SM8250_MDM_GPIO_MDM2AP_STATUS, 0u, SM8250_TLMM_CFG_PULL_NONE, 0, 0);
+    (void)sm8250_pcie2_tlmm_config_gpio(&g_pcie2, tlmm_tile_for_pin(SM8250_PCIE2_GPIO_WAKE),
+                                        SM8250_PCIE2_GPIO_WAKE, 0u, SM8250_TLMM_CFG_PULL_UP, 0, 0);
     rc = sm8250_pcie2_mdm_power_on(&g_pcie2, 3000u);
     enuma_baseband_diag[1] = static_cast<uint32_t>(rc);
     if (rc != SM8250_PCIE2_OK) {
         IOLog("enuma baseband: mdm0 GPIO handshake failed rc=%d\n", rc);
+        return;
+    }
+
+    enuma_baseband_diag[0] = 4u;
+    rc = sm8250_pcie2_init(&g_pcie2, &pcie2_ops);
+    enuma_baseband_diag[1] = static_cast<uint32_t>(rc);
+    if (rc != SM8250_PCIE2_OK) {
+        IOLog("enuma baseband: sm8250_pcie2_init failed rc=%d\n", rc);
         return;
     }
 
@@ -577,13 +608,18 @@ static void baseband_worker(void *, wait_result_t)
 
 extern "C" int coachz_modem_data_send(uint32_t mux, const uint8_t *ip, uint32_t length)
 {
-    if (enuma_baseband_diag[7] == 0u || !ip || length == 0u) return -1;
+    if (enuma_baseband_diag[7] == 0u) return 50; // ENETDOWN
+    if (!ip || length == 0u) return 22;          // EINVAL
     size_t frame_len = 0u;
-    if (sdx55_qmap_encode(g_tx_scratch, sizeof(g_tx_scratch), &frame_len, mux, ip, length) != SDX55_OK) {
-        return -1;
+    int rc = sdx55_qmap_encode(g_tx_scratch, sizeof(g_tx_scratch), &frame_len, mux, ip, length);
+    if (rc != SDX55_OK) {
+        return (rc == SDX55_ERR_NOMEM) ? 40 : 22; // EMSGSIZE (40) / EINVAL (22)
     }
-    if (sdx55_mhi_send_chan(&g_modem, SDX55_MHI_CHAN_IP_HW0_OUT, g_tx_scratch, frame_len) != SDX55_OK) {
-        return -1;
+    rc = sdx55_mhi_send_chan(&g_modem, SDX55_MHI_CHAN_IP_HW0_OUT, g_tx_scratch, frame_len);
+    if (rc != SDX55_OK) {
+        if (rc == SDX55_ERR_NOMEM) return 16; // EBUSY
+        if (rc == SDX55_ERR_STATE) return 50; // ENETDOWN
+        return 5;                             // EIO
     }
     g_modem.qmap_tx_packets++;
     return 0;
