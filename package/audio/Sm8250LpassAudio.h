@@ -44,6 +44,7 @@ extern "C" {
 #define SM8250_TLMM_GPIO_STRIDE         0x00001000u
 #define SM8250_TLMM_GPIO_CFG_OFF        0x0000u
 #define SM8250_TLMM_GPIO_IN_OUT_OFF     0x0004u
+#define SM8250_TLMM_GPIO_ID_STATUS_OFF  0x0010u
 
 // Tertiary TDM TLMM WEST pins (from fdt-live.dts tert_tdm)
 #define ENUMA_TERT_TDM_GPIO_SCK         133u
@@ -51,11 +52,15 @@ extern "C" {
 #define ENUMA_TERT_TDM_GPIO_WS          135u
 #define ENUMA_TERT_TDM_GPIO_DOUT        137u
 
-// TZ PAS (Peripheral Authentication Service) SMC IDs (AArch64 fast call)
-#define TZ_PIL_INIT_ID                  0xC2000201u
-#define TZ_PIL_MEM_ID                   0xC2000202u
-#define TZ_PIL_AUTH_RESET_ID            0xC2000205u
-#define TZ_PIL_SHUTDOWN_ID              0xC2000206u
+// TZ PAS (Peripheral Authentication Service) SMC64 STD SIP IDs & arginfo
+#define TZ_PIL_INIT_ID                  0x42000201u
+#define TZ_PIL_MEM_ID                   0x42000202u
+#define TZ_PIL_AUTH_RESET_ID            0x42000205u
+#define TZ_PIL_SHUTDOWN_ID              0x42000206u
+#define TZ_PIL_INIT_ARGINFO             0x82u // 2 args: (VAL, RW_PTR)
+#define TZ_PIL_MEM_ARGINFO              0x03u // 3 args: (VAL, VAL, VAL)
+#define TZ_PIL_AUTH_ARGINFO             0x01u // 1 arg:  (VAL)
+#define TZ_PIL_SHUTDOWN_ARGINFO         0x01u // 1 arg:  (VAL)
 
 // SMEM TOC / Partition constants (Qualcomm SMEM v12)
 #define SMEM_TOC_OFFSET                 (SM8250_SMEM_SIZE - 0x1000u)
@@ -63,16 +68,17 @@ extern "C" {
 #define SMEM_TOC_MAX_ENTRIES            32u
 #define SMEM_PTABLE_MAGIC               0x4D454D24u  // "$MEM" (legacy) / 0x54525024 "$PRT"
 #define SMEM_PART_MAGIC                 0x54525024u  // "$PRT"
+#define SMEM_ENTRY_CANARY               0xA5A5u
 #define SMEM_HOST_APPS                  0u
 #define SMEM_HOST_ADSP                  2u
 #define SMEM_ITEM_GLINK_XPRT_DESC       478u
 #define SMEM_ITEM_GLINK_TX_FIFO         479u
 #define SMEM_ITEM_GLINK_RX_FIFO         480u
 
-// GLINK native SMEM transport protocol
+// GLINK native SMEM transport protocol (8-byte struct glink_msg wire header)
 #define SM8250_GLINK_LABEL_LPASS        "lpass"
 #define SM8250_APR_GLINK_CHANNEL        "apr_audio_svc"
-#define GLINK_HDR_SIZE                  16u
+#define GLINK_HDR_SIZE                  8u
 #define GLINK_CMD_VERSION               0u
 #define GLINK_CMD_VERSION_ACK           1u
 #define GLINK_CMD_OPEN                  2u
@@ -117,16 +123,23 @@ extern "C" {
 #define AFE_PARAM_ID_TDM_CONFIG         0x0001029Du
 #define AFE_API_VERSION_TDM_CONFIG      0x1u
 
-// Q6ASM opcodes & memory map commands
+// Q6ASM / Q6ADM opcodes & memory map commands
+#define ADSP_MEMORY_MAP_SHMEM8_4K_POOL  3u
 #define ASM_STREAM_CMD_CLOSE            0x00010BCDu
 #define ASM_CMD_SHARED_MEM_MAP_REGIONS  0x00010D92u
 #define ASM_CMDRSP_SHARED_MEM_MAP_REGIONS 0x00010D93u
 #define ASM_CMD_SHARED_MEM_UNMAP_REGIONS 0x00010D94u
+#define ASM_DATA_CMD_MEDIA_FMT_UPDATE_V2 0x00010D98u
 #define ASM_DATA_EVENT_WRITE_DONE_V2    0x00010D99u
+#define ASM_MEDIA_FMT_MULTI_CHANNEL_PCM_V2 0x00010DA5u
 #define ASM_SESSION_CMD_RUN_V2          0x00010DAAu
 #define ASM_DATA_CMD_WRITE_V2           0x00010DABu
 #define ASM_STREAM_CMD_OPEN_WRITE_V3    0x00010DB3u
 #define ASM_BASIC_RSP_RESULT            0x000110E8u
+#define ADM_CMD_MATRIX_MAP_ROUTINGS_V5  0x00010325u
+#define ADM_CMD_DEVICE_OPEN_V5          0x00010326u
+#define ADM_CMDRSP_DEVICE_OPEN_V5       0x00010329u
+#define ADM_BASIC_RSP_RESULT            0x000110E8u
 
 // TDM sync/format constants (matching fdt-live.dts qcom,msm-dai-tdm-tert-rx)
 #define AFE_TDM_SYNC_SHORT              0u
@@ -204,14 +217,17 @@ struct glink_smem_ring {
 
 struct sm8250_pas_ops {
     void *ctx;
-    int64_t (*smc_call)(void *ctx, uint32_t func_id, uint64_t a1, uint64_t a2,
-                        uint64_t a3, uint64_t a4);
+    int (*smc_call)(void *ctx, uint32_t func_id, uint32_t arginfo,
+                    uint64_t a0, uint64_t a1, uint64_t a2,
+                    int64_t *out_r0, uint64_t *out_r1);
+    void (*delay_us)(void *ctx, uint32_t us);
 };
 
 struct pil_elf_seg {
     uint32_t seg_index;
     uint64_t file_offset;
     uint64_t paddr;
+    uint64_t region_offset;
     uint64_t filesz;
     uint64_t memsz;
     uint32_t flags;
@@ -219,9 +235,16 @@ struct pil_elf_seg {
 
 struct pil_elf_plan {
     uint8_t elf_class;          // 1 = ELF32, 2 = ELF64
+    uint32_t relocate;          // non-zero if QCOM_PBT_RELOC_BIT (0x08000000) set
+    uint32_t has_hash;
     uint64_t entry_addr;
+    uint64_t ehdr_bytes;
+    uint64_t hash_offset;
+    uint64_t hash_bytes;
+    uint64_t meta_bytes;
     uint64_t min_paddr;
     uint64_t max_paddr;
+    uint64_t span_size;
     uint32_t seg_count;
     struct pil_elf_seg segs[PIL_MAX_SEGMENTS];
 };
@@ -243,6 +266,7 @@ struct sm8250_lpass_audio {
     uint32_t next_token;
     uint16_t asm_session_id;
     uint16_t asm_stream_id;
+    uint16_t adm_copp_id;
     uint32_t mem_map_handle;
     uint32_t frames_submitted;
     uint32_t frames_completed;
@@ -254,14 +278,23 @@ struct sm8250_lpass_audio {
 // IPCC doorbell & TLMM pinmux helpers
 void sm8250_ipcc_ring_doorbell(volatile uint32_t *ipcc_base,
                                uint32_t client_id, uint32_t signal_id);
+volatile uint32_t *sm8250_tlmm_find_tile(volatile uint32_t *west,
+                                         volatile uint32_t *south,
+                                         volatile uint32_t *north,
+                                         uint32_t gpio);
 void sm8250_tlmm_config_pin(volatile uint32_t *tile_base, uint32_t gpio,
                             uint32_t func, uint32_t pull, uint32_t drv_val,
                             int oe, int out_high);
 int sm8250_tlmm_config_tert_tdm(volatile uint32_t *tlmm_west_base, int active);
+int sm8250_tlmm_config_tert_tdm_tiles(volatile uint32_t *west,
+                                      volatile uint32_t *south,
+                                      volatile uint32_t *north,
+                                      int active);
 
 // TZ PAS PIL SMC helpers
-int64_t sm8250_tz_smc_default(void *ctx, uint32_t func_id, uint64_t a1,
-                              uint64_t a2, uint64_t a3, uint64_t a4);
+int sm8250_tz_smc_default(void *ctx, uint32_t func_id, uint32_t arginfo,
+                          uint64_t a0, uint64_t a1, uint64_t a2,
+                          int64_t *out_r0, uint64_t *out_r1);
 int sm8250_pas_init_image(const struct sm8250_pas_ops *pas, uint32_t pas_id,
                           uint64_t mdt_phys);
 int sm8250_pas_mem_setup(const struct sm8250_pas_ops *pas, uint32_t pas_id,
@@ -269,13 +302,16 @@ int sm8250_pas_mem_setup(const struct sm8250_pas_ops *pas, uint32_t pas_id,
 int sm8250_pas_auth_and_reset(const struct sm8250_pas_ops *pas, uint32_t pas_id);
 int sm8250_pas_shutdown(const struct sm8250_pas_ops *pas, uint32_t pas_id);
 
-// SMEM TOC & partition lookup
+// SMEM TOC, partition lookup & allocation
 int sm8250_smem_find_partition(const uint8_t *smem_base, size_t smem_size,
                                uint16_t host0, uint16_t host1,
                                uint32_t *out_offset, uint32_t *out_size);
 int sm8250_smem_find_item(const uint8_t *part_base, size_t part_size,
                           uint16_t item_id, uint32_t *out_offset,
                           uint32_t *out_size);
+int sm8250_smem_alloc_item(uint8_t *part_base, size_t part_size,
+                           uint16_t item_id, uint32_t req_size,
+                           uint32_t *out_offset, uint32_t *out_size);
 
 // GLINK SMEM ring buffer transport (desc_base = SMEM item 478, or NULL for shadow pointers)
 int glink_smem_ring_init(struct glink_smem_ring *ring,
@@ -288,6 +324,8 @@ int glink_smem_send_open(struct glink_smem_ring *ring, uint32_t local_cid,
                          const char *chan_name);
 int glink_smem_send_rx_intent(struct glink_smem_ring *ring, uint32_t intent_id,
                               uint32_t size);
+int glink_smem_send_rx_done(struct glink_smem_ring *ring, uint32_t local_cid,
+                            uint32_t intent_id);
 int glink_smem_send_tx_data(struct glink_smem_ring *ring, const uint8_t *apr_pkt,
                             size_t len);
 int glink_smem_poll_rx(struct glink_smem_ring *ring, uint8_t *out_apr,
@@ -308,11 +346,18 @@ int apr_encode_packet(uint8_t *out, size_t cap, const struct apr_pkt_hdr *hdr,
                       const void *payload, size_t payload_len, size_t *out_len);
 int apr_decode_header(const uint8_t *pkt, size_t len, struct apr_pkt_hdr *out_hdr);
 
-// Q6AFE / Q6ASM payload builders
+// Q6AFE / Q6ADM / Q6ASM payload builders
 int q6afe_build_tdm_set_param(uint8_t *out, size_t cap, uint32_t token,
                               const struct q6afe_tdm_cfg *cfg, size_t *out_len);
 int q6afe_build_port_cmd(uint8_t *out, size_t cap, uint32_t token,
                          uint16_t port_id, uint32_t opcode, size_t *out_len);
+int q6adm_build_device_open_v5(uint8_t *out, size_t cap, uint32_t token,
+                               uint16_t afe_port_id, uint16_t channels,
+                               uint32_t sample_rate, uint16_t bits_per_sample,
+                               size_t *out_len);
+int q6adm_build_matrix_map_routings_v5(uint8_t *out, size_t cap, uint32_t token,
+                                       uint16_t session_id, uint16_t copp_id,
+                                       size_t *out_len);
 int q6asm_build_mem_map_regions(uint8_t *out, size_t cap, uint32_t token,
                                 uint16_t session_id, uint64_t phys_addr,
                                 uint32_t size_bytes, size_t *out_len);
@@ -323,6 +368,10 @@ int q6asm_build_open_write_v3(uint8_t *out, size_t cap, uint32_t token,
                               uint16_t session_id, uint16_t stream_id,
                               uint32_t sample_rate, uint16_t channels,
                               uint16_t bits_per_sample, size_t *out_len);
+int q6asm_build_media_fmt_update_v2(uint8_t *out, size_t cap, uint32_t token,
+                                    uint16_t session_id, uint16_t stream_id,
+                                    uint32_t sample_rate, uint16_t channels,
+                                    uint16_t bits_per_sample, size_t *out_len);
 int q6asm_build_run_v2(uint8_t *out, size_t cap, uint32_t token,
                        uint16_t session_id, uint16_t stream_id, size_t *out_len);
 int q6asm_build_write_v2(uint8_t *out, size_t cap, uint32_t token,

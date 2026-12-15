@@ -317,11 +317,15 @@ int cs35l41_configure_tdm(struct cs35l41_amp *amp, uint32_t sample_rate_hz,
     rc = cs35l41_reg_update_bits(amp, CS35L41_REG_ASP_CONTROL1, 0x3Fu, 0x24u);
     if (rc != CS35L41_OK) return rc;
 
-    // ASP_CONTROL2: TDM format (0), RX/TX width in bits [31:24] / [23:16].
-    uint32_t asp_ctrl2 = ((uint32_t)slot_width_bits << 24) |
-                         ((uint32_t)slot_width_bits << 16) |
-                         (CS35L41_ASP_FMT_TDM << 8);
-    rc = cs35l41_reg_write32(amp, CS35L41_REG_ASP_CONTROL2, asp_ctrl2);
+    // ASP_CONTROL2: TDM format (0), RX/TX width in bits [31:24] / [23:16],
+    // FSYNC_INV (bit 13) matching fdt-live.dts invert-sync=1.
+    uint32_t asp_ctrl2_mask = 0xFFFF0700u | (1u << 13);
+    uint32_t asp_ctrl2_val  = ((uint32_t)slot_width_bits << 24) |
+                              ((uint32_t)slot_width_bits << 16) |
+                              (CS35L41_ASP_FMT_TDM << 8) |
+                              (1u << 13);
+    rc = cs35l41_reg_update_bits(amp, CS35L41_REG_ASP_CONTROL2,
+                                 asp_ctrl2_mask, asp_ctrl2_val);
     if (rc != CS35L41_OK) return rc;
 
     // ASP_DATA_CONTROL1/5: PCM word width.

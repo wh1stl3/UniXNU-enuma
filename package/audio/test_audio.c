@@ -246,10 +246,14 @@ static void test_smem_and_glink_ring(void)
     put_le16(&smem[6], SMEM_HOST_ADSP);
     put_le32(&smem[8], 0x2000u);
     put_le32(&smem[12], 32u + 16u + 128u + 16u + 128u);
-    // Item 479 at offset 32 (size 128)
+    // Item 479 at offset 32 (canary=0xA5A5, total_sz=128, pad_data=8, pad_hdr=4 -> data_sz=116, off=52)
+    put_le16(&smem[32 + 0], SMEM_ENTRY_CANARY);
     put_le16(&smem[32 + 2], SMEM_ITEM_GLINK_TX_FIFO);
     put_le32(&smem[32 + 4], 128u);
-    // Item 480 at offset 32 + 144 = 176 (size 128)
+    put_le16(&smem[32 + 8], 8u);
+    put_le16(&smem[32 + 10], 4u);
+    // Item 480 at offset 32 + 144 = 176 (canary=0xA5A5, size 128)
+    put_le16(&smem[176 + 0], SMEM_ENTRY_CANARY);
     put_le16(&smem[176 + 2], SMEM_ITEM_GLINK_RX_FIFO);
     put_le32(&smem[176 + 4], 128u);
 
@@ -259,7 +263,17 @@ static void test_smem_and_glink_ring(void)
     assert(part_off == 0u && part_sz == 0x2000u);
     assert(sm8250_smem_find_item(smem + part_off, part_sz, SMEM_ITEM_GLINK_TX_FIFO,
                                  &item_off, &item_sz) == LPASS_OK);
-    assert(item_off == 48u && item_sz == 128u);
+    assert(item_off == 52u && item_sz == 116u);
+    assert(sm8250_smem_find_item(smem + part_off, part_sz, SMEM_ITEM_GLINK_RX_FIFO,
+                                 &item_off, &item_sz) == LPASS_OK);
+    assert(item_off == 192u && item_sz == 128u);
+    // Allocate new item 478 (GLINK_XPRT_DESC, 16B) at free_uncached=320
+    assert(sm8250_smem_alloc_item(smem + part_off, part_sz, SMEM_ITEM_GLINK_XPRT_DESC,
+                                  16u, &item_off, &item_sz) == LPASS_OK);
+    assert(item_off == 336u && item_sz == 16u);
+    assert(sm8250_smem_find_item(smem + part_off, part_sz, SMEM_ITEM_GLINK_XPRT_DESC,
+                                 &item_off, &item_sz) == LPASS_OK);
+    assert(item_off == 336u && item_sz == 16u);
     assert(sm8250_smem_find_item(smem + part_off, part_sz, 999u,
                                  &item_off, &item_sz) == LPASS_ERR_NOENT);
     // Corrupt TOC magic -> LPASS_ERR_PROTO
@@ -360,10 +374,28 @@ static void test_pil_elf_planner(void)
     assert(plan.elf_class == 2u && plan.seg_count == 2u);
     assert(plan.min_paddr == 0x8BB00000ULL && plan.max_paddr == 0x8BC20000ULL);
 
-    // Out-of-bounds paddr -> LPASS_ERR_PROTO
+    // Out-of-bounds non-relocatable paddr -> LPASS_ERR_PROTO
     put_le64(&p1[24], 0x8F000000ULL);
     assert(pil_elf_plan_segments(mdt, sizeof(mdt), SM8250_PIL_ADSP_PHYS,
                                  SM8250_PIL_ADSP_SIZE, &plan) == LPASS_ERR_PROTO);
+
+    // Real on-disk relocatable ELF32 adsp.mdt check (if present in .cache)
+    FILE *adsp_f = fopen("../../.cache/firmware/adsp/adsp.mdt", "rb");
+    if (adsp_f) {
+        fseek(adsp_f, 0, SEEK_END);
+        long sz = ftell(adsp_f);
+        fseek(adsp_f, 0, SEEK_SET);
+        assert(sz > 52);
+        uint8_t *adsp_buf = (uint8_t *)malloc((size_t)sz);
+        assert(adsp_buf != NULL);
+        assert(fread(adsp_buf, 1, (size_t)sz, adsp_f) == (size_t)sz);
+        fclose(adsp_f);
+        assert(pil_elf_plan_segments(adsp_buf, (size_t)sz, SM8250_PIL_ADSP_PHYS,
+                                     SM8250_PIL_ADSP_SIZE, &plan) == LPASS_OK);
+        assert(plan.elf_class == 1u && plan.relocate == 1u && plan.has_hash == 1u);
+        assert(plan.span_size <= SM8250_PIL_ADSP_SIZE);
+        free(adsp_buf);
+    }
 
     printf("PASS: test_pil_elf_planner\n");
 }
@@ -433,6 +465,22 @@ static void test_lpass_apr_q6afe_q6asm_and_tone(void)
     assert(sm8250_lpass_audio_handle_apr_rx(&audio, rsp_pkt, rsp_len) == LPASS_OK);
     assert(audio.mem_map_handle == 0xCAFE0001u);
 
+    // Verify Q6AFE TDM payload byte offsets (invert_sync=1 at +54, data_delay=1 at +56)
+    uint8_t chk_pkt[128];
+    size_t chk_len = 0;
+    assert(q6afe_build_tdm_set_param(chk_pkt, sizeof(chk_pkt), 1u, &audio.tdm, &chk_len) == LPASS_OK);
+    assert(chk_len == APR_HDR_SIZE + 64u);
+    assert(chk_pkt[APR_HDR_SIZE + 2] == 48u); // payload_size u16 at [2..3]
+    assert(chk_pkt[APR_HDR_SIZE + 54] == 1u); // invert_sync = 1
+    assert(chk_pkt[APR_HDR_SIZE + 56] == 1u); // data_delay = 1
+
+    // Verify Q6ASM MEM_MAP pool_id=3 and WRITE_V2 flags at offset 28
+    assert(q6asm_build_mem_map_regions(chk_pkt, sizeof(chk_pkt), 2u, 1u, 0x90000000ULL, 16384u, &chk_len) == LPASS_OK);
+    assert(chk_len == APR_HDR_SIZE + 24u);
+    assert(chk_pkt[APR_HDR_SIZE + 0] == ADSP_MEMORY_MAP_SHMEM8_4K_POOL);
+    assert(q6asm_build_write_v2(chk_pkt, sizeof(chk_pkt), 3u, 1u, 1u, 0xCAFE0001u, 0x90000000ULL, 15360u, 0x5Au, &chk_len) == LPASS_OK);
+    assert(chk_pkt[APR_HDR_SIZE + 28] == 0x5Au);
+
     assert(sm8250_lpass_audio_open_and_run_pcm(&audio, 48000u, 8u, 16u) == LPASS_OK);
     assert(sm8250_lpass_audio_submit_pcm(&audio, 0x90000000ULL, 15360u) == LPASS_OK);
 
@@ -461,43 +509,54 @@ static void test_lpass_apr_q6afe_q6asm_and_tone(void)
 
 struct mock_pas_ctx {
     uint32_t funcs[4];
+    uint32_t arginfos[4];
     unsigned calls;
 };
 
-static int64_t mock_smc_call(void *ctx, uint32_t func_id, uint64_t a1,
-                             uint64_t a2, uint64_t a3, uint64_t a4)
+static int mock_smc_call(void *ctx, uint32_t func_id, uint32_t arginfo,
+                         uint64_t a0, uint64_t a1, uint64_t a2,
+                         int64_t *out_r0, uint64_t *out_r1)
 {
-    (void)a2; (void)a3; (void)a4;
+    (void)a1; (void)a2;
     struct mock_pas_ctx *p = (struct mock_pas_ctx *)ctx;
-    assert(a1 == SM8250_LPASS_PAS_ID);
+    assert(a0 == SM8250_LPASS_PAS_ID);
     assert(p->calls < 4u);
-    p->funcs[p->calls++] = func_id;
+    p->funcs[p->calls] = func_id;
+    p->arginfos[p->calls] = arginfo;
+    p->calls++;
+    if (out_r0) *out_r0 = 0;
+    if (out_r1) *out_r1 = 0;
     return 0;
 }
 
 static void test_tlmm_and_pas_smc(void)
 {
     uint32_t *tlmm_west = (uint32_t *)calloc(140u * 0x1000u / 4u, sizeof(uint32_t));
-    assert(tlmm_west != NULL);
-    assert(sm8250_tlmm_config_tert_tdm(tlmm_west, 1) == LPASS_OK);
-    uint32_t sck_cfg = tlmm_west[(ENUMA_TERT_TDM_GPIO_SCK * SM8250_TLMM_GPIO_STRIDE) / 4u];
+    uint32_t *tlmm_south = (uint32_t *)calloc(140u * 0x1000u / 4u, sizeof(uint32_t));
+    assert(tlmm_west != NULL && tlmm_south != NULL);
+    // Mark GPIO 133 as owned by south via GPIO_ID_STATUS BIT(0)
+    tlmm_south[(ENUMA_TERT_TDM_GPIO_SCK * SM8250_TLMM_GPIO_STRIDE + SM8250_TLMM_GPIO_ID_STATUS_OFF) / 4u] = 1u;
+    assert(sm8250_tlmm_find_tile(tlmm_west, tlmm_south, NULL, ENUMA_TERT_TDM_GPIO_SCK) == tlmm_south);
+    assert(sm8250_tlmm_config_tert_tdm_tiles(tlmm_west, tlmm_south, NULL, 1) == LPASS_OK);
+    uint32_t sck_cfg = tlmm_south[(ENUMA_TERT_TDM_GPIO_SCK * SM8250_TLMM_GPIO_STRIDE) / 4u];
     assert(((sck_cfg >> 2) & 0xFu) == 1u);
     assert(((sck_cfg >> 6) & 0x7u) == 3u);
     assert((sck_cfg & (1u << 9)) != 0u);
-    assert(sm8250_tlmm_config_tert_tdm(tlmm_west, 0) == LPASS_OK);
+    assert(sm8250_tlmm_config_tert_tdm_tiles(tlmm_west, tlmm_south, NULL, 0) == LPASS_OK);
+    free(tlmm_south);
     free(tlmm_west);
 
-    struct mock_pas_ctx mp = {{0}, 0};
-    struct sm8250_pas_ops pas = { &mp, mock_smc_call };
+    struct mock_pas_ctx mp = {{0}, {0}, 0};
+    struct sm8250_pas_ops pas = { &mp, mock_smc_call, NULL };
     assert(sm8250_pas_init_image(&pas, SM8250_LPASS_PAS_ID, 0x8BA00000ULL) == LPASS_OK);
     assert(sm8250_pas_mem_setup(&pas, SM8250_LPASS_PAS_ID, SM8250_PIL_ADSP_PHYS, SM8250_PIL_ADSP_SIZE) == LPASS_OK);
     assert(sm8250_pas_auth_and_reset(&pas, SM8250_LPASS_PAS_ID) == LPASS_OK);
     assert(sm8250_pas_shutdown(&pas, SM8250_LPASS_PAS_ID) == LPASS_OK);
     assert(mp.calls == 4u);
-    assert(mp.funcs[0] == TZ_PIL_INIT_ID);
-    assert(mp.funcs[1] == TZ_PIL_MEM_ID);
-    assert(mp.funcs[2] == TZ_PIL_AUTH_RESET_ID);
-    assert(mp.funcs[3] == TZ_PIL_SHUTDOWN_ID);
+    assert(mp.funcs[0] == TZ_PIL_INIT_ID && mp.arginfos[0] == TZ_PIL_INIT_ARGINFO);
+    assert(mp.funcs[1] == TZ_PIL_MEM_ID && mp.arginfos[1] == TZ_PIL_MEM_ARGINFO);
+    assert(mp.funcs[2] == TZ_PIL_AUTH_RESET_ID && mp.arginfos[2] == TZ_PIL_AUTH_ARGINFO);
+    assert(mp.funcs[3] == TZ_PIL_SHUTDOWN_ID && mp.arginfos[3] == TZ_PIL_SHUTDOWN_ARGINFO);
     printf("PASS: test_tlmm_and_pas_smc\n");
 }
 

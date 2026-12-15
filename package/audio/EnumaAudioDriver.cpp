@@ -65,10 +65,15 @@ static void audio_delay_us(void *, unsigned us)
 static void clean_dcache_range(const void *addr, size_t len)
 {
 #ifdef __aarch64__
-    uintptr_t p = reinterpret_cast<uintptr_t>(addr) & ~63ULL;
-    uintptr_t end = reinterpret_cast<uintptr_t>(addr) + len;
-    for (; p < end; p += 64ULL) {
-        __asm__ volatile("dc cvac, %0" :: "r"(p) : "memory");
+    if (addr && len > 0u) {
+        uint64_t ctr = 0;
+        __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+        size_t line = static_cast<size_t>(4u) << ((ctr >> 16) & 15u);
+        uintptr_t p = reinterpret_cast<uintptr_t>(addr) & ~static_cast<uintptr_t>(line - 1u);
+        uintptr_t end = reinterpret_cast<uintptr_t>(addr) + len;
+        for (; p < end; p += line) {
+            __asm__ volatile("dc cvac, %0" :: "r"(p) : "memory");
+        }
     }
     __asm__ volatile("dsb sy" ::: "memory");
 #else
@@ -124,11 +129,14 @@ static int cs35l41_gpio_set_cb(void *ctx, enum cs35l41_tlmm_tile tile,
 {
     auto *hw = static_cast<struct enuma_audio_hw_ctx *>(ctx);
     if (!hw) return -22;
-    volatile uint32_t *base = nullptr;
-    switch (tile) {
-    case CS35L41_TLMM_WEST:  base = hw->tlmm_west; break;
-    case CS35L41_TLMM_SOUTH: base = hw->tlmm_south; break;
-    case CS35L41_TLMM_NORTH: base = hw->tlmm_north; break;
+    volatile uint32_t *base = sm8250_tlmm_find_tile(
+        hw->tlmm_west, hw->tlmm_south, hw->tlmm_north, gpio);
+    if (!base) {
+        switch (tile) {
+        case CS35L41_TLMM_WEST:  base = hw->tlmm_west; break;
+        case CS35L41_TLMM_SOUTH: base = hw->tlmm_south; break;
+        case CS35L41_TLMM_NORTH: base = hw->tlmm_north; break;
+        }
     }
     if (!base) return -5;
     sm8250_tlmm_config_pin(base, gpio, 0u, 0u, 0u, 1, level);
@@ -298,12 +306,13 @@ bool EnumaAudioDriver::initHardwareAndSmem()
     if (mapMmio(SM8250_IPCC_PHYS, SM8250_IPCC_SIZE, &m_ipccDesc, &m_ipccMap, &ipccVa))
         m_hw.ipcc_base = static_cast<volatile uint32_t *>(ipccVa);
 
-    // Configure I2C SE1 (gpio4/5 qup1) and SE3 (gpio119/120 qup3) pinmux on TLMM_NORTH.
-    if (m_hw.tlmm_north) {
-        sm8250_tlmm_config_pin(m_hw.tlmm_north, 4u,   1u, 0u, 0u, 0, 0);
-        sm8250_tlmm_config_pin(m_hw.tlmm_north, 5u,   1u, 0u, 0u, 0, 0);
-        sm8250_tlmm_config_pin(m_hw.tlmm_north, 119u, 1u, 0u, 0u, 0, 0);
-        sm8250_tlmm_config_pin(m_hw.tlmm_north, 120u, 1u, 0u, 0u, 0, 0);
+    // Configure I2C SE1 (gpio4/5 qup1) and SE3 (gpio119/120 qup3) pinmux via dynamic TLMM tile probe.
+    static const uint32_t i2c_pins[4] = {4u, 5u, 119u, 120u};
+    for (unsigned i = 0; i < 4u; ++i) {
+        volatile uint32_t *t = sm8250_tlmm_find_tile(
+            m_hw.tlmm_west, m_hw.tlmm_south, m_hw.tlmm_north, i2c_pins[i]);
+        if (!t) t = m_hw.tlmm_north;
+        if (t) sm8250_tlmm_config_pin(t, i2c_pins[i], 1u, 0u, 0u, 0, 0);
     }
 
     if (mapMmio(SM8250_SMEM_PHYS, SM8250_SMEM_SIZE, &m_smemDesc, &m_smemMap, &smemVa)) {
@@ -312,16 +321,15 @@ bool EnumaAudioDriver::initHardwareAndSmem()
         if (sm8250_smem_find_partition(m_hw.smem_base, SM8250_SMEM_SIZE,
                                        SMEM_HOST_APPS, SMEM_HOST_ADSP,
                                        &partOff, &partSize) == LPASS_OK) {
-            const uint8_t *partBase = m_hw.smem_base + partOff;
+            uint8_t *partBase = m_hw.smem_base + partOff;
             uint32_t descOff = 0, descSize = 0;
             uint32_t txOff = 0, txSize = 0, rxOff = 0, rxSize = 0;
-            if (sm8250_smem_find_item(partBase, partSize, SMEM_ITEM_GLINK_XPRT_DESC, &descOff, &descSize) == LPASS_OK &&
+            if (sm8250_smem_alloc_item(partBase, partSize, SMEM_ITEM_GLINK_XPRT_DESC, 16u, &descOff, &descSize) == LPASS_OK &&
                 descSize >= 16u &&
-                sm8250_smem_find_item(partBase, partSize, SMEM_ITEM_GLINK_TX_FIFO, &txOff, &txSize) == LPASS_OK &&
+                sm8250_smem_alloc_item(partBase, partSize, SMEM_ITEM_GLINK_TX_FIFO, 16384u, &txOff, &txSize) == LPASS_OK &&
                 sm8250_smem_find_item(partBase, partSize, SMEM_ITEM_GLINK_RX_FIFO, &rxOff, &rxSize) == LPASS_OK) {
-                volatile uint32_t *descBase = reinterpret_cast<volatile uint32_t *>(
-                    const_cast<uint8_t *>(partBase + descOff));
-                uint8_t *txFifo = const_cast<uint8_t *>(partBase + txOff);
+                volatile uint32_t *descBase = reinterpret_cast<volatile uint32_t *>(partBase + descOff);
+                uint8_t *txFifo = partBase + txOff;
                 const uint8_t *rxFifo = partBase + rxOff;
                 m_hw.glink_ready = (glink_smem_ring_init(&m_hw.glink, descBase,
                                                          txFifo, txSize,
@@ -331,16 +339,16 @@ bool EnumaAudioDriver::initHardwareAndSmem()
     }
 
     struct enuma_geni_io gccIo = { gccVa, audio_mmio_rd, audio_mmio_wr, audio_delay_us };
-    (void)enuma_geni_i2c_enable_clocks(&gccIo, ENUMA_AUDIO_QUP_WRAP, ENUMA_AUDIO_SE_SOUTH);
-    (void)enuma_geni_i2c_enable_clocks(&gccIo, ENUMA_AUDIO_QUP_WRAP, ENUMA_AUDIO_SE_NORTH);
+    int clkSouthRc = enuma_geni_i2c_enable_clocks(&gccIo, ENUMA_AUDIO_QUP_WRAP, ENUMA_AUDIO_SE_SOUTH);
+    int clkNorthRc = enuma_geni_i2c_enable_clocks(&gccIo, ENUMA_AUDIO_QUP_WRAP, ENUMA_AUDIO_SE_NORTH);
 
     m_hw.i2c_south.se = { southVa, audio_mmio_rd, audio_mmio_wr, audio_delay_us };
     m_hw.i2c_south.poll_limit = 10000u;
-    m_hw.south_ready = (enuma_geni_i2c_init(&m_hw.i2c_south) == 0);
+    m_hw.south_ready = (clkSouthRc == 0) && (enuma_geni_i2c_init(&m_hw.i2c_south) == 0);
 
     m_hw.i2c_north.se = { northVa, audio_mmio_rd, audio_mmio_wr, audio_delay_us };
     m_hw.i2c_north.poll_limit = 10000u;
-    m_hw.north_ready = (enuma_geni_i2c_init(&m_hw.i2c_north) == 0);
+    m_hw.north_ready = (clkNorthRc == 0) && (enuma_geni_i2c_init(&m_hw.i2c_north) == 0);
 
     return m_hw.south_ready || m_hw.north_ready;
 }
@@ -430,7 +438,7 @@ bool EnumaAudioDriver::start(IOService *provider)
     // Power-up order: configure tert_tdm pinmux & start AFE BCLK before powering up amps.
     int lpassRc = sm8250_lpass_audio_bringup(&m_lpass);
     if (lpassRc == LPASS_OK) {
-        (void)sm8250_tlmm_config_tert_tdm(m_hw.tlmm_west, 1);
+        (void)sm8250_tlmm_config_tert_tdm_tiles(m_hw.tlmm_west, m_hw.tlmm_south, m_hw.tlmm_north, 1);
         lpassRc = sm8250_lpass_audio_start_tdm(&m_lpass, &m_lpass.tdm);
         if (lpassRc == LPASS_OK) {
             lpassRc = sm8250_lpass_audio_open_and_run_pcm(&m_lpass, ENUMA_AUDIO_SAMPLE_RATE,
@@ -504,10 +512,11 @@ int EnumaAudioDriver::playTestTone(uint32_t freq_hz, uint32_t duration_ms)
 
     IOLockLock(m_lock);
     const size_t chunkBytes = ENUMA_AUDIO_TONE_FRAMES * ENUMA_AUDIO_CHANNELS * sizeof(int16_t);
+    const size_t allocBytes = (chunkBytes + 4095u) & ~static_cast<size_t>(4095u);
     if (!m_pcmBuf) {
         m_pcmBuf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
             kernel_task, kIODirectionOut | kIOMemoryPhysicallyContiguous,
-            chunkBytes, 0x00000000FFFFFFFFULL);
+            allocBytes, 0x00000000FFFFFFFFULL);
         if (m_pcmBuf && m_pcmBuf->prepare(kIODirectionOut) == kIOReturnSuccess) {
             m_pcmPrepared = true;
         }
@@ -528,7 +537,7 @@ int EnumaAudioDriver::playTestTone(uint32_t freq_hz, uint32_t duration_ms)
     }
     if (rc == LPASS_OK && m_lpass.state == LPASS_STATE_ASM_RUNNING) {
         if (m_lpass.mem_map_handle == 0u) {
-            rc = sm8250_lpass_audio_map_pcm_buffer(&m_lpass, pcmPhys, static_cast<uint32_t>(chunkBytes));
+            rc = sm8250_lpass_audio_map_pcm_buffer(&m_lpass, pcmPhys, static_cast<uint32_t>(allocBytes));
             if (rc == LPASS_OK) {
                 for (unsigned p = 0; p < 50u && m_lpass.mem_map_handle == 0u; ++p) {
                     pollGlinkResponses(4u);
@@ -543,10 +552,14 @@ int EnumaAudioDriver::playTestTone(uint32_t freq_hz, uint32_t duration_ms)
             (void)cs35l41_array_set_mute(m_amps, 0);
             uint32_t chunks = (duration_ms + 19u) / 20u;
             for (uint32_t i = 0; i < chunks; ++i) {
+                uint32_t prev_done = m_lpass.frames_completed;
                 rc = sm8250_lpass_audio_submit_pcm(&m_lpass, pcmPhys, static_cast<uint32_t>(chunkBytes));
                 if (rc != LPASS_OK) break;
-                pollGlinkResponses(4u);
+                for (unsigned w = 0; w < 50u && m_lpass.frames_completed == prev_done; ++w) {
+                    pollGlinkResponses(4u);
+                }
             }
+            (void)cs35l41_array_set_mute(m_amps, m_muted ? 1 : 0);
             enuma_audio_diag[0] = 6u;
             enuma_audio_diag[7] = m_lpass.apr_tx_count;
         }
