@@ -13,7 +13,7 @@ import tarfile
 
 DEVICE = Path(__file__).resolve().parents[2]
 BASE = DEVICE.parent.parent / "UniXNU"
-SOURCE = Path("/root/enuma-step10/offline-sources/libdispatch-d8f167ce")
+SOURCE = Path(os.environ.get("BK_SOURCE_TREE_LIBDISPATCH", "/opt/unixnu-sources/libdispatch-d8f167ce"))
 REVISION = "30fe6a7d945340ce69cef121132f049e810089a5"
 
 

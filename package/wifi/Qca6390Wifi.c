@@ -6,15 +6,18 @@
 #define MHI_POLL_LIMIT          500u
 #define BHI_POLL_LIMIT          500u
 #define QRTR_HDR_V1_SIZE        32u
+#define QRTR_HDR_V2_SIZE        16u
 #define QRTR_CTRL_PKT_SIZE      20u
 
-#define CTRL_SEG_CHAN_OFF       0x0000u   // 128 x 64B = 0x2000
-#define CTRL_SEG_EVT_OFF        0x2000u   // 4 x 64B   = 0x0100
-#define CTRL_SEG_CMD_CTXT_OFF   0x2100u   // 1 x 64B   = 0x0040
-#define CTRL_SEG_CMD_RING_OFF   0x3000u   // 32 x 16B  = 0x0200 (4 KiB aligned)
-#define CTRL_SEG_EVT0_RING_OFF  0x3200u   // 32 x 16B  = 0x0200 (512B aligned)
-#define CTRL_SEG_EVT1_RING_OFF  0x3400u   // 32 x 16B  = 0x0200 (512B aligned)
-#define CTRL_SEG_TOTAL_SIZE     0x4000u   // 16 KiB total
+#define CTRL_SEG_CHAN_OFF       QCA6390_CTRL_SEG_CHAN_OFF
+#define CTRL_SEG_EVT_OFF        QCA6390_CTRL_SEG_EVT_OFF
+#define CTRL_SEG_CMD_CTXT_OFF   QCA6390_CTRL_SEG_CMD_CTXT_OFF
+#define CTRL_SEG_CMD_RING_OFF   QCA6390_CTRL_SEG_CMD_RING_OFF
+#define CTRL_SEG_EVT0_RING_OFF  QCA6390_CTRL_SEG_EVT0_RING_OFF
+#define CTRL_SEG_EVT1_RING_OFF  QCA6390_CTRL_SEG_EVT1_RING_OFF
+#define CTRL_SEG_IPCR_TX_OFF    QCA6390_CTRL_SEG_IPCR_TX_OFF
+#define CTRL_SEG_IPCR_RX_OFF    QCA6390_CTRL_SEG_IPCR_RX_OFF
+#define CTRL_SEG_TOTAL_SIZE     QCA6390_CTRL_SEG_TOTAL_SIZE
 
 static void dma_wmb(void) {
 #if defined(__aarch64__)
@@ -180,8 +183,18 @@ void qca6390_wifi_deinit(struct qca6390_wifi *dev) {
         if (dev->ce_wmi_tx.ring.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->ce_wmi_tx.ring);
         if (dev->bhie_vec_buf.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->bhie_vec_buf);
         if (dev->fw_buf.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->fw_buf);
-        if (dev->ipcr_rx_ring.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->ipcr_rx_ring);
-        if (dev->ipcr_tx_ring.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->ipcr_tx_ring);
+        if (dev->ipcr_rx_ring.cpu &&
+            (!dev->ctrl_seg.cpu ||
+             (uint8_t *)dev->ipcr_rx_ring.cpu < (uint8_t *)dev->ctrl_seg.cpu ||
+             (uint8_t *)dev->ipcr_rx_ring.cpu >= (uint8_t *)dev->ctrl_seg.cpu + CTRL_SEG_TOTAL_SIZE)) {
+            dev->ops->dma_free(dev->ops->ctx, &dev->ipcr_rx_ring);
+        }
+        if (dev->ipcr_tx_ring.cpu &&
+            (!dev->ctrl_seg.cpu ||
+             (uint8_t *)dev->ipcr_tx_ring.cpu < (uint8_t *)dev->ctrl_seg.cpu ||
+             (uint8_t *)dev->ipcr_tx_ring.cpu >= (uint8_t *)dev->ctrl_seg.cpu + CTRL_SEG_TOTAL_SIZE)) {
+            dev->ops->dma_free(dev->ops->ctx, &dev->ipcr_tx_ring);
+        }
         if (dev->ctrl_seg.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->ctrl_seg);
     }
     memset(&dev->dp, 0, sizeof(dev->dp));
@@ -277,6 +290,7 @@ int qca6390_bhie_load_segments(struct qca6390_wifi *dev, const void *fw_data, si
         rem -= chunk;
     }
 
+    dma_clean_inval(dev->bhie_vec_buf.cpu, vec_bytes);
     dma_wmb();
     bar0_wr32(dev, dev->bhie_base + BHIE_TXVECADDR_LOW_OFF,
               (uint32_t)(dev->bhie_vec_buf.iova & 0xFFFFFFFFu));
@@ -338,11 +352,11 @@ int qca6390_mhi_power_up(struct qca6390_wifi *dev) {
     }
     if (!ready) return QCA6390_ERR_TIMEOUT;
 
-    // RMW MHICFG (0x10): preserve hardware NHWER [31:24] and NHWCH [15:8], set NER [23:16] and NCH [7:0].
+    // RMW MHICFG (0x10): clear NHWER [31:24] to 0 (all SW event rings, matching Linux mhi_init_mmio()),
+    // set NER [23:16] = QCA6390_MHI_NUM_EVENT_RINGS, and preserve device-reported NHWCH [15:8] & NCH [7:0].
     uint32_t mhicfg = bar0_rd32(dev, dev->mhi_base + MHI_CFG_OFF);
-    mhicfg = (mhicfg & 0xFF00FF00u) |
-             (((uint32_t)QCA6390_MHI_NUM_EVENT_RINGS & 0xFFu) << 16) |
-             ((uint32_t)QCA6390_MHI_MAX_CHANNELS & 0xFFu);
+    mhicfg = (mhicfg & 0x0000FFFFu) |
+             (((uint32_t)QCA6390_MHI_NUM_EVENT_RINGS & 0xFFu) << 16);
     bar0_wr32(dev, dev->mhi_base + MHI_CFG_OFF, mhicfg);
 
     uint64_t cca = dev->ctrl_seg.iova + CTRL_SEG_CHAN_OFF;
@@ -368,25 +382,43 @@ int qca6390_mhi_power_up(struct qca6390_wifi *dev) {
         ectxt[er].msivec = er + 1u;
         ectxt[er].rbase = rbase;
         ectxt[er].rlen = (uint64_t)QCA6390_MHI_RING_ELEMENTS * sizeof(struct mhi_ring_elem);
+        // Must expose free slots (wp = init_wp) before M0 so QCA6390 can post M0/EE events without ER0 overflow SYSERR (0xff05).
         ectxt[er].rp = rbase;
         ectxt[er].wp = init_wp;
         dev->er_rp_idx[er] = 0u;
         dev->er_wp_idx[er] = QCA6390_MHI_RING_ELEMENTS - 1u;
     }
 
+    // Pre-populate IPCR channel contexts (20=OUT, 21=IN) in CCA BEFORE MHI_CTRL=M0
+    // (matches Linux mhi_init_dev_ctxt(): CHSTATE=DISABLED, BRSTMODE=DISABLE, chtype, erindex, rbase/rlen/rp/wp=0).
+    volatile struct mhi_chan_ctxt *chans =
+        (volatile struct mhi_chan_ctxt *)((uint8_t *)dev->ctrl_seg.cpu + CTRL_SEG_CHAN_OFF);
+
+    chans[MHI_CHAN_IPCR_OUT].chcfg = MHI_CHCFG_DISABLED_NO_BRST;
+    chans[MHI_CHAN_IPCR_OUT].chtype = 1u;
+    chans[MHI_CHAN_IPCR_OUT].erindex = 1u;
+    chans[MHI_CHAN_IPCR_OUT].rbase = 0u;
+    chans[MHI_CHAN_IPCR_OUT].rlen = 0u;
+    chans[MHI_CHAN_IPCR_OUT].rp = 0u;
+    chans[MHI_CHAN_IPCR_OUT].wp = 0u;
+
+    chans[MHI_CHAN_IPCR_IN].chcfg = MHI_CHCFG_DISABLED_NO_BRST;
+    chans[MHI_CHAN_IPCR_IN].chtype = 2u;
+    chans[MHI_CHAN_IPCR_IN].erindex = 1u;
+    chans[MHI_CHAN_IPCR_IN].rbase = 0u;
+    chans[MHI_CHAN_IPCR_IN].rlen = 0u;
+    chans[MHI_CHAN_IPCR_IN].rp = 0u;
+    chans[MHI_CHAN_IPCR_IN].wp = 0u;
+
     uint64_t ctrl_base = dev->ctrl_seg.iova;
     uint64_t ctrl_limit = dev->ctrl_seg.iova + CTRL_SEG_TOTAL_SIZE - 1u;
-    // Choose MHIDATABASE/LIMIT strictly disjoint from [ctrl_base, ctrl_limit].
+    // Choose MHIDATABASE/LIMIT strictly disjoint from [ctrl_base, ctrl_limit] AND covering
+    // all subsequent bump-allocated DMA buffers above ctrl_seg (e.g. 0xA0404000..0xFFFFFFFF).
     uint64_t data_base = 0ULL;
     uint64_t data_limit = 0xFFFFFFFFULL;
     if (ctrl_limit < 0xFFFFFFFFULL) {
-        if ((0xFFFFFFFFULL - ctrl_limit) >= ctrl_base) {
-            data_base = ctrl_limit + 1ULL;
-            data_limit = 0xFFFFFFFFULL;
-        } else {
-            data_base = 0ULL;
-            data_limit = ctrl_base - 1ULL;
-        }
+        data_base = ctrl_limit + 1ULL;
+        data_limit = 0xFFFFFFFFULL;
     } else if (ctrl_limit < 0xFFFFFFFFFFFFFFFFULL) {
         data_base = ctrl_limit + 1ULL;
         data_limit = 0xFFFFFFFFFFFFFFFFULL;
@@ -424,10 +456,42 @@ int qca6390_mhi_power_up(struct qca6390_wifi *dev) {
         enum mhi_state cur = (enum mhi_state)((st & MHI_STATUS_STATE_MASK) >> MHI_STATUS_STATE_SHIFT);
         if (cur == MHI_STATE_M0) {
             dev->mhi_state = MHI_STATE_M0;
+            // ER WP was already initialized to (N-1) before M0; ring ERDB without rewriting
+            // ectxt[er] (which shares a 64B cache line with device-owned ectxt[er].rp).
             for (uint32_t er = 0; er < QCA6390_MHI_NUM_EVENT_RINGS; ++er) {
-                ring_doorbell(dev, dev->erdb_base + er * 8u, ectxt[er].wp);
+                uint64_t init_wp = ectxt[er].rbase +
+                                   (uint64_t)(QCA6390_MHI_RING_ELEMENTS - 1u) * sizeof(struct mhi_ring_elem);
+                ring_doorbell(dev, dev->erdb_base + er * 8u, init_wp);
             }
             return QCA6390_OK;
+        }
+        delay_ms(dev, 5u);
+    }
+    return QCA6390_ERR_TIMEOUT;
+}
+
+int qca6390_mhi_wait_ee(struct qca6390_wifi *dev, enum mhi_ee target_ee, unsigned max_polls) {
+    int rc = validate_dev(dev);
+    if (rc != QCA6390_OK || !dev->ctrl_seg.cpu) return QCA6390_ERR_PARAM;
+    if (dev->mhi_state != MHI_STATE_M0) return QCA6390_ERR_IO;
+    if (max_polls == 0u) max_polls = 1u;
+
+    struct mhi_ring_elem ev;
+    for (unsigned i = 0u; i < max_polls; ++i) {
+        while (qca6390_mhi_poll_event(dev, 0u, &ev) == QCA6390_OK) {
+            uint32_t ev_type = (ev.dword[1] >> 16) & 0xFFu;
+            uint32_t code = (ev.dword[0] >> 24) & 0xFFu;
+            if (ev_type == MHI_EV_TYPE_MHI_STATE) {
+                if (code == (uint32_t)MHI_STATE_M0) {
+                    dev->m0_ev_seen = 1u;
+                }
+            } else if (ev_type == MHI_EV_TYPE_EE) {
+                dev->exec_env = (enum mhi_ee)code;
+                dev->ee_ev_seen = 1u;
+                if (code == (uint32_t)target_ee) {
+                    return QCA6390_OK;
+                }
+            }
         }
         delay_ms(dev, 5u);
     }
@@ -444,21 +508,27 @@ int qca6390_mhi_setup_ipcr_rings(struct qca6390_wifi *dev) {
     }
 
     const size_t ring_bytes = (size_t)QCA6390_MHI_RING_ELEMENTS * sizeof(struct mhi_ring_elem);
-    if (!dev->ipcr_tx_ring.cpu) {
-        rc = dev->ops->dma_alloc(dev->ops->ctx, ring_bytes, &dev->ipcr_tx_ring);
-        if (rc != 0 || !dev->ipcr_tx_ring.cpu) return QCA6390_ERR_NOMEM;
-    }
-    if (!dev->ipcr_rx_ring.cpu) {
-        rc = dev->ops->dma_alloc(dev->ops->ctx, ring_bytes, &dev->ipcr_rx_ring);
-        if (rc != 0 || !dev->ipcr_rx_ring.cpu) return QCA6390_ERR_NOMEM;
-    }
+    // Place IPCR transfer rings inside ctrl_seg so they lie strictly within [MHICTRLBASE, MHICTRLLIMIT].
+    dev->ipcr_tx_ring.cpu = (uint8_t *)dev->ctrl_seg.cpu + CTRL_SEG_IPCR_TX_OFF;
+    dev->ipcr_tx_ring.iova = dev->ctrl_seg.iova + CTRL_SEG_IPCR_TX_OFF;
+    dev->ipcr_tx_ring.size = ring_bytes;
+    dev->ipcr_tx_ring.handle = NULL;
+    dev->ipcr_tx_ring.map_handle = NULL;
+
+    dev->ipcr_rx_ring.cpu = (uint8_t *)dev->ctrl_seg.cpu + CTRL_SEG_IPCR_RX_OFF;
+    dev->ipcr_rx_ring.iova = dev->ctrl_seg.iova + CTRL_SEG_IPCR_RX_OFF;
+    dev->ipcr_rx_ring.size = ring_bytes;
+    dev->ipcr_rx_ring.handle = NULL;
+    dev->ipcr_rx_ring.map_handle = NULL;
+
     dma_zero(dev->ipcr_tx_ring.cpu, ring_bytes);
     dma_zero(dev->ipcr_rx_ring.cpu, ring_bytes);
 
     volatile struct mhi_chan_ctxt *chans =
         (volatile struct mhi_chan_ctxt *)((uint8_t *)dev->ctrl_seg.cpu + CTRL_SEG_CHAN_OFF);
 
-    chans[MHI_CHAN_IPCR_OUT].chcfg = 0x00000001u;
+    // MHI v1.0 CHCFG: BRSTMODE=2 (MHI_DB_BRST_DISABLE) in [9:8], CHSTATE=1 (ENABLED) in [7:0].
+    chans[MHI_CHAN_IPCR_OUT].chcfg = MHI_CHCFG_ENABLED_NO_BRST;
     chans[MHI_CHAN_IPCR_OUT].chtype = 1u;
     chans[MHI_CHAN_IPCR_OUT].erindex = 1u;
     chans[MHI_CHAN_IPCR_OUT].rbase = dev->ipcr_tx_ring.iova;
@@ -466,13 +536,15 @@ int qca6390_mhi_setup_ipcr_rings(struct qca6390_wifi *dev) {
     chans[MHI_CHAN_IPCR_OUT].rp = dev->ipcr_tx_ring.iova;
     chans[MHI_CHAN_IPCR_OUT].wp = dev->ipcr_tx_ring.iova;
 
-    chans[MHI_CHAN_IPCR_IN].chcfg = 0x00000001u;
+    chans[MHI_CHAN_IPCR_IN].chcfg = MHI_CHCFG_ENABLED_NO_BRST;
     chans[MHI_CHAN_IPCR_IN].chtype = 2u;
     chans[MHI_CHAN_IPCR_IN].erindex = 1u;
     chans[MHI_CHAN_IPCR_IN].rbase = dev->ipcr_rx_ring.iova;
     chans[MHI_CHAN_IPCR_IN].rlen = (uint64_t)ring_bytes;
     chans[MHI_CHAN_IPCR_IN].rp = dev->ipcr_rx_ring.iova;
     chans[MHI_CHAN_IPCR_IN].wp = dev->ipcr_rx_ring.iova;
+    dma_clean_inval((const void *)&chans[MHI_CHAN_IPCR_OUT], sizeof(struct mhi_chan_ctxt));
+    dma_clean_inval((const void *)&chans[MHI_CHAN_IPCR_IN], sizeof(struct mhi_chan_ctxt));
     dma_wmb();
 
     dev->ipcr_ready = 1;
@@ -539,19 +611,24 @@ int qca6390_mhi_poll_event(struct qca6390_wifi *dev, uint32_t er_idx, struct mhi
     return QCA6390_OK;
 }
 
-int qca6390_mhi_start_channel(struct qca6390_wifi *dev, uint32_t chan_id) {
+static int qca6390_mhi_send_chan_cmd(struct qca6390_wifi *dev, uint32_t chan_id, uint32_t cmd_type) {
     int rc = validate_dev(dev);
     if (rc != QCA6390_OK || !dev->ctrl_seg.cpu || chan_id >= QCA6390_MHI_MAX_CHANNELS) {
         return QCA6390_ERR_PARAM;
     }
     if (dev->mhi_state != MHI_STATE_M0) return QCA6390_ERR_IO;
 
+    dev->last_cmd_chan = chan_id;
+    dev->last_cmd_cc = 0xFFu;
+    dev->last_cmd_ev_dw0 = 0u;
+    dev->last_cmd_ev_dw1 = 0u;
+
     volatile struct mhi_ring_elem *cmd_ring =
         (volatile struct mhi_ring_elem *)((uint8_t *)dev->ctrl_seg.cpu + CTRL_SEG_CMD_RING_OFF);
     uint32_t idx = dev->cmd_ring_wp % QCA6390_MHI_RING_ELEMENTS;
     cmd_ring[idx].ptr = 0u;
     cmd_ring[idx].dword[0] = 0u;
-    cmd_ring[idx].dword[1] = (chan_id << 24) | ((uint32_t)MHI_CMD_START_CHAN << MHI_TRE_TYPE_SHIFT);
+    cmd_ring[idx].dword[1] = (chan_id << 24) | ((cmd_type & 0xFFu) << MHI_TRE_TYPE_SHIFT);
 
     dev->cmd_ring_wp = (idx + 1u) % QCA6390_MHI_RING_ELEMENTS;
     uint64_t wp_iova = dev->ctrl_seg.iova + CTRL_SEG_CMD_RING_OFF +
@@ -559,16 +636,40 @@ int qca6390_mhi_start_channel(struct qca6390_wifi *dev, uint32_t chan_id) {
     volatile struct mhi_cmd_ctxt *cmd_c =
         (volatile struct mhi_cmd_ctxt *)((uint8_t *)dev->ctrl_seg.cpu + CTRL_SEG_CMD_CTXT_OFF);
     cmd_c->wp = wp_iova;
+    dma_clean_inval((const void *)&cmd_ring[idx], sizeof(struct mhi_ring_elem));
+    dma_clean_inval((const void *)cmd_c, sizeof(struct mhi_cmd_ctxt));
     ring_doorbell(dev, dev->mhi_base + MHI_CRDB_LOWER_OFF, wp_iova);
 
+    // Wait specifically for MHI_EV_TYPE_CMD (0x21) completion on ER0, skipping
+    // asynchronous MHI_STATE (0x22) / EE (0x40) events posted during M0 bring-up.
     struct mhi_ring_elem ev;
     for (unsigned i = 0; i < MHI_POLL_LIMIT; ++i) {
-        if (qca6390_mhi_poll_event(dev, 0u, &ev) == QCA6390_OK) {
-            return QCA6390_OK;
+        while (qca6390_mhi_poll_event(dev, 0u, &ev) == QCA6390_OK) {
+            uint32_t ev_type = (ev.dword[1] >> 16) & 0xFFu;
+            uint32_t code = (ev.dword[0] >> 24) & 0xFFu;
+            if (ev_type == MHI_EV_TYPE_MHI_STATE && code == (uint32_t)MHI_STATE_M0) {
+                dev->m0_ev_seen = 1u;
+            } else if (ev_type == MHI_EV_TYPE_EE) {
+                dev->exec_env = (enum mhi_ee)code;
+                dev->ee_ev_seen = 1u;
+            } else if (ev_type == MHI_EV_TYPE_CMD) {
+                dev->last_cmd_cc = code;
+                dev->last_cmd_ev_dw0 = ev.dword[0];
+                dev->last_cmd_ev_dw1 = ev.dword[1];
+                return (code == MHI_EV_CC_SUCCESS) ? QCA6390_OK : QCA6390_ERR_IO;
+            }
         }
         delay_ms(dev, 2u);
     }
     return QCA6390_ERR_TIMEOUT;
+}
+
+int qca6390_mhi_start_channel(struct qca6390_wifi *dev, uint32_t chan_id) {
+    return qca6390_mhi_send_chan_cmd(dev, chan_id, MHI_CMD_START_CHAN);
+}
+
+int qca6390_mhi_reset_channel(struct qca6390_wifi *dev, uint32_t chan_id) {
+    return qca6390_mhi_send_chan_cmd(dev, chan_id, MHI_CMD_RESET_CHAN);
 }
 
 int qca6390_mhi_send_ipcr(struct qca6390_wifi *dev, const void *data, size_t len) {
@@ -593,6 +694,8 @@ int qca6390_mhi_send_ipcr(struct qca6390_wifi *dev, const void *data, size_t len
     volatile struct mhi_chan_ctxt *chans =
         (volatile struct mhi_chan_ctxt *)((uint8_t *)dev->ctrl_seg.cpu + CTRL_SEG_CHAN_OFF);
     chans[MHI_CHAN_IPCR_OUT].wp = wp_iova;
+    dma_clean_inval((const void *)&ring[idx], sizeof(struct mhi_ring_elem));
+    dma_clean_inval((const void *)&chans[MHI_CHAN_IPCR_OUT], sizeof(struct mhi_chan_ctxt));
 
     ring_doorbell(dev, dev->chdb_base + MHI_CHAN_IPCR_OUT * 8u, wp_iova);
     return QCA6390_OK;
@@ -643,6 +746,8 @@ int qca6390_mhi_post_ipcr_rx_bufs(struct qca6390_wifi *dev) {
     volatile struct mhi_chan_ctxt *chans =
         (volatile struct mhi_chan_ctxt *)((uint8_t *)dev->ctrl_seg.cpu + CTRL_SEG_CHAN_OFF);
     chans[MHI_CHAN_IPCR_IN].wp = wp_iova;
+    dma_clean_inval(dev->ipcr_rx_ring.cpu, dev->ipcr_rx_ring.size);
+    dma_clean_inval((const void *)&chans[MHI_CHAN_IPCR_IN], sizeof(struct mhi_chan_ctxt));
     ring_doorbell(dev, dev->chdb_base + MHI_CHAN_IPCR_IN * 8u, wp_iova);
     dev->ipcr_rx_posted = 1u;
     return QCA6390_OK;
@@ -777,26 +882,54 @@ int qca6390_qrtr_encode_data(uint8_t *buf, size_t cap, size_t *out_len,
 }
 
 int qca6390_qrtr_parse_packet(const uint8_t *buf, size_t len, struct qca6390_qrtr_msg *out) {
-    if (!buf || !out || len < QRTR_HDR_V1_SIZE) {
+    if (!buf || !out || len < QRTR_HDR_V2_SIZE) {
         return QCA6390_ERR_PARAM;
     }
     memset(out, 0, sizeof(*out));
-    uint32_t ver = get_le32(buf + 0u);
-    if (ver != QRTR_VERSION_1) return QCA6390_ERR_PROTO;
 
-    uint32_t type = get_le32(buf + 4u);
-    uint32_t size = get_le32(buf + 20u);
-    if (type > 0xFFu || (size_t)size > len - QRTR_HDR_V1_SIZE) return QCA6390_ERR_PROTO;
+    uint32_t type = 0u;
+    uint32_t size = 0u;
+    size_t hdr_len = 0u;
 
-    out->version = (uint8_t)ver;
-    out->type = (uint8_t)type;
-    out->src_node = get_le32(buf + 8u);
-    out->src_port = get_le32(buf + 12u);
-    out->flags = (uint8_t)(get_le32(buf + 16u) & 0xFFu);
-    out->size = size;
-    out->dst_node = get_le32(buf + 24u);
-    out->dst_port = get_le32(buf + 28u);
-    out->payload = (size > 0u) ? (buf + QRTR_HDR_V1_SIZE) : NULL;
+    if (buf[0] == QRTR_VERSION_2) {
+        // QRTR v2 (16-byte header + optional optlen):
+        // [0]=ver(3), [1]=type, [2]=flags, [3]=optlen, [4..7]=size,
+        // [8..9]=src_node, [10..11]=src_port, [12..13]=dst_node, [14..15]=dst_port.
+        hdr_len = QRTR_HDR_V2_SIZE + (size_t)buf[3];
+        if (hdr_len > len) return QCA6390_ERR_PROTO;
+        type = buf[1];
+        size = get_le32(buf + 4u);
+        if ((size_t)size > len - hdr_len) return QCA6390_ERR_PROTO;
+        out->version = QRTR_VERSION_2;
+        out->type = (uint8_t)type;
+        out->flags = buf[2];
+        out->src_node = get_le16(buf + 8u);
+        out->src_port = get_le16(buf + 10u);
+        out->dst_node = get_le16(buf + 12u);
+        out->dst_port = get_le16(buf + 14u);
+        if (out->src_port == 0xFFFEu) out->src_port = QRTR_PORT_CTRL;
+        if (out->dst_port == 0xFFFEu) out->dst_port = QRTR_PORT_CTRL;
+        out->size = size;
+        out->payload = (size > 0u) ? (buf + hdr_len) : NULL;
+    } else {
+        if (len < QRTR_HDR_V1_SIZE) return QCA6390_ERR_PARAM;
+        uint32_t ver = get_le32(buf + 0u);
+        if (ver != QRTR_VERSION_1) return QCA6390_ERR_PROTO;
+        hdr_len = QRTR_HDR_V1_SIZE;
+        type = get_le32(buf + 4u);
+        size = get_le32(buf + 20u);
+        if (type > 0xFFu || (size_t)size > len - hdr_len) return QCA6390_ERR_PROTO;
+
+        out->version = (uint8_t)ver;
+        out->type = (uint8_t)type;
+        out->src_node = get_le32(buf + 8u);
+        out->src_port = get_le32(buf + 12u);
+        out->flags = (uint8_t)(get_le32(buf + 16u) & 0xFFu);
+        out->size = size;
+        out->dst_node = get_le32(buf + 24u);
+        out->dst_port = get_le32(buf + 28u);
+        out->payload = (size > 0u) ? (buf + hdr_len) : NULL;
+    }
 
     if ((type == QRTR_TYPE_NEW_SERVER || type == QRTR_TYPE_DEL_SERVER) && size >= 12u) {
         out->ctrl_service = get_le32(out->payload + 4u);

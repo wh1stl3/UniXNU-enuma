@@ -1432,14 +1432,14 @@ int sm8250_lpass_audio_bringup(struct sm8250_lpass_audio *ctx)
     }
     int rc = ctx->ops->pil_boot_adsp(ctx->ops->ctx);
     if (rc != 0) {
-        return LPASS_ERR_IO;
+        return (rc < 0) ? rc : LPASS_ERR_IO;
     }
     ctx->state = LPASS_STATE_PIL_READY;
 
     rc = ctx->ops->glink_open(ctx->ops->ctx, SM8250_GLINK_LABEL_LPASS,
                               SM8250_APR_GLINK_CHANNEL);
     if (rc != 0) {
-        return LPASS_ERR_IO;
+        return (rc < 0) ? rc : LPASS_ERR_IO;
     }
     ctx->state = LPASS_STATE_GLINK_OPEN;
     ctx->state = LPASS_STATE_APR_READY;

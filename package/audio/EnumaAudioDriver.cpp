@@ -279,7 +279,7 @@ static int load_adsp_mbn_from_vfs(uint8_t **out_buf, size_t *out_len)
         return LPASS_OK;
     }
 
-    return LPASS_ERR_STATE;
+    return LPASS_ERR_NOENT;
 }
 
 static int lpass_pil_boot_cb(void *ctx)
@@ -294,8 +294,9 @@ static int lpass_pil_boot_cb(void *ctx)
     uint8_t *vfs_buf = nullptr;
     size_t vfs_len = 0u;
     if (!mbn || mbn_len == 0u) {
-        if (load_adsp_mbn_from_vfs(&vfs_buf, &vfs_len) != LPASS_OK) {
-            return LPASS_ERR_STATE;
+        int vfs_rc = load_adsp_mbn_from_vfs(&vfs_buf, &vfs_len);
+        if (vfs_rc != LPASS_OK) {
+            return vfs_rc;
         }
         mbn = vfs_buf;
         mbn_len = vfs_len;
@@ -594,6 +595,7 @@ public:
     int applyVolumeDbQ8(int16_t db_q8);
     int applyMute(bool mute);
     int playTestTone(uint32_t freq_hz, uint32_t duration_ms);
+    int tryBringupLpass();
     void submitStereoPcm(const int16_t *stereo_in, uint32_t frames);
 };
 
@@ -814,6 +816,24 @@ bool EnumaAudioDriver::start(IOService *provider)
     }
 
     // Power-up order: boot ADSP (PIL) -> discover SMEM/GLINK rings -> configure tert_tdm pinmux & start AFE BCLK.
+    (void)tryBringupLpass();
+
+    g_enumaAudioInstance = this;
+    publishAudioProperties();
+    return true;
+}
+
+int EnumaAudioDriver::tryBringupLpass()
+{
+    if (!m_lock) {
+        return LPASS_ERR_PARAM;
+    }
+    IOLockLock(m_lock);
+    if (m_lpass.state >= LPASS_STATE_ASM_RUNNING) {
+        IOLockUnlock(m_lock);
+        return LPASS_OK;
+    }
+
     int lpassRc = sm8250_lpass_audio_bringup(&m_lpass);
     if (lpassRc == LPASS_OK) {
         if (m_hw.glink_ready && enuma_audio_diag[0] < 4u) {
@@ -842,10 +862,9 @@ bool EnumaAudioDriver::start(IOService *provider)
     enuma_audio_diag[5] = m_muted ? 1u : 0u;
     enuma_audio_diag[6] = static_cast<uint32_t>(static_cast<int32_t>(m_volumeDbQ8));
     enuma_audio_diag[7] = m_lpass.apr_tx_count;
-
-    g_enumaAudioInstance = this;
     publishAudioProperties();
-    return true;
+    IOLockUnlock(m_lock);
+    return lpassRc;
 }
 
 void EnumaAudioDriver::stop(IOService *provider)
@@ -1003,6 +1022,11 @@ IOReturn EnumaAudioDriver::setProperties(OSObject *properties)
     if (OSBoolean *muteBool = OSDynamicCast(OSBoolean, dict->getObject("mute"))) {
         (void)applyMute(muteBool->getValue());
     }
+    if (OSBoolean *retryBool = OSDynamicCast(OSBoolean, dict->getObject("lpass-retry"))) {
+        if (retryBool->getValue()) {
+            (void)tryBringupLpass();
+        }
+    }
     if (OSBoolean *toneBool = OSDynamicCast(OSBoolean, dict->getObject("test-tone"))) {
         if (toneBool->getValue()) {
             (void)playTestTone(440u, 200u);
@@ -1057,6 +1081,10 @@ extern "C" void enuma_audio_hal_publish(void)
     IOService *hal = enuma_audio_hal_allocate();
     const bool valid = hal && hal->metaCast("IOAudio2Device") && hal->init();
     const bool attached = valid && platform && hal->attach(platform);
+    if (attached) {
+        // Set name before start() because IOAudio2Device::start() invokes registerService(0).
+        hal->setName("EnumaAudioHal");
+    }
     const bool started = attached && hal->start(platform);
     if (!started) {
         printf("enuma audio hal: init=%d attach=%d start=%d\n",
@@ -1069,10 +1097,9 @@ extern "C" void enuma_audio_hal_publish(void)
         return;
     }
 
-    hal->setName("EnumaAudioHal");
     hal->registerService();
     hal->release();
-    enuma_audio_hal_diag[0] = 1u;
+    enuma_audio_hal_diag[0] = (enuma_audio_hal_diag[0] & 0xFFFFFF00u) | 1u;
     printf("enuma audio hal: published IOAudio2Device Speaker (48kHz 2ch 16-bit)\n");
 }
 
@@ -1095,6 +1122,22 @@ static void audio_start_worker(void *, wait_result_t)
         }
     }
     enuma_audio_hal_publish();
+
+    // If ADSP firmware was not yet reachable at t=5s (before Data volume /private/var mounts),
+    // retry boundedly up to 65s so VFS-staged adsp.mbn boots automatically once mounted.
+    for (unsigned attempt = 0u;
+         attempt < 12u && g_enumaAudioInstance &&
+         static_cast<int32_t>(enuma_audio_diag[4]) == LPASS_ERR_NOENT;
+         ++attempt) {
+        IOSleep(5000u);
+        if (!g_enumaAudioInstance) {
+            break;
+        }
+        int rc = g_enumaAudioInstance->tryBringupLpass();
+        if (rc == LPASS_OK || rc != LPASS_ERR_NOENT) {
+            break;
+        }
+    }
 }
 
 extern "C" void enuma_audio_start(void)

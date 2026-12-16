@@ -253,7 +253,7 @@ static struct mock_pcie_hw *alloc_mock_pcie_hw(void) {
     hw->ep_bar0_mask = 0xFFF00004u;
     hw->ep_cfg[PCI_VENDOR_ID_OFF / 4u] = ((uint32_t)QCA6390_PCI_DEVICE_ID << 16) | QCA6390_PCI_VENDOR_ID;
     hw->ep_cfg[PCI_CAP_PTR_OFF / 4u] = 0x50u;
-    hw->ep_cfg[0x50u / 4u] = (0x0080u << 16) | 0x0005u;
+    hw->ep_cfg[0x50u / 4u] = ((0x0080u | (5u << 1)) << 16) | 0x0005u; // 64-bit MSI, MMC=5 (32 vectors)
     hw->gcc[SM8250_GCC_PCIE0_GDSC_OFF / 4u] = SM8250_GCC_GDSC_SW_COLLAPSE;
     hw->gcc[SM8250_GCC_PCIE0_CFG_AHB_CBCR / 4u] = SM8250_GCC_CBCR_CLK_OFF;
     hw->gcc[SM8250_GCC_PCIE0_MSTR_AXI_CBCR / 4u] = SM8250_GCC_CBCR_CLK_OFF;
@@ -429,6 +429,7 @@ static void test_pcie_init_and_ep_config(void) {
                                               SM8250_PCIE0_MSI_DOORBELL_PHYS,
                                               SM8250_PCIE0_MSI_SPI_BASE) == SM8250_PCIE_OK);
     assert(pcie.ep_bar0_size == 0x00100000u && pcie.ep_msi_cap_off == 0x50u);
+    assert(((hw->ep_cfg[0x50u / 4u] >> 20) & 0x7u) == 5u); // MME == MMC == 5 (32 MSI vectors)
 
     sm8250_pcie_deinit(&pcie);
     free(hw);
@@ -465,6 +466,7 @@ struct mock_qca_hw {
     int force_bhi_err;
     int force_bhie_err;
     int force_syserr;
+    uint32_t force_cmd_cc;
     uint32_t ce_hp_writes;
     uint32_t remap_ctrl;
     uint32_t ipcr_chdb_writes;
@@ -523,13 +525,14 @@ static void mock_bar0_wr32(void *ctx, uint32_t off, uint32_t val) {
     } else if (off == mhi + MHI_CRDB_LOWER_OFF && hw->dev_ref && hw->dev_ref->ctrl_seg.cpu) {
         // Simulate MHI Command completion in Event Ring 0: device advances ectxt[0].rp!
         struct mhi_event_ctxt *ectxt =
-            &((struct mhi_event_ctxt *)((uint8_t *)hw->dev_ref->ctrl_seg.cpu + 0x2000u))[0];
+            &((struct mhi_event_ctxt *)((uint8_t *)hw->dev_ref->ctrl_seg.cpu + QCA6390_CTRL_SEG_EVT_OFF))[0];
         struct mhi_ring_elem *ev0 =
-            (struct mhi_ring_elem *)((uint8_t *)hw->dev_ref->ctrl_seg.cpu + 0x3200u);
+            (struct mhi_ring_elem *)((uint8_t *)hw->dev_ref->ctrl_seg.cpu + QCA6390_CTRL_SEG_EVT0_RING_OFF);
         uint32_t cur_idx = (uint32_t)((ectxt->rp - ectxt->rbase) / sizeof(struct mhi_ring_elem));
+        uint32_t cc = (hw->force_cmd_cc != 0u) ? hw->force_cmd_cc : MHI_EV_CC_SUCCESS;
         ev0[cur_idx].ptr = 0u;
-        ev0[cur_idx].dword[0] = 0u;
-        ev0[cur_idx].dword[1] = (1u << 24);
+        ev0[cur_idx].dword[0] = (cc << 24);
+        ev0[cur_idx].dword[1] = ((uint32_t)MHI_EV_TYPE_CMD << 16);
         uint32_t next_idx = (cur_idx + 1u) % QCA6390_MHI_RING_ELEMENTS;
         ectxt->rp = ectxt->rbase + (uint64_t)next_idx * sizeof(struct mhi_ring_elem);
     } else if (off == erdb) {
@@ -575,7 +578,7 @@ static struct mock_qca_hw *alloc_mock_qca_hw(void) {
     const uint32_t mhi = QCA6390_DEFAULT_MHI_BASE;
     hw->bar0[(mhi + MHI_REGLEN_OFF) / 4u] = 0x0100u;
     hw->bar0[(mhi + MHI_VER_OFF) / 4u] = 0x01000000u;
-    hw->bar0[(mhi + MHI_CFG_OFF) / 4u] = 0x04000800u; // hardware NHWER=4, NHWCH=8
+    hw->bar0[(mhi + MHI_CFG_OFF) / 4u] = 0x04000880u; // hardware NHWER=4, NHWCH=8, NCH=128
     hw->bar0[(mhi + MHI_CHDBOFF_OFF) / 4u] = 0x0800u;
     hw->bar0[(mhi + MHI_ERDBOFF_OFF) / 4u] = 0x0C00u;
     hw->bar0[(mhi + MHI_BHI_OFFSET_REG) / 4u] = 0x0300u;
@@ -658,12 +661,12 @@ static void test_mhi_remap_ce_htc_wmi(void) {
     hw->dev_ref = &dev;
 
     assert(qca6390_mhi_power_up(&dev) == QCA6390_OK);
-    // Verify MHICFG RMW preserved hardware NHWER/NHWCH bits and set NER/NCH.
-    assert(hw->bar0[MHI_CFG_OFF / 4u] == (0x04000800u | (QCA6390_MHI_NUM_EVENT_RINGS << 16) | QCA6390_MHI_MAX_CHANNELS));
-    // Verify CRCBAP points to 64B mhi_cmd_ctxt at +0x880 and MHICTRLBASE/MHIDATABASE are disjoint.
+    // Verify MHICFG RMW cleared NHWER=0 (all SW ERs), set NER=2, and preserved device NHWCH/NCH.
+    assert(hw->bar0[MHI_CFG_OFF / 4u] == ((QCA6390_MHI_NUM_EVENT_RINGS << 16) | 0x0880u));
+    // Verify CRCBAP points to 64B mhi_cmd_ctxt at +0x2100 and MHICTRLBASE/MHIDATABASE are disjoint.
     uint64_t crcbap = (uint64_t)hw->bar0[MHI_CRCBAP_LOWER_OFF / 4u] |
                       ((uint64_t)hw->bar0[MHI_CRCBAP_HIGHER_OFF / 4u] << 32);
-    assert(crcbap == dev.ctrl_seg.iova + 0x2100u);
+    assert(crcbap == dev.ctrl_seg.iova + QCA6390_CTRL_SEG_CMD_CTXT_OFF);
     uint64_t ctrl_base = (uint64_t)hw->bar0[MHI_CTRLBASE_LOWER_OFF / 4u] |
                          ((uint64_t)hw->bar0[MHI_CTRLBASE_HIGHER_OFF / 4u] << 32);
     uint64_t ctrl_limit = (uint64_t)hw->bar0[MHI_CTRLLIMIT_LOWER_OFF / 4u] |
@@ -674,22 +677,110 @@ static void test_mhi_remap_ce_htc_wmi(void) {
                           ((uint64_t)hw->bar0[MHI_DATALIMIT_HIGHER_OFF / 4u] << 32);
     assert(ctrl_base <= ctrl_limit && data_base <= data_limit);
     assert(data_limit < ctrl_base || data_base > ctrl_limit);
-    assert(hw->erdb0_writes == 1u);
+    assert(data_base == ctrl_limit + 1ULL && data_limit == 0xFFFFFFFFULL);
+    assert(hw->erdb0_writes == 1u && hw->erdb1_writes == 1u);
+
+    // Verify chans[20/21] are initialized BEFORE M0 matching Linux mhi_init_dev_ctxt() (DISABLED, rbase=0).
+    const struct mhi_chan_ctxt *chans =
+        (const struct mhi_chan_ctxt *)((const uint8_t *)dev.ctrl_seg.cpu + QCA6390_CTRL_SEG_CHAN_OFF);
+    assert(chans[MHI_CHAN_IPCR_OUT].chcfg == MHI_CHCFG_DISABLED_NO_BRST);
+    assert(chans[MHI_CHAN_IPCR_OUT].chtype == 1u && chans[MHI_CHAN_IPCR_OUT].erindex == 1u);
+    assert(chans[MHI_CHAN_IPCR_OUT].rbase == 0u && chans[MHI_CHAN_IPCR_OUT].rlen == 0u);
+    assert(chans[MHI_CHAN_IPCR_IN].chcfg == MHI_CHCFG_DISABLED_NO_BRST);
+    assert(chans[MHI_CHAN_IPCR_IN].chtype == 2u && chans[MHI_CHAN_IPCR_IN].erindex == 1u);
+    assert(chans[MHI_CHAN_IPCR_IN].rbase == 0u && chans[MHI_CHAN_IPCR_IN].rlen == 0u);
+
+    // Verify qca6390_mhi_wait_ee() returns TIMEOUT when no EE event is queued, and OK on MHI_STATE + EE(AMSS).
+    assert(qca6390_mhi_wait_ee(&dev, MHI_EE_AMSS, 2u) == QCA6390_ERR_TIMEOUT);
+    {
+        struct mhi_event_ctxt *ectxt0 =
+            &((struct mhi_event_ctxt *)((uint8_t *)dev.ctrl_seg.cpu + QCA6390_CTRL_SEG_EVT_OFF))[0];
+        struct mhi_ring_elem *ev0 =
+            (struct mhi_ring_elem *)((uint8_t *)dev.ctrl_seg.cpu + QCA6390_CTRL_SEG_EVT0_RING_OFF);
+        uint32_t idx0 = (uint32_t)((ectxt0->rp - ectxt0->rbase) / sizeof(struct mhi_ring_elem));
+        ev0[idx0].ptr = 0u;
+        ev0[idx0].dword[0] = ((uint32_t)MHI_STATE_M0 << 24);
+        ev0[idx0].dword[1] = ((uint32_t)MHI_EV_TYPE_MHI_STATE << 16);
+        uint32_t idx1 = (idx0 + 1u) % QCA6390_MHI_RING_ELEMENTS;
+        ev0[idx1].ptr = 0u;
+        ev0[idx1].dword[0] = ((uint32_t)MHI_EE_AMSS << 24);
+        ev0[idx1].dword[1] = ((uint32_t)MHI_EV_TYPE_EE << 16);
+        ectxt0->rp = ectxt0->rbase + (uint64_t)((idx1 + 1u) % QCA6390_MHI_RING_ELEMENTS) * sizeof(struct mhi_ring_elem);
+    }
+    assert(qca6390_mhi_wait_ee(&dev, MHI_EE_AMSS, 5u) == QCA6390_OK);
+    assert(dev.m0_ev_seen == 1u && dev.ee_ev_seen == 1u && dev.exec_env == MHI_EE_AMSS);
+    assert(hw->erdb0_writes == 3u);
 
     assert(qca6390_mhi_setup_ipcr_rings(&dev) == QCA6390_OK);
+    // Verify IPCR rings reside inside [MHICTRLBASE, MHICTRLLIMIT], are 4 KiB-aligned, and CHCFG is ENABLED.
+    assert(dev.ipcr_tx_ring.iova >= ctrl_base && dev.ipcr_tx_ring.iova + dev.ipcr_tx_ring.size - 1u <= ctrl_limit);
+    assert(dev.ipcr_rx_ring.iova >= ctrl_base && dev.ipcr_rx_ring.iova + dev.ipcr_rx_ring.size - 1u <= ctrl_limit);
+    assert((dev.ipcr_tx_ring.iova & 0xFFFu) == 0u && (dev.ipcr_rx_ring.iova & 0xFFFu) == 0u);
+    assert(chans[MHI_CHAN_IPCR_OUT].chcfg == MHI_CHCFG_ENABLED_NO_BRST);
+    assert(chans[MHI_CHAN_IPCR_IN].chcfg == MHI_CHCFG_ENABLED_NO_BRST);
+
+    // Inject an unsolicited MHI_STATE event on ER0 before START_CHAN to prove start_channel skips non-CMD events.
+    {
+        struct mhi_event_ctxt *ectxt0 =
+            &((struct mhi_event_ctxt *)((uint8_t *)dev.ctrl_seg.cpu + QCA6390_CTRL_SEG_EVT_OFF))[0];
+        struct mhi_ring_elem *ev0 =
+            (struct mhi_ring_elem *)((uint8_t *)dev.ctrl_seg.cpu + QCA6390_CTRL_SEG_EVT0_RING_OFF);
+        uint32_t idx0 = (uint32_t)((ectxt0->rp - ectxt0->rbase) / sizeof(struct mhi_ring_elem));
+        ev0[idx0].ptr = 0u;
+        ev0[idx0].dword[0] = ((uint32_t)MHI_STATE_M0 << 24);
+        ev0[idx0].dword[1] = ((uint32_t)MHI_EV_TYPE_MHI_STATE << 16);
+        ectxt0->rp = ectxt0->rbase + (uint64_t)((idx0 + 1u) % QCA6390_MHI_RING_ELEMENTS) * sizeof(struct mhi_ring_elem);
+    }
+
     assert(qca6390_mhi_start_channel(&dev, MHI_CHAN_IPCR_OUT) == QCA6390_OK);
-    // Verify START_CHAN command code == 18 and ERDB was rung with updated host WP (rbase + 0 after wrapping).
+    assert(dev.last_cmd_chan == MHI_CHAN_IPCR_OUT && dev.last_cmd_cc == MHI_EV_CC_SUCCESS);
+    // Verify START_CHAN command code == 18 and ERDB was rung for M0+EE + MHI_STATE + CMD completion.
     const struct mhi_ring_elem *cmd_ring =
-        (const struct mhi_ring_elem *)((const uint8_t *)dev.ctrl_seg.cpu + 0x3000u);
+        (const struct mhi_ring_elem *)((const uint8_t *)dev.ctrl_seg.cpu + QCA6390_CTRL_SEG_CMD_RING_OFF);
     assert(((cmd_ring[0].dword[1] >> MHI_TRE_TYPE_SHIFT) & 0xFFu) == MHI_CMD_START_CHAN);
-    assert(hw->erdb0_writes == 2u);
-    assert(hw->last_erdb0_val == dev.ctrl_seg.iova + 0x3200u); // wrapped WP = index 0
+    assert(hw->erdb0_writes == 5u);
+    assert(hw->last_erdb0_val == dev.ctrl_seg.iova + QCA6390_CTRL_SEG_EVT0_RING_OFF + 3u * sizeof(struct mhi_ring_elem));
+
+    // Verify non-SUCCESS completion code (0x10 = UNDEFINED_ERR) returns QCA6390_ERR_IO & records exact chan/cc.
+    hw->force_cmd_cc = 0x10u;
+    assert(qca6390_mhi_start_channel(&dev, MHI_CHAN_IPCR_IN) == QCA6390_ERR_IO);
+    assert(dev.last_cmd_chan == MHI_CHAN_IPCR_IN && dev.last_cmd_cc == 0x10u);
+    assert(dev.last_cmd_ev_dw1 == ((uint32_t)MHI_EV_TYPE_CMD << 16));
+    hw->force_cmd_cc = 0u;
+
+    // Verify qca6390_mhi_reset_channel() emits MHI_CMD_RESET_CHAN (16) and completes on ER0.
+    assert(qca6390_mhi_reset_channel(&dev, MHI_CHAN_IPCR_IN) == QCA6390_OK);
+    assert(((cmd_ring[2].dword[1] >> MHI_TRE_TYPE_SHIFT) & 0xFFu) == MHI_CMD_RESET_CHAN);
+    assert(dev.er_rp_idx[0] == 6u);
 
     uint8_t hello[64];
     size_t hello_len = 0;
     assert(qca6390_qrtr_encode_hello(hello, sizeof(hello), &hello_len, 1u) == QCA6390_OK);
     assert(qca6390_mhi_send_ipcr(&dev, hello, hello_len) == QCA6390_OK);
+    assert(dev.ipcr_tx_pkt.iova >= data_base && dev.ipcr_tx_pkt.iova + dev.ipcr_tx_pkt.size - 1u <= data_limit);
     assert(hw->ipcr_chdb_writes == 1u);
+
+    // Verify QRTR v2 packet parsing as well.
+    {
+        uint8_t v2_pkt[16 + 20];
+        memset(v2_pkt, 0, sizeof(v2_pkt));
+        v2_pkt[0] = QRTR_VERSION_2;
+        v2_pkt[1] = QRTR_TYPE_NEW_SERVER;
+        v2_pkt[2] = 0u;
+        v2_pkt[3] = 0u;
+        v2_pkt[4] = 20u;
+        v2_pkt[8] = 7u;   // src_node=7
+        v2_pkt[10] = 0xFEu; v2_pkt[11] = 0xFFu; // QRTR_PORT_CTRL
+        v2_pkt[12] = 0xFFu; v2_pkt[13] = 0xFFu;
+        v2_pkt[14] = 0xFEu; v2_pkt[15] = 0xFFu;
+        uint32_t ctrl[5] = { QRTR_TYPE_NEW_SERVER, QCA6390_WLFW_SERVICE_ID, 0u, 7u, 0x2222u };
+        memcpy(v2_pkt + 16u, ctrl, sizeof(ctrl));
+        struct qca6390_qrtr_msg v2_msg;
+        assert(qca6390_qrtr_parse_packet(v2_pkt, sizeof(v2_pkt), &v2_msg) == QCA6390_OK);
+        assert(v2_msg.version == QRTR_VERSION_2 && v2_msg.type == QRTR_TYPE_NEW_SERVER);
+        assert(v2_msg.src_node == 7u && v2_msg.src_port == QRTR_PORT_CTRL);
+        assert(v2_msg.ctrl_service == QCA6390_WLFW_SERVICE_ID && v2_msg.ctrl_port == 0x2222u);
+    }
     // Verify IPCR TX TRE has TRE_TYPE=2 (TRANSFER) in bits[23:16] and IEOT in BIT(9).
     const struct mhi_ring_elem *tx_ring = (const struct mhi_ring_elem *)dev.ipcr_tx_ring.cpu;
     assert(tx_ring[0].dword[1] == ((MHI_TRE_TYPE_TRANSFER << MHI_TRE_TYPE_SHIFT) | MHI_TRE_IEOT));
@@ -721,9 +812,9 @@ static void test_mhi_remap_ce_htc_wmi(void) {
 
 static void mock_inject_er1_event(struct qca6390_wifi *dev, uint32_t chid, uint64_t tre_iova, uint16_t len) {
     struct mhi_event_ctxt *ectxt =
-        &((struct mhi_event_ctxt *)((uint8_t *)dev->ctrl_seg.cpu + 0x2000u))[1];
+        &((struct mhi_event_ctxt *)((uint8_t *)dev->ctrl_seg.cpu + QCA6390_CTRL_SEG_EVT_OFF))[1];
     struct mhi_ring_elem *ev1 =
-        (struct mhi_ring_elem *)((uint8_t *)dev->ctrl_seg.cpu + 0x3400u);
+        (struct mhi_ring_elem *)((uint8_t *)dev->ctrl_seg.cpu + QCA6390_CTRL_SEG_EVT1_RING_OFF);
     uint32_t cur_idx = (uint32_t)((ectxt->rp - ectxt->rbase) / sizeof(struct mhi_ring_elem));
     ev1[cur_idx].ptr = tre_iova;
     ev1[cur_idx].dword[0] = ((uint32_t)MHI_EV_CC_EOT << 24) | (uint32_t)len;

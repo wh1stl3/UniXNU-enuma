@@ -16,7 +16,7 @@ import tarfile
 
 DEVICE = Path(__file__).resolve().parent.parent
 BASE = DEVICE.parent.parent / "UniXNU"
-OFFLINE = Path("/root/enuma-step10/offline-sources")
+OFFLINE = Path(os.environ.get("UNIXNU_OFFLINE_SOURCES", "/opt/unixnu-sources"))
 XNU_SOURCE = Path(os.environ.get("BK_SOURCE_TREE_XNU", str(OFFLINE / "xnu-b7545ced")))
 OLD_TREE = Path("/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree")
 OLD_VERSION_TREE = Path("/root/enuma-step10/UniXNU/out/enuma-ufs-version-diagnostic-20261112-python311/out/enuma/ipados-17.7.11-21H461/enuma/tree")

@@ -284,6 +284,9 @@ static int wifi_smmu_cb6_init(uint32_t cb)
             bmd->release();
             return SM8250_PCIE_ERR_NOMEM;
         }
+        // Must match SMMU CB6 kDescLeaf (MAIR0[0]=0xFF WB-WA Inner Shareable) + PARF_NO_SNOOP_OVERRIDE=snoop.
+        // Using kIOMapInhibitCache (VM_WIMG_IO / Device-nGnRnE) creates ARM64 mismatched memory attributes:
+        // CPU uncached reads bypass SLC/L3 and miss QCA6390 coherent writes to ectxt[0].rp / ev0[].
         IOMemoryMap *map = bmd->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapDefaultCache);
         if (!map) {
             bmd->complete();
@@ -753,6 +756,25 @@ static void wifi_disassoc_cb(void *ctx)
     }
 }
 
+static void wifi_update_er_diag(const struct qca6390_wifi *dev)
+{
+    if (!dev) return;
+    // Pack MHI ER0/ER1 live telemetry into enuma_wifi_bar0_dump[6] (COM4 iatu0=0xMM_EE_R0_R1):
+    // [31:24]=m0_ev_seen, [23:16]=ee_ev_seen, [15:8]=er_rp_idx[0], [7:0]=er_rp_idx[1].
+    enuma_wifi_bar0_dump[6] = ((static_cast<uint32_t>(dev->m0_ev_seen & 1u)) << 24) |
+                              ((static_cast<uint32_t>(dev->ee_ev_seen & 1u)) << 16) |
+                              ((dev->er_rp_idx[0] & 0xFFu) << 8) |
+                              (dev->er_rp_idx[1] & 0xFFu);
+    if (dev->ctrl_seg.cpu) {
+        const volatile struct mhi_chan_ctxt *chans =
+            reinterpret_cast<const volatile struct mhi_chan_ctxt *>(
+                static_cast<const uint8_t *>(dev->ctrl_seg.cpu) + QCA6390_CTRL_SEG_CHAN_OFF);
+        // Pack IPCR channel CHCFG (CH21[31:16] | CH20[15:0]) into enuma_wifi_bar0_dump[7] (COM4 rc_cmd).
+        enuma_wifi_bar0_dump[7] = ((chans[MHI_CHAN_IPCR_IN].chcfg & 0xFFFFu) << 16) |
+                                  (chans[MHI_CHAN_IPCR_OUT].chcfg & 0xFFFFu);
+    }
+}
+
 static void wifi_worker(void *, wait_result_t)
 {
     // Let early boot & USB CDC-ACM initialize first.
@@ -930,9 +952,50 @@ static void wifi_worker(void *, wait_result_t)
     }
 
     enuma_wifi_diag[0] = 8u;
+    enuma_wifi_bar0_dump[4] = 0u;
+    enuma_wifi_bar0_dump[5] = 0u;
+    // Wait for QCA6390 AMSS MHI_EV_TYPE_EE (0x40, MHI_EE_AMSS) on ER0 before starting IPCR channels
+    // (matches Linux mhi_process_ctrl_ev_ring -> DEV_ST_TRANSITION_MISSION_MODE -> mhi_prepare_channel).
+    (void)qca6390_mhi_wait_ee(&g_wifi, MHI_EE_AMSS, 200u);
+    wifi_update_er_diag(&g_wifi);
     rc = qca6390_mhi_setup_ipcr_rings(&g_wifi);
-    if (rc == QCA6390_OK) rc = qca6390_mhi_start_channel(&g_wifi, MHI_CHAN_IPCR_OUT);
-    if (rc == QCA6390_OK) rc = qca6390_mhi_start_channel(&g_wifi, MHI_CHAN_IPCR_IN);
+    if (rc == QCA6390_OK) {
+        for (unsigned attempt = 0u; attempt < 4u; ++attempt) {
+            rc = qca6390_mhi_start_channel(&g_wifi, MHI_CHAN_IPCR_OUT);
+            wifi_update_er_diag(&g_wifi);
+            if (rc == QCA6390_OK || g_wifi.last_cmd_cc != MHI_EV_CC_UNDEFINED_ERR) break;
+            (void)qca6390_mhi_reset_channel(&g_wifi, MHI_CHAN_IPCR_OUT);
+            IOSleep(100u);
+            (void)qca6390_mhi_wait_ee(&g_wifi, MHI_EE_AMSS, 10u);
+            (void)qca6390_mhi_setup_ipcr_rings(&g_wifi);
+        }
+    }
+    if (rc == QCA6390_OK) {
+        for (unsigned attempt = 0u; attempt < 4u; ++attempt) {
+            rc = qca6390_mhi_start_channel(&g_wifi, MHI_CHAN_IPCR_IN);
+            wifi_update_er_diag(&g_wifi);
+            if (rc == QCA6390_OK || g_wifi.last_cmd_cc != MHI_EV_CC_UNDEFINED_ERR) break;
+            (void)qca6390_mhi_reset_channel(&g_wifi, MHI_CHAN_IPCR_IN);
+            IOSleep(100u);
+            if (g_wifi.ctrl_seg.cpu) {
+                volatile struct mhi_chan_ctxt *chans =
+                    reinterpret_cast<volatile struct mhi_chan_ctxt *>(
+                        static_cast<uint8_t *>(g_wifi.ctrl_seg.cpu) + QCA6390_CTRL_SEG_CHAN_OFF);
+                chans[MHI_CHAN_IPCR_IN].chcfg = MHI_CHCFG_ENABLED_NO_BRST;
+                chans[MHI_CHAN_IPCR_IN].rp = g_wifi.ipcr_rx_ring.iova;
+                chans[MHI_CHAN_IPCR_IN].wp = g_wifi.ipcr_rx_ring.iova;
+                dma_cache_clean_inval(const_cast<struct mhi_chan_ctxt *>(
+                    reinterpret_cast<const volatile struct mhi_chan_ctxt *>(&chans[MHI_CHAN_IPCR_IN])),
+                    sizeof(struct mhi_chan_ctxt));
+            }
+        }
+    }
+    if (rc != QCA6390_OK) {
+        // Encode failed START_CHAN channel ID [23:16] & exact MHI completion code [7:0] (0xFF = no CMD event).
+        enuma_wifi_bar0_dump[4] = ((g_wifi.last_cmd_chan & 0xFFu) << 16) | (g_wifi.last_cmd_cc & 0xFFu);
+        enuma_wifi_bar0_dump[5] = g_wifi.last_cmd_ev_dw1;
+        wifi_update_er_diag(&g_wifi);
+    }
     if (rc == QCA6390_OK) rc = qca6390_mhi_post_ipcr_rx_bufs(&g_wifi);
 
     if (rc == QCA6390_OK) {
@@ -977,6 +1040,7 @@ static void wifi_worker(void *, wait_result_t)
         }
         enuma_wifi_bar0_dump[4] = (qrtr_rx_cnt << 16) | (g_wifi.qmi.wlfw_port & 0xFFFFu);
         enuma_wifi_bar0_dump[5] = static_cast<uint32_t>(g_wifi.qmi.state);
+        wifi_update_er_diag(&g_wifi);
     }
     enuma_wifi_diag[1] = static_cast<uint32_t>(rc);
     if (rc == QCA6390_OK) {
@@ -987,7 +1051,11 @@ static void wifi_worker(void *, wait_result_t)
         enuma_wifi_net_set_assoc_cb(wifi_assoc_cb, wifi_disassoc_cb, &g_wifi);
         enuma_wifi_net_set_tx_cb(wifi_tx_cb, &g_wifi);
         enuma_wifi_diag[7] = 1u;
-        enuma_wifi_net_start(kFallbackMac);
+        uint32_t net_force = 0u;
+        PE_parse_boot_argn("enuma-wifi-net", &net_force, sizeof(net_force));
+        if (g_wifi.qmi.state == QMI_WLFW_STATE_READY || net_force >= 1u) {
+            enuma_wifi_net_start(kFallbackMac);
+        }
         IOLog("enuma wifi: QCA6390 M0/IPCR/QRTR ready (ver=0x%08x ee=%u msa=0x%llx htc=%d)\n",
               g_wifi.mhi_ver, static_cast<unsigned>(g_wifi.exec_env),
               static_cast<unsigned long long>(g_msa_buf.iova), g_wifi.htc.ready);

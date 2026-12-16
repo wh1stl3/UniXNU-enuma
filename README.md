@@ -1,5 +1,7 @@
 # UniXNU-enuma
 
+**2026-12-16 日用化收敛 r2 实机记录（`self-checked`）**：`05733a07…` 实机通过 GPU DCVS `rc=8` 熔断修复（44 分钟 `ok=1044 err=0`）、零开销 `boot-progress` 与 `banner` 拆分（92% 切 Apple logo）、`AUDIO_HAL` `'thun'` 首次打通 `audiomxd` 连接（`pub=0x10001`）、Wi-Fi ER0 收包（`ee_ev_seen=1 er_rp_idx=4`）、`COM4 crash/gpu` 抓出 `backboardd` `SIGABRT` 与 `CollectionsPoster` 60s 等待栈，并完成 `/opt/unixnu-sources` 路径规范化；阶段不提升；见[实机记录](docs/daily-driver-r2-20261216-observation.md)。
+
 **2026-12-16 DPU 6.0 零拷贝 + 120Hz、GPU DCVS 670MHz 与无 banner 性能模式实机通过（`self-checked`）**：默认切至 `ENUMA_DIAG_LEVEL=0`（关闭 banner 与热路径埋点 Hook），`8ee6c36c…` 免值守实机验证 `EnumaDpuSmmu.cpp` 零故障开启 MDSS `CB4` Stage-1（`state=0x80000004 sctlr=0x167 fsr=0x400`）、`VIG0`+`VIG1` 双管线 100% 零拷贝直扫 `0xC4000000`（`flips=3 mfail=0 slow=0 maxus=7378 (<8.33ms 120Hz) gop=0/0`），同步实机通过 GPU 45s 开机 670MHz Boost + 动态调频零错误（`ok=38 err=0 rc=0`）及 PM8150B 3 路 SPMI 写回读一致（`ch=0xf`），阶段不提升；见[日用化进度清单](docs/enuma-daily-driver-roadmap-20261215.md)。
 
 **2026-12-16 USB 全自动调试（阶段 1A）与 8 核热重启修复实机通过（`self-checked`）**：`768bd4c9…` 刷入 `boot_a` 后 8 核全在（`LOAD cpu=8/8`），`COM4 (VID_1209&PID_316D)` 自动枚举，`ping`/`status`/`dpu`/`reboot-fastboot` 双向全通并秒级切回 `d0fd0840 fastboot`；同步完成 `ENUMA_DIAG_LEVEL=0/1/2`（`--perf` `0a4e88f9…`）双模式构建、Standin 三分拆分与 `[payload.install]` + `[ui] scale = 2`，阶段不提升；见[日用化进度清单](docs/enuma-daily-driver-roadmap-20261215.md)。

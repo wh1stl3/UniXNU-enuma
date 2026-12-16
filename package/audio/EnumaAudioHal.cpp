@@ -6,6 +6,7 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IOWorkLoop.h>
 #include <libkern/c++/OSArray.h>
+#include <libkern/c++/OSBoolean.h>
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSString.h>
@@ -45,13 +46,20 @@ static bool dictSetU64(OSDictionary *dict, const char *key, uint64_t val)
 
 static OSDictionary *makeLpcmFormatDict(bool includeRange)
 {
-    OSDictionary *fmt = OSDictionary::withCapacity(includeRange ? 10u : 8u);
+    OSDictionary *fmt = OSDictionary::withCapacity(includeRange ? 9u : 8u);
     if (!fmt) {
         return nullptr;
     }
-    // 48 kHz, 2 ch, 16-bit signed integer packed LPCM ('lpcm' = 0x6c70636d)
+    // 48 kHz, 2 ch, 16-bit signed integer packed LPCM ('lpcm' = 0x6c70636d).
+    // 21H461 IOAudio2Family & AudioHAL (HALS_IOA2UCDevice) encode "sample rate",
+    // "min sample rate", and "max sample rate" as 64-bit Q32.32 fixed-point
+    // (IOAudio2Fixed64: integer Hz in [63:32], fractional Hz in [31:0]).
     // format flags: kAudioFormatFlagIsSignedInteger (0x4) | kAudioFormatFlagIsPacked (0x8) = 0xC
-    bool ok = dictSetU32(fmt, "sample rate", 48000u) &&
+    const uint64_t rateQ32 = static_cast<uint64_t>(48000u) << 32;
+    bool ok = (includeRange
+                   ? (dictSetU64(fmt, "min sample rate", rateQ32) &&
+                      dictSetU64(fmt, "max sample rate", rateQ32))
+                   : dictSetU64(fmt, "sample rate", rateQ32)) &&
               dictSetU32(fmt, "format ID", 0x6c70636du) &&
               dictSetU32(fmt, "format flags", 0x0cu) &&
               dictSetU32(fmt, "bytes per packet", 4u) &&
@@ -59,10 +67,6 @@ static OSDictionary *makeLpcmFormatDict(bool includeRange)
               dictSetU32(fmt, "bytes per frame", 4u) &&
               dictSetU32(fmt, "channels per frame", 2u) &&
               dictSetU32(fmt, "bits per channel", 16u);
-    if (ok && includeRange) {
-        ok = dictSetU32(fmt, "min sample rate", 48000u) &&
-             dictSetU32(fmt, "max sample rate", 48000u);
-    }
     if (!ok) {
         fmt->release();
         return nullptr;
@@ -72,12 +76,25 @@ static OSDictionary *makeLpcmFormatDict(bool includeRange)
 
 bool EnumaAudioHal::buildAudioProperties()
 {
-    bool ok = setProperty("device UID", "Speaker") &&
-              setProperty("device name", "Speaker") &&
-              setProperty("device manufacturer", "Apple Inc.") &&
-              setProperty("transport type", 0x626c746eULL, 32) &&  // 'bltn'
+    const uint64_t rateQ32 = static_cast<uint64_t>(kSampleRate) << 32;
+    bool ok = setProperty("IOUserClientClass", "IOAudio2DeviceUserClient") &&
+              // Grant audiomxd/mediaserverd/coreaudiod past Sandbox.kext's pre-newUserClient
+              // mac_iokit_check_open_service gate (EnumaAudioHal is not in Apple's compiled
+              // sandbox profile; IOAudio2Device::newUserClient still enforces the
+              // com.apple.private.audio.driver-host entitlement).
+              setProperty("NativeSandboxGrantProcess", "audiomxd,mediaserverd,coreaudiod") &&
+              setProperty("device UID", "EnumaSpeaker") &&
+              setProperty("model UID", "EnumaSpeaker") &&
+              setProperty("device name", "Enuma Speaker") &&
+              setProperty("device manufacturer", "Xiaomi") &&
+              setProperty("hidden", kOSBooleanFalse) &&
+              setProperty("is private", kOSBooleanFalse) &&
+              // Use 'thun' (Thunderbolt) rather than 'usb ': iPadOS VirtualAudio/CoreAudio
+              // expects a USB parent/locationID for 'usb ' and Apple port descriptions for 'bltn',
+              // whereas 'thun' is accepted as a standalone driver device (per UniXNU-sheng/evb10).
+              setProperty("transport type", 0x7468756eULL, 32) &&  // 'thun'
               setProperty("clock domain", 0ULL, 32) &&
-              setProperty("sample rate", static_cast<uint64_t>(kSampleRate), 32) &&
+              setProperty("sample rate", rateQ32, 64) &&
               setProperty("io buffer frame size", static_cast<uint64_t>(kIoBufferFrames), 32) &&
               setProperty("output latency", 0ULL, 32) &&
               setProperty("output safety offset", 64ULL, 32);
@@ -103,7 +120,7 @@ bool EnumaAudioHal::buildAudioProperties()
     ok = availArray->setObject(availFmt) &&
          dictSetU32(streamDict, "stream ID", kStreamId) &&
          dictSetU32(streamDict, "starting channel", 1u) &&
-         dictSetU32(streamDict, "terminal type", 0x0301u) &&
+         dictSetU32(streamDict, "terminal type", 0x73706b72u) &&  // 'spkr' (kAudioStreamTerminalTypeSpeaker)
          dictSetU32(streamDict, "buffer mapping options", 0u) &&
          streamDict->setObject("current format", curFmt) &&
          streamDict->setObject("available formats", availArray) &&
@@ -152,12 +169,14 @@ bool EnumaAudioHal::buildAudioProperties()
          dictSetU32(volDict, "value", mVolumeStep) &&
          dictSetU32(volDict, "minimum value", 0u) &&
          dictSetU32(volDict, "maximum value", kVolMaxStep) &&
+         volDict->setObject("read only", kOSBooleanFalse) &&
          volDict->setObject("range map", rangeMap) &&
          dictSetU32(muteDict, "control ID", kCtrlMuteId) &&
          dictSetU32(muteDict, "base class", 0x746f676cu) && // 'togl'
          dictSetU32(muteDict, "class", 0x6d757465u) &&      // 'mute'
          dictSetU32(muteDict, "scope", 0x6f757470u) &&      // 'outp'
          dictSetU32(muteDict, "element", 0u) &&
+         muteDict->setObject("read only", kOSBooleanFalse) &&
          dictSetU32(muteDict, "value", mMuted ? 1u : 0u) &&
          controls->setObject(volDict) &&
          controls->setObject(muteDict) &&
@@ -238,6 +257,24 @@ void EnumaAudioHal::free()
     OSSafeReleaseNULL(mMuteControlDict);
     OSSafeReleaseNULL(mOutputBuffer);
     IOAudio2Device::free();
+}
+
+IOReturn EnumaAudioHal::newUserClient(task_t owningTask, void *securityID,
+                                      UInt32 type, OSDictionary *properties,
+                                      IOUserClient **handler)
+{
+    const IOReturn rc = IOAudio2Device::newUserClient(owningTask, securityID,
+                                                      type, properties, handler);
+    if (mUserClientCalls < 0xFFFFu) {
+        mUserClientCalls++;
+    }
+    if (rc != kIOReturnSuccess && mUserClientFails < 0xFFu) {
+        mUserClientFails++;
+    }
+    enuma_audio_hal_diag[0] = (mUserClientCalls << 16) |
+                              ((mUserClientFails & 0xFFu) << 8) |
+                              (enuma_audio_hal_diag[0] & 0xFFu);
+    return rc;
 }
 
 IOReturn EnumaAudioHal::getMemoryForOutputStream(uint32_t streamID,

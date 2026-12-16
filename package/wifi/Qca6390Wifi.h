@@ -106,8 +106,9 @@ enum mhi_ee {
 #define QCA6390_IPCR_RX_BUF_COUNT       8u
 #define QCA6390_IPCR_RX_BUF_SIZE        4096u
 
-// QRTR v1 constants.
+// QRTR v1 / v2 constants.
 #define QRTR_VERSION_1                  1u
+#define QRTR_VERSION_2                  3u
 #define QRTR_PORT_CTRL                  0xFFFFFFFEu
 #define QRTR_TYPE_DATA                  1u
 #define QRTR_TYPE_HELLO                 2u
@@ -166,6 +167,25 @@ enum qca6390_qmi_state {
 #define QCA6390_CE_WMI_RX_PIPE          2u
 #define QCA6390_CE_HTT_RX_PIPE          1u
 
+// MHI control segment layout (32 KiB total; every ring is 4 KiB-aligned >= rlen).
+#define QCA6390_CTRL_SEG_CHAN_OFF       0x0000u   // 128 x 64B = 0x2000 (4 KiB aligned)
+#define QCA6390_CTRL_SEG_EVT_OFF        0x2000u   // 4 x 64B   = 0x0100 (4 KiB aligned)
+#define QCA6390_CTRL_SEG_CMD_CTXT_OFF   0x2100u   // 1 x 64B   = 0x0040 (64B aligned)
+#define QCA6390_CTRL_SEG_CMD_RING_OFF   0x3000u   // 32 x 16B  = 0x0200 (4 KiB aligned)
+#define QCA6390_CTRL_SEG_EVT0_RING_OFF  0x4000u   // 32 x 16B  = 0x0200 (4 KiB aligned)
+#define QCA6390_CTRL_SEG_EVT1_RING_OFF  0x5000u   // 32 x 16B  = 0x0200 (4 KiB aligned)
+#define QCA6390_CTRL_SEG_IPCR_TX_OFF    0x6000u   // 32 x 16B  = 0x0200 (4 KiB aligned)
+#define QCA6390_CTRL_SEG_IPCR_RX_OFF    0x7000u   // 32 x 16B  = 0x0200 (4 KiB aligned)
+#define QCA6390_CTRL_SEG_TOTAL_SIZE     0x8000u   // 32 KiB total
+
+// MHI Channel Context CHCFG bitfields (MHI v1.0).
+#define MHI_CH_STATE_DISABLED           0u
+#define MHI_CH_STATE_ENABLED            1u
+#define MHI_DB_BRST_DISABLE             2u
+#define MHI_DB_BRST_ENABLE              3u
+#define MHI_CHCFG_DISABLED_NO_BRST      (((uint32_t)MHI_DB_BRST_DISABLE << 8) | MHI_CH_STATE_DISABLED)
+#define MHI_CHCFG_ENABLED_NO_BRST       (((uint32_t)MHI_DB_BRST_DISABLE << 8) | MHI_CH_STATE_ENABLED)
+
 // MHI Command, TRE & Doorbell constants (MHI v1.0).
 #define MHI_TRE_TYPE_SHIFT              16u
 #define MHI_TRE_TYPE_NOOP               1u
@@ -181,9 +201,12 @@ enum qca6390_qmi_state {
 #define MHI_EV_TYPE_CMD                 0x21u
 #define MHI_EV_TYPE_MHI_STATE           0x22u
 #define MHI_EV_TYPE_EE                  0x40u
+#define MHI_EV_CC_SUCCESS               1u
 #define MHI_EV_CC_EOT                   1u
 #define MHI_EV_CC_OVERFLOW              2u
 #define MHI_EV_CC_EOB                   3u
+#define MHI_EV_CC_UNDEFINED_ERR         0x10u
+#define MHI_EV_CC_BAD_TRE               0x11u
 
 // HTC & WMI constants (ath11k).
 #define HTC_MSG_READY_ID                0x0001u
@@ -463,6 +486,12 @@ struct qca6390_wifi {
     uint8_t qrtr_hello_rx;
     uint32_t er_rp_idx[QCA6390_MHI_NUM_EVENT_RINGS];
     uint32_t er_wp_idx[QCA6390_MHI_NUM_EVENT_RINGS];
+    uint32_t last_cmd_chan;
+    uint32_t last_cmd_cc;
+    uint32_t last_cmd_ev_dw0;
+    uint32_t last_cmd_ev_dw1;
+    uint8_t m0_ev_seen;
+    uint8_t ee_ev_seen;
     uint32_t remap_window_base;
     struct qca6390_qmi_wlfw qmi;
     struct qca6390_ce_pipe ce_wmi_tx;
@@ -479,8 +508,10 @@ void qca6390_wifi_deinit(struct qca6390_wifi *dev);
 int qca6390_bhi_load_firmware(struct qca6390_wifi *dev, const void *fw_data, size_t fw_size);
 int qca6390_bhie_load_segments(struct qca6390_wifi *dev, const void *fw_data, size_t fw_size);
 int qca6390_mhi_power_up(struct qca6390_wifi *dev);
+int qca6390_mhi_wait_ee(struct qca6390_wifi *dev, enum mhi_ee target_ee, unsigned max_polls);
 int qca6390_mhi_setup_ipcr_rings(struct qca6390_wifi *dev);
 int qca6390_mhi_start_channel(struct qca6390_wifi *dev, uint32_t chan_id);
+int qca6390_mhi_reset_channel(struct qca6390_wifi *dev, uint32_t chan_id);
 int qca6390_mhi_poll_event(struct qca6390_wifi *dev, uint32_t er_idx, struct mhi_ring_elem *out_elem);
 int qca6390_mhi_send_ipcr(struct qca6390_wifi *dev, const void *data, size_t len);
 int qca6390_mhi_post_ipcr_rx_bufs(struct qca6390_wifi *dev);

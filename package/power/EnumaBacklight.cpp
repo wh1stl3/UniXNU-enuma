@@ -42,7 +42,9 @@ extern "C" {
 #define ENUMA_BL_MAX_NITS       420u    // stock fdt-live.dts peak-brightness = 420.0 nits
 #define ENUMA_BL_FADE_STEP_MS   16u
 
-extern "C" volatile uint32_t enuma_bl_diag[4] = {0u, 0u, 0u, 0u};
+// [0]=cfg1, [1]=cfg2, [2]=full_cur, [3]=hw_lvl,
+// [4]=setProperties_calls, [5]=last_goal, [6]=last_fade_ms, [7]=bl_ctrl_calls
+extern "C" volatile uint32_t enuma_bl_diag[8] = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
 
 class EnumaBacklight;
 static const OSMetaClass *gAppleClass = nullptr;
@@ -63,6 +65,20 @@ static void bl_mmio_wr(void *ctx, uint32_t reg, uint32_t val)
 static void bl_delay_us(void *, unsigned us)
 {
     IODelay(us);
+}
+
+static uint32_t levelForNits(int32_t fixed)
+{
+    if (fixed <= 0)
+        return 0u;
+    const uint64_t scale = static_cast<uint64_t>(ENUMA_BL_MAX_NITS) << 16;
+    const uint64_t scaled =
+        (static_cast<uint64_t>(fixed) * ENUMA_BL_MAX_LEVEL + scale / 2ULL) / scale;
+    if (scaled < 1ULL)
+        return 1u;
+    if (scaled > ENUMA_BL_MAX_LEVEL)
+        return ENUMA_BL_MAX_LEVEL;
+    return static_cast<uint32_t>(scaled);
 }
 
 static OSDictionary *makeParamEntry(uint32_t minVal, uint32_t maxVal, uint32_t curVal)
@@ -157,6 +173,8 @@ void EnumaBacklight::publishCalibration()
         setProperty("backlight-marketing-table", marketing);
         marketing->release();
     }
+    // Keep iPadOS 17.7.11 CoreBrightness calibration schema (validated on 532b36cf);
+    // removing the 4 mA/scale keys or changing Lmin/LmidProduct types stalls backboardd before first swap.
     const struct {
         const char *key;
         int32_t fx16;
@@ -210,7 +228,7 @@ void EnumaBacklight::publishDisplayParameters(uint32_t value)
     OSDictionary *brt = makeParamEntry(0u, ENUMA_BL_MAX_LEVEL, value);
     uint32_t curMilli = static_cast<uint32_t>(
         (static_cast<uint64_t>(value) * ENUMA_BL_MAX_NITS * 1000ULL) / ENUMA_BL_MAX_LEVEL);
-    if (curMilli < ENUMA_BL_MIN_NITS * 1000u)
+    if (value > 0u && curMilli < ENUMA_BL_MIN_NITS * 1000u)
         curMilli = ENUMA_BL_MIN_NITS * 1000u;
     OSDictionary *milli = makeParamEntry(
         ENUMA_BL_MIN_NITS * 1000u, ENUMA_BL_MAX_NITS * 1000u, curMilli);
@@ -460,6 +478,8 @@ void EnumaBacklight::setPower(bool on, uint32_t milliseconds)
 
 IOReturn EnumaBacklight::setProperties(OSObject *properties)
 {
+    __atomic_fetch_add(&enuma_bl_diag[4], 1u, __ATOMIC_RELAXED);
+
     OSDictionary *dict = OSDynamicCast(OSDictionary, properties);
     if (!dict)
         return kIOReturnBadArgument;
@@ -475,6 +495,15 @@ IOReturn EnumaBacklight::setProperties(OSObject *properties)
         : 0ULL;
     if (milliseconds > 5000ULL)
         milliseconds = 5000ULL;
+
+    if (OSNumber *nits = OSDynamicCast(OSNumber, src->getObject("brightness-nits"))) {
+        const uint32_t goal = levelForNits(static_cast<int32_t>(nits->unsigned32BitValue()));
+        __atomic_store_n(&enuma_bl_diag[5], goal, __ATOMIC_RELAXED);
+        __atomic_store_n(&enuma_bl_diag[6], 0u, __ATOMIC_RELAXED);
+        scheduleLevel(goal, 0u);
+        publishDisplayParameters(goal);
+        return kIOReturnSuccess;
+    }
 
     OSObject *brtObj = src->getObject("brightness");
     if (!brtObj)
@@ -499,6 +528,8 @@ IOReturn EnumaBacklight::setProperties(OSObject *properties)
             : (static_cast<uint32_t>(requested) > ENUMA_BL_MAX_LEVEL
                    ? ENUMA_BL_MAX_LEVEL
                    : static_cast<uint32_t>(requested));
+        __atomic_store_n(&enuma_bl_diag[5], goal, __ATOMIC_RELAXED);
+        __atomic_store_n(&enuma_bl_diag[6], static_cast<uint32_t>(milliseconds), __ATOMIC_RELAXED);
         scheduleLevel(goal, static_cast<uint32_t>(milliseconds));
         publishDisplayParameters(goal);
         return kIOReturnSuccess;
@@ -518,6 +549,8 @@ IOReturn EnumaBacklight::setProperties(OSObject *properties)
             validCtrl = true;
         }
         if (validCtrl) {
+            __atomic_fetch_add(&enuma_bl_diag[7], 1u, __ATOMIC_RELAXED);
+            __atomic_store_n(&enuma_bl_diag[6], static_cast<uint32_t>(milliseconds), __ATOMIC_RELAXED);
             printf("enuma backlight: backlight-control=%d\n", ctrlOn ? 1 : 0);
             setPower(ctrlOn, static_cast<uint32_t>(milliseconds));
         }

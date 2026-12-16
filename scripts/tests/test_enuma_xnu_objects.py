@@ -245,7 +245,7 @@ class XnuObjectsTests(unittest.TestCase):
         root = Path(tempfile.mkdtemp(prefix="enuma-r4-", dir=os.environ["ENUMA_R4_ROOT"]))
         print(f"R4_ROOT={root}", flush=True)
         source = root / "xnu-source"
-        shutil.copytree("/root/enuma-step10/offline-sources/xnu-b7545ced", source, symlinks=True)
+        shutil.copytree(os.environ.get("BK_SOURCE_TREE_XNU", "/opt/unixnu-sources/xnu-b7545ced"), source, symlinks=True)
         profile_data = json.loads((DEVICE / "profiles/enuma/profile.json").read_text())
         profile_data["root"] = str(DEVICE)
         profile_data["source_trees"]["xnu"]["path"] = str(source)

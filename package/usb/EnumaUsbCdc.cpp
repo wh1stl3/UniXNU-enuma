@@ -23,7 +23,7 @@ extern "C" volatile uint32_t enuma_gpu_diag3[6] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_cpufreq_mhz[4] __attribute__((weak_import));
 extern "C" volatile uint32_t native_gpu_dcvs[15] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_batt_diag[6] __attribute__((weak_import));
-extern "C" volatile uint32_t enuma_bl_diag[4] __attribute__((weak_import));
+extern "C" volatile uint32_t enuma_bl_diag[8] __attribute__((weak_import));
 extern "C" volatile uint32_t native_legacy_direct[14] __attribute__((weak_import));
 extern "C" volatile uint32_t native_legacy_swapstat[16] __attribute__((weak_import));
 extern "C" volatile uint32_t native_legacy_surfaces[14] __attribute__((weak_import));
@@ -55,6 +55,32 @@ struct enuma_panic_spmi_premap {
     volatile uint32_t ready;       // published with __ATOMIC_RELEASE last
 };
 extern struct enuma_panic_spmi_premap enuma_panic_spmi_premap __attribute__((weak_import));
+
+// Cold-path process crash/exit ring buffer (defined in bsd/kern/kern_exit.c).
+struct enuma_crash_entry {
+    uint64_t code;
+    uint64_t pc;
+    uint64_t lr;
+    uint64_t bt[16];
+    int32_t  pid;
+    uint32_t rv;
+    uint32_t sig;
+    uint32_t ns;
+    uint32_t uptime_s;
+    uint32_t bt_count;
+    uint32_t flags;
+    uint32_t seq;
+    char     comm[20];
+    uint32_t _pad;
+};
+static_assert(sizeof(struct enuma_crash_entry) == 208, "enuma_crash_entry size mismatch");
+extern struct enuma_crash_entry enuma_crash_ring[8] __attribute__((weak_import));
+extern volatile uint32_t enuma_crash_count __attribute__((weak_import));
+extern volatile uint32_t enuma_gpu_diag2[6] __attribute__((weak_import));
+extern volatile uint32_t enuma_gpu_diag3[6] __attribute__((weak_import));
+extern volatile uint32_t native_adreno_table_switches[8] __attribute__((weak_import));
+extern volatile uint32_t native_adreno_recovery[8] __attribute__((weak_import));
+extern volatile uint32_t native_adreno_recovery_fault[5] __attribute__((weak_import));
 }
 
 // Exported USB diagnostic counters: [0]=stage, [1]=gsnpsid, [2]=dsts, [3]=events, [4]=tx_bytes, [5]=rx_bytes
@@ -591,9 +617,77 @@ static void emit_dpu_probe(UsbCdcContext *c)
     }
     if (&enuma_bl_diag) {
         snprintf(line, sizeof(line),
-                 "KTZ8866 cfg1=0x%02x cfg2=0x%02x full=0x%02x lvl=%u\r\n",
-                 enuma_bl_diag[0], enuma_bl_diag[1], enuma_bl_diag[2], enuma_bl_diag[3]);
+                 "KTZ8866 cfg1=0x%02x cfg2=0x%02x full=0x%02x lvl=%u sp=%u goal=%u ms=%u ctrl=%u\r\n",
+                 enuma_bl_diag[0], enuma_bl_diag[1], enuma_bl_diag[2], enuma_bl_diag[3],
+                 enuma_bl_diag[4], enuma_bl_diag[5], enuma_bl_diag[6], enuma_bl_diag[7]);
         tx_enqueue_str(c, line);
+    }
+}
+
+static void emit_crash_ring(UsbCdcContext *c)
+{
+    if (!(&enuma_crash_ring) || !(&enuma_crash_count)) {
+        tx_enqueue_str(c, "CRASH not linked\r\n");
+        return;
+    }
+    const uint32_t total = __atomic_load_n(&enuma_crash_count, __ATOMIC_ACQUIRE);
+    struct enuma_crash_entry snap[8];
+    uint32_t n = 0u;
+    for (uint32_t i = 0u; i < 8u; ++i) {
+        const uint32_t seq1 = __atomic_load_n(&enuma_crash_ring[i].seq, __ATOMIC_ACQUIRE);
+        if (seq1 == 0u)
+            continue;
+        struct enuma_crash_entry tmp = enuma_crash_ring[i];
+        const uint32_t seq2 = __atomic_load_n(&enuma_crash_ring[i].seq, __ATOMIC_ACQUIRE);
+        if (seq1 == seq2 && tmp.seq == seq1) {
+            tmp.comm[sizeof(tmp.comm) - 1u] = '\0';
+            snap[n++] = tmp;
+        }
+    }
+    for (uint32_t i = 1u; i < n; ++i) {
+        struct enuma_crash_entry key = snap[i];
+        uint32_t j = i;
+        while (j > 0u && snap[j - 1u].seq > key.seq) {
+            snap[j] = snap[j - 1u];
+            --j;
+        }
+        snap[j] = key;
+    }
+    char line[256];
+    snprintf(line, sizeof(line), "CRASH total=%u captured=%u\r\n", total, n);
+    tx_enqueue_str(c, line);
+    for (uint32_t i = 0u; i < n; ++i) {
+        const struct enuma_crash_entry &e = snap[i];
+        snprintf(line, sizeof(line),
+                 "[#%u +%us] %s pid=%d rv=0x%x sig=%u ns=%u code=0x%llx pc=0x%llx lr=0x%llx\r\n",
+                 e.seq, e.uptime_s, e.comm[0] ? e.comm : "-", e.pid, e.rv, e.sig, e.ns,
+                 static_cast<unsigned long long>(e.code),
+                 static_cast<unsigned long long>(e.pc),
+                 static_cast<unsigned long long>(e.lr));
+        tx_enqueue_str(c, line);
+        uint32_t btc = e.bt_count;
+        if (btc > 16u) btc = 16u;
+        if (btc > 0u) {
+            const uint32_t first = (btc > 8u) ? 8u : btc;
+            int pos = snprintf(line, sizeof(line), "  bt(%u):", btc);
+            for (uint32_t f = 0u; f < first && pos > 0 && static_cast<size_t>(pos) + 24u < sizeof(line); ++f) {
+                pos += snprintf(line + pos, sizeof(line) - static_cast<size_t>(pos),
+                                " 0x%llx", static_cast<unsigned long long>(e.bt[f]));
+            }
+            if (pos > 0 && static_cast<size_t>(pos) + 3u <= sizeof(line))
+                snprintf(line + pos, sizeof(line) - static_cast<size_t>(pos), "\r\n");
+            tx_enqueue_str(c, line);
+            if (btc > 8u) {
+                pos = snprintf(line, sizeof(line), "  bt+8:");
+                for (uint32_t f = 8u; f < btc && pos > 0 && static_cast<size_t>(pos) + 24u < sizeof(line); ++f) {
+                    pos += snprintf(line + pos, sizeof(line) - static_cast<size_t>(pos),
+                                    " 0x%llx", static_cast<unsigned long long>(e.bt[f]));
+                }
+                if (pos > 0 && static_cast<size_t>(pos) + 3u <= sizeof(line))
+                    snprintf(line + pos, sizeof(line) - static_cast<size_t>(pos), "\r\n");
+                tx_enqueue_str(c, line);
+            }
+        }
     }
 }
 
@@ -806,6 +900,40 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
             ++printed_smrs;
         }
         tx_enqueue_str(c, "=== END WIFI ===\r\n");
+    } else if (strcmp(cmd, "crash") == 0) {
+        emit_crash_ring(c);
+        tx_enqueue_str(c, "=== END CRASH ===\r\n");
+    } else if (strcmp(cmd, "gpu") == 0) {
+        char line[256];
+        if (&enuma_gpu_diag2 && &enuma_gpu_diag3) {
+            snprintf(line, sizeof(line),
+                     "GPU_HW diag2=0x%x,0x%x,0x%x,0x%x,0x%x,0x%x | fsr=0x%x rbbm=0x%x rptr=0x%x wptr=0x%x\r\n",
+                     enuma_gpu_diag2[0], enuma_gpu_diag2[1], enuma_gpu_diag2[2],
+                     enuma_gpu_diag2[3], enuma_gpu_diag2[4], enuma_gpu_diag2[5],
+                     enuma_gpu_diag3[1], enuma_gpu_diag3[4],
+                     (enuma_gpu_diag3[5] >> 16) & 0xFFFFu, enuma_gpu_diag3[5] & 0xFFFFu);
+            tx_enqueue_str(c, line);
+        }
+        if (&native_adreno_table_switches) {
+            snprintf(line, sizeof(line),
+                     "GPU_TBL cp=%u cpu=%u mk=%u rm=%u live=%u peak=%u err=%u step=%u\r\n",
+                     native_adreno_table_switches[0], native_adreno_table_switches[1],
+                     native_adreno_table_switches[2], native_adreno_table_switches[3],
+                     native_adreno_table_switches[4], native_adreno_table_switches[5],
+                     native_adreno_table_switches[6], native_adreno_table_switches[7]);
+            tx_enqueue_str(c, line);
+        }
+        if (&native_adreno_recovery && &native_adreno_recovery_fault) {
+            snprintf(line, sizeof(line),
+                     "GPU_REC n=%u ok=%u fail=%u last=%u | fault=0x%x,0x%x,0x%x,0x%x,0x%x\r\n",
+                     native_adreno_recovery[0], native_adreno_recovery[1],
+                     native_adreno_recovery[2], native_adreno_recovery[3],
+                     native_adreno_recovery_fault[0], native_adreno_recovery_fault[1],
+                     native_adreno_recovery_fault[2], native_adreno_recovery_fault[3],
+                     native_adreno_recovery_fault[4]);
+            tx_enqueue_str(c, line);
+        }
+        tx_enqueue_str(c, "=== END GPU ===\r\n");
     } else if (strcmp(cmd, "fastboot") == 0 || strcmp(cmd, "reboot-fastboot") == 0 ||
                strcmp(cmd, "reboot bootloader") == 0) {
         tx_enqueue_str(c, "OK reboot-fastboot\r\n");
@@ -814,7 +942,7 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
         tx_enqueue_str(c, "OK reboot\r\n");
         c->reboot_action = 1u;
     } else if (strcmp(cmd, "help") == 0) {
-        tx_enqueue_str(c, "commands: ping | status | dpu | fps | fps-reset | wifi | audio | temp | fastboot | reboot-fastboot | reboot | help\r\n");
+        tx_enqueue_str(c, "commands: ping | status | dpu | fps | fps-reset | gpu | wifi | audio | temp | crash | fastboot | reboot-fastboot | reboot | help\r\n");
     } else if (cmd[0] != '\0') {
         tx_enqueue_str(c, "unknown command (try: ping, status, dpu, fastboot, reboot, help)\r\n");
     }

@@ -201,6 +201,10 @@ private:
     uint32_t m_pollCount = 0u;
     uint32_t m_fastchgEnabled = 1u;
     uint32_t m_fgFailStreak = 0u;
+    uint32_t m_extDropStreak = 0u;
+    bool m_debouncedExt = false;
+    uint32_t m_chgDropStreak = 0u;
+    bool m_debouncedChg = false;
     bool m_hvdcpConfigured = false;
     bool m_wdogEnabled = false;
     bool m_hasAppliedFastchg = false;
@@ -561,8 +565,10 @@ void EnumaBattery::updateFastCharging(bool ext, const struct usbin_spmi_sample &
     const bool rp_1p5a  = spmi.snk_ok && ((spmi.snk & PMIC_TYPEC_SNK_RP_1P5A_BIT) != 0u);
     // If USB CDC-ACM is enumerated on a PC host port (enuma_usb_diag[0] >= 4), cap ICL at 500mA
     // so we never trip PC USB VBUS overcurrent / brownout even if the host port advertises Rp 3.0A.
-    const bool pc_usb_host = (&enuma_usb_diag != nullptr) &&
-                             (__atomic_load_n(&enuma_usb_diag[0], __ATOMIC_RELAXED) >= 4u) &&
+    const uint32_t usb_st = (&enuma_usb_diag != nullptr)
+        ? __atomic_load_n(&enuma_usb_diag[0], __ATOMIC_RELAXED)
+        : 0u;
+    const bool pc_usb_host = (usb_st == 4u || usb_st == 5u) &&
                              ((apsd_res & PMIC_APSD_SDP_BIT) != 0u);
 
     uint32_t target_icl_ma = 500u;
@@ -706,9 +712,9 @@ void EnumaBattery::updateFastCharging(bool ext, const struct usbin_spmi_sample &
             all_ok = false;
     }
     if (need_icl) {
-        // Clear USBIN_SUSPEND, enable HC mode + ICL override after APSD, write ICL, then latch CMD_APSD.ICL_OVERRIDE.
+        // Clear USBIN_SUSPEND, enable HC mode + ICL override after APSD, write ICL, then latch CMD_ICL_OVERRIDE.
         (void)spmiRmwByte(m_usbinApid, m_usbinChnl.va, PMIC_USBIN_CMD_IL, PMIC_USBIN_SUSPEND_BIT, 0u);
-        if (target_icl_ma > 500u) {
+        if (target_icl_ma > 500u || pc_usb_host) {
             (void)spmiRmwByte(m_usbinApid, m_usbinChnl.va, PMIC_USBIN_LOAD_CFG,
                               PMIC_USBIN_ICL_OVRD_APSD, PMIC_USBIN_ICL_OVRD_APSD);
             (void)spmiRmwByte(m_usbinApid, m_usbinChnl.va, PMIC_USBIN_ICL_OPTIONS,
@@ -716,7 +722,7 @@ void EnumaBattery::updateFastCharging(bool ext, const struct usbin_spmi_sample &
         }
         uint8_t icl_reg = static_cast<uint8_t>(target_icl_ma / 50u);
         if (spmiWriteByte(m_usbinChnl.va, PMIC_USBIN_ICL_CFG, icl_reg)) {
-            const uint8_t ovrd = (target_icl_ma > 500u) ? PMIC_USBIN_ICL_OVERRIDE_BIT : 0u;
+            const uint8_t ovrd = (target_icl_ma > 500u || pc_usb_host) ? PMIC_USBIN_ICL_OVERRIDE_BIT : 0u;
             (void)spmiRmwByte(m_usbinApid, m_usbinChnl.va, PMIC_USBIN_CMD_ICL_OVERRIDE,
                               PMIC_USBIN_ICL_OVERRIDE_BIT, ovrd);
             m_appliedIclMa = target_icl_ma;
@@ -908,7 +914,15 @@ void EnumaBattery::pollBattery()
 
     struct usbin_spmi_sample spmi = {};
     bool usb_in = readUsbinPresent(&spmi);
-    bool ext = usb_in;
+    if (usb_in) {
+        m_extDropStreak = 0u;
+        m_debouncedExt = true;
+    } else if (m_debouncedExt) {
+        if (++m_extDropStreak >= 2u) {
+            m_debouncedExt = false;
+        }
+    }
+    bool ext = m_debouncedExt;
     uint32_t adapter_icl_ma = 500u;
     uint32_t adapter_volt_mv = 5000u;
     updateFastCharging(ext, spmi, max_temp_c, min_temp_c, max_volt_mv, volt_diff_mv,
@@ -916,15 +930,29 @@ void EnumaBattery::pollBattery()
     bool full = (soc_pct >= 100u);
     uint8_t chgr_sts = 0u;
     bool chgr_ok = (m_chgrApid >= 0) && spmiReadByte(m_chgrApid, PMIC_CHGR_STATUS, &chgr_sts);
-    bool charging = false;
+    bool raw_charging = false;
     if (ext && !full) {
         uint8_t stage = chgr_sts & 0x07u;
         bool stage_active = (stage >= 1u && stage <= 4u) || (stage == 0u && volt_mv < 3200u);
         bool usbin_healthy = spmi.usbin_ok
             ? ((spmi.usbin_rt & (PMIC_USBIN_UV_BIT | PMIC_USBIN_OV_BIT)) == 0u)
             : true;
-        charging = (chgr_ok && stage_active && usbin_healthy) || (curr_ma > 50);
+        raw_charging = (chgr_ok && stage_active && usbin_healthy) || (curr_ma > 50);
     }
+    // Debounce IsCharging true->false for 3 ticks (9s) while ext && !full so brief 500mA load
+    // dips never flap IsCharging and spuriously wake the display.
+    if (!ext || full) {
+        m_chgDropStreak = 0u;
+        m_debouncedChg = false;
+    } else if (raw_charging) {
+        m_chgDropStreak = 0u;
+        m_debouncedChg = true;
+    } else if (m_debouncedChg) {
+        if (++m_chgDropStreak >= 3u) {
+            m_debouncedChg = false;
+        }
+    }
+    bool charging = m_debouncedChg;
 
     const bool state_changed = !m_hasLogged || m_lastLoggedExt != ext || m_lastLoggedChg != charging;
     if (state_changed || (m_pollCount % 10u) == 0u) {

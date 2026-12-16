@@ -765,7 +765,9 @@ int sm8250_pcie_enable_ep_bar0_and_msi(struct sm8250_pcie *pcie, uint16_t bdf,
         }
         if (rc != SM8250_PCIE_OK) return rc;
 
-        msi_ctrl |= (1u << 16);
+        // Enable all advertised MSI vectors (MME = MMC) so QCA6390 ER0 (msivec=1) & ER1 (msivec=2) are in-range.
+        uint32_t mmc = (msg_ctrl >> 1) & 0x7u;
+        msi_ctrl = (msi_ctrl & ~(0x7u << 20)) | (mmc << 20) | (1u << 16);
         rc = sm8250_pcie_cfg_write32(pcie, bdf, msi_off, msi_ctrl);
         if (rc != SM8250_PCIE_OK) return rc;
         pcie->ep_msi_cap_off = msi_off;

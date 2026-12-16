@@ -1898,3 +1898,35 @@ completion = ["Integrate real touch panel driver to replace EnumaHidStandin and 
 limits = ["Self-checked; stage not promoted; lock screen not yet touch-interactive; temporary bypasses pending skip-setup plists and chronod."]
 next_action = ["Identify enuma touch panel controller from vendor DTB/firmware and integrate real touch HID driver."]
 evidence = [{ kind = "device", reference = "docs/dev-lockscreen-20261213-observation.md", revision = "79df5909f32322c98d9f2c55eea9d09dff5209a2", command = "fastboot -s d0fd0840 flash boot_a out/current/bootimg-0.bin && fastboot -s d0fd0840 reboot", result = "Self-checked: 1c0c7af0 flashed (4.333s) and rebooted; user confirmed device reached iPadOS 17.7.11 lock screen on persistent UFS root; touch unavailable due to EnumaHidStandin." }, { kind = "source", reference = "docs/ci-record-update-20261214.md", result = "Path overlap only (2026-12-14): profiles/enuma/arkv-objects.py, profiles/enuma/package.py, profiles/enuma/profile.json matched this area through a broad path while other work changed them; this area's own findings are unchanged, see docs/ci-record-update-20261214.md." }]
+
+[[area]]
+id = "daily-driver-r2-20261216"
+status = "planned"
+components = ["DarwinBoot", "ShengUfs", "GopFramebuffer"]
+paths = [
+  "candidates/bootprogress-live-banner-20261128/live-banner.inc",
+  "package/EnumaFirstBootPrefs.c",
+  "package/audio/**",
+  "package/gpu/EnumaGpuStage1.cpp",
+  "package/power/EnumaBacklight.cpp",
+  "package/power/EnumaBattery.cpp",
+  "package/touch/EnumaTouchDriver.cpp",
+  "package/usb/EnumaUsbCdc.cpp",
+  "package/wifi/**",
+  "profiles/enuma/**",
+  "profiles/enuma-core/profile.json",
+  "scripts/enuma-core-node-20261202.py",
+  "scripts/tests/test_enuma_xnu_objects.py",
+  "docs/daily-driver-r2-20261216-observation.md",
+]
+inputs = ["out/current/bootimg-0.bin (169951232 bytes, sha256 05733a0731661675ed54b2ba19e891520288e68b5029a6229f966e83a6280d42)."]
+configuration = ["ENUMA_DIAG_LEVEL=0 with rich pre-BP_STOP boot-progress (no post-GUI banner), COM4 crash (16-frame cold-path ring, ns=15 filtered) + COM4 gpu, GPU DCVS HFI timeout recovery + exponential backoff, Audio HAL NativeSandboxGrantProcess + Q32.32 sample rate + 'thun' transport, Wi-Fi MHI coherent DMA + MME=MMC + RESET_CHAN, Battery ext/IsCharging debounce, Touch off-screen gate, /opt/unixnu-sources migration."]
+procedure = ["Verified host tests (test_wifi 11/11, test_audio 8/8, GMU SetPerf recovery 5/5 ASan+UBSan) and bk build --to bootimg with ADT gate; flashed 05733a07 to boot_a on d0fd0840 (product: enuma) and captured COM4 telemetry."]
+findings = ["GPU DCVS rc=8 lockup fixed (ok=1044 err=0 over 44 min on 9e93607d; ok=136 err=0 on 05733a07). Rich boot-progress calibrated to 92% at Apple logo with zero post-GUI banner. Audio HAL 'thun' achieved first audiomxd newUserClient connection (AUDIO_HAL pub=0x10001, 1 call, 0 fails, lpass_rc=-2 NOENT). Wi-Fi ER0 delivered 4 events including EE=AMSS (iatu0=0x00010400) while START_CHAN(20) timed out rc=-110. COM4 crash captured backboardd SIGABRT uncaught NSException on brightness slider release and CollectionsPoster 60s dispatch_once stall."]
+completion = ["Resolve backboardd NSException on brightness release, activate Audio HAL route + ADSP adsp.mbn output, complete Wi-Fi START_CHAN(20) + QMI, blank LCD on screen-off, and identify remaining brief wake source."]
+limits = ["Self-checked; stage not promoted; faint icons remain visible on LCD when backlight lvl=0 without DSI DISPLAY_OFF; brief wake-and-sleep still observed."]
+next_action = ["Capture libc++abi abort_message for backboardd, activate Audio HAL route + adsp.mbn, fix Wi-Fi START_CHAN(20), blank LCD on screen-off, and then apply audited Performance Top 5."]
+evidence = [
+  { kind = "host", reference = "docs/daily-driver-r2-20261216-observation.md", revision = "c5d15735884b21b7f9a769b649fc919235a8db5e", command = "test_wifi (11/11), test_audio (8/8), GMU recovery (5/5) ASan+UBSan + bk build --to bootimg", result = "All host tests and ADT gate passed; bootimg-0.bin SHA256 05733a0731661675ed54b2ba19e891520288e68b5029a6229f966e83a6280d42." },
+  { kind = "device", reference = "docs/daily-driver-r2-20261216-observation.md", revision = "c5d15735884b21b7f9a769b649fc919235a8db5e", command = "fastboot -s d0fd0840 flash boot_a out/current/bootimg-0.bin && fastboot -s d0fd0840 reboot; COM4 status/dpu/gpu/crash/audio/wifi", result = "Self-checked on d0fd0840 (enuma): GPU ok=136 err=0 (1044/0 on 9e93607d), AUDIO_HAL pub=0x10001, Wi-Fi ee_ev_seen=1 er_rp_idx=4, backboardd SIGABRT 14-frame stack captured, CollectionsPoster 60s stall symbolized." },
+]

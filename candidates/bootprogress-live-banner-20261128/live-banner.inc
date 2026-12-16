@@ -665,6 +665,11 @@ enuma_live_setup(void)
 	__atomic_store_n(&enuma_live_initialized, 1, __ATOMIC_RELEASE);
 }
 #else /* ENUMA_DIAG_LEVEL < 2 */
+#include <sys/msgbuf.h>
+
+extern bool bsd_log_lock(bool);
+extern void bsd_log_unlock(void);
+
 static void
 enuma_live_panic(void)
 {
@@ -748,9 +753,224 @@ enuma_live_copy_done(int completed __unused)
 }
 
 static void
+panel_sample_msgbuf_tail(struct panel_page *page, unsigned start_row, unsigned max_rows)
+{
+	enum { BP_LOG_BYTES = 2048, BP_LOG_MAX_ROWS = 24 };
+	static char bp_log_buf[BP_LOG_BYTES + 1];
+	const char *ring_lines[BP_LOG_MAX_ROWS];
+	unsigned count = 0u;
+	unsigned start_off = 0u;
+	bool available = false;
+
+	if (max_rows > (unsigned)BP_LOG_MAX_ROWS)
+		max_rows = (unsigned)BP_LOG_MAX_ROWS;
+	if (start_row >= (unsigned)PANEL_ROWS || max_rows == 0u)
+		return;
+	if (start_row + max_rows > (unsigned)PANEL_ROWS)
+		max_rows = (unsigned)PANEL_ROWS - start_row;
+
+	boolean_t ints = ml_set_interrupts_enabled(FALSE);
+	if (bsd_log_lock(false)) {
+		const struct msgbuf *ring = msgbufp;
+		if (ring && ring->msg_bufc && ring->msg_magic == MSG_MAGIC &&
+		    ring->msg_size > 0 && ring->msg_bufx >= 0 && ring->msg_bufx < ring->msg_size) {
+			unsigned cap = (unsigned)ring->msg_size;
+			unsigned cursor = (unsigned)ring->msg_bufx;
+			count = cap < (unsigned)BP_LOG_BYTES ? cap : (unsigned)BP_LOG_BYTES;
+			start_off = (cursor + cap - count) % cap;
+			unsigned first = cap - start_off < count ? cap - start_off : count;
+			memcpy(bp_log_buf, ring->msg_bufc + start_off, first);
+			memcpy(bp_log_buf + first, ring->msg_bufc, count - first);
+			available = true;
+		}
+		bsd_log_unlock();
+	}
+	ml_set_interrupts_enabled(ints);
+
+	if (!available || count == 0u) {
+		panel_line(&page->main[start_row],
+		    available ? "(kernel msgbuf empty)" : "(waiting for kernel msgbuf...)",
+		    PANEL_GREY, 0);
+		return;
+	}
+
+	bp_log_buf[count] = '\0';
+	unsigned begin = 0u;
+	if (start_off != 0u) {
+		/* Discard leading possibly truncated line from circular tail window. */
+		while (begin < count && bp_log_buf[begin] != '\n' && bp_log_buf[begin] != '\0')
+			++begin;
+		if (begin < count)
+			++begin;
+	}
+
+	unsigned total_lines = 0u;
+	for (unsigned pos = begin; pos <= count; ++pos) {
+		if (pos < count && bp_log_buf[pos] != '\n' && bp_log_buf[pos] != '\0') {
+			unsigned char ch = (unsigned char)bp_log_buf[pos];
+			if (ch == '\t' || ch == '\r')
+				bp_log_buf[pos] = ' ';
+			else if (ch < 32u || ch > 126u)
+				bp_log_buf[pos] = ' ';
+			continue;
+		}
+		bp_log_buf[pos] = '\0';
+		unsigned len = pos - begin;
+		while (len > 0u && bp_log_buf[begin + len - 1u] == ' ') {
+			bp_log_buf[begin + len - 1u] = '\0';
+			--len;
+		}
+		if (len > 0u) {
+			ring_lines[total_lines % max_rows] = bp_log_buf + begin;
+			++total_lines;
+		}
+		begin = pos + 1u;
+	}
+
+	if (total_lines == 0u) {
+		panel_line(&page->main[start_row], "(no complete msgbuf lines yet)", PANEL_GREY, 0);
+		return;
+	}
+
+	unsigned shown = total_lines < max_rows ? total_lines : max_rows;
+	unsigned first_idx = total_lines > max_rows ? (total_lines - max_rows) : 0u;
+	for (unsigned i = 0u; i < shown; ++i) {
+		const char *text = ring_lines[(first_idx + i) % max_rows];
+		uint32_t color = (i + 1u == shown) ? PANEL_WHITE : PANEL_GREY;
+		panel_line(&page->main[start_row + i], text, color, 0);
+	}
+}
+
+static void
 panel_sample(struct panel_page *page)
 {
+	enum { BAR_WIDTH = 36, LOG_START_ROW = 13, LOG_ROWS = 24 };
+	extern unsigned int real_ncpus;
+	extern uint32_t avenrun[3];
+	extern volatile uint32_t enuma_cpufreq_mhz[4];
+	extern volatile uint32_t enuma_gpu_diag[6];
+	extern volatile uint32_t native_gpu_dcvs[15];
+	extern volatile uint64_t native_gop_gpu_offers;
+	extern volatile uint64_t native_gop_gpu_completions;
+	extern volatile uint32_t enuma_usb_diag[6];
+	extern volatile uint32_t enuma_wifi_diag[8];
+	extern volatile uint32_t enuma_wifi_net_diag[8];
+	extern volatile uint32_t enuma_audio_diag[8];
+	extern volatile uint32_t enuma_audio_hal_diag[6];
+	extern volatile uint32_t enuma_bl_diag[8];
+	extern volatile uint32_t enuma_batt_diag[6];
+	static const unsigned gpu_mhz_lut[8] = {0u, 305u, 400u, 442u, 490u, 525u, 587u, 670u};
+
+	const unsigned stage = __atomic_load_n(&enuma_bp_stage, __ATOMIC_RELAXED);
+	const char *stage_name = stage == 0u ? "Kernel startup" :
+	    stage == 1u ? "BSD initialization" : "Starting userspace";
+	uint64_t ns = 0;
+	char bar[BAR_WIDTH + 1];
+	char line[PANEL_COLS];
+
+	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+	const unsigned long secs = (unsigned long)(ns / NSEC_PER_SEC);
+	unsigned pct = stage == 0u ? 15u : stage == 1u ? 35u : 45u;
+	if (stage >= 2u && secs > 25UL) {
+		unsigned extra = (unsigned)(((secs - 25UL) * 50UL) / 65UL);
+		if (extra > 50u)
+			extra = 50u;
+		pct = 45u + extra;
+	}
+	const unsigned filled = (pct * (unsigned)BAR_WIDTH + 50u) / 100u;
+	for (unsigned i = 0u; i < (unsigned)BAR_WIDTH; ++i)
+		bar[i] = i < filled ? '=' : '.';
+	bar[BAR_WIDTH] = '\0';
+
 	memset(page, 0, sizeof(*page));
+
+	/* Row 0: Header banner */
+	snprintf(line, sizeof(line),
+	    "UniXNU enuma (SM8250-AC | iPadOS 17.7.11) | t=%lus | %s",
+	    secs, stage_name);
+	panel_line(&page->main[0], line, PANEL_WHITE, 0x203b58);
+
+	/* Row 2: 36-cell boot progress bar */
+	snprintf(line, sizeof(line), "Boot: [%s] %u%% (%s)", bar, pct, stage_name);
+	panel_line(&page->main[2], line, PANEL_CYAN, 0);
+
+	/* Row 4-10: Lock-free read-only hardware subsystem readiness */
+	panel_line(&page->main[4], "--- Hardware Subsystems (read-only) ---", PANEL_CYAN, 0);
+
+	{
+		const uint32_t a0 = avenrun[0], a1 = avenrun[1], a2 = avenrun[2];
+		snprintf(line, sizeof(line),
+		    "CPU   : %u/%u online | freq=%u/%u/%uM L3=%uM | load=%u.%02u %u.%02u %u.%02u",
+		    (unsigned)processor_avail_count, real_ncpus,
+		    (unsigned)enuma_cpufreq_mhz[0], (unsigned)enuma_cpufreq_mhz[1],
+		    (unsigned)enuma_cpufreq_mhz[2], (unsigned)enuma_cpufreq_mhz[3],
+		    (unsigned)(a0 / 1000u), (unsigned)((a0 % 1000u) / 10u),
+		    (unsigned)(a1 / 1000u), (unsigned)((a1 % 1000u) / 10u),
+		    (unsigned)(a2 / 1000u), (unsigned)((a2 % 1000u) / 10u));
+		panel_line(&page->main[5], line, PANEL_WHITE, 0);
+	}
+
+	{
+		const unsigned gpu_lvl = (unsigned)native_gpu_dcvs[1];
+		const unsigned gpu_mhz = gpu_lvl < 8u ? gpu_mhz_lut[gpu_lvl] : 0u;
+		snprintf(line, sizeof(line),
+		    "GPU   : st=%u rc=%x ph=%x pub=%x | dcvs=%uM(%u) busy=%u%% ok=%u err=%u | gop=%llu/%llu",
+		    (unsigned)enuma_gpu_diag[0], (unsigned)enuma_gpu_diag[1],
+		    (unsigned)enuma_gpu_diag[3], (unsigned)enuma_gpu_diag[5],
+		    gpu_mhz, gpu_lvl, (unsigned)native_gpu_dcvs[2],
+		    (unsigned)native_gpu_dcvs[3], (unsigned)native_gpu_dcvs[4],
+		    (unsigned long long)native_gop_gpu_offers,
+		    (unsigned long long)native_gop_gpu_completions);
+		panel_line(&page->main[6], line,
+		    enuma_gpu_diag[5] ? 0x55ff55u : PANEL_YELLOW, 0);
+	}
+
+	{
+		snprintf(line, sizeof(line),
+		    "USB   : st=%u id=0x%08x dsts=0x%x ev=%u tx=%u rx=%u",
+		    (unsigned)enuma_usb_diag[0], (unsigned)enuma_usb_diag[1],
+		    (unsigned)enuma_usb_diag[2], (unsigned)enuma_usb_diag[3],
+		    (unsigned)enuma_usb_diag[4], (unsigned)enuma_usb_diag[5]);
+		panel_line(&page->main[7], line,
+		    enuma_usb_diag[0] >= 4u ? 0x55ff55u : PANEL_WHITE, 0);
+	}
+
+	{
+		snprintf(line, sizeof(line),
+		    "Wi-Fi : st=%u rc=%d vid=0x%08x mhi=0x%x ee=%u mst=%u rdy=%u | net att=%u pwr=%u",
+		    (unsigned)enuma_wifi_diag[0], (int)(int32_t)enuma_wifi_diag[1],
+		    (unsigned)enuma_wifi_diag[2], (unsigned)enuma_wifi_diag[4],
+		    (unsigned)enuma_wifi_diag[5], (unsigned)enuma_wifi_diag[6],
+		    (unsigned)enuma_wifi_diag[7],
+		    (unsigned)enuma_wifi_net_diag[0], (unsigned)enuma_wifi_net_diag[1]);
+		panel_line(&page->main[8], line,
+		    enuma_wifi_diag[7] ? 0x55ff55u : PANEL_WHITE, 0);
+	}
+
+	{
+		snprintf(line, sizeof(line),
+		    "Audio : st=%u amps=%u/8 lpass=%u apr=%u | hal pub=0x%x run=%u vol=%u mute=%u",
+		    (unsigned)enuma_audio_diag[0], (unsigned)enuma_audio_diag[1],
+		    (unsigned)enuma_audio_diag[3], (unsigned)enuma_audio_diag[7],
+		    (unsigned)enuma_audio_hal_diag[0], (unsigned)enuma_audio_hal_diag[1],
+		    (unsigned)enuma_audio_hal_diag[2], (unsigned)enuma_audio_hal_diag[3]);
+		panel_line(&page->main[9], line,
+		    (enuma_audio_hal_diag[0] & 0xFFu) == 1u ? 0x55ff55u : PANEL_WHITE, 0);
+	}
+
+	{
+		snprintf(line, sizeof(line),
+		    "Disp/P: bl lvl=%u goal=%u ctrl=%u cfg1=0x%02x | batt icl=%umA rb=%umA aps=0x%x ch=0x%x",
+		    (unsigned)enuma_bl_diag[3], (unsigned)enuma_bl_diag[5],
+		    (unsigned)enuma_bl_diag[7], (unsigned)enuma_bl_diag[0],
+		    (unsigned)enuma_batt_diag[1], (unsigned)enuma_batt_diag[5],
+		    (unsigned)enuma_batt_diag[3], (unsigned)enuma_batt_diag[4]);
+		panel_line(&page->main[10], line, PANEL_WHITE, 0);
+	}
+
+	/* Row 12-36: Kernel boot log tail (24 lines) */
+	panel_line(&page->main[12], "--- Kernel Boot Log (msgbuf tail) ---", PANEL_CYAN, 0);
+	panel_sample_msgbuf_tail(page, LOG_START_ROW, LOG_ROWS);
 }
 
 int enuma_ulock_waiter_matches(thread_t, uint64_t, unsigned);
@@ -772,5 +992,11 @@ __attribute__((weak)) volatile uint32_t enuma_gpu_diag3[6];
 __attribute__((weak)) volatile uint32_t enuma_cpufreq_mhz[4];
 __attribute__((weak)) volatile uint32_t native_gpu_dcvs[15];
 __attribute__((weak)) volatile uint32_t enuma_usb_diag[6];
+__attribute__((weak)) volatile uint32_t enuma_wifi_diag[8];
+__attribute__((weak)) volatile uint32_t enuma_wifi_net_diag[8];
+__attribute__((weak)) volatile uint32_t enuma_audio_diag[8];
+__attribute__((weak)) volatile uint32_t enuma_audio_hal_diag[6];
+__attribute__((weak)) volatile uint32_t enuma_bl_diag[8];
+__attribute__((weak)) volatile uint32_t enuma_batt_diag[6];
 __attribute__((weak)) volatile uint64_t native_gop_gpu_offers;
 __attribute__((weak)) volatile uint64_t native_gop_gpu_completions;

@@ -234,6 +234,16 @@ int gmu_wait_us(void *, unsigned us) {
     return 0;
 }
 
+int gmu_runtime_wait_us(void *, unsigned us) {
+    if (us >= 1000u && ml_get_interrupts_enabled() &&
+        !ml_at_interrupt_context() && get_preemption_level() == 0) {
+        IOSleep(us / 1000u);
+    } else {
+        spin_us(us);
+    }
+    return 0;
+}
+
 int gmu_io_barrier(void *) {
     const unsigned start = (g_gmu_flush_budget > 0u) ? (--g_gmu_flush_budget, 0u) : 1u;
     for (unsigned r = start; r < g_gmu_flush_count; ++r) {
@@ -1545,6 +1555,7 @@ void gpu_stage1_thread(void *, wait_result_t) {
                         gmu_dev.io.read32 = gmu_runtime_read32;
                         gmu_dev.io.write32 = gmu_runtime_write32;
                         gmu_dev.io.barrier = gmu_runtime_barrier;
+                        gmu_dev.services.wait_us = gmu_runtime_wait_us;
                         // Release GMU_OOB_GPU_SET (IFPC is disabled via 0x9c40400 so GX stays on)
                         // so subsequent runtime HFI_H2F_MSG_GX_BW_PERF_VOTE DCVS transitions are ACKed.
                         (void)A650GmuClearOobGpuSet(&gmu_dev);
@@ -1586,6 +1597,7 @@ void gpu_stage1_thread(void *, wait_result_t) {
                         uint32_t switches_ok = 0u;
                         uint32_t switches_err = 0u;
                         bool dcvs_faulted = false;
+                        uint64_t dcvs_backoff_until_ns = 0ULL;
                         const uint32_t dcvs_mode = fixed_perf ? 1u : 2u;
                         native_gpu_dcvs[0] = dcvs_mode;
                         native_gpu_dcvs[1] = cur_perf;
@@ -1675,7 +1687,7 @@ void gpu_stage1_thread(void *, wait_result_t) {
                                         low_streak = 0u;
                                     }
                                 }
-                                if (target_perf != cur_perf) {
+                                if (target_perf != cur_perf && cur_ns >= dcvs_backoff_until_ns) {
                                     A650GmuGxResult dcvs_res;
                                     memset(&dcvs_res, 0, sizeof(dcvs_res));
                                     const A650GmuStatus dcvs_rc = A650GmuSetPerf(&gmu_dev, target_perf, &dcvs_res);
@@ -1683,6 +1695,7 @@ void gpu_stage1_thread(void *, wait_result_t) {
                                         cur_perf = target_perf;
                                         ++switches_ok;
                                         err_streak = 0u;
+                                        dcvs_backoff_until_ns = 0ULL;
                                     } else {
                                         ++switches_err;
                                         ++err_streak;
@@ -1699,10 +1712,23 @@ void gpu_stage1_thread(void *, wait_result_t) {
                                             native_gpu_dcvs[10] = pwr_st;
                                             native_gpu_dcvs[11] = intr_info;
                                         }
-                                        if (err_streak >= 5u) {
+                                        const bool fatal_rc =
+                                            (dcvs_rc == A650GmuFault) ||
+                                            (dcvs_rc == A650GmuPoisoned) ||
+                                            (dcvs_rc == A650GmuProtocolError);
+                                        if (fatal_rc && err_streak >= 5u) {
                                             dcvs_faulted = true;
                                         } else {
-                                            IOSleep(32u);
+                                            uint64_t backoff_ms = 64ULL;
+                                            const unsigned shift = (err_streak > 1u)
+                                                ? ((err_streak - 1u < 5u) ? (err_streak - 1u) : 5u)
+                                                : 0u;
+                                            backoff_ms <<= shift;
+                                            if (backoff_ms > 2000ULL) backoff_ms = 2000ULL;
+                                            uint64_t err_ticks = 0ULL, err_ns = 0ULL;
+                                            clock_get_uptime(&err_ticks);
+                                            absolutetime_to_nanoseconds(err_ticks, &err_ns);
+                                            dcvs_backoff_until_ns = err_ns + backoff_ms * 1000000ULL;
                                         }
                                     }
                                 }

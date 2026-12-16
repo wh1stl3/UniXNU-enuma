@@ -43,6 +43,7 @@ volatile int native_touch_ys[12] = {};
 volatile int native_touch_ids[12] = {};
 volatile uint32_t enuma_touch_diag[6] = {};
 volatile uint64_t enuma_last_touch_ns = 0ULL;
+extern volatile uint32_t enuma_bl_diag[8] __attribute__((weak_import));
 }
 
 static void (*g_touch_sink)(void *) = nullptr;
@@ -348,6 +349,11 @@ static void touch_worker(void *, wait_result_t)
                 wdt_run = 0;
                 struct nvt36523_contact cur[NVT36523_MAX_FINGERS];
                 unsigned count = nvt36523_decode_points(pt, panel_w, panel_h, cur);
+                const bool display_off = (&enuma_bl_diag != nullptr) &&
+                    (__atomic_load_n(&enuma_bl_diag[3], __ATOMIC_RELAXED) == 0u);
+                if (display_off) {
+                    count = 0u;
+                }
                 if (count > 0 && !logged_first) {
                     logged_first = true;
                     printf("enuma touch: first_touch count=%u id=%d x=%d y=%d\n",

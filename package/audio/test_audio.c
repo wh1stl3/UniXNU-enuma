@@ -419,10 +419,16 @@ struct mock_lpass_bus {
     uint16_t routed_copp_id;
     uint16_t mock_copp_rsp_id;
     int pending_adm_open_rsp;
+    int pil_rc;
     size_t tx_count;
 };
 
-static int mock_pil_boot(void *ctx) { ((struct mock_lpass_bus *)ctx)->pil_calls++; return 0; }
+static int mock_pil_boot(void *ctx)
+{
+    struct mock_lpass_bus *b = (struct mock_lpass_bus *)ctx;
+    b->pil_calls++;
+    return b->pil_rc;
+}
 static int mock_glink_open(void *ctx, const char *edge, const char *chan)
 {
     assert(strcmp(edge, SM8250_GLINK_LABEL_LPASS) == 0);
@@ -485,6 +491,12 @@ static void test_lpass_apr_q6afe_q6asm_and_tone(void)
     struct sm8250_lpass_audio audio;
     sm8250_lpass_audio_init(&audio, &ops);
     assert(sm8250_lpass_audio_start_tdm(&audio, &audio.tdm) == LPASS_ERR_STATE);
+
+    // Verify bringup propagates specific negative PIL error codes (e.g. LPASS_ERR_NOENT).
+    mb.pil_rc = LPASS_ERR_NOENT;
+    assert(sm8250_lpass_audio_bringup(&audio) == LPASS_ERR_NOENT);
+    mb.pil_rc = 0;
+
     assert(sm8250_lpass_audio_bringup(&audio) == LPASS_OK);
     assert(sm8250_lpass_audio_start_tdm(&audio, &audio.tdm) == LPASS_OK);
 

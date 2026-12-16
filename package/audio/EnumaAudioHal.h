@@ -32,6 +32,8 @@ private:
     uint64_t mSampleTime                    = 0u;
     uint64_t mHostTime                      = 0u;
     uint32_t mVolumeStep                    = kVolDefaultStep;
+    uint32_t mUserClientCalls               = 0u;
+    uint32_t mUserClientFails               = 0u;
     bool mMuted                             = false;
     bool mRunning                           = false;
 
@@ -42,6 +44,9 @@ public:
     bool start(IOService *provider) override;
     void stop(IOService *provider) override;
     void free() override;
+    IOReturn newUserClient(task_t owningTask, void *securityID, UInt32 type,
+                           OSDictionary *properties,
+                           IOUserClient **handler) override;
 
     IOReturn startIO() override;
     IOReturn stopIO() override;
@@ -56,7 +61,7 @@ extern "C" {
 #endif
 
 // Diag layout:
-//   [0] = published (1=ok, 0xE1..0xE4=error)
+//   [0] = [31:16]=newUserClient calls, [15:8]=newUserClient fails, [7:0]=published (1=ok, 0xE1..0xE4=error)
 //   [1] = running (0/1)
 //   [2] = vol_step (0..16)
 //   [3] = muted (0/1)
