@@ -22,9 +22,9 @@
    - 跨仓比对 `uefi-enuma`、`NuwaAdsp.cpp`、`nuwa_systemos.c` 与 `fdt-live.dts` 定位并修复 6 项问题：(a) `uefi-enuma/Binaries/enuma/RawFiles/uefipil.cfg` 旧版 `[SPSS]`（`0x8BE00000`）落在 `adsp_region`（`0x8BB00000..0x8E000000`）内部导致 XPU SError panic，已迁至 `0x8E000000` 并重编 `SILICIUM_UEFI.fd`；(b) `EnumaAudioDriver.cpp` `vnode_open/close` → `vnode_lookup/put`（消除内核线程 `vnode_rele_ext` panic）；(c) `getPhysicalAddress()` → `getPhysicalSegment(0, &segLen, kIOMemoryMapperNone)`；(d) 补齐 SM8250 独立 LPASS ARC 电源轨 `lcx.lvl` + `lmx.lvl`（`0x180 TURBO`）RPMh AMC 投票；(e) 修正 AOSS QMP 偏移、SMP2P `OUT=443/IN=429` (`"slave-kernel"`)、SMEM `pad_hdr` 步长与 GLINK 5 处握手逻辑（含 `glink_sleep_us`）；(f) 落地 Item #20 4 麦 DMIC `BoleroTxMacro.{h,c}` 与 `OPEN_READ_V3`/`READ_V2`。
    - `COM4 audio-retry` 实机证据：零 panic，`AUDIO st=3 amps=8/8 amp_rc=0 lpass=1`，`AUDIO_PIL sub=11 r0=0x0`（TZ 验签与复位全部通过，停在 GLINK `apr_audio_svc` 握手 `lpass_rc=-16`，待继续排查 ADSP GLINK 唤醒并验证真出声）。
 
-3. **完整桌面图标 + 开机提速 ~65s + Fixup 清理（Item #7 & Item #11）**：
+3. **完整桌面图标 + Fixup 清理（Item #7 & Item #11）**：
    - 对照已出图标的 `nuwa@2b081aa`，在 `EnumaFirstBootPrefs.c` 补齐全部 5 处 `0777` `com.apple.IconsCache` 路径并新增一次性旧缓存 `.stale` 清理（`/private/var/mobile/Library/SpringBoard/.enuma-icons-cleared`）；切换 `sheng-lite=1`、扩展 `NativeSandboxGrantProcess`（含 `iconservicesagent` 与 `CollectionsPoster` 等 11 进程）、移除 `BB_PRESENTER_TEXT_FIXUP`（`backboardd,8ba08`）。
-   - 实机证据：连续多轮（Wave 2/4/5/6/7）稳定在 **90–102s 进入锁屏**（较此前 ~165s 提速 ~65s），`COM4 crash` 中 `backboardd`/`SpringBoard`/`iconservicesagent`/`CollectionsPoster` 全部零崩溃，`GPU_AP mode=2`（`GPU_TBL cp=4 err=0`）。待用户值守目视确认桌面图标。
+   - 实机证据（修正锁屏判据为 `flips >= 8` 后复测 `3c358d7f…`）：`t=90s` 为 Apple logo/初始化首帧（`flips=4`），**`t=168s` 真正进入锁屏（`flips=22→24`）**，`GPU_AP mode=2`（`GPU_TBL cp=6 mk=7 live=3 peak=3 err=0`），`audiomxd` 已同步音量（`vol_q8=-9083`），`COM4 crash` 中 `backboardd`/`SpringBoard`/`iconservicesagent`/`CollectionsPoster` 全部零崩溃；`t=90s→168s` 的 ~70s 等待仍存在待后续优化。待用户值守目视确认桌面图标。
 
 4. **基带 5G/4G + 短信（Item #14，SDX55M Phase 2）**：
    - 落地 `package/baseband/EnumaBasebandDriver.cpp` + `coachz_baseband.cpp` 编译链接、`/arm-io/baseband` + `/chosen/coachz-baseband=1` ADT、`enuma-baseband=1`、`COM4 bb` 诊断与纯内存/只读 `Sdx55Rmtfs`（严格零 UFS 分区写入）。
