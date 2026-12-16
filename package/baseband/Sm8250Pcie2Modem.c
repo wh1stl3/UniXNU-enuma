@@ -4,7 +4,7 @@
 #include <string.h>
 
 #define PCIE2_PHY_POLL_LIMIT    1000u
-#define PCIE2_LINK_POLL_LIMIT   2000u
+#define PCIE2_LINK_POLL_LIMIT   5000u
 #define GCC_POLL_LIMIT          500u
 #define RSC_POLL_LIMIT          500u
 #define PCI_CAP_ID_MSI          0x05u
@@ -370,7 +370,7 @@ int sm8250_pcie2_gcc_power_and_clocks(struct sm8250_pcie2_modem *pcie, int enabl
     wr32(pcie, SM8250_PCIE2_SPACE_GCC, SM8250_GCC_PCIE2_PHY_BCR_OFF, 0u);
     wr32(pcie, SM8250_PCIE2_SPACE_GCC, SM8250_GCC_PCIE2_BCR_OFF, 0u);
 
-    // Enable QMP PCIe2 modem reference clock (gcc_pcie_mdm_clkref_en @ 0x8C000 BIT(0)).
+    // Enable QMP PCIe2 modem reference clock (gcc_pcie_mdm_clkref_en @ 0x8C00C BIT(0)).
     (void)enable_cbcr(pcie, SM8250_GCC_PCIE_MDM_CLKREF_EN, 0);
 
     static const uint32_t shared_cbcrs[] = {
@@ -633,10 +633,11 @@ int sm8250_pcie2_init(struct sm8250_pcie2_modem *pcie, const struct sm8250_pcie2
     pcie->smmu_cb_idx = saved_cb_idx;
     pcie->last_bdf = 0xFFFFFFFFu;
 
-    // Assert PERST# low before power rails & clocks.
+    // Assert PERST# low and configure CLKREQ/WAKE before power rails & clocks.
     if (ops->gpio_set) {
         (void)ops->gpio_set(ops->ctx, SM8250_PCIE2_GPIO_PERST, 0);
         (void)ops->gpio_set(ops->ctx, SM8250_PCIE2_GPIO_CLKREQ, 1);
+        (void)ops->gpio_set(ops->ctx, SM8250_PCIE2_GPIO_WAKE, 0);
     }
 
     if (ops->regulator_enable) {
@@ -749,6 +750,11 @@ int sm8250_pcie2_init(struct sm8250_pcie2_modem *pcie, const struct sm8250_pcie2
     wr32(pcie, SM8250_PCIE2_SPACE_DM_CORE, PCI_MEMORY_BASE_OFF, mem_base_lim);
     wr32(pcie, SM8250_PCIE2_SPACE_DM_CORE, PCI_COMMAND_OFF,
          PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER | PCI_COMMAND_IO);
+    // Train PCIe2 at Gen1 (2.5 GT/s) via DBI LNKCTL2 (0xA0) for reliable SDX55M bring-up (matches Sm8250Pcie.c).
+    {
+        uint32_t lnkctl2 = rd32(pcie, SM8250_PCIE2_SPACE_DM_CORE, PCIE_CAP_LNKCTL2_OFF);
+        wr32(pcie, SM8250_PCIE2_SPACE_DM_CORE, PCIE_CAP_LNKCTL2_OFF, (lnkctl2 & ~0xFu) | 1u);
+    }
     wr32(pcie, SM8250_PCIE2_SPACE_DM_CORE, PCIE_MISC_CONTROL_1_OFF, misc & ~PCIE_DBI_RO_WR_EN);
 
     // Release PERST# and train link (SM8250 qcom_pcie 2.7.0 uses PARF_LTSSM BIT(8) + ELBI_SYS_CTRL BIT(0)).

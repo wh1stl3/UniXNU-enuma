@@ -1753,6 +1753,170 @@ static void test_dp_tcl_tx_and_reo_rx(void) {
     printf("PASS: test_dp_tcl_tx_and_reo_rx\n");
 }
 
+static void mock_ce_inject_rx(struct qca6390_ce_pipe *pipe, const uint8_t *payload, size_t len) {
+    assert(pipe && pipe->rx_pool.cpu && pipe->status_ring.cpu && pipe->status_hp_shadow_cpu);
+    assert(len <= pipe->rx_buf_size);
+    uint32_t hw_hp_idx = (*pipe->status_hp_shadow_cpu / pipe->status_entry_words) & (pipe->nentries - 1u);
+    uint32_t buf_idx = (pipe->rx_rp + ((hw_hp_idx - pipe->status_tp) & (pipe->nentries - 1u))) % pipe->rx_buf_count;
+    uint8_t *dst = (uint8_t *)pipe->rx_pool.cpu + (size_t)buf_idx * pipe->rx_buf_size;
+    memcpy(dst, payload, len);
+
+    struct hal_ce_srng_dst_status_desc *st =
+        &((struct hal_ce_srng_dst_status_desc *)pipe->status_ring.cpu)[hw_hp_idx];
+    st->info0 = (uint32_t)len & 0xFFFFu;
+    st->info1 = 0u;
+    uint32_t next_hp_idx = (hw_hp_idx + 1u) & (pipe->nentries - 1u);
+    *pipe->status_hp_shadow_cpu = next_hp_idx * pipe->status_entry_words;
+}
+
+static void test_phase_b_ce_srng_htc_wmi_tlv(void) {
+    struct mock_qca_hw *hw = alloc_mock_qca_hw();
+    struct qca6390_bus_ops ops = {
+        hw, mock_bar0_rd32, mock_bar0_wr32, mock_dma_alloc, mock_dma_free, NULL
+    };
+    struct qca6390_wifi dev;
+    assert(qca6390_wifi_init(&dev, &ops, 0u) == QCA6390_OK);
+
+    // 1. Program real CE0/CE1/CE2/CE3 SRNG hardware registers via BAR0 remap (0x310C).
+    assert(qca6390_ce_setup_pipes(&dev) == QCA6390_OK);
+    assert(dev.ce_hw_ready == 1u);
+    assert(dev.htc.stage == 1u);
+    assert(dev.htc.ready == 0);
+    assert(hw->remap_ctrl == (QCA6390_PCIE_REMAP_ENABLE | ((QCA6390_CE_SOC_BASE >> 19) & 0x3FFu)));
+
+    // Verify CE0 SRC, CE1 DST+STATUS, CE2 DST+STATUS, CE3 SRC registers programmed in BAR0 window.
+    uint32_t ce0_r0_win = QCA6390_PCIE_WINDOW_START + ((QCA6390_CE_SOC_BASE + 0u * QCA6390_CE_SRC_STRIDE) & QCA6390_PCIE_WINDOW_MASK);
+    uint32_t ce1_dst_win = QCA6390_PCIE_WINDOW_START + ((QCA6390_CE_SOC_BASE + 1u * QCA6390_CE_SRC_STRIDE + QCA6390_CE_DST_OFFSET) & QCA6390_PCIE_WINDOW_MASK);
+    uint32_t ce2_st_win = QCA6390_PCIE_WINDOW_START + ((QCA6390_CE_SOC_BASE + 2u * QCA6390_CE_SRC_STRIDE + QCA6390_CE_DST_OFFSET + QCA6390_CE_DST_STATUS_R0_OFF) & QCA6390_PCIE_WINDOW_MASK);
+    uint32_t ce3_r0_win = QCA6390_PCIE_WINDOW_START + ((QCA6390_CE_SOC_BASE + 3u * QCA6390_CE_SRC_STRIDE) & QCA6390_PCIE_WINDOW_MASK);
+    assert(hw->bar0[(ce0_r0_win + HAL_SRNG_REG_BASE_LSB) / 4u] == (uint32_t)(dev.ce_htc_tx.ring.iova & 0xFFFFFFFFu));
+    assert((hw->bar0[(ce0_r0_win + HAL_SRNG_REG_MISC) / 4u] & HAL_SRNG_MISC_SRNG_ENABLE) != 0u);
+    assert(hw->bar0[(ce1_dst_win + HAL_SRNG_REG_BASE_LSB) / 4u] == (uint32_t)(dev.ce_htc_rx.ring.iova & 0xFFFFFFFFu));
+    assert(hw->bar0[(ce2_st_win + HAL_SRNG_REG_BASE_LSB) / 4u] == (uint32_t)(dev.ce_wmi_rx.status_ring.iova & 0xFFFFFFFFu));
+    assert(hw->bar0[(ce2_st_win + HAL_SRNG_REG_HP_ADDR_LSB) / 4u] == (uint32_t)(dev.ce_wmi_rx.status_hp_shadow_iova & 0xFFFFFFFFu));
+    assert(hw->bar0[(ce3_r0_win + HAL_SRNG_REG_BASE_LSB) / 4u] == (uint32_t)(dev.ce_wmi_tx.ring.iova & 0xFFFFFFFFu));
+    // Verify 16 RX buffers were posted to CE1 and CE2 DST rings.
+    assert(dev.ce_htc_rx.hp == QCA6390_CE_RX_BUF_COUNT);
+    assert(dev.ce_wmi_rx.hp == QCA6390_CE_RX_BUF_COUNT);
+
+    // 2. Real HTC handshake: must NOT hardcode htc.ready=1 when CE1 has no HTC_MSG_READY_ID.
+    assert(qca6390_htc_handshake(&dev, 3u) == QCA6390_ERR_TIMEOUT);
+    assert(dev.htc.ready == 0);
+
+    // Inject HTC_MSG_READY_ID on CE1 -> host must send HTC_MSG_CONNECT_SERVICE_ID(WMI) on CE0.
+    uint8_t htc_ready[16];
+    memset(htc_ready, 0, sizeof(htc_ready));
+    htc_ready[2] = 8u;
+    htc_ready[8] = (uint8_t)(HTC_MSG_READY_ID & 0xFFu);
+    htc_ready[9] = (uint8_t)(HTC_MSG_READY_ID >> 8);
+    htc_ready[10] = 32u; // target_credits = 32
+    htc_ready[12] = 0x00u; htc_ready[13] = 0x08u; // credit_size = 2048
+    mock_ce_inject_rx(&dev.ce_htc_rx, htc_ready, sizeof(htc_ready));
+
+    // Inject HTC_MSG_CONNECT_SERVICE_RESP_ID (status=0, wmi_eid=3) on CE1.
+    uint8_t htc_resp[16];
+    memset(htc_resp, 0, sizeof(htc_resp));
+    htc_resp[2] = 8u;
+    htc_resp[8] = (uint8_t)(HTC_MSG_CONNECT_SERVICE_RESP_ID & 0xFFu);
+    htc_resp[9] = (uint8_t)(HTC_MSG_CONNECT_SERVICE_RESP_ID >> 8);
+    htc_resp[10] = (uint8_t)(HTC_SVC_WMI_CONTROL & 0xFFu);
+    htc_resp[11] = (uint8_t)(HTC_SVC_WMI_CONTROL >> 8);
+    htc_resp[12] = 0u; // status OK
+    htc_resp[13] = 3u; // assigned wmi_eid = 3
+    htc_resp[14] = 0x00u; htc_resp[15] = 0x06u; // max_msg_size = 1536
+    mock_ce_inject_rx(&dev.ce_htc_rx, htc_resp, sizeof(htc_resp));
+
+    assert(qca6390_htc_handshake(&dev, 10u) == QCA6390_OK);
+    assert(dev.htc.ready == 1 && dev.htc.stage == 4u);
+    assert(dev.htc.wmi_eid == 3u && dev.htc.target_credits == 32u && dev.htc.credit_size == 2048u);
+    // CE0 sent 2 HTC control frames (CONNECT_SERVICE + SETUP_COMPLETE_EX) -> hp == 2 (8 words in R2).
+    assert(dev.ce_htc_tx.hp == 2u);
+    assert(hw->bar0[(ce0_r0_win + QCA6390_CE_SRNG_R2_OFF) / 4u] == 8u);
+
+    // 3. ath11k WMI-TLV command encoding validation.
+    uint8_t tlv_cmd[256];
+    size_t tlv_len = 0u;
+    assert(qca6390_wmi_tlv_encode_init(tlv_cmd, sizeof(tlv_cmd), &tlv_len, 1u) == QCA6390_OK);
+    assert(tlv_len == 92u);
+    assert(get_u32_le_test(tlv_cmd + 0u) == WMI_TLV_INIT_CMDID);
+    assert((get_u32_le_test(tlv_cmd + 4u) >> 16) == WMITLV_TAG_STRUCT_INIT_CMD);
+    assert((get_u32_le_test(tlv_cmd + 20u) >> 16) == WMITLV_TAG_STRUCT_RESOURCE_CONFIG);
+
+    const uint8_t mac[6] = { 0x02, 0x82, 0x50, 0x63, 0x90, 0x01 };
+    assert(qca6390_wmi_tlv_encode_vdev_create(tlv_cmd, sizeof(tlv_cmd), &tlv_len, 0u, mac) == QCA6390_OK);
+    assert(tlv_len == 44u);
+    assert(get_u32_le_test(tlv_cmd + 0u) == WMI_VDEV_CREATE_CMDID);
+    assert((get_u32_le_test(tlv_cmd + 4u) >> 16) == WMITLV_TAG_STRUCT_VDEV_CREATE_CMD);
+    assert(memcmp(tlv_cmd + 20u, mac, 6u) == 0);
+
+    assert(qca6390_wmi_tlv_encode_start_scan(tlv_cmd, sizeof(tlv_cmd), &tlv_len, 9u, 0u, 5180u) == QCA6390_OK);
+    assert(tlv_len == 112u);
+    assert(get_u32_le_test(tlv_cmd + 0u) == WMI_TLV_START_SCAN_CMDID);
+    assert((get_u32_le_test(tlv_cmd + 4u) >> 16) == WMITLV_TAG_STRUCT_START_SCAN_CMD);
+    assert(get_u32_le_test(tlv_cmd + 8u) == 9u);
+
+    // Real HW mode qca6390_wmi_trigger_scan emits WMI-TLV START_SCAN on CE3 with captured wmi_eid=3.
+    assert(qca6390_wmi_trigger_scan(&dev, 11u, 0u) == QCA6390_OK);
+    assert(dev.ce_wmi_tx.hp == 1u);
+    const uint8_t *wmi_tx = (const uint8_t *)dev.wmi_tx_buf.cpu;
+    assert(wmi_tx[0] == 3u);
+    assert(get_u32_le_test(wmi_tx + 8u) == WMI_TLV_START_SCAN_CMDID);
+
+    // 4. CE2 RX poll for WMI_READY_EVENTID + WMI-TLV WMI_TLV_MGMT_RX_EVENTID beacon into scan cache.
+    uint8_t wmi_ready_pkt[16];
+    memset(wmi_ready_pkt, 0, sizeof(wmi_ready_pkt));
+    wmi_ready_pkt[0] = 3u;
+    wmi_ready_pkt[2] = 8u;
+    put_u32_le_test(wmi_ready_pkt + 8u, WMI_READY_EVENTID);
+    mock_ce_inject_rx(&dev.ce_wmi_rx, wmi_ready_pkt, sizeof(wmi_ready_pkt));
+
+    struct qca6390_scan_cache cache;
+    memset(&cache, 0, sizeof(cache));
+    uint8_t rx_buf[512];
+    size_t rx_len = 0u;
+    int scan_updated = 0;
+    assert(qca6390_ce_poll_rx(&dev, &dev.ce_wmi_rx, rx_buf, sizeof(rx_buf), &rx_len) == QCA6390_OK);
+    assert(rx_len == sizeof(wmi_ready_pkt));
+    assert(qca6390_wmi_handle_event(&dev, rx_buf + 8u, rx_len - 8u, &cache, &scan_updated) == QCA6390_OK);
+    assert(dev.wmi_ready == 1u && scan_updated == 0);
+
+    // Build real WMI-TLV WMI_TLV_MGMT_RX_EVENTID containing a WPA2 5GHz Beacon.
+    uint8_t bcn[256];
+    const uint8_t bssid_tlv[6] = { 0x60, 0x38, 0xE0, 0x11, 0x22, 0x33 };
+    size_t bcn_len = build_mgmt_frame(bcn, 8u, bssid_tlv, 100u, 0x0411u, "EnumaPhaseB_5G", 0, 0u, 1);
+    uint8_t mgmt_pkt[512];
+    memset(mgmt_pkt, 0, sizeof(mgmt_pkt));
+    size_t wpos = 8u;
+    put_u32_le_test(mgmt_pkt + wpos, WMI_TLV_MGMT_RX_EVENTID); wpos += 4u;
+    put_u32_le_test(mgmt_pkt + wpos, ((uint32_t)WMITLV_TAG_STRUCT_MGMT_RX_HDR << 16) | 60u); wpos += 4u;
+    put_u32_le_test(mgmt_pkt + wpos + 0u, 36u);                     // channel 36
+    put_u32_le_test(mgmt_pkt + wpos + 4u, 45u);                     // snr = 45 -> -50 dBm
+    put_u32_le_test(mgmt_pkt + wpos + 16u, (uint32_t)bcn_len);      // buf_len
+    put_u32_le_test(mgmt_pkt + wpos + 56u, 5180u);                  // chan_freq = 5180 MHz
+    wpos += 60u;
+    put_u32_le_test(mgmt_pkt + wpos, ((uint32_t)WMITLV_TAG_ARRAY_BYTE << 16) | (uint32_t)bcn_len); wpos += 4u;
+    memcpy(mgmt_pkt + wpos, bcn, bcn_len);
+    wpos += (bcn_len + 3u) & ~(size_t)3u;
+    mgmt_pkt[0] = 3u;
+    mgmt_pkt[2] = (uint8_t)((wpos - 8u) & 0xFFu);
+    mgmt_pkt[3] = (uint8_t)(((wpos - 8u) >> 8) & 0xFFu);
+    mock_ce_inject_rx(&dev.ce_wmi_rx, mgmt_pkt, wpos);
+
+    assert(qca6390_ce_poll_rx(&dev, &dev.ce_wmi_rx, rx_buf, sizeof(rx_buf), &rx_len) == QCA6390_OK);
+    assert(qca6390_wmi_handle_event(&dev, rx_buf + 8u, rx_len - 8u, &cache, &scan_updated) == QCA6390_OK);
+    assert(scan_updated == 1 && cache.count == 1u);
+    assert(memcmp(cache.entries[0].bssid, bssid_tlv, 6u) == 0);
+    assert(cache.entries[0].ssid_len == 14u && memcmp(cache.entries[0].ssid, "EnumaPhaseB_5G", 14u) == 0);
+    assert(cache.entries[0].channel == 36u && cache.entries[0].freq_mhz == 5180u);
+    assert(cache.entries[0].rssi_dbm == -50 && cache.entries[0].is_wpa2 == 1u && cache.entries[0].rsn_ie_len == 22u);
+
+    // Clean deinit -> zero DMA leaks.
+    qca6390_wifi_deinit(&dev);
+    assert(hw->active_dma_allocs == 0);
+    free(hw);
+    printf("PASS: test_phase_b_ce_srng_htc_wmi_tlv\n");
+}
+
 int main(void) {
     test_gcc_tlmm_smmu_and_iova();
     test_cmd_db_and_vrm_rails();
@@ -1765,6 +1929,7 @@ int main(void) {
     test_beacon_parser_and_wmi_scan_cache();
     test_wmi_assoc_and_wpa2_handshake();
     test_dp_tcl_tx_and_reo_rx();
+    test_phase_b_ce_srng_htc_wmi_tlv();
     printf("ALL WIFI UNIT TESTS PASSED\n");
     return 0;
 }

@@ -42,6 +42,7 @@ extern "C" {
 // AOSS QMP mailbox (from fdt-live.dts aoss_qmp@c300000, Linux qcom_aoss.c)
 #define SM8250_AOSS_QMP_PHYS            0x0C300000ULL
 #define SM8250_AOSS_QMP_SIZE            0x00001000ULL
+#define SM8250_AOSS_QMP_MBOX_LIMIT      0x00000400u
 #define QMP_DESC_MAGIC                  0x4D41494Cu  // "MAIL"
 #define QMP_DESC_VERSION                1u
 #define QMP_DESC_MAGIC_OFF              0x00u
@@ -367,6 +368,9 @@ struct sm8250_lpass_audio {
     int32_t pas_last_r0;
     uint32_t pas_last_r1;
     uint32_t smp2p_last_bits;
+    int32_t rail_last_rc;
+    int32_t qmp_last_rc;
+    uint32_t qmp_diag_flags;
     // TX capture stream state (Bolero DMIC / TX_CDC_DMA_TX_3)
     uint8_t tx_active;
     uint16_t tx_afe_port_id;

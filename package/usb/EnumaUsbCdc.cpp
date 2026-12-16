@@ -43,6 +43,7 @@ extern "C" volatile uint32_t enuma_wifi_diag[8] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_wifi_bar0_dump[8] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_wifi_net_diag[8] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_baseband_diag[8] __attribute__((weak_import));
+extern "C" volatile uint32_t enuma_cam_diag[8] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_audio_diag[8] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_audio_hal_diag[6] __attribute__((weak_import));
 extern "C" int enuma_audio_retry_lpass(void) __attribute__((weak_import));
@@ -1111,6 +1112,19 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
             tx_enqueue_str(c, "BB not linked\r\n");
         }
         tx_enqueue_str(c, "=== END BB ===\r\n");
+    } else if (strcmp(cmd, "cam") == 0) {
+        char line[192];
+        if (&enuma_cam_diag) {
+            snprintf(line, sizeof(line),
+                     "CAM st=%u rc=%d pm8008=0x%08x front=0x%04x rear=0x%04x camss=0x%08x ldo=0x%x rdy=%u\r\n",
+                     enuma_cam_diag[0], static_cast<int32_t>(enuma_cam_diag[1]),
+                     enuma_cam_diag[2], enuma_cam_diag[3], enuma_cam_diag[4],
+                     enuma_cam_diag[5], enuma_cam_diag[6], enuma_cam_diag[7]);
+            tx_enqueue_str(c, line);
+        } else {
+            tx_enqueue_str(c, "CAM not linked\r\n");
+        }
+        tx_enqueue_str(c, "=== END CAM ===\r\n");
     } else if (strcmp(cmd, "crash") == 0) {
         emit_crash_ring(c);
         tx_enqueue_str(c, "=== END CRASH ===\r\n");

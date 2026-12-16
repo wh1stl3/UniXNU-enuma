@@ -373,10 +373,17 @@ static int lpass_pil_boot_cb(void *ctx)
         }
     }
     if (!hw->aoss_qmp) {
-        void *qmpVa = nullptr;
-        if (audio_map_mmio(SM8250_AOSS_QMP_PHYS, SM8250_AOSS_QMP_SIZE,
-                           &hw->qmp_desc, &hw->qmp_map, &qmpVa)) {
-            hw->aoss_qmp = static_cast<volatile uint32_t *>(qmpVa);
+        // Match NuwaAdsp.cpp:272-273: map AOP MSGRAM via IODeviceMemory with 1 KiB ceiling.
+        IODeviceMemory *qmpMem = IODeviceMemory::withRange(SM8250_AOSS_QMP_PHYS,
+                                                           SM8250_AOSS_QMP_MBOX_LIMIT);
+        IOMemoryMap *qmpMap = qmpMem ? qmpMem->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+        if (qmpMap && qmpMap->getVirtualAddress() != 0) {
+            hw->qmp_desc = qmpMem;
+            hw->qmp_map = qmpMap;
+            hw->aoss_qmp = reinterpret_cast<volatile uint32_t *>(qmpMap->getVirtualAddress());
+        } else {
+            OSSafeReleaseNULL(qmpMap);
+            OSSafeReleaseNULL(qmpMem);
         }
     }
 
@@ -400,14 +407,44 @@ static int lpass_pil_boot_cb(void *ctx)
         int rail_rc = sm8250_lpass_vote_arc_rails(hw->cmd_db_base, SM8250_LPASS_CMD_DB_SIZE,
                                                   hw->rsc_base, SM8250_LPASS_ARC_CORNER_TURBO,
                                                   pas_delay_us, nullptr);
+        if (hw->lpass) hw->lpass->rail_last_rc = rail_rc;
         printf("enuma audio pil: RPMh lcx/lmx ARC vote rc=%d\n", rail_rc);
+    } else if (hw->lpass) {
+        hw->lpass->rail_last_rc = LPASS_ERR_STATE;
     }
 
-    // Notify AOP of ADSP load_state=on via QMP mailbox (best-effort if already voted).
-    if (hw->aoss_qmp) {
-        int qmp_rc = sm8250_qmp_send_adsp_load_state(hw->aoss_qmp, hw->ipcc_base, 1,
+    // Notify AOP of ADSP load_state=on via QMP mailbox (guarded by descriptor sanity + optional boot-arg).
+    uint32_t no_qmp = 0u;
+    (void)PE_parse_boot_argn("enuma-adsp-no-qmp", &no_qmp, sizeof(no_qmp));
+    if (hw->aoss_qmp && hw->ipcc_base && no_qmp == 0u) {
+        const uint32_t magic  = hw->aoss_qmp[QMP_DESC_MAGIC_OFF / 4u];
+        const uint32_t u_link = hw->aoss_qmp[QMP_DESC_UCORE_LINK_STATE_OFF / 4u];
+        const uint32_t u_ch   = hw->aoss_qmp[QMP_DESC_UCORE_CH_STATE_OFF / 4u];
+        const uint32_t m_link = hw->aoss_qmp[QMP_DESC_MCORE_LINK_STATE_OFF / 4u];
+        const uint32_t m_ch   = hw->aoss_qmp[QMP_DESC_MCORE_CH_STATE_OFF / 4u];
+        const uint32_t m_sz   = hw->aoss_qmp[QMP_DESC_MCORE_MBOX_SIZE_OFF / 4u];
+        const uint32_t m_off  = hw->aoss_qmp[QMP_DESC_MCORE_MBOX_OFF / 4u];
+        const bool mbox_ok = (magic == QMP_DESC_MAGIC) &&
+                             (m_off >= 0x40u) && ((m_off & 3u) == 0u) &&
+                             (m_sz >= 64u) && (m_sz <= SM8250_AOSS_QMP_MBOX_LIMIT) &&
+                             ((uint64_t)m_off + (uint64_t)m_sz <= SM8250_AOSS_QMP_MBOX_LIMIT);
+        uint32_t qflags = (magic == QMP_DESC_MAGIC ? (1u << 0) : 0u) |
+                          (m_link == QMP_STATE_UP  ? (1u << 1) : 0u) |
+                          (m_ch == QMP_STATE_UP    ? (1u << 2) : 0u) |
+                          (u_link == QMP_STATE_UP  ? (1u << 3) : 0u) |
+                          (u_ch == QMP_STATE_UP    ? (1u << 4) : 0u) |
+                          (mbox_ok                 ? (1u << 5) : 0u) |
+                          ((m_link == QMP_STATE_DOWN || m_ch == QMP_STATE_DOWN) ? (1u << 6) : 0u);
+        if (hw->lpass) hw->lpass->qmp_diag_flags = qflags;
+        int qmp_rc = LPASS_ERR_PROTO;
+        if (mbox_ok) {
+            qmp_rc = sm8250_qmp_send_adsp_load_state(hw->aoss_qmp, hw->ipcc_base, 1,
                                                      audio_delay_us, nullptr, 1000u);
-        printf("enuma audio pil: AOP QMP load_state=on rc=%d\n", qmp_rc);
+        }
+        if (hw->lpass) hw->lpass->qmp_last_rc = qmp_rc;
+        printf("enuma audio pil: AOP QMP load_state=on rc=%d flags=0x%x\n", qmp_rc, qflags);
+    } else if (hw->lpass) {
+        hw->lpass->qmp_last_rc = (no_qmp != 0u) ? 0 : LPASS_ERR_STATE;
     }
 
     // Build contiguous .mdt metadata buffer (ehdr + phdrs + hash segment) for TZ PAS.
@@ -901,6 +938,12 @@ void EnumaAudioDriver::unmapAll()
         m_pcmBuf->release();
         m_pcmBuf = nullptr;
     }
+    OSSafeReleaseNULL(m_hw.rsc_map);
+    OSSafeReleaseNULL(m_hw.rsc_desc);
+    m_hw.rsc_base = nullptr;
+    OSSafeReleaseNULL(m_hw.cmd_db_map);
+    OSSafeReleaseNULL(m_hw.cmd_db_desc);
+    m_hw.cmd_db_base = nullptr;
     OSSafeReleaseNULL(m_hw.qmp_map);
     OSSafeReleaseNULL(m_hw.qmp_desc);
     m_hw.aoss_qmp = nullptr;
@@ -1028,6 +1071,9 @@ void EnumaAudioDriver::publishAudioProperties()
     setProperty("enuma-audio-pas-r0", static_cast<uint32_t>(m_lpass.pas_last_r0), 32);
     setProperty("enuma-audio-pas-r1", m_lpass.pas_last_r1, 32);
     setProperty("enuma-audio-smp2p-bits", m_lpass.smp2p_last_bits, 32);
+    setProperty("enuma-audio-rail-rc", static_cast<uint32_t>(m_lpass.rail_last_rc), 32);
+    setProperty("enuma-audio-qmp-rc", static_cast<uint32_t>(m_lpass.qmp_last_rc), 32);
+    setProperty("enuma-audio-qmp-flags", m_lpass.qmp_diag_flags, 32);
     setProperty("enuma-audio-mem-map-handle", m_lpass.mem_map_handle, 32);
     setProperty("enuma-audio-adm-copp-id", static_cast<uint32_t>(m_lpass.adm_copp_id), 32);
 }
@@ -1554,6 +1600,18 @@ extern "C" void enuma_audio_get_pil_diag(uint32_t out_pil[4])
         out_pil[1] = n->unsigned32BitValue();
     if (OSNumber *n = OSDynamicCast(OSNumber, g_enumaAudioInstance->getProperty("enuma-audio-pas-r1")))
         out_pil[2] = n->unsigned32BitValue();
+    uint32_t smp2p = 0u, rail_rc = 0u, qmp_rc = 0u, qmp_flags = 0u;
     if (OSNumber *n = OSDynamicCast(OSNumber, g_enumaAudioInstance->getProperty("enuma-audio-smp2p-bits")))
-        out_pil[3] = n->unsigned32BitValue();
+        smp2p = n->unsigned32BitValue();
+    if (OSNumber *n = OSDynamicCast(OSNumber, g_enumaAudioInstance->getProperty("enuma-audio-rail-rc")))
+        rail_rc = n->unsigned32BitValue();
+    if (OSNumber *n = OSDynamicCast(OSNumber, g_enumaAudioInstance->getProperty("enuma-audio-qmp-rc")))
+        qmp_rc = n->unsigned32BitValue();
+    if (OSNumber *n = OSDynamicCast(OSNumber, g_enumaAudioInstance->getProperty("enuma-audio-qmp-flags")))
+        qmp_flags = n->unsigned32BitValue();
+    // Pack into out_pil[3]: [31:24]=qmp_flags, [23:16]=qmp_rc, [15:8]=rail_rc, [7:0]=smp2p.
+    out_pil[3] = ((qmp_flags & 0xFFu) << 24) |
+                 ((qmp_rc & 0xFFu) << 16) |
+                 ((rail_rc & 0xFFu) << 8) |
+                 (smp2p & 0xFFu);
 }

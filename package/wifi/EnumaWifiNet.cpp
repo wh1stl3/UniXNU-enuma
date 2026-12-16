@@ -256,6 +256,13 @@ uint8_t gTxLinear[1536] = {};
 struct qca6390_bss_entry gScanResults[QCA6390_SCAN_CACHE_MAX] = {};
 uint32_t gScanResultCount = 0u;
 uint32_t gScanResultCursor = 0u;
+// publish_registry() bitmask: bit0=chosen, bit1=stack, bit2=ctrl, bit3=iface
+uint32_t gRegMask = 0u;
+
+static inline void update_state_diag()
+{
+    enuma_wifi_net_diag[2] = (gRegMask << 16) | (gState & 0xFFFFu);
+}
 
 static inline void state_lock()
 {
@@ -648,7 +655,7 @@ errno_t handle_a80211_set(struct apple80211req *req)
         gScanResultCursor = 0u;
         if (!gLink) {
             gState = APPLE80211_S_SCAN;
-            enuma_wifi_net_diag[2] = gState;
+            update_state_diag();
         }
         state_unlock();
         enuma_wifi_scan_cb_t cb = gScanCb;
@@ -722,7 +729,7 @@ errno_t handle_a80211_set(struct apple80211req *req)
         memcpy(areq.bssid, gBssid, 6u);
 
         gState = APPLE80211_S_ASSOC;
-        enuma_wifi_net_diag[2] = gState;
+        update_state_diag();
         state_unlock();
 
         enuma_wifi_assoc_cb_t cb = gAssocCb;
@@ -742,7 +749,7 @@ errno_t handle_a80211_set(struct apple80211req *req)
             enuma_wifi_net_link(0, -100, 0u);
         } else {
             gState = APPLE80211_S_INIT;
-            enuma_wifi_net_diag[2] = gState;
+            update_state_diag();
         }
         enuma_wifi_disassoc_cb_t cb = gDisassocCb;
         void *ctx = gAssocCbCtx;
@@ -797,6 +804,8 @@ errno_t handle_a80211_set(struct apple80211req *req)
 
 errno_t if_ioctl(ifnet_t, unsigned long cmd, void *data)
 {
+    enuma_wifi_net_diag[3] = enuma_wifi_net_diag[3] + 1u;
+    enuma_wifi_net_diag[4] = static_cast<uint32_t>(cmd);
     switch (cmd) {
     case SIOCGIFMEDIA:
     case SIOCGIFXMEDIA: {
@@ -819,14 +828,12 @@ errno_t if_ioctl(ifnet_t, unsigned long cmd, void *data)
     case SIOCGA80211: {
         if (!data) return EINVAL;
         auto *req = static_cast<struct apple80211req *>(data);
-        enuma_wifi_net_diag[3] = enuma_wifi_net_diag[3] + 1u;
         enuma_wifi_net_diag[4] = static_cast<uint32_t>(req->req_type);
         return handle_a80211_get(req);
     }
     case SIOCSA80211: {
         if (!data) return EINVAL;
         auto *req = static_cast<struct apple80211req *>(data);
-        enuma_wifi_net_diag[3] = enuma_wifi_net_diag[3] + 1u;
         enuma_wifi_net_diag[4] = static_cast<uint32_t>(req->req_type);
         return handle_a80211_set(req);
     }
@@ -960,13 +967,17 @@ void publish_link_properties()
 
 void publish_registry(const char *ifname)
 {
+    uint32_t mask = 0u;
     if (IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane)) {
         set_mac(chosen, "mac-address-wifi0");
         chosen->release();
+        mask |= (1u << 0);
     }
 
     IOService *platform = IOService::getPlatform();
     if (!platform) {
+        gRegMask = mask;
+        update_state_diag();
         wifi_log("platform service unavailable");
         return;
     }
@@ -978,6 +989,7 @@ void publish_registry(const char *ifname)
         } else if (!publish_service(stack, platform, "IONetworkStack")) {
             wifi_log("IONetworkStack did not start");
         } else {
+            mask |= (1u << 1);
             stack->release();
         }
     }
@@ -992,6 +1004,8 @@ void publish_registry(const char *ifname)
         OSSafeReleaseNULL(controller);
         OSSafeReleaseNULL(iface);
         if (wlanEntry) wlanEntry->release();
+        gRegMask = mask;
+        update_state_diag();
         wifi_log("registry objects allocation failed");
         return;
     }
@@ -1002,9 +1016,12 @@ void publish_registry(const char *ifname)
     if (wlanEntry) wlanEntry->release();
     if (!controller) {
         iface->release();
+        gRegMask = mask;
+        update_state_diag();
         wifi_log("IO80211Controller did not start");
         return;
     }
+    mask |= (1u << 2);
     gController = controller;
 
     iface->setProperty("IOInterfaceName", ifname);
@@ -1026,10 +1043,13 @@ void publish_registry(const char *ifname)
     if (!publish_service(iface, controller, ifname)) {
         wifi_log("IO80211Interface did not start");
     } else {
+        mask |= (1u << 3);
         gInterface = iface;
         iface->release();
     }
     controller->release();
+    gRegMask = mask;
+    update_state_diag();
 }
 
 }  // namespace
@@ -1100,7 +1120,7 @@ extern "C" void enuma_wifi_net_start(const uint8_t mac[6])
 
     enuma_wifi_net_diag[0] = 1u;
     enuma_wifi_net_diag[1] = 1u;
-    enuma_wifi_net_diag[2] = gState;
+    update_state_diag();
     wifi_log("en0 attached mac=%02x:%02x:%02x:%02x:%02x:%02x",
              mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 }
@@ -1120,7 +1140,7 @@ extern "C" void enuma_wifi_net_link(int up, int32_t rssi, uint32_t rate_mbps)
     gRssi = rssi;
     gRateMbps = gLink ? rate_mbps : 0u;
     gState = gLink ? APPLE80211_S_RUN : APPLE80211_S_INIT;
-    enuma_wifi_net_diag[2] = gState;
+    update_state_diag();
     if (!gIf) return;
     if (gLink && rate_mbps > 0u) {
         ifnet_set_baudrate(gIf, static_cast<uint64_t>(rate_mbps) * 1000000ULL);
@@ -1208,7 +1228,7 @@ extern "C" void enuma_wifi_net_update_scan_results(const struct qca6390_bss_entr
     gScanResultCursor = 0u;
     if (gState == APPLE80211_S_SCAN) {
         gState = gLink ? APPLE80211_S_RUN : APPLE80211_S_INIT;
-        enuma_wifi_net_diag[2] = gState;
+        update_state_diag();
     }
     state_unlock();
     post_scan_done();

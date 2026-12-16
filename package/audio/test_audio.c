@@ -656,6 +656,7 @@ struct mock_qmp_aop_ctx {
     uint32_t *msgram;
     uint32_t mbox_off;
     uint32_t captured_len;
+    int unresponsive;
     char captured_msg[QMP_MSG_MAX_LEN];
 };
 
@@ -663,15 +664,17 @@ static void mock_qmp_aop_delay(void *ctx, unsigned us)
 {
     (void)us;
     struct mock_qmp_aop_ctx *q = (struct mock_qmp_aop_ctx *)ctx;
+    if (q->unresponsive) return;
+    // Real Qualcomm AOP (ucore) ONLY writes 0x0C/0x10/0x14/0x18 (never mcore 0x24..0x30).
     if (q->msgram[QMP_DESC_MCORE_LINK_STATE_OFF / 4u] == QMP_STATE_UP &&
-        q->msgram[QMP_DESC_MCORE_LINK_ACK_OFF / 4u] != QMP_STATE_UP) {
-        q->msgram[QMP_DESC_MCORE_LINK_ACK_OFF / 4u] = QMP_STATE_UP;
+        q->msgram[QMP_DESC_UCORE_LINK_STATE_OFF / 4u] != QMP_STATE_UP) {
         q->msgram[QMP_DESC_UCORE_LINK_STATE_OFF / 4u] = QMP_STATE_UP;
+        q->msgram[QMP_DESC_UCORE_LINK_ACK_OFF / 4u] = QMP_STATE_UP;
     }
     if (q->msgram[QMP_DESC_MCORE_CH_STATE_OFF / 4u] == QMP_STATE_UP &&
-        q->msgram[QMP_DESC_MCORE_CH_ACK_OFF / 4u] != QMP_STATE_UP) {
-        q->msgram[QMP_DESC_MCORE_CH_ACK_OFF / 4u] = QMP_STATE_UP;
+        q->msgram[QMP_DESC_UCORE_CH_STATE_OFF / 4u] != QMP_STATE_UP) {
         q->msgram[QMP_DESC_UCORE_CH_STATE_OFF / 4u] = QMP_STATE_UP;
+        q->msgram[QMP_DESC_UCORE_CH_ACK_OFF / 4u] = QMP_STATE_UP;
     }
     uint32_t len = q->msgram[q->mbox_off / 4u];
     if (len > 0u && len <= QMP_MSG_MAX_LEN) {
@@ -722,15 +725,44 @@ static void test_hwlock_qmp_and_smp2p(void)
     msgram[QMP_DESC_MCORE_MBOX_SIZE_OFF / 4u] = 0x60u;
     msgram[QMP_DESC_MCORE_MBOX_OFF / 4u] = 0x40u;
 
+    // Cold start (m_link=0, m_ch=0): APPS writes mcore acks (0x28/0x30), AOP writes ucore (0x0C/0x10/0x14/0x18)
     assert(sm8250_qmp_send_adsp_load_state(msgram, ipcc, 1, mock_qmp_aop_delay, &qctx, 8u) == LPASS_OK);
-    assert(msgram[QMP_DESC_UCORE_LINK_ACK_OFF / 4u] == QMP_STATE_UP);
+    assert(msgram[QMP_DESC_MCORE_LINK_ACK_OFF / 4u] == QMP_STATE_UP);
     assert(msgram[QMP_DESC_MCORE_CH_STATE_OFF / 4u] == QMP_STATE_UP);
+    assert(msgram[QMP_DESC_MCORE_CH_ACK_OFF / 4u] == QMP_STATE_UP);
     assert(qctx.captured_len == 56u);
     assert(strcmp(qctx.captured_msg, "{class: image, res: load_state, name: adsp, val: on}") == 0);
     assert(ipcc[SM8250_IPCC_REG_SEND_ID / 4u] == ((SM8250_IPCC_CLIENT_AOP << 16) | SM8250_IPCC_SIGNAL_QMP));
 
+    // Already fully open (all 6 words UP): sends directly without re-handshaking
     assert(sm8250_qmp_send_adsp_load_state(msgram, ipcc, 0, mock_qmp_aop_delay, &qctx, 8u) == LPASS_OK);
     assert(strcmp(qctx.captured_msg, "{class: image, res: load_state, name: adsp, val: off}") == 0);
+
+    // UEFI closed channel (QMP_STATE_DOWN = 0xFFFF0000): must NOT skip handshake; must re-open cleanly
+    msgram[QMP_DESC_MCORE_LINK_STATE_OFF / 4u] = QMP_STATE_DOWN;
+    msgram[QMP_DESC_MCORE_CH_STATE_OFF / 4u] = QMP_STATE_DOWN;
+    msgram[QMP_DESC_UCORE_LINK_STATE_OFF / 4u] = QMP_STATE_DOWN;
+    msgram[QMP_DESC_UCORE_CH_STATE_OFF / 4u] = QMP_STATE_DOWN;
+    qctx.captured_len = 0u;
+    assert(sm8250_qmp_send_adsp_load_state(msgram, ipcc, 1, mock_qmp_aop_delay, &qctx, 8u) == LPASS_OK);
+    assert(msgram[QMP_DESC_MCORE_LINK_STATE_OFF / 4u] == QMP_STATE_UP);
+    assert(msgram[QMP_DESC_MCORE_CH_STATE_OFF / 4u] == QMP_STATE_UP);
+    assert(qctx.captured_len == 56u);
+
+    // Unresponsive AOP with QMP_STATE_DOWN: must fail LPASS_ERR_STATE without touching mbox_off or ucore words
+    msgram[QMP_DESC_MCORE_LINK_STATE_OFF / 4u] = QMP_STATE_DOWN;
+    msgram[QMP_DESC_UCORE_LINK_STATE_OFF / 4u] = QMP_STATE_DOWN;
+    msgram[QMP_DESC_UCORE_LINK_ACK_OFF / 4u] = 0x12345678u;
+    msgram[0x40u / 4u] = 0u;
+    qctx.unresponsive = 1;
+    assert(sm8250_qmp_send_adsp_load_state(msgram, ipcc, 1, mock_qmp_aop_delay, &qctx, 4u) == LPASS_ERR_STATE);
+    assert(msgram[QMP_DESC_UCORE_LINK_ACK_OFF / 4u] == 0x12345678u);
+    assert(msgram[0x40u / 4u] == 0u);
+    qctx.unresponsive = 0;
+
+    // Out-of-bounds mbox_off (>= 0x400) -> LPASS_ERR_PROTO
+    msgram[QMP_DESC_MCORE_MBOX_OFF / 4u] = 0x500u;
+    assert(sm8250_qmp_send_adsp_load_state(msgram, ipcc, 1, mock_qmp_aop_delay, &qctx, 4u) == LPASS_ERR_PROTO);
 
     // 3. SMP2P SMEM item 443 reader
     uint8_t part[512];

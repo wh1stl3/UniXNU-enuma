@@ -154,8 +154,9 @@ static int pcie2_gpio_set(void *, unsigned gpio, int level)
                                                  SM8250_TLMM_CFG_PULL_UP, SM8250_TLMM_CFG_DRV_2MA, 0, 0);
     }
     if (gpio == SM8250_MDM_GPIO_AP2MDM_STATUS || gpio == SM8250_MDM_GPIO_AP2MDM_ERRFATAL) {
+        // fdt-live.dts ap2mdm_active: drive-strength = <0x10> (16mA), bias-disable.
         return sm8250_pcie2_tlmm_config_gpio_drv(&g_pcie, tile, gpio, 0u,
-                                                 SM8250_TLMM_CFG_PULL_NONE, SM8250_TLMM_CFG_DRV_2MA, 1, level);
+                                                 SM8250_TLMM_CFG_PULL_NONE, SM8250_TLMM_CFG_DRV_16MA, 1, level);
     }
     return sm8250_pcie2_tlmm_config_gpio_drv(&g_pcie, tile, gpio, 0u,
                                              SM8250_TLMM_CFG_PULL_DOWN, SM8250_TLMM_CFG_DRV_2MA, 1, level);
@@ -584,7 +585,23 @@ static void baseband_worker(void *, wait_result_t)
     }
 
     enuma_baseband_diag[0] = 3u;
+    // Configure mdm2ap_errfatal (GPIO 1) & mdm2ap_status (GPIO 3) as bias-disable inputs (fdt-live.dts mdm2ap_active).
+    {
+        enum sm8250_pcie2_space t1 = sm8250_pcie2_tlmm_find_tile(&g_pcie, SM8250_MDM_GPIO_MDM2AP_ERRFATAL);
+        enum sm8250_pcie2_space t3 = sm8250_pcie2_tlmm_find_tile(&g_pcie, SM8250_MDM_GPIO_MDM2AP_STATUS);
+        (void)sm8250_pcie2_tlmm_config_gpio_drv(&g_pcie, t1, SM8250_MDM_GPIO_MDM2AP_ERRFATAL, 0u,
+                                                SM8250_TLMM_CFG_PULL_NONE, SM8250_TLMM_CFG_DRV_2MA, 0, 0);
+        (void)sm8250_pcie2_tlmm_config_gpio_drv(&g_pcie, t3, SM8250_MDM_GPIO_MDM2AP_STATUS, 0u,
+                                                SM8250_TLMM_CFG_PULL_NONE, SM8250_TLMM_CFG_DRV_2MA, 0, 0);
+    }
     int mdm_rc = sm8250_pcie2_mdm_power_on(&g_pcie, 500u);
+    const uint32_t mdm_status_lvl = static_cast<uint32_t>(pcie2_gpio_get(nullptr, SM8250_MDM_GPIO_MDM2AP_STATUS) != 0);
+    const uint32_t mdm_errfat_lvl = static_cast<uint32_t>(pcie2_gpio_get(nullptr, SM8250_MDM_GPIO_MDM2AP_ERRFATAL) != 0);
+    // Stage 3 diag[5]: bit0=mdm_ready, bit1=mdm2ap_status, bit2=mdm2ap_errfatal, bit8=mdm_power_on_timeout (overwritten by exec_env in stage 6).
+    enuma_baseband_diag[5] = (static_cast<uint32_t>(g_pcie.mdm_ready != 0) << 0) |
+                             (mdm_status_lvl << 1) |
+                             (mdm_errfat_lvl << 2) |
+                             ((mdm_rc != SM8250_PCIE2_OK ? 1u : 0u) << 8);
     if (mdm_rc == SM8250_PCIE2_ERR_MODEM_FATAL) {
         enuma_baseband_diag[1] = static_cast<uint32_t>(mdm_rc);
         IOLog("enuma bb: SDX55M MDM2AP_ERRFATAL asserted\n");
@@ -595,7 +612,8 @@ static void baseband_worker(void *, wait_result_t)
     enuma_baseband_diag[1] = static_cast<uint32_t>(rc);
     enuma_baseband_diag[4] = g_pcie.init_substep;
     if (rc != SM8250_PCIE2_OK) {
-        IOLog("enuma bb: sm8250_pcie2_init failed rc=%d sub=0x%08x\n", rc, g_pcie.init_substep);
+        IOLog("enuma bb: sm8250_pcie2_init failed rc=%d sub=0x%08x mdm=0x%x\n",
+              rc, g_pcie.init_substep, static_cast<unsigned>(enuma_baseband_diag[5]));
         unmap_all_windows();
         return;
     }

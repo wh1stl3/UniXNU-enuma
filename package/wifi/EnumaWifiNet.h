@@ -12,8 +12,8 @@ extern "C" {
 #endif
 
 // Live network-layer diagnostics for COM4 `wifi`:
-// [0]=attached, [1]=power, [2]=state, [3]=ioctl_a80211_cnt,
-// [4]=last_req_type, [5]=scan_req_cnt, [6]=rx_frames, [7]=tx_frames
+// [0]=attached, [1]=power, [2]=(reg_mask[bit0=chosen,1=stack,2=ctrl,3=iface]<<16)|state,
+// [3]=all_ioctl_cnt, [4]=last_ioctl_or_req_type, [5]=scan_req_cnt, [6]=rx_frames, [7]=tx_frames
 extern volatile uint32_t enuma_wifi_net_diag[8];
 
 struct qca6390_bss_entry;

@@ -3783,7 +3783,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "fe17c1e16f8cae61221377d29bff70aa68e17585d0448a616f5b499cd8a67365"
+          "sha256": "da27c2d585b8d5b27fa902e35a2056aec2e8881cf2651530458dced0c164f177"
         },
         {
           "path": "scripts/validate_enuma_adt_gate.py",
@@ -3885,7 +3885,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "fe17c1e16f8cae61221377d29bff70aa68e17585d0448a616f5b499cd8a67365"
+          "sha256": "da27c2d585b8d5b27fa902e35a2056aec2e8881cf2651530458dced0c164f177"
         }
       ],
       "outputs": [
@@ -3912,7 +3912,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "fe17c1e16f8cae61221377d29bff70aa68e17585d0448a616f5b499cd8a67365"
+          "sha256": "da27c2d585b8d5b27fa902e35a2056aec2e8881cf2651530458dced0c164f177"
         },
         {
           "path": "configs/enuma_ufs_boot.toml",
@@ -4401,6 +4401,34 @@
         },
         {
           "path": "package/baseband/Sdx55Rmtfs.c",
+          "kind": "source"
+        },
+        {
+          "path": "package/camera/Pm8008Regulator.h",
+          "kind": "source"
+        },
+        {
+          "path": "package/camera/Pm8008Regulator.c",
+          "kind": "source"
+        },
+        {
+          "path": "package/camera/Sm8250Camss.h",
+          "kind": "source"
+        },
+        {
+          "path": "package/camera/Sm8250Camss.c",
+          "kind": "source"
+        },
+        {
+          "path": "package/camera/EnumaCameraSensor.h",
+          "kind": "source"
+        },
+        {
+          "path": "package/camera/EnumaCameraSensor.c",
+          "kind": "source"
+        },
+        {
+          "path": "package/camera/EnumaCameraDriver.cpp",
           "kind": "source"
         }
       ],

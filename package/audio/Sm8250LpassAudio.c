@@ -283,7 +283,7 @@ int sm8250_qmp_send(volatile uint32_t *qmp_msgram, volatile uint32_t *ipcc_base,
                     const char *msg, void (*delay_us)(void *, unsigned),
                     void *delay_ctx, unsigned max_polls)
 {
-    if (!qmp_msgram || !msg) return LPASS_ERR_PARAM;
+    if (!qmp_msgram || !ipcc_base || !msg) return LPASS_ERR_PARAM;
     size_t msg_len = strlen(msg);
     if (msg_len == 0u || msg_len >= QMP_MSG_MAX_LEN) {
         return LPASS_ERR_PARAM;
@@ -294,62 +294,69 @@ int sm8250_qmp_send(volatile uint32_t *qmp_msgram, volatile uint32_t *ipcc_base,
     }
     uint32_t mbox_sz = qmp_rd(qmp_msgram, QMP_DESC_MCORE_MBOX_SIZE_OFF);
     uint32_t mbox_off = qmp_rd(qmp_msgram, QMP_DESC_MCORE_MBOX_OFF);
-    if (mbox_off < 0x3Cu || (mbox_off & 3u) != 0u || mbox_sz < 8u ||
-        (uint64_t)mbox_off + (uint64_t)mbox_sz > SM8250_AOSS_QMP_SIZE) {
+    if (mbox_off < 0x40u || (mbox_off & 3u) != 0u || mbox_sz < 8u ||
+        mbox_sz > SM8250_AOSS_QMP_MBOX_LIMIT ||
+        (uint64_t)mbox_off + (uint64_t)mbox_sz > SM8250_AOSS_QMP_MBOX_LIMIT) {
         return LPASS_ERR_PROTO;
     }
 
-    // Bring up mcore/ucore link & channel handshake if not already open.
-    if (qmp_rd(qmp_msgram, QMP_DESC_MCORE_LINK_STATE_OFF) != QMP_STATE_UP ||
-        qmp_rd(qmp_msgram, QMP_DESC_MCORE_LINK_ACK_OFF) != QMP_STATE_UP) {
+    // Linux drivers/soc/qcom/qcom_aoss.c + NuwaAdsp.cpp:283-302 ownership:
+    //   ucore (AOP, read-only for APPS): 0x0C link, 0x10 link_ack, 0x14 ch, 0x18 ch_ack
+    //   mcore (APPS, write-owned):       0x24 link, 0x28 link_ack, 0x2C ch, 0x30 ch_ack
+    // Never write ucore offsets, and never skip handshake on QMP_STATE_DOWN (0xFFFF0000)
+    // or half-open link/channel state.
+    uint32_t m_link     = qmp_rd(qmp_msgram, QMP_DESC_MCORE_LINK_STATE_OFF);
+    uint32_t m_link_ack = qmp_rd(qmp_msgram, QMP_DESC_MCORE_LINK_ACK_OFF);
+    uint32_t m_ch       = qmp_rd(qmp_msgram, QMP_DESC_MCORE_CH_STATE_OFF);
+    uint32_t m_ch_ack   = qmp_rd(qmp_msgram, QMP_DESC_MCORE_CH_ACK_OFF);
+    uint32_t u_link     = qmp_rd(qmp_msgram, QMP_DESC_UCORE_LINK_STATE_OFF);
+    uint32_t u_ch       = qmp_rd(qmp_msgram, QMP_DESC_UCORE_CH_STATE_OFF);
+
+    if (m_link != QMP_STATE_UP || m_link_ack != QMP_STATE_UP || u_link != QMP_STATE_UP ||
+        m_ch != QMP_STATE_UP || m_ch_ack != QMP_STATE_UP || u_ch != QMP_STATE_UP) {
+        unsigned wait_iters = (max_polls > 0u) ? max_polls : 1u;
+
         qmp_wr(qmp_msgram, QMP_DESC_MCORE_LINK_STATE_OFF, QMP_STATE_UP);
         sm8250_ipcc_ring_doorbell(ipcc_base, SM8250_IPCC_CLIENT_AOP,
                                   SM8250_IPCC_SIGNAL_QMP);
-        unsigned wait_iters = (max_polls > 0u) ? max_polls : 1u;
         int link_ok = 0;
         for (unsigned i = 0u; i < wait_iters; ++i) {
-            if (qmp_rd(qmp_msgram, QMP_DESC_MCORE_LINK_ACK_OFF) == QMP_STATE_UP &&
-                qmp_rd(qmp_msgram, QMP_DESC_UCORE_LINK_STATE_OFF) == QMP_STATE_UP) {
+            if (qmp_rd(qmp_msgram, QMP_DESC_UCORE_LINK_STATE_OFF) == QMP_STATE_UP) {
                 link_ok = 1;
                 break;
             }
-            if (delay_us) delay_us(delay_ctx, 100u);
+            if (delay_us) delay_us(delay_ctx, 50u);
         }
         if (!link_ok) return LPASS_ERR_STATE;
-    }
-    if (qmp_rd(qmp_msgram, QMP_DESC_UCORE_LINK_ACK_OFF) != QMP_STATE_UP) {
-        qmp_wr(qmp_msgram, QMP_DESC_UCORE_LINK_ACK_OFF, QMP_STATE_UP);
-    }
 
-    if (qmp_rd(qmp_msgram, QMP_DESC_MCORE_CH_STATE_OFF) != QMP_STATE_UP ||
-        qmp_rd(qmp_msgram, QMP_DESC_MCORE_CH_ACK_OFF) != QMP_STATE_UP) {
+        qmp_wr(qmp_msgram, QMP_DESC_MCORE_LINK_ACK_OFF, QMP_STATE_UP);
         qmp_wr(qmp_msgram, QMP_DESC_MCORE_CH_STATE_OFF, QMP_STATE_UP);
         sm8250_ipcc_ring_doorbell(ipcc_base, SM8250_IPCC_CLIENT_AOP,
                                   SM8250_IPCC_SIGNAL_QMP);
-        unsigned wait_iters = (max_polls > 0u) ? max_polls : 1u;
         int ch_ok = 0;
         for (unsigned i = 0u; i < wait_iters; ++i) {
-            if (qmp_rd(qmp_msgram, QMP_DESC_MCORE_CH_ACK_OFF) == QMP_STATE_UP) {
+            if (qmp_rd(qmp_msgram, QMP_DESC_UCORE_CH_STATE_OFF) == QMP_STATE_UP) {
                 ch_ok = 1;
                 break;
             }
-            if (delay_us) delay_us(delay_ctx, 100u);
+            if (delay_us) delay_us(delay_ctx, 50u);
         }
         if (!ch_ok) return LPASS_ERR_STATE;
-    }
-    if (qmp_rd(qmp_msgram, QMP_DESC_UCORE_CH_STATE_OFF) == QMP_STATE_UP &&
-        qmp_rd(qmp_msgram, QMP_DESC_UCORE_CH_ACK_OFF) != QMP_STATE_UP) {
-        qmp_wr(qmp_msgram, QMP_DESC_UCORE_CH_ACK_OFF, QMP_STATE_UP);
+
+        qmp_wr(qmp_msgram, QMP_DESC_MCORE_CH_ACK_OFF, QMP_STATE_UP);
+        sm8250_ipcc_ring_doorbell(ipcc_base, SM8250_IPCC_CLIENT_AOP,
+                                  SM8250_IPCC_SIGNAL_QMP);
     }
 
     uint32_t aligned_len = (uint32_t)((msg_len + 1u + 3u) & ~((size_t)3u));
-    if (aligned_len > QMP_MSG_MAX_LEN || aligned_len + 4u > mbox_sz) {
+    if (aligned_len > QMP_MSG_MAX_LEN || aligned_len + 4u > mbox_sz ||
+        (uint64_t)mbox_off + 4u + (uint64_t)aligned_len > SM8250_AOSS_QMP_MBOX_LIMIT) {
         return LPASS_ERR_NOMEM;
     }
 
     // Ensure previous message was consumed by AOP (length word cleared to 0).
     for (unsigned i = 0u; i < max_polls && qmp_rd(qmp_msgram, mbox_off) != 0u; ++i) {
-        if (delay_us) delay_us(delay_ctx, 100u);
+        if (delay_us) delay_us(delay_ctx, 50u);
     }
     if (qmp_rd(qmp_msgram, mbox_off) != 0u) {
         return LPASS_ERR_STATE;
@@ -363,6 +370,7 @@ int sm8250_qmp_send(volatile uint32_t *qmp_msgram, volatile uint32_t *ipcc_base,
         qmp_wr(qmp_msgram, mbox_off + 4u + off, get_le32(&padded[off]));
     }
     qmp_wr(qmp_msgram, mbox_off, aligned_len);
+    (void)qmp_rd(qmp_msgram, mbox_off);
     sm8250_ipcc_ring_doorbell(ipcc_base, SM8250_IPCC_CLIENT_AOP,
                               SM8250_IPCC_SIGNAL_QMP);
 

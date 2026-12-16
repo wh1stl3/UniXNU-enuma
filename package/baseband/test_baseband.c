@@ -33,7 +33,7 @@ _Static_assert(PCIE_ELBI_RDLH_LINK_UP == (1u << 15), "ELBI_RDLH_LINK_UP must be 
 _Static_assert(SM8250_TLMM_WEST_PHYS == 0x0F100000ULL, "TLMM_WEST must be 0x0F100000");
 _Static_assert(SM8250_TLMM_GPIO_ID_STATUS_OFF == 0x0010u, "TLMM GPIO_ID_STATUS must be +0x10");
 _Static_assert(SM8250_GCC_PCIE_PHY_REFGEN_CBCR == 0x0006F034u, "PCIe2 REFGEN CBCR must be 0x6F034");
-_Static_assert(SM8250_GCC_PCIE_MDM_CLKREF_EN == 0x0008C000u, "PCIe2 MDM CLKREF must be 0x8C000");
+_Static_assert(SM8250_GCC_PCIE_MDM_CLKREF_EN == 0x0008C00Cu, "PCIe2 MDM CLKREF must be 0x8C00C");
 _Static_assert(SM8250_PCIE2_SMMU_CB_DEFAULT == 7u, "PCIe2 SMMU default CB must be CB7");
 _Static_assert(SDX55_QRTR_TYPE_DEL_CLIENT == 6u, "QRTR DEL_CLIENT must be 6");
 _Static_assert(SDX55_QRTR_TYPE_RESUME_TX == 7u, "QRTR RESUME_TX must be 7");
@@ -363,6 +363,7 @@ static void test_smmu_and_pcie2_bringup(void) {
     assert((hw->parf[PCIE_PARF_LTSSM / 4u] & (1u << 8)) != 0u);
     assert(hw->dm_core[0x0008u / 4u] == 0x06040000u);
     assert(hw->dm_core[0x0010u / 4u] == 0x00000004u);
+    assert((hw->dm_core[PCIE_CAP_LNKCTL2_OFF / 4u] & 0xFu) == 1u);
     assert(hw->parf[PCIE_PARF_BDF_TRANSLATE_CFG / 4u] == (((uint32_t)SM8250_PCIE2_SMMU_SID_EP << 16) | 0x0100u));
     assert(hw->gpio_levels[SM8250_PCIE2_GPIO_PERST] == 1);
 
