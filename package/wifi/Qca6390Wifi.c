@@ -738,14 +738,18 @@ int qca6390_mhi_send_ipcr(struct qca6390_wifi *dev, const void *data, size_t len
         return QCA6390_ERR_PARAM;
     }
     if (!dev->ipcr_tx_pkt.cpu) {
-        rc = dev->ops->dma_alloc(dev->ops->ctx, 4096u, &dev->ipcr_tx_pkt);
+        // 4 rotating 4 KiB slots so back-to-back RESUME_TX + QMI requests never overwrite in-flight DMA.
+        rc = dev->ops->dma_alloc(dev->ops->ctx, 4u * 4096u, &dev->ipcr_tx_pkt);
         if (rc != 0 || !dev->ipcr_tx_pkt.cpu) return QCA6390_ERR_NOMEM;
     }
-    dma_copy_to(dev->ipcr_tx_pkt.cpu, data, len);
+    uint32_t idx = dev->ipcr_tx_wp % QCA6390_MHI_IPCR_ELEMENTS;
+    size_t slot_off = (size_t)(idx & 3u) * 4096u;
+    uint8_t *slot_cpu = (uint8_t *)dev->ipcr_tx_pkt.cpu + slot_off;
+    uint64_t slot_iova = dev->ipcr_tx_pkt.iova + (uint64_t)slot_off;
+    dma_copy_to(slot_cpu, data, len);
 
     volatile struct mhi_ring_elem *ring = (volatile struct mhi_ring_elem *)dev->ipcr_tx_ring.cpu;
-    uint32_t idx = dev->ipcr_tx_wp % QCA6390_MHI_IPCR_ELEMENTS;
-    ring[idx].ptr = dev->ipcr_tx_pkt.iova;
+    ring[idx].ptr = slot_iova;
     ring[idx].dword[0] = (uint32_t)len;
     ring[idx].dword[1] = ((uint32_t)MHI_TRE_TYPE_TRANSFER << MHI_TRE_TYPE_SHIFT) | MHI_TRE_IEOT;
 
@@ -901,6 +905,28 @@ int qca6390_qrtr_encode_hello(uint8_t *buf, size_t cap, size_t *out_len, uint32_
     put_le32(buf + 24u, 0xFFFFFFFFu);
     put_le32(buf + 28u, QRTR_PORT_CTRL);
     put_le32(buf + QRTR_HDR_V1_SIZE, QRTR_TYPE_HELLO);
+    *out_len = QRTR_HDR_V1_SIZE + QRTR_CTRL_PKT_SIZE;
+    return QCA6390_OK;
+}
+
+static int qca6390_qrtr_encode_resume_tx(uint8_t *buf, size_t cap, size_t *out_len,
+                                         uint32_t local_node, uint32_t local_port,
+                                         uint32_t remote_node) {
+    if (!buf || !out_len || cap < QRTR_HDR_V1_SIZE + QRTR_CTRL_PKT_SIZE) {
+        return QCA6390_ERR_PARAM;
+    }
+    memset(buf, 0, QRTR_HDR_V1_SIZE + QRTR_CTRL_PKT_SIZE);
+    put_le32(buf + 0u,  QRTR_VERSION_1);
+    put_le32(buf + 4u,  QRTR_TYPE_RESUME_TX);
+    put_le32(buf + 8u,  local_node);
+    put_le32(buf + 12u, QRTR_PORT_CTRL);
+    put_le32(buf + 16u, 0u);
+    put_le32(buf + 20u, QRTR_CTRL_PKT_SIZE);
+    put_le32(buf + 24u, remote_node);
+    put_le32(buf + 28u, QRTR_PORT_CTRL);
+    put_le32(buf + QRTR_HDR_V1_SIZE + 0u, QRTR_TYPE_RESUME_TX);
+    put_le32(buf + QRTR_HDR_V1_SIZE + 4u, local_node);
+    put_le32(buf + QRTR_HDR_V1_SIZE + 8u, local_port);
     *out_len = QRTR_HDR_V1_SIZE + QRTR_CTRL_PKT_SIZE;
     return QCA6390_OK;
 }
@@ -1472,6 +1498,17 @@ int qca6390_wlfw_step_rx(struct qca6390_wifi *dev, const uint8_t *pkt, size_t pk
 
     case QRTR_TYPE_DATA:
         if (!msg.payload || msg.size < QMI_HDR_SIZE) return QCA6390_ERR_PROTO;
+        if ((msg.flags & 1u) != 0u && dev->ipcr_ready) {
+            // Remote endpoint requested QRTR flow-control confirm_rx (window=10); send RESUME_TX immediately.
+            uint8_t resume_pkt[QRTR_HDR_V1_SIZE + QRTR_CTRL_PKT_SIZE];
+            size_t resume_len = 0u;
+            uint32_t loc_node = (msg.dst_node != 0u) ? msg.dst_node : 1u;
+            uint32_t loc_port = (msg.dst_port != 0u) ? msg.dst_port : 1u;
+            if (qca6390_qrtr_encode_resume_tx(resume_pkt, sizeof(resume_pkt), &resume_len,
+                                              loc_node, loc_port, msg.src_node) == QCA6390_OK) {
+                (void)qca6390_mhi_send_ipcr(dev, resume_pkt, resume_len);
+            }
+        }
         if (dev->qmi.wlfw_port != 0u && msg.src_port != dev->qmi.wlfw_port) {
             return QCA6390_OK;
         }

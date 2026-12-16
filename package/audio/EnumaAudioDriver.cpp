@@ -247,13 +247,13 @@ static int load_adsp_mbn_from_vfs(uint8_t **out_buf, size_t *out_len)
 
     for (size_t idx = 0u; idx < sizeof(kCandidatePaths) / sizeof(kCandidatePaths[0]); ++idx) {
         vnode_t vp = NULLVP;
-        errno_t err = vnode_open(kCandidatePaths[idx], FREAD, 0, 0, &vp, ctx);
+        errno_t err = vnode_lookup(kCandidatePaths[idx], 0, &vp, ctx);
         if (err != 0 || vp == NULLVP) {
             continue;
         }
 
         if (vnode_vtype(vp) != VREG) {
-            (void)vnode_close(vp, FREAD, ctx);
+            (void)vnode_put(vp);
             continue;
         }
 
@@ -264,14 +264,14 @@ static int load_adsp_mbn_from_vfs(uint8_t **out_buf, size_t *out_len)
         if (err != 0 || !VATTR_IS_SUPPORTED(&va, va_data_size) ||
             va.va_data_size < kAdspMbnMinBytes ||
             va.va_data_size > kAdspMbnMaxBytes) {
-            (void)vnode_close(vp, FREAD, ctx);
+            (void)vnode_put(vp);
             continue;
         }
 
         const size_t file_size = static_cast<size_t>(va.va_data_size);
         uint8_t *buf = static_cast<uint8_t *>(IOMallocData(file_size));
         if (!buf) {
-            (void)vnode_close(vp, FREAD, ctx);
+            (void)vnode_put(vp);
             return LPASS_ERR_NOMEM;
         }
 
@@ -293,7 +293,7 @@ static int load_adsp_mbn_from_vfs(uint8_t **out_buf, size_t *out_len)
             offset += static_cast<size_t>(chunk - resid);
         }
 
-        (void)vnode_close(vp, FREAD, ctx);
+        (void)vnode_put(vp);
 
         if (!read_ok || offset != file_size ||
             buf[0] != 0x7Fu || buf[1] != 'E' || buf[2] != 'L' || buf[3] != 'F') {
@@ -377,8 +377,8 @@ static int lpass_pil_boot_cb(void *ctx)
     // Build contiguous .mdt metadata buffer (ehdr + phdrs + hash segment) for TZ PAS.
     set_substep(PIL_SUBSTEP_META_ALLOC);
     IOBufferMemoryDescriptor *metaBuf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
-        kernel_task, kIODirectionOut | kIOMemoryPhysicallyContiguous,
-        static_cast<mach_vm_size_t>(plan.meta_bytes), 0x00000000FFFFFFFFULL);
+        kernel_task, kIODirectionOut | kIOMemoryPhysicallyContiguous | kIOMemoryMapperNone,
+        static_cast<mach_vm_size_t>(plan.meta_bytes), 0x00000000FFFFF000ULL);
     if (!metaBuf) {
         if (vfs_buf) IOFreeData(vfs_buf, vfs_len);
         return LPASS_ERR_NOMEM;
@@ -389,8 +389,9 @@ static int lpass_pil_boot_cb(void *ctx)
         return LPASS_ERR_NOMEM;
     }
     uint8_t *metaVa = static_cast<uint8_t *>(metaBuf->getBytesNoCopy());
-    uint64_t metaPhys = metaBuf->getPhysicalAddress();
-    if (!metaVa || metaPhys == 0ULL) {
+    IOByteCount metaSegLen = 0;
+    uint64_t metaPhys = static_cast<uint64_t>(metaBuf->getPhysicalSegment(0, &metaSegLen, kIOMemoryMapperNone));
+    if (!metaVa || metaPhys == 0ULL || metaSegLen < plan.meta_bytes) {
         metaBuf->complete(kIODirectionOut);
         metaBuf->release();
         if (vfs_buf) IOFreeData(vfs_buf, vfs_len);
@@ -786,8 +787,8 @@ bool EnumaAudioDriver::ensurePcmDmaBuffer(size_t minBytes)
     const size_t allocBytes = (minBytes + 4095u) & ~static_cast<size_t>(4095u);
     if (!m_pcmBuf) {
         IOBufferMemoryDescriptor *buf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
-            kernel_task, kIODirectionOut | kIOMemoryPhysicallyContiguous,
-            allocBytes, 0x00000000FFFFFFFFULL);
+            kernel_task, kIODirectionOut | kIOMemoryPhysicallyContiguous | kIOMemoryMapperNone,
+            allocBytes, 0x00000000FFFFF000ULL);
         if (!buf) {
             return false;
         }
@@ -796,8 +797,9 @@ bool EnumaAudioDriver::ensurePcmDmaBuffer(size_t minBytes)
             return false;
         }
         uint8_t *va = static_cast<uint8_t *>(buf->getBytesNoCopy());
-        uint64_t phys = buf->getPhysicalAddress();
-        if (!va || phys == 0ULL) {
+        IOByteCount pcmSegLen = 0;
+        uint64_t phys = static_cast<uint64_t>(buf->getPhysicalSegment(0, &pcmSegLen, kIOMemoryMapperNone));
+        if (!va || phys == 0ULL || pcmSegLen < allocBytes) {
             buf->complete(kIODirectionOut);
             buf->release();
             return false;
@@ -1174,7 +1176,7 @@ int EnumaAudioDriver::playTestTone(uint32_t freq_hz, uint32_t duration_ms)
     }
 
     int16_t *pcmVa = static_cast<int16_t *>(m_pcmBuf->getBytesNoCopy());
-    uint64_t pcmPhys = m_pcmBuf->getPhysicalAddress();
+    uint64_t pcmPhys = m_lpass.pcm_dma_phys;
     int rc = enuma_audio_generate_test_tone_s16(pcmVa, ENUMA_AUDIO_TONE_FRAMES,
                                                 ENUMA_AUDIO_CHANNELS,
                                                 ENUMA_AUDIO_SAMPLE_RATE,

@@ -33,6 +33,7 @@ enuma_ensure_ls_dirs(proc_t p, uint64_t scratch)
         {"/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache", 501, 501, 0777},
         {"/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache/Library", 501, 501, 0777},
         {"/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache/Library/Caches", 501, 501, 0777},
+        {"/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache/Library/Caches/com.apple.IconsCache", 501, 501, 0777},
         {"/private/var/mobile/Containers", 501, 501, 0755},
         {"/private/var/mobile/Containers/Data", 501, 501, 0755},
         {"/private/var/mobile/Containers/Data/Application", 501, 501, 0755},
@@ -42,7 +43,7 @@ enuma_ensure_ls_dirs(proc_t p, uint64_t scratch)
         {"/private/var/mobile/Containers/Shared/AppGroup", 501, 501, 0755},
         {"/private/var/mobile/Library/Caches", 501, 501, 0755},
         {"/private/var/mobile/Library/Caches/com.apple.LaunchServices", 501, 501, 0755},
-        {"/private/var/mobile/Library/Caches/com.apple.IconsCache", 501, 501, 0755},
+        {"/private/var/mobile/Library/Caches/com.apple.IconsCache", 501, 501, 0777},
     };
     unsigned created = 0, existed = 0, failed = 0;
 
@@ -240,12 +241,98 @@ enuma_ensure_skip_setup_plists(proc_t p, uint64_t scratch)
     printf("enuma skip-setup plists: written=%u existed=%u failed=%u\n", written_n, existed_n, failed_n);
 }
 
+static void
+enuma_clear_stale_icons_cache(proc_t p, uint64_t scratch)
+{
+    static const char sb_dir[] = "/private/var/mobile/Library/SpringBoard";
+    static const char marker[] = "/private/var/mobile/Library/SpringBoard/.enuma-icons-cleared";
+    static const struct {
+        const char *src;
+        const char *dst;
+    } moves[] = {
+        {
+            "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache/Library/Caches/com.apple.IconsCache",
+            "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache/Library/Caches/com.apple.IconsCache.stale",
+        },
+        {
+            "/private/var/mobile/Library/Caches/com.apple.IconsCache",
+            "/private/var/mobile/Library/Caches/com.apple.IconsCache.stale",
+        },
+    };
+    unsigned cleared = 0, skipped = 0, failed = 0;
+
+    if (copyout(sb_dir, scratch, sizeof(sb_dir)) != 0) {
+        ++failed;
+        printf("enuma icons cache: cleared=%u skipped=%u failed=%u\n", cleared, skipped, failed);
+        return;
+    }
+    struct open_args dir_oa = {.path = scratch, .flags = O_RDONLY | O_DIRECTORY, .mode = 0};
+    int32_t dfd = -1;
+    if (open(p, &dir_oa, &dfd) != 0 || dfd < 0) {
+        ++skipped;
+        printf("enuma icons cache: cleared=%u skipped=%u failed=%u\n", cleared, skipped, failed);
+        return;
+    }
+    struct close_args dcl = {.fd = dfd};
+    int32_t dres = 0;
+    (void)sys_close(p, &dcl, &dres);
+
+    if (copyout(marker, scratch, sizeof(marker)) != 0) {
+        ++failed;
+        printf("enuma icons cache: cleared=%u skipped=%u failed=%u\n", cleared, skipped, failed);
+        return;
+    }
+    struct open_args check_oa = {.path = scratch, .flags = O_RDONLY | O_NOFOLLOW, .mode = 0};
+    int32_t fd = -1;
+    if (open(p, &check_oa, &fd) == 0 && fd >= 0) {
+        struct close_args cla = {.fd = fd};
+        int32_t cres = 0;
+        (void)sys_close(p, &cla, &cres);
+        ++skipped;
+        printf("enuma icons cache: cleared=%u skipped=%u failed=%u\n", cleared, skipped, failed);
+        return;
+    }
+
+    for (size_t i = 0; i < sizeof(moves) / sizeof(moves[0]); ++i) {
+        if (copyout(moves[i].src, scratch, strlen(moves[i].src) + 1) == 0 &&
+            copyout(moves[i].dst, scratch + 0x200, strlen(moves[i].dst) + 1) == 0) {
+            struct rename_args ra = {.from = scratch, .to = scratch + 0x200};
+            int32_t rres = 0;
+            if (rename(p, &ra, &rres) == 0) {
+                ++cleared;
+            }
+        }
+    }
+
+    if (copyout(marker, scratch, sizeof(marker)) == 0) {
+        struct open_args moa = {
+            .path = scratch,
+            .flags = O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW,
+            .mode = 0644,
+        };
+        fd = -1;
+        if (open(p, &moa, &fd) == 0 && fd >= 0) {
+            struct fchown_args ca = {.fd = fd, .uid = 501, .gid = 501};
+            int32_t cres = 0;
+            (void)fchown(p, &ca, &cres);
+            struct close_args cla = {.fd = fd};
+            (void)sys_close(p, &cla, &cres);
+        } else {
+            ++failed;
+        }
+    } else {
+        ++failed;
+    }
+    printf("enuma icons cache: cleared=%u skipped=%u failed=%u\n", cleared, skipped, failed);
+}
+
 void enuma_first_boot_prefs_prepare(void *process, uint64_t scratch);
 
 void
 enuma_first_boot_prefs_prepare(void *process, uint64_t scratch)
 {
     proc_t p = process;
+    enuma_clear_stale_icons_cache(p, scratch);
     enuma_ensure_ls_dirs(p, scratch);
     enuma_ensure_skip_setup_plists(p, scratch);
 }

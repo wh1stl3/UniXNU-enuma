@@ -710,11 +710,11 @@ static void test_hwlock_qmp_and_smp2p(void)
     // Bad magic -> LPASS_ERR_PROTO
     assert(sm8250_qmp_send_adsp_load_state(msgram, ipcc, 1, mock_qmp_aop_delay, &qctx, 8u) == LPASS_ERR_PROTO);
 
-    // Verify Linux qcom_aoss.c grouped ucore (0x0C..0x20) / mcore (0x24..0x38) offsets
+    // Verify Linux qcom_aoss.c interleaved ucore/mcore offsets
     assert(QMP_DESC_UCORE_LINK_STATE_OFF == 0x0Cu);
-    assert(QMP_DESC_UCORE_MBOX_SIZE_OFF == 0x1Cu);
-    assert(QMP_DESC_MCORE_LINK_STATE_OFF == 0x24u);
-    assert(QMP_DESC_MCORE_CH_STATE_OFF == 0x2Cu);
+    assert(QMP_DESC_MCORE_LINK_STATE_OFF == 0x10u);
+    assert(QMP_DESC_MCORE_CH_STATE_OFF == 0x20u);
+    assert(QMP_DESC_MCORE_MBOX_SIZE_OFF == 0x34u);
     assert(QMP_DESC_MCORE_MBOX_OFF == 0x38u);
 
     msgram[QMP_DESC_MAGIC_OFF / 4u] = QMP_DESC_MAGIC;

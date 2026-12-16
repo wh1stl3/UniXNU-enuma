@@ -863,8 +863,10 @@ def build_board(output, record):
     compile_c(record, audio_dir / "Sm8250LpassAudio.c", out / "Sm8250LpassAudio.o", (out,), call)
     amss_bin = DEVICE / ".cache/firmware/ath11k/QCA6390/hw2.0/amss20.bin"
     bdf_bin = DEVICE / ".cache/firmware/ath11k/QCA6390/hw2.0/bd_k81.elf"
+    m3_bin = DEVICE / ".cache/firmware/ath11k/QCA6390/hw2.0/m3.bin"
     require(amss_bin.is_file(), f"missing QCA6390 firmware: {amss_bin}")
     require(bdf_bin.is_file(), f"missing QCA6390 BDF: {bdf_bin}")
+    require(m3_bin.is_file(), f"missing QCA6390 M3 firmware: {m3_bin}")
     amss_asm = out / "qca6390_amss_blob.S"
     amss_asm.write_text(
         ".section __DATA,__const\n"
@@ -872,6 +874,8 @@ def build_board(output, record):
         ".globl _g_qca6390_amss_fw_end\n"
         ".globl _g_qca6390_bdf_fw\n"
         ".globl _g_qca6390_bdf_fw_end\n"
+        ".globl _g_qca6390_m3_fw\n"
+        ".globl _g_qca6390_m3_fw_end\n"
         ".p2align 4\n"
         "_g_qca6390_amss_fw:\n"
         f'.incbin "{amss_bin}"\n'
@@ -880,6 +884,10 @@ def build_board(output, record):
         "_g_qca6390_bdf_fw:\n"
         f'.incbin "{bdf_bin}"\n'
         "_g_qca6390_bdf_fw_end:\n"
+        ".p2align 4\n"
+        "_g_qca6390_m3_fw:\n"
+        f'.incbin "{m3_bin}"\n'
+        "_g_qca6390_m3_fw_end:\n"
     )
     amss_obj = out / "qca6390_amss_blob.o"
     call("qca-amss", [record["arguments"][0], "--target=arm64-apple-ios17.0", "-c", amss_asm, "-o", amss_obj], output)

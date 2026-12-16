@@ -118,7 +118,9 @@ enum mhi_ee {
 #define QRTR_TYPE_BYE                   3u
 #define QRTR_TYPE_NEW_SERVER            4u
 #define QRTR_TYPE_DEL_SERVER            5u
-#define QRTR_TYPE_NEW_LOOKUP            7u
+#define QRTR_TYPE_DEL_CLIENT            6u
+#define QRTR_TYPE_RESUME_TX             7u
+#define QRTR_TYPE_NEW_LOOKUP            10u
 
 // QMI WLFW (Service 0x45) constants.
 #define QCA6390_WLFW_SERVICE_ID         0x00000045u

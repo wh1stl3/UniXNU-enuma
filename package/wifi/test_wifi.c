@@ -1120,7 +1120,8 @@ static void test_ipcr_rx_pool_and_wlfw_step(void) {
         uint32_t last_tx_idx = (dev.ipcr_tx_wp + QCA6390_MHI_IPCR_ELEMENTS - 1u) % QCA6390_MHI_IPCR_ELEMENTS;
         size_t tx_len = tx_ring[last_tx_idx].dword[0];
         struct qca6390_qrtr_msg tx_msg;
-        assert(qca6390_qrtr_parse_packet((const uint8_t *)dev.ipcr_tx_pkt.cpu, tx_len, &tx_msg) == QCA6390_OK);
+        const uint8_t *last_tx_buf = (const uint8_t *)dev.ipcr_tx_pkt.cpu + (size_t)(last_tx_idx & 3u) * 4096u;
+        assert(qca6390_qrtr_parse_packet(last_tx_buf, tx_len, &tx_msg) == QCA6390_OK);
         assert(tx_msg.type == QRTR_TYPE_DATA);
         assert(tx_msg.dst_node == 7u && tx_msg.dst_port == 0x1234u);
         assert(tx_msg.size >= QMI_HDR_SIZE);

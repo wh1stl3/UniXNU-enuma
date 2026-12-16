@@ -23,6 +23,8 @@ extern const uint8_t g_qca6390_amss_fw[];
 extern const uint8_t g_qca6390_amss_fw_end[];
 extern const uint8_t g_qca6390_bdf_fw[];
 extern const uint8_t g_qca6390_bdf_fw_end[];
+extern const uint8_t g_qca6390_m3_fw[];
+extern const uint8_t g_qca6390_m3_fw_end[];
 // [0]=stage (1=mmio,2=smmu,3=pcie_init,4=ep_enum,5=bar0_msi,6=mhi_init/bhi,7=mhi_m0,8=ipcr_ce_qmi_ready)
 // [1]=last_rc, [2]=ep_vendor_device, [3]=ep_bar0_size,
 // [4]=mhi_ver, [5]=exec_env, [6]=mhi_state, [7]=ready_flag
@@ -204,13 +206,13 @@ static void dma_cache_clean_inval(void *addr, size_t size)
     __asm__ volatile("dsb sy; isb" ::: "memory");
 }
 
-// 24 MiB Stage-1 IOVA arena (0xA0000000..0xA17FFFFF) on apps-smmu CB6 (SID 0x1C00/0x1C01).
+// 32 MiB Stage-1 IOVA arena (0xA0000000..0xA1FFFFFF) on apps-smmu CB6 (SID 0x1C00/0x1C01).
 // Prevents QCA6390 DMA from touching out-of-bounds physical memory and guarantees 512 KiB alignment at 0xA0000000,
-// with headroom for amss20.bin (4.5 MiB) + QMI REQUEST_MEM_IND target chunks + IPCR/CE/DP rings.
+// with headroom for amss20.bin (4.5 MiB) + QMI REQUEST_MEM_IND target DDR + m3.bin + IPCR/CE/DP rings.
 static constexpr uint64_t kWifiIovaBase    = 0xA0000000ULL;
-static constexpr uint32_t kWifiArenaChunks = 48u;       // 48 x 512 KiB = 24 MiB
+static constexpr uint32_t kWifiArenaChunks = 64u;       // 64 x 512 KiB = 32 MiB
 static constexpr size_t   kWifiChunkBytes  = 0x80000u;  // 512 KiB
-static constexpr uint32_t kWifiL3Pages     = (kWifiArenaChunks * kWifiChunkBytes) / 0x200000u; // 12 L3 pages (2 MiB each)
+static constexpr uint32_t kWifiL3Pages     = (kWifiArenaChunks * kWifiChunkBytes) / 0x200000u; // 16 L3 pages (2 MiB each)
 static constexpr uint64_t kWifiMsiSinkIova = kWifiIovaBase + (kWifiArenaChunks * kWifiChunkBytes) - 4096ULL;
 
 struct WifiSmmuArena {
@@ -358,23 +360,40 @@ static int qca_dma_alloc_aligned(size_t size, size_t align, struct qca6390_dma_b
 {
     if (!out || size == 0u || !g_arena.ready) return QCA6390_ERR_PARAM;
     if (align < 4096u) align = 4096u;
-    if (size > kWifiChunkBytes) return QCA6390_ERR_NOMEM;
     size_t off = (g_arena.cursor + align - 1u) & ~(align - 1u);
-    // Keep each allocation inside a single 512 KiB chunk so CPU VA is contiguous.
-    if ((off / kWifiChunkBytes) != ((off + size - 1u) / kWifiChunkBytes)) {
-        off = ((off / kWifiChunkBytes) + 1u) * kWifiChunkBytes;
+    if (size <= kWifiChunkBytes) {
+        // Keep <=512 KiB allocations inside a single 512 KiB chunk so CPU VA is contiguous.
+        if ((off / kWifiChunkBytes) != ((off + size - 1u) / kWifiChunkBytes)) {
+            off = ((off / kWifiChunkBytes) + 1u) * kWifiChunkBytes;
+        }
+    } else {
+        // Multi-chunk IOVA-contiguous allocation (QMI REQUEST_MEM_IND target DDR segments):
+        // SMMU CB6 maps all 64 chunks contiguously in IOVA space; CPU does not access target DDR.
+        if (align < 65536u) {
+            off = (off + 65535u) & ~65535u;
+        }
     }
     const size_t arena_limit = (kWifiArenaChunks * kWifiChunkBytes) - 4096u; // reserve last page for MSI sink
     if (off + size > arena_limit) return QCA6390_ERR_NOMEM;
 
-    const uint32_t chunk = static_cast<uint32_t>(off / kWifiChunkBytes);
-    const size_t in_chunk = off % kWifiChunkBytes;
-    void *cpu = g_arena.chunk_va[chunk] + in_chunk;
-    memset(cpu, 0, size);
-    dma_cache_clean_inval(cpu, size);
+    size_t rem = size;
+    size_t cur = off;
+    while (rem > 0u) {
+        const uint32_t chunk = static_cast<uint32_t>(cur / kWifiChunkBytes);
+        const size_t in_chunk = cur % kWifiChunkBytes;
+        size_t take = kWifiChunkBytes - in_chunk;
+        if (take > rem) take = rem;
+        void *slice = g_arena.chunk_va[chunk] + in_chunk;
+        memset(slice, 0, take);
+        dma_cache_clean_inval(slice, take);
+        cur += take;
+        rem -= take;
+    }
 
+    const uint32_t first_chunk = static_cast<uint32_t>(off / kWifiChunkBytes);
+    const size_t first_in_chunk = off % kWifiChunkBytes;
     g_arena.cursor = off + size;
-    out->cpu = cpu;
+    out->cpu = g_arena.chunk_va[first_chunk] + first_in_chunk;
     out->iova = kWifiIovaBase + static_cast<uint64_t>(off);
     out->size = size;
     out->handle = nullptr;
@@ -997,11 +1016,17 @@ static void wifi_worker(void *, wait_result_t)
     }
     if (rc == QCA6390_OK) rc = qca6390_mhi_post_ipcr_rx_bufs(&g_wifi);
 
+    const size_t m3_size = static_cast<size_t>(g_qca6390_m3_fw_end - g_qca6390_m3_fw);
+    const size_t m3_alloc = (m3_size > 0u) ? ((m3_size + 4095u) & ~4095u) : 0x40000u;
     if (rc == QCA6390_OK) {
-        rc = qca_dma_alloc(nullptr, 0x40000u, &g_msa_buf);
+        rc = qca_dma_alloc(nullptr, m3_alloc, &g_msa_buf);
     }
     if (rc == QCA6390_OK) {
-        qca6390_qmi_wlfw_init(&g_wifi.qmi, 0u, 0u, g_msa_buf.iova, static_cast<uint32_t>(g_msa_buf.size));
+        if (m3_size > 0u && g_msa_buf.cpu) {
+            memcpy(g_msa_buf.cpu, g_qca6390_m3_fw, m3_size);
+            dma_cache_clean_inval(g_msa_buf.cpu, m3_alloc);
+        }
+        qca6390_qmi_wlfw_init(&g_wifi.qmi, 0u, 0u, g_msa_buf.iova, static_cast<uint32_t>(m3_size));
     }
 
     uint8_t hello_pkt[64];
@@ -1069,7 +1094,7 @@ static void wifi_worker(void *, wait_result_t)
         enuma_wifi_diag[7] = 1u;
         uint32_t net_force = 0u;
         PE_parse_boot_argn("enuma-wifi-net", &net_force, sizeof(net_force));
-        if (net_force >= 1u) {
+        if (net_force >= 1u || g_wifi.qmi.state == QMI_WLFW_STATE_READY) {
             enuma_wifi_net_start(kFallbackMac);
         }
         IOLog("enuma wifi: QCA6390 M0/IPCR/QRTR ready (ver=0x%08x ee=%u msa=0x%llx htc=%d)\n",
