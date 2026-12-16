@@ -48,15 +48,15 @@ extern "C" {
 #define QMP_DESC_VERSION_OFF            0x04u
 #define QMP_DESC_FEATURES_OFF           0x08u
 #define QMP_DESC_UCORE_LINK_STATE_OFF   0x0Cu
-#define QMP_DESC_MCORE_LINK_STATE_OFF   0x10u
-#define QMP_DESC_UCORE_LINK_ACK_OFF     0x14u
-#define QMP_DESC_MCORE_LINK_ACK_OFF     0x18u
-#define QMP_DESC_UCORE_CH_STATE_OFF     0x1Cu
-#define QMP_DESC_MCORE_CH_STATE_OFF     0x20u
-#define QMP_DESC_UCORE_CH_ACK_OFF       0x24u
-#define QMP_DESC_MCORE_CH_ACK_OFF       0x28u
-#define QMP_DESC_UCORE_MBOX_SIZE_OFF    0x2Cu
-#define QMP_DESC_UCORE_MBOX_OFF         0x30u
+#define QMP_DESC_UCORE_LINK_ACK_OFF     0x10u
+#define QMP_DESC_UCORE_CH_STATE_OFF     0x14u
+#define QMP_DESC_UCORE_CH_ACK_OFF       0x18u
+#define QMP_DESC_UCORE_MBOX_SIZE_OFF    0x1Cu
+#define QMP_DESC_UCORE_MBOX_OFF         0x20u
+#define QMP_DESC_MCORE_LINK_STATE_OFF   0x24u
+#define QMP_DESC_MCORE_LINK_ACK_OFF     0x28u
+#define QMP_DESC_MCORE_CH_STATE_OFF     0x2Cu
+#define QMP_DESC_MCORE_CH_ACK_OFF       0x30u
 #define QMP_DESC_MCORE_MBOX_SIZE_OFF    0x34u
 #define QMP_DESC_MCORE_MBOX_OFF         0x38u
 #define QMP_STATE_UP                    0x0000FFFFu
@@ -98,8 +98,16 @@ extern "C" {
 #define SMEM_ENTRY_CANARY               0xA5A5u
 #define SMEM_HOST_APPS                  0u
 #define SMEM_HOST_ADSP                  2u
-#define SMEM_ITEM_SMP2P_ADSP_OUT        429u
-#define SMEM_ITEM_SMP2P_ADSP_IN         443u
+// SM8250 cmd-db & apps_rsc DRV2 for LPASS proxy ARC rails (lcx.lvl, lmx.lvl)
+#define SM8250_LPASS_CMD_DB_PHYS        0x80860000ULL
+#define SM8250_LPASS_CMD_DB_SIZE        0x00020000ULL
+#define SM8250_LPASS_RSC_DRV2_PHYS      0x18220000ULL
+#define SM8250_LPASS_RSC_DRV2_SIZE      0x00010000ULL
+#define SM8250_LPASS_ARC_CORNER_TURBO   0x0180u
+
+// SMP2P SMEM items between APPS and ADSP (verified fdt-live.dts:18418: qcom,smem = <443 429>)
+#define SMEM_ITEM_SMP2P_ADSP_OUT        443u
+#define SMEM_ITEM_SMP2P_ADSP_IN         429u
 #define SMEM_ITEM_GLINK_XPRT_DESC       478u
 #define SMEM_ITEM_GLINK_TX_FIFO         479u
 #define SMEM_ITEM_GLINK_RX_FIFO         480u
@@ -122,6 +130,8 @@ extern "C" {
 #define GLINK_CMD_OPEN_ACK              4u
 #define GLINK_CMD_RX_INTENT             5u
 #define GLINK_CMD_RX_DONE               6u
+#define GLINK_CMD_RX_INTENT_REQ         7u
+#define GLINK_CMD_RX_INTENT_REQ_ACK     8u
 #define GLINK_CMD_TX_DATA               9u
 #define GLINK_CMD_TX_DATA_CONT          10u
 
@@ -268,6 +278,9 @@ struct glink_smem_ring {
     uint8_t version_acked;
     uint8_t channel_open;
     uint8_t remote_intent_ready;
+    char target_chan[32];
+    void (*poll_delay_us)(void *ctx, uint32_t us);
+    void *poll_delay_ctx;
 };
 
 struct sm8250_pas_ops {
@@ -402,6 +415,10 @@ void sm8250_tcsr_hwlock_unlock(volatile uint32_t *lock_reg);
 int sm8250_qmp_send(volatile uint32_t *qmp_msgram, volatile uint32_t *ipcc_base,
                     const char *msg, void (*delay_us)(void *, unsigned),
                     void *delay_ctx, unsigned max_polls);
+int sm8250_lpass_vote_arc_rails(const uint8_t *cmd_db, size_t cmd_db_bytes,
+                                volatile uint32_t *rsc_base, uint16_t target_vlvl,
+                                void (*delay_us)(void *ctx, uint32_t us), void *delay_ctx);
+
 int sm8250_qmp_send_adsp_load_state(volatile uint32_t *qmp_msgram,
                                     volatile uint32_t *ipcc_base,
                                     int on, void (*delay_us)(void *, unsigned),

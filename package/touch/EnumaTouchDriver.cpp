@@ -131,6 +131,11 @@ static void normalize_contacts(struct nvt36523_contact *cur, unsigned count,
     }
 }
 
+extern "C" {
+extern void enuma_gpu_dcvs_kick(void) __attribute__((weak));
+extern void enuma_cpufreq_kick(void) __attribute__((weak));
+}
+
 static void publish_contacts(const struct nvt36523_contact *contacts, unsigned count)
 {
     if (count > NVT36523_MAX_FINGERS) count = NVT36523_MAX_FINGERS;
@@ -146,6 +151,10 @@ static void publish_contacts(const struct nvt36523_contact *contacts, unsigned c
     __asm__ volatile("dmb ish" ::: "memory");
     native_touch_seq = seq + 2;
     __atomic_store_n(&enuma_last_touch_ns, touch_now_ns(), __ATOMIC_RELEASE);
+    if (count > 0u) {
+        if (&enuma_cpufreq_kick) enuma_cpufreq_kick();
+        if (&enuma_gpu_dcvs_kick) enuma_gpu_dcvs_kick();
+    }
     enuma_touch_diag[4] = enuma_touch_diag[4] + 1u;
     enuma_touch_diag[5] = count > 0
         ? ((static_cast<uint32_t>(contacts[0].x) << 16) |

@@ -257,17 +257,17 @@ static void test_smem_and_glink_ring(void)
     put_le16(&smem[4], SMEM_HOST_APPS);
     put_le16(&smem[6], SMEM_HOST_ADSP);
     put_le32(&smem[8], 0x2000u);
-    put_le32(&smem[12], 32u + 16u + 128u + 16u + 128u);
-    // Item 479 at offset 32 (canary=0xA5A5, total_sz=128, pad_data=8, pad_hdr=4 -> data_sz=116, off=52)
+    put_le32(&smem[12], 32u + 16u + 4u + 128u + 16u + 128u);
+    // Item 479 at offset 32 (canary=0xA5A5, size=128 after pad_hdr=4, pad_data=8 -> data_sz=120, off=52)
     put_le16(&smem[32 + 0], SMEM_ENTRY_CANARY);
     put_le16(&smem[32 + 2], SMEM_ITEM_GLINK_TX_FIFO);
     put_le32(&smem[32 + 4], 128u);
     put_le16(&smem[32 + 8], 8u);
     put_le16(&smem[32 + 10], 4u);
-    // Item 480 at offset 32 + 144 = 176 (canary=0xA5A5, size 128)
-    put_le16(&smem[176 + 0], SMEM_ENTRY_CANARY);
-    put_le16(&smem[176 + 2], SMEM_ITEM_GLINK_RX_FIFO);
-    put_le32(&smem[176 + 4], 128u);
+    // Item 480 at offset 32 + 16 + 4 + 128 = 180 (canary=0xA5A5, size 128)
+    put_le16(&smem[180 + 0], SMEM_ENTRY_CANARY);
+    put_le16(&smem[180 + 2], SMEM_ITEM_GLINK_RX_FIFO);
+    put_le32(&smem[180 + 4], 128u);
 
     uint32_t part_off = 0, part_sz = 0, item_off = 0, item_sz = 0;
     assert(sm8250_smem_find_partition(smem, 0x4000u, SMEM_HOST_APPS, SMEM_HOST_ADSP,
@@ -275,17 +275,17 @@ static void test_smem_and_glink_ring(void)
     assert(part_off == 0u && part_sz == 0x2000u);
     assert(sm8250_smem_find_item(smem + part_off, part_sz, SMEM_ITEM_GLINK_TX_FIFO,
                                  &item_off, &item_sz) == LPASS_OK);
-    assert(item_off == 52u && item_sz == 116u);
+    assert(item_off == 52u && item_sz == 120u);
     assert(sm8250_smem_find_item(smem + part_off, part_sz, SMEM_ITEM_GLINK_RX_FIFO,
                                  &item_off, &item_sz) == LPASS_OK);
-    assert(item_off == 192u && item_sz == 128u);
-    // Allocate new item 478 (GLINK_XPRT_DESC, 16B) at free_uncached=320
+    assert(item_off == 196u && item_sz == 128u);
+    // Allocate new item 478 (GLINK_XPRT_DESC, 16B) at free_uncached=324
     assert(sm8250_smem_alloc_item(smem + part_off, part_sz, SMEM_ITEM_GLINK_XPRT_DESC,
                                   16u, &item_off, &item_sz) == LPASS_OK);
-    assert(item_off == 336u && item_sz == 16u);
+    assert(item_off == 340u && item_sz == 16u);
     assert(sm8250_smem_find_item(smem + part_off, part_sz, SMEM_ITEM_GLINK_XPRT_DESC,
                                  &item_off, &item_sz) == LPASS_OK);
-    assert(item_off == 336u && item_sz == 16u);
+    assert(item_off == 340u && item_sz == 16u);
     assert(sm8250_smem_find_item(smem + part_off, part_sz, 999u,
                                  &item_off, &item_sz) == LPASS_ERR_NOENT);
     // Corrupt TOC magic -> LPASS_ERR_PROTO
@@ -710,11 +710,11 @@ static void test_hwlock_qmp_and_smp2p(void)
     // Bad magic -> LPASS_ERR_PROTO
     assert(sm8250_qmp_send_adsp_load_state(msgram, ipcc, 1, mock_qmp_aop_delay, &qctx, 8u) == LPASS_ERR_PROTO);
 
-    // Verify Linux qcom_aoss.c interleaved ucore/mcore offsets
+    // Verify Linux qcom_aoss.c grouped ucore (0x0C..0x20) / mcore (0x24..0x38) offsets
     assert(QMP_DESC_UCORE_LINK_STATE_OFF == 0x0Cu);
-    assert(QMP_DESC_MCORE_LINK_STATE_OFF == 0x10u);
-    assert(QMP_DESC_MCORE_CH_STATE_OFF == 0x20u);
-    assert(QMP_DESC_MCORE_MBOX_SIZE_OFF == 0x34u);
+    assert(QMP_DESC_UCORE_MBOX_SIZE_OFF == 0x1Cu);
+    assert(QMP_DESC_MCORE_LINK_STATE_OFF == 0x24u);
+    assert(QMP_DESC_MCORE_CH_STATE_OFF == 0x2Cu);
     assert(QMP_DESC_MCORE_MBOX_OFF == 0x38u);
 
     msgram[QMP_DESC_MAGIC_OFF / 4u] = QMP_DESC_MAGIC;
@@ -760,7 +760,7 @@ static void test_hwlock_qmp_and_smp2p(void)
     assert(bits == 0u);
 
     put_le16(&smp[14], 1u); // valid_entries = 1
-    memcpy(&smp[20], "master-kernel", 13u);
+    memcpy(&smp[20], "slave-kernel", 12u);
     put_le32(&smp[20 + 16], SM8250_SMP2P_BIT_READY | SM8250_SMP2P_BIT_HANDOVER);
     assert(sm8250_smp2p_read_bits(part, sizeof(part), SMEM_ITEM_SMP2P_ADSP_IN, &bits) == LPASS_OK);
     assert(bits == (SM8250_SMP2P_BIT_READY | SM8250_SMP2P_BIT_HANDOVER));

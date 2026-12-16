@@ -13,10 +13,13 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <kern/clock.h>
+#include <kern/sched_prim.h>
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
 #include <stdint.h>
 #include "EnumaThermal.h"
+
+static int g_cpufreq_wait_evt = 0;
 
 // XNU scheduler load metrics (osfmk/kern/sched_average.c, scaled by LOAD_SCALE = 1000).
 extern "C" {
@@ -395,7 +398,7 @@ static void cpufreq_worker(void *, wait_result_t)
             want2 = apply_pct_floor(want2, doms[EPSS_DOM_PRIME].rows,  75u);
         }
         if (touch_boost && thermal_boost_ok) {
-            want0 = apply_pct_floor(want0, doms[EPSS_DOM_SILVER].rows, 75u);
+            want0 = apply_pct_floor(want0, doms[EPSS_DOM_SILVER].rows, 85u);
         }
 
         // Apply closed-loop TSENS thermal ceiling per cluster (if active).
@@ -437,12 +440,18 @@ static void cpufreq_worker(void *, wait_result_t)
             if (frame_floor && thermal_boost_ok)
                 want_l3 = apply_pct_floor(want_l3, doms[EPSS_DOM_L3].rows, 60u);
             if (touch_boost && thermal_boost_ok)
-                want_l3 = apply_pct_floor(want_l3, doms[EPSS_DOM_L3].rows, 85u);
+                want_l3 = apply_pct_floor(want_l3, doms[EPSS_DOM_L3].rows, 100u);
             epss_set_perf_idx(&doms[EPSS_DOM_L3], EPSS_DOM_L3, want_l3);
         }
 
-        IOSleep(EPSS_POLL_MS);
+        assert_wait_timeout((event_t)&g_cpufreq_wait_evt, THREAD_UNINT, EPSS_POLL_MS, kMillisecondScale);
+        thread_block(THREAD_CONTINUE_NULL);
     }
+}
+
+extern "C" void enuma_cpufreq_kick(void)
+{
+    thread_wakeup_one((event_t)&g_cpufreq_wait_evt);
 }
 
 extern "C" void enuma_cpufreq_start(void)

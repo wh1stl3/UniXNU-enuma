@@ -504,6 +504,31 @@ def compile_c(record, src, obj, incdirs, call):
     call(obj.stem, cmd, record["directory"])
 
 
+def compile_cxx_relaxed(record, src, obj, incdirs, call):
+    args = iter(record["arguments"])
+    cmd = []
+    for arg in args:
+        if arg == record["file"]:
+            cmd.append(src)
+        elif arg == "-o":
+            next(args)
+            cmd.extend((arg, obj))
+        elif arg in ("-MF", "-MQ", "-MT", "-MJ"):
+            next(args)
+        elif arg == "-Xclang":
+            nxt = next(args)
+            if not nxt.startswith("-W"):
+                cmd.extend((arg, nxt))
+        elif arg in ("-MD", "-MMD", "-MP") or arg.startswith("-W"):
+            continue
+        else:
+            cmd.append(arg)
+    cmd.append("-w")
+    for inc in incdirs:
+        cmd.extend(("-I", inc))
+    call(obj.stem, cmd, record["directory"])
+
+
 def build_hid(prelink, output, record):
     hid = runpy.run_path(str(DEVICE / "scripts/build-enuma-r23-hid-standin.py"))
     donor = hid["check_donor"](prelink[0], json.loads(prelink[1].read_text()))
@@ -794,6 +819,9 @@ def build_board(output, record):
     disp_dir = DEVICE / "package/display"
     wifi_dir = DEVICE / "package/wifi"
     audio_dir = DEVICE / "package/audio"
+    baseband_dir = DEVICE / "package/baseband"
+    qcom_bb_dir = BASE / "drivers/QcomBaseband/baseband"
+    qcom_ipa_dir = BASE / "drivers/QcomBaseband/ipa"
     shutil.copyfile(power_dir / "EnumaGeniI2c.h", out / "EnumaGeniI2c.h")
     shutil.copyfile(power_dir / "EnumaThermal.h", out / "EnumaThermal.h")
     shutil.copyfile(power_dir / "Bq25970Pump.h", out / "Bq25970Pump.h")
@@ -806,6 +834,10 @@ def build_board(output, record):
     shutil.copyfile(audio_dir / "Sm8250LpassAudio.h", out / "Sm8250LpassAudio.h")
     shutil.copyfile(audio_dir / "OriginalAudio2DeviceABI.h", out / "OriginalAudio2DeviceABI.h")
     shutil.copyfile(audio_dir / "EnumaAudioHal.h", out / "EnumaAudioHal.h")
+    shutil.copyfile(baseband_dir / "Sm8250Pcie2Modem.h", out / "Sm8250Pcie2Modem.h")
+    shutil.copyfile(baseband_dir / "Sdx55Mhi.h", out / "Sdx55Mhi.h")
+    shutil.copyfile(baseband_dir / "Sdx55Rmtfs.h", out / "Sdx55Rmtfs.h")
+    shutil.copyfile(qcom_bb_dir / "QcomBaseband.h", out / "QcomBaseband.h")
     def call(tag, argv, cwd):
         return run("board-" + tag, argv, cwd, output)
     hid["compile_cxx"](record, power_dir / "EnumaBacklight.cpp", out / "EnumaBacklight.o", out, call)
@@ -817,6 +849,9 @@ def build_board(output, record):
     hid["compile_cxx"](record, wifi_dir / "EnumaWifiDriver.cpp", out / "EnumaWifiDriver.o", out, call)
     hid["compile_cxx"](record, wifi_dir / "EnumaWifiNet.cpp", out / "EnumaWifiNet.o", out, call)
     hid["compile_cxx"](record, audio_dir / "EnumaAudioDriver.cpp", out / "EnumaAudioDriver.o", out, call)
+    hid["compile_cxx"](record, baseband_dir / "EnumaBasebandDriver.cpp", out / "EnumaBasebandDriver.o", out, call)
+    compile_cxx_relaxed(record, qcom_bb_dir / "coachz_baseband.cpp", out / "coachz_baseband.o",
+                        (qcom_bb_dir, qcom_ipa_dir), call)
     audio_hal_obj = out / "EnumaAudioHal.o"
     hid["compile_cxx"](record, audio_dir / "EnumaAudioHal.cpp", audio_hal_obj, out, call)
     audio_hal_late = out / "EnumaAudioHal.late.o"
@@ -861,6 +896,9 @@ def build_board(output, record):
     compile_c(record, wifi_dir / "Qca6390Wifi.c", out / "Qca6390Wifi.o", (out,), call)
     compile_c(record, audio_dir / "Cs35l41Amp.c", out / "Cs35l41Amp.o", (out,), call)
     compile_c(record, audio_dir / "Sm8250LpassAudio.c", out / "Sm8250LpassAudio.o", (out,), call)
+    compile_c(record, baseband_dir / "Sm8250Pcie2Modem.c", out / "Sm8250Pcie2Modem.o", (out,), call)
+    compile_c(record, baseband_dir / "Sdx55Mhi.c", out / "Sdx55Mhi.o", (out,), call)
+    compile_c(record, baseband_dir / "Sdx55Rmtfs.c", out / "Sdx55Rmtfs.o", (out,), call)
     amss_bin = DEVICE / ".cache/firmware/ath11k/QCA6390/hw2.0/amss20.bin"
     bdf_bin = DEVICE / ".cache/firmware/ath11k/QCA6390/hw2.0/bd_k81.elf"
     m3_bin = DEVICE / ".cache/firmware/ath11k/QCA6390/hw2.0/m3.bin"
@@ -899,6 +937,8 @@ def build_board(output, record):
                           out / "EnumaWifiNet.o",
                           out / "EnumaAudioDriver.o", audio_hal_late, audio_bind_obj,
                           out / "Cs35l41Amp.o", out / "Sm8250LpassAudio.o",
+                          out / "EnumaBasebandDriver.o", out / "coachz_baseband.o",
+                          out / "Sm8250Pcie2Modem.o", out / "Sdx55Mhi.o", out / "Sdx55Rmtfs.o",
                           out / "EnumaGeniI2c.o", out / "Sm8250Dwc3.o",
                           out / "Sm8250Pcie.o", out / "Qca6390Wifi.o", amss_obj], output, output)
     return ()

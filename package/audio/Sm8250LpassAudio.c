@@ -378,6 +378,136 @@ int sm8250_qmp_send(volatile uint32_t *qmp_msgram, volatile uint32_t *ipcc_base,
     return LPASS_ERR_IO;
 }
 
+// ---------------------------------------------------------------------------
+// SM8250 RPMh ARC Proxy Rail Voting (lcx.lvl, lmx.lvl) via cmd-db + apps_rsc
+// ---------------------------------------------------------------------------
+
+static int lpass_cmd_db_id_eq(const uint8_t *id, const char *name)
+{
+    for (unsigned i = 0; i < 8u; ++i) {
+        if (id[i] != (uint8_t)name[i]) return 0;
+        if (!name[i]) return 1;
+    }
+    return 1;
+}
+
+static int lpass_cmd_db_lookup_arc(const uint8_t *db, size_t db_bytes,
+                                   const char *name, uint16_t target_vlvl,
+                                   uint32_t *out_addr, uint32_t *out_level)
+{
+    if (!db || !name || !out_addr || !out_level || db_bytes < 144u) {
+        return LPASS_ERR_PARAM;
+    }
+    // cmd-db magic = 0x0C0330DB ("DB0\x0c")
+    if (get_le32(&db[4]) != 0x0C0330DBu) {
+        return LPASS_ERR_PROTO;
+    }
+    for (unsigned s = 0; s < 8u; ++s) {
+        const uint8_t *rec = db + 8u + s * 16u;
+        uint16_t slv_id = get_le16(&rec[0]);
+        uint16_t hdr_off = get_le16(&rec[2]);
+        uint16_t data_off = get_le16(&rec[4]);
+        uint16_t cnt = get_le16(&rec[6]);
+        if (slv_id == 0u) break;
+        size_t entries_at = 144u + (size_t)hdr_off;
+        if (entries_at > db_bytes || (size_t)cnt * 24u > db_bytes - entries_at) {
+            return LPASS_ERR_PROTO;
+        }
+        for (uint16_t i = 0; i < cnt; ++i) {
+            const uint8_t *ent = db + entries_at + (size_t)i * 24u;
+            if (!lpass_cmd_db_id_eq(ent, name)) continue;
+            *out_addr = get_le32(&ent[16]);
+            uint16_t aux_len = get_le16(&ent[20]);
+            uint16_t aux_off = get_le16(&ent[22]);
+            uint32_t level = 5u; // fallback TURBO ARC index
+            size_t aux_at = 144u + (size_t)data_off + (size_t)aux_off;
+            if (aux_len >= 2u && aux_at <= db_bytes && aux_len <= db_bytes - aux_at) {
+                uint32_t n = aux_len / 2u;
+                uint32_t best = 0u;
+                for (uint32_t k = 0; k < n; ++k) {
+                    uint16_t v = get_le16(&db[aux_at + (size_t)k * 2u]);
+                    if (v != 0u) best = k;
+                    if (v >= target_vlvl) {
+                        best = k;
+                        break;
+                    }
+                }
+                if (best > 0u) level = best;
+            }
+            *out_level = level;
+            return LPASS_OK;
+        }
+    }
+    return LPASS_ERR_NOENT;
+}
+
+static int lpass_rsc_send_amc(volatile uint32_t *rsc_base, uint32_t addr, uint32_t data,
+                              void (*delay_us)(void *ctx, uint32_t us), void *delay_ctx)
+{
+    if (!rsc_base || addr == 0u) return LPASS_ERR_PARAM;
+    // DRV2 TCS0 at +0xD00 (matches Sm8250Pcie.c / EnumaGpuStage1.cpp verified on SM8250)
+    const uint32_t tcs = 0x0D00u;
+    int idle = 0;
+    for (unsigned i = 0; i < 500u; ++i) {
+        if ((rsc_base[(tcs + 0x18u) / 4u] & 1u) != 0u) {
+            idle = 1;
+            break;
+        }
+        if (delay_us) delay_us(delay_ctx, 10u);
+    }
+    if (!idle) return LPASS_ERR_STATE;
+
+    rsc_base[(tcs + 0x1Cu) / 4u] = 0u; // CMD_EN = 0
+    uint32_t irq_en = rsc_base[(tcs + 0x00u) / 4u];
+    rsc_base[(tcs + 0x00u) / 4u] = irq_en | 1u;
+    rsc_base[(tcs + 0x08u) / 4u] = 1u; // IRQ_CLR
+    rsc_base[(tcs + 0x30u) / 4u] = 0x00010108u; // CMD0_MSGID (write=1, resp=1, len=8)
+    rsc_base[(tcs + 0x34u) / 4u] = addr;        // CMD0_ADDR
+    rsc_base[(tcs + 0x38u) / 4u] = data;        // CMD0_DATA
+    rsc_base[(tcs + 0x1Cu) / 4u] = 1u;          // CMD_EN = bit 0
+    mb_dsb();
+
+    uint32_t ctrl = rsc_base[(tcs + 0x14u) / 4u];
+    ctrl &= ~(1u << 24);
+    rsc_base[(tcs + 0x14u) / 4u] = ctrl;
+    ctrl &= ~(1u << 16);
+    rsc_base[(tcs + 0x14u) / 4u] = ctrl;
+    rsc_base[(tcs + 0x14u) / 4u] = (1u << 16);
+    rsc_base[(tcs + 0x14u) / 4u] = (1u << 16) | (1u << 24); // AMC trigger
+    mb_dsb();
+
+    int done = 0;
+    for (unsigned i = 0; i < 500u; ++i) {
+        if ((rsc_base[(tcs + 0x04u) / 4u] & 1u) != 0u) {
+            done = 1;
+            break;
+        }
+        if (delay_us) delay_us(delay_ctx, 10u);
+    }
+    rsc_base[(tcs + 0x08u) / 4u] = 1u;
+    rsc_base[(tcs + 0x1Cu) / 4u] = 0u;
+    rsc_base[(tcs + 0x00u) / 4u] = rsc_base[(tcs + 0x00u) / 4u] & ~1u;
+    mb_dsb();
+    return done ? LPASS_OK : LPASS_ERR_STATE;
+}
+
+int sm8250_lpass_vote_arc_rails(const uint8_t *cmd_db, size_t cmd_db_bytes,
+                                volatile uint32_t *rsc_base, uint16_t target_vlvl,
+                                void (*delay_us)(void *ctx, uint32_t us), void *delay_ctx)
+{
+    static const char *const kRails[2] = { "lcx.lvl", "lmx.lvl" };
+    if (!cmd_db || !rsc_base) return LPASS_ERR_PARAM;
+    for (unsigned i = 0; i < 2u; ++i) {
+        uint32_t addr = 0u, level = 0u;
+        int rc = lpass_cmd_db_lookup_arc(cmd_db, cmd_db_bytes, kRails[i],
+                                         target_vlvl, &addr, &level);
+        if (rc != LPASS_OK) return rc;
+        rc = lpass_rsc_send_amc(rsc_base, addr, level, delay_us, delay_ctx);
+        if (rc != LPASS_OK) return rc;
+    }
+    return LPASS_OK;
+}
+
 int sm8250_qmp_send_adsp_load_state(volatile uint32_t *qmp_msgram,
                                     volatile uint32_t *ipcc_base,
                                     int on, void (*delay_us)(void *, unsigned),
@@ -421,12 +551,12 @@ int sm8250_smp2p_read_bits(const uint8_t *part_base, uint32_t part_size,
         return LPASS_OK;
     }
     uint32_t val = get_le32(&item[20u + 16u]);
-    static const char kMasterKernel[14] = "master-kernel";
+    static const char kSlaveKernel[13] = "slave-kernel";
     for (uint16_t i = 0u; i < valid_entries; ++i) {
         const volatile uint8_t *entry = item + 20u + (size_t)i * 20u;
         int eq = 1;
-        for (size_t k = 0u; k < 14u; ++k) {
-            if (entry[k] != (uint8_t)kMasterKernel[k]) {
+        for (size_t k = 0u; k < 13u; ++k) {
+            if (entry[k] != (uint8_t)kSlaveKernel[k]) {
                 eq = 0;
                 break;
             }
@@ -515,24 +645,18 @@ int sm8250_smem_find_item(const uint8_t *part_base, size_t part_size,
         if (canary != SMEM_ENTRY_CANARY) {
             return LPASS_ERR_PROTO;
         }
-        size_t step = 16u + (size_t)total_sz;
-        if (step < 16u || pos + step > part_size) {
-            return LPASS_ERR_PROTO;
-        }
-        if ((size_t)pad_hdr + (size_t)pad_data > (size_t)total_sz) {
-            return LPASS_ERR_PROTO;
-        }
         size_t payload_off = pos + 16u + (size_t)pad_hdr;
-        uint32_t data_sz = total_sz - (uint32_t)pad_hdr - (uint32_t)pad_data;
+        if (payload_off > part_size || (size_t)total_sz > part_size - payload_off ||
+            (size_t)pad_data > (size_t)total_sz) {
+            return LPASS_ERR_PROTO;
+        }
+        uint32_t data_sz = total_sz - (uint32_t)pad_data;
         if (cur_item == item_id) {
-            if (payload_off + (size_t)data_sz > part_size) {
-                return LPASS_ERR_PROTO;
-            }
             *out_offset = (uint32_t)payload_off;
             *out_size = data_sz;
             return LPASS_OK;
         }
-        pos += step;
+        pos = payload_off + (size_t)total_sz;
     }
     return LPASS_ERR_NOENT;
 }
@@ -733,7 +857,7 @@ int glink_smem_send_rx_intent(struct glink_smem_ring *ring, uint32_t intent_id,
     put_le32(&payload[4], intent_id);
     ring->local_intent_id = intent_id;
     return glink_push_cmd(ring, GLINK_CMD_RX_INTENT, (uint16_t)ring->local_cid,
-                          0u, payload, sizeof(payload));
+                          1u, payload, sizeof(payload));
 }
 
 int glink_smem_send_rx_done(struct glink_smem_ring *ring, uint32_t local_cid,
@@ -807,6 +931,12 @@ int glink_smem_poll_rx(struct glink_smem_ring *ring, uint8_t *out_apr,
     uint32_t param2 = get_le32(&hdr[4]);
     *out_cmd = cmd;
 
+    if (cmd == GLINK_CMD_VERSION) {
+        wr_ptr(ring->rx_tail_ptr, rx_tail);
+        (void)glink_push_cmd(ring, GLINK_CMD_VERSION_ACK, param1, 0u, NULL, 0u);
+        ring->version_acked = 1u;
+        return LPASS_OK;
+    }
     if (cmd == GLINK_CMD_VERSION_ACK) {
         ring->version_acked = 1u;
         wr_ptr(ring->rx_tail_ptr, rx_tail);
@@ -817,27 +947,53 @@ int glink_smem_poll_rx(struct glink_smem_ring *ring, uint8_t *out_apr,
         if (ring_used(rx_head, rx_tail, ring->rx_size) < skip) {
             return LPASS_ERR_PROTO;
         }
-        ring_copy_out(ring->rx_fifo, ring->rx_size, &rx_tail, NULL, skip);
-        ring->remote_cid = param1;
+        char cname[32];
+        memset(cname, 0, sizeof(cname));
+        uint32_t take = (param2 < sizeof(cname) - 1u) ? param2 : (uint32_t)(sizeof(cname) - 1u);
+        if (take > 0u) {
+            ring_copy_out(ring->rx_fifo, ring->rx_size, &rx_tail, (uint8_t *)cname, take);
+        }
+        if (skip > take) {
+            ring_copy_out(ring->rx_fifo, ring->rx_size, &rx_tail, NULL, skip - take);
+        }
         wr_ptr(ring->rx_tail_ptr, rx_tail);
+        if (ring->target_chan[0] == '\0' || strcmp(cname, ring->target_chan) == 0) {
+            ring->remote_cid = param1;
+            (void)glink_push_cmd(ring, GLINK_CMD_OPEN_ACK, param1, 0u, NULL, 0u);
+        }
         return LPASS_OK;
     }
     if (cmd == GLINK_CMD_OPEN_ACK) {
-        ring->remote_cid = param1;
-        ring->channel_open = 1u;
+        if (ring->local_cid == 0u || param1 == ring->local_cid) {
+            if (ring->remote_cid == 0u) ring->remote_cid = param1;
+            ring->channel_open = 1u;
+        }
         wr_ptr(ring->rx_tail_ptr, rx_tail);
         return LPASS_OK;
     }
     if (cmd == GLINK_CMD_RX_INTENT) {
-        if (ring_used(rx_head, rx_tail, ring->rx_size) < 8u) {
+        uint32_t cnt = (param2 > 0u) ? param2 : 1u;
+        if (cnt > (ring->rx_size / 8u) || ring_used(rx_head, rx_tail, ring->rx_size) < cnt * 8u) {
             return LPASS_ERR_PROTO;
         }
         uint8_t meta[8];
         ring_copy_out(ring->rx_fifo, ring->rx_size, &rx_tail, meta, sizeof(meta));
-        ring->remote_intent_size = get_le32(&meta[0]);
-        ring->remote_intent_id = get_le32(&meta[4]);
-        ring->remote_intent_ready = 1u;
+        if (cnt > 1u) {
+            ring_copy_out(ring->rx_fifo, ring->rx_size, &rx_tail, NULL, (cnt - 1u) * 8u);
+        }
+        if (ring->remote_cid == 0u || param1 == ring->remote_cid) {
+            ring->remote_intent_size = get_le32(&meta[0]);
+            ring->remote_intent_id = get_le32(&meta[4]);
+            ring->remote_intent_ready = 1u;
+        }
         wr_ptr(ring->rx_tail_ptr, rx_tail);
+        return LPASS_OK;
+    }
+    if (cmd == GLINK_CMD_RX_INTENT_REQ) {
+        wr_ptr(ring->rx_tail_ptr, rx_tail);
+        (void)glink_push_cmd(ring, GLINK_CMD_RX_INTENT_REQ_ACK,
+                             (uint16_t)((ring->local_cid != 0u) ? ring->local_cid : 1u),
+                             1u, NULL, 0u);
         return LPASS_OK;
     }
     if (cmd == GLINK_CMD_TX_DATA || cmd == GLINK_CMD_TX_DATA_CONT) {
@@ -878,6 +1034,11 @@ int glink_smem_handshake(struct glink_smem_ring *ring, uint32_t local_cid,
 {
     if (!ring || !chan_name) return LPASS_ERR_PARAM;
 
+    size_t clen = strlen(chan_name);
+    if (clen >= sizeof(ring->target_chan)) clen = sizeof(ring->target_chan) - 1u;
+    memcpy(ring->target_chan, chan_name, clen);
+    ring->target_chan[clen] = '\0';
+
     int rc = glink_smem_send_version(ring, 1u, 0u);
     if (rc != LPASS_OK) return rc;
     if (ring_doorbell) ring_doorbell(doorbell_ctx);
@@ -886,7 +1047,13 @@ int glink_smem_handshake(struct glink_smem_ring *ring, uint32_t local_cid,
     size_t tmp_len = 0;
     uint16_t cmd = 0;
     for (unsigned i = 0; i < max_polls && !ring->version_acked; ++i) {
-        (void)glink_smem_poll_rx(ring, tmp, sizeof(tmp), &tmp_len, &cmd);
+        int prc = glink_smem_poll_rx(ring, tmp, sizeof(tmp), &tmp_len, &cmd);
+        if (prc == LPASS_OK) {
+            if (cmd == GLINK_CMD_VERSION && ring_doorbell) ring_doorbell(doorbell_ctx);
+            continue;
+        }
+        if (i > 0u && (i % 40u) == 0u && ring_doorbell) ring_doorbell(doorbell_ctx);
+        if (ring->poll_delay_us) ring->poll_delay_us(ring->poll_delay_ctx, 5000u);
     }
     if (!ring->version_acked) return LPASS_ERR_STATE;
 
@@ -897,7 +1064,15 @@ int glink_smem_handshake(struct glink_smem_ring *ring, uint32_t local_cid,
     if (ring_doorbell) ring_doorbell(doorbell_ctx);
 
     for (unsigned i = 0; i < max_polls && (!ring->channel_open || !ring->remote_intent_ready); ++i) {
-        (void)glink_smem_poll_rx(ring, tmp, sizeof(tmp), &tmp_len, &cmd);
+        int prc = glink_smem_poll_rx(ring, tmp, sizeof(tmp), &tmp_len, &cmd);
+        if (prc == LPASS_OK) {
+            if ((cmd == GLINK_CMD_OPEN || cmd == GLINK_CMD_RX_INTENT_REQ) && ring_doorbell) {
+                ring_doorbell(doorbell_ctx);
+            }
+            continue;
+        }
+        if (i > 0u && (i % 40u) == 0u && ring_doorbell) ring_doorbell(doorbell_ctx);
+        if (ring->poll_delay_us) ring->poll_delay_us(ring->poll_delay_ctx, 5000u);
     }
     return (ring->channel_open && ring->remote_intent_ready) ? LPASS_OK : LPASS_ERR_STATE;
 }

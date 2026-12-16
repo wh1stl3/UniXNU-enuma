@@ -85,6 +85,12 @@ static void pas_delay_us(void *, uint32_t us)
     IODelay(us);
 }
 
+static void glink_sleep_us(void *, uint32_t us)
+{
+    uint32_t ms = (us + 999u) / 1000u;
+    IOSleep(ms > 0u ? ms : 1u);
+}
+
 static bool audio_map_mmio(uint64_t phys, uint64_t size,
                            IOMemoryDescriptor **outDesc,
                            IOMemoryMap **outMap, void **outVa)
@@ -164,6 +170,12 @@ struct enuma_audio_hw_ctx {
     IOMemoryDescriptor *qmp_desc;
     IOMemoryMap *qmp_map;
     volatile uint32_t *aoss_qmp;
+    IOMemoryDescriptor *cmd_db_desc;
+    IOMemoryMap *cmd_db_map;
+    const uint8_t *cmd_db_base;
+    IOMemoryDescriptor *rsc_desc;
+    IOMemoryMap *rsc_map;
+    volatile uint32_t *rsc_base;
     struct glink_smem_ring glink;
     bool glink_ready;
     bool adsp_pil_ready;
@@ -368,10 +380,34 @@ static int lpass_pil_boot_cb(void *ctx)
         }
     }
 
+    if (!hw->cmd_db_base) {
+        void *dbVa = nullptr;
+        if (audio_map_mmio(SM8250_LPASS_CMD_DB_PHYS, SM8250_LPASS_CMD_DB_SIZE,
+                           &hw->cmd_db_desc, &hw->cmd_db_map, &dbVa)) {
+            hw->cmd_db_base = static_cast<const uint8_t *>(dbVa);
+        }
+    }
+    if (!hw->rsc_base) {
+        void *rscVa = nullptr;
+        if (audio_map_mmio(SM8250_LPASS_RSC_DRV2_PHYS, SM8250_LPASS_RSC_DRV2_SIZE,
+                           &hw->rsc_desc, &hw->rsc_map, &rscVa)) {
+            hw->rsc_base = static_cast<volatile uint32_t *>(rscVa);
+        }
+    }
+
+    // Vote LPASS-dedicated ARC power rails (lcx.lvl, lmx.lvl -> TURBO 0x180) via RPMh before PAS reset.
+    if (hw->cmd_db_base && hw->rsc_base) {
+        int rail_rc = sm8250_lpass_vote_arc_rails(hw->cmd_db_base, SM8250_LPASS_CMD_DB_SIZE,
+                                                  hw->rsc_base, SM8250_LPASS_ARC_CORNER_TURBO,
+                                                  pas_delay_us, nullptr);
+        printf("enuma audio pil: RPMh lcx/lmx ARC vote rc=%d\n", rail_rc);
+    }
+
     // Notify AOP of ADSP load_state=on via QMP mailbox (best-effort if already voted).
     if (hw->aoss_qmp) {
-        (void)sm8250_qmp_send_adsp_load_state(hw->aoss_qmp, hw->ipcc_base, 1,
-                                              audio_delay_us, nullptr, 1000u);
+        int qmp_rc = sm8250_qmp_send_adsp_load_state(hw->aoss_qmp, hw->ipcc_base, 1,
+                                                     audio_delay_us, nullptr, 1000u);
+        printf("enuma audio pil: AOP QMP load_state=on rc=%d\n", qmp_rc);
     }
 
     // Build contiguous .mdt metadata buffer (ehdr + phdrs + hash segment) for TZ PAS.
@@ -459,6 +495,40 @@ static int lpass_pil_boot_cb(void *ctx)
         vfs_len = 0u;
     }
 
+    // Pre-allocate and pre-zero SMEM GLINK-SMEM ring (items 478/479/480) BEFORE PAS_AUTH_AND_RESET
+    // (matching NuwaAdsp.cpp:608-641) so ADSP sees clean zeroed descriptors immediately on boot.
+    if (rc == LPASS_OK && hw->smem_base && !hw->glink_ready) {
+        uint32_t partOff = 0u, partSize = 0u;
+        if (sm8250_smem_find_partition(hw->smem_base, SM8250_SMEM_SIZE,
+                                       SMEM_HOST_APPS, SMEM_HOST_ADSP,
+                                       &partOff, &partSize) == LPASS_OK) {
+            uint8_t *partBase = hw->smem_base + partOff;
+            uint32_t descOff = 0u, descSize = 0u;
+            uint32_t txOff = 0u, txSize = 0u;
+            uint32_t rxOff = 0u, rxSize = 0u;
+            int dRc = sm8250_smem_alloc_item(partBase, partSize, SMEM_ITEM_GLINK_XPRT_DESC,
+                                             16u, &descOff, &descSize);
+            int tRc = (dRc == LPASS_OK)
+                          ? sm8250_smem_alloc_item(partBase, partSize, SMEM_ITEM_GLINK_TX_FIFO,
+                                                   16384u, &txOff, &txSize)
+                          : dRc;
+            int rRc = (tRc == LPASS_OK)
+                          ? sm8250_smem_alloc_item(partBase, partSize, SMEM_ITEM_GLINK_RX_FIFO,
+                                                   16384u, &rxOff, &rxSize)
+                          : tRc;
+            if (dRc == LPASS_OK && tRc == LPASS_OK && rRc == LPASS_OK &&
+                descSize >= 16u && txSize >= 1024u && rxSize >= 1024u) {
+                volatile uint32_t *d32 = reinterpret_cast<volatile uint32_t *>(partBase + descOff);
+                d32[0] = 0u; d32[1] = 0u; d32[2] = 0u; d32[3] = 0u;
+                __asm__ volatile("dsb sy" ::: "memory");
+                if (glink_smem_ring_init(&hw->glink, d32, partBase + txOff, txSize,
+                                         partBase + rxOff, rxSize) == LPASS_OK) {
+                    hw->glink_ready = true;
+                }
+            }
+        }
+    }
+
     if (rc == LPASS_OK) {
         set_substep(PIL_SUBSTEP_PAS_AUTH_RESET);
         rc = sm8250_pas_call_ex(&pas, TZ_PIL_AUTH_RESET_ID, TZ_PIL_AUTH_ARGINFO,
@@ -478,7 +548,8 @@ static int lpass_pil_boot_cb(void *ctx)
         return rc;
     }
 
-    // Poll ADSP->APPS SMP2P item 443 for ready (bit 1) or fatal (bit 0).
+    // Poll ADSP->APPS SMP2P item 443 briefly (best-effort, matching NuwaAdsp.cpp which proceeds
+    // directly to GLINK-SMEM handshake after PAS_AUTH_AND_RESET); abort only on FATAL bit.
     set_substep(PIL_SUBSTEP_SMP2P_WAIT);
     if (hw->smem_base) {
         uint32_t partOff = 0u, partSize = 0u;
@@ -486,8 +557,7 @@ static int lpass_pil_boot_cb(void *ctx)
                                        SMEM_HOST_APPS, SMEM_HOST_ADSP,
                                        &partOff, &partSize) == LPASS_OK) {
             const uint8_t *partBase = hw->smem_base + partOff;
-            bool smp2pReady = false;
-            for (unsigned i = 0u; i < 200u; ++i) {
+            for (unsigned i = 0u; i < 100u; ++i) {
                 uint32_t bits = 0u;
                 int src = sm8250_smp2p_read_bits(partBase, partSize,
                                                  SMEM_ITEM_SMP2P_ADSP_IN, &bits);
@@ -498,16 +568,10 @@ static int lpass_pil_boot_cb(void *ctx)
                         return LPASS_ERR_IO;
                     }
                     if ((bits & SM8250_SMP2P_BIT_READY) != 0u) {
-                        smp2pReady = true;
                         break;
                     }
                 }
                 IOSleep(10u);
-            }
-            if (!smp2pReady) {
-                printf("enuma audio pil: ADSP SMP2P timeout bits=0x%x\n",
-                       hw->lpass ? hw->lpass->smp2p_last_bits : 0u);
-                return LPASS_ERR_STATE;
             }
         }
     }
@@ -586,10 +650,20 @@ static int lpass_glink_open_cb(void *ctx, const char *, const char *chan)
         if (rc != LPASS_OK) return rc;
     }
     if (hw->lpass) hw->lpass->pil_substep = static_cast<uint32_t>(PIL_SUBSTEP_GLINK_HANDSHAKE);
+    hw->glink.poll_delay_us = glink_sleep_us;
+    hw->glink.poll_delay_ctx = nullptr;
     int rc = glink_smem_handshake(&hw->glink, 1u, chan,
-                                  lpass_doorbell_thunk, hw, 500u);
+                                  lpass_doorbell_thunk, hw, 1000u);
     if (rc == LPASS_OK && hw->lpass) {
         hw->lpass->pil_substep = static_cast<uint32_t>(PIL_SUBSTEP_READY);
+    } else if (hw->lpass && hw->glink.rx_head_ptr && hw->glink.tx_tail_ptr) {
+        // Pack GLINK ring state into pas_last_r1: [31:24]=flags, [23:12]=rx_head, [11:0]=tx_tail.
+        uint32_t flags = (hw->glink.version_acked ? 1u : 0u) |
+                         (hw->glink.channel_open ? 2u : 0u) |
+                         (hw->glink.remote_intent_ready ? 4u : 0u);
+        uint32_t rxh = (*hw->glink.rx_head_ptr) & 0xFFFu;
+        uint32_t txt = (*hw->glink.tx_tail_ptr) & 0xFFFu;
+        hw->lpass->pas_last_r1 = (flags << 24) | (rxh << 12) | txt;
     }
     return rc;
 }

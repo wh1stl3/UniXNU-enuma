@@ -570,7 +570,8 @@ IOReturn NativeAdrenoRing::submitWords(const uint32_t *words,size_t word_count,u
     if(status)return status;
     /* Whole-ring publication is deliberate: a submission may wrap, and one
      * clean of the owned pool is cheaper than a split range proof. */
-    {
+    /* Gate 112-word Write-Combine ring readback behind diag flag to avoid uncached DRAM reads under g.lock. */
+    if(0) {
         const uint32_t slot=native_adreno_ring_log_count&3;
         const uint32_t total=(end-next_)&mask;
         volatile uint32_t *record=native_adreno_ring_log[slot];

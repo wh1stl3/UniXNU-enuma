@@ -3783,7 +3783,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "a0b776eed951f96c1e25d7af754d7b50e878349fa12cff9a4a198d333f07c2b1"
+          "sha256": "46b8c259914456263b7f35d816b734a73d91edac6bbfc51dbb15f1d3287706eb"
         },
         {
           "path": "scripts/validate_enuma_adt_gate.py",
@@ -3885,7 +3885,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "a0b776eed951f96c1e25d7af754d7b50e878349fa12cff9a4a198d333f07c2b1"
+          "sha256": "46b8c259914456263b7f35d816b734a73d91edac6bbfc51dbb15f1d3287706eb"
         }
       ],
       "outputs": [
@@ -3912,7 +3912,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "a0b776eed951f96c1e25d7af754d7b50e878349fa12cff9a4a198d333f07c2b1"
+          "sha256": "46b8c259914456263b7f35d816b734a73d91edac6bbfc51dbb15f1d3287706eb"
         },
         {
           "path": "configs/enuma_ufs_boot.toml",
@@ -4361,6 +4361,34 @@
         {
           "path": "package/wifi/Qca6390Wifi.c",
           "sha256": "670cbcc08eacd1da1e5c550ea6901134eafc916e8e7a5507b5c845ec930a6674",
+          "kind": "source"
+        },
+        {
+          "path": "package/baseband/EnumaBasebandDriver.cpp",
+          "kind": "source"
+        },
+        {
+          "path": "package/baseband/Sm8250Pcie2Modem.h",
+          "kind": "source"
+        },
+        {
+          "path": "package/baseband/Sm8250Pcie2Modem.c",
+          "kind": "source"
+        },
+        {
+          "path": "package/baseband/Sdx55Mhi.h",
+          "kind": "source"
+        },
+        {
+          "path": "package/baseband/Sdx55Mhi.c",
+          "kind": "source"
+        },
+        {
+          "path": "package/baseband/Sdx55Rmtfs.h",
+          "kind": "source"
+        },
+        {
+          "path": "package/baseband/Sdx55Rmtfs.c",
           "kind": "source"
         }
       ],

@@ -23,6 +23,7 @@ extern "C" void enuma_cpufreq_start(void) __attribute__((weak_import));
 extern "C" void enuma_usb_cdc_start(void) __attribute__((weak_import));
 extern "C" void enuma_wifi_start(void) __attribute__((weak_import));
 extern "C" void enuma_audio_start(void) __attribute__((weak_import));
+extern "C" void enuma_baseband_start(void) __attribute__((weak_import));
 
 extern "C" {
 void native_hid_input_observed(unsigned, int) {}
@@ -145,6 +146,7 @@ extern "C" void enuma_hid_standin_start(void)
         if (&enuma_usb_cdc_start) enuma_usb_cdc_start();
         if (&enuma_wifi_start) enuma_wifi_start();
         if (&enuma_audio_start) enuma_audio_start();
+        if (&enuma_baseband_start) enuma_baseband_start();
     }
     OSSafeReleaseNULL(resource);
     OSSafeReleaseNULL(match);

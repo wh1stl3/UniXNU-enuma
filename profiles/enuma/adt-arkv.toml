@@ -3,6 +3,7 @@ remove = ["adt.root.string.compatible"]
 
 [adt.chosen.u32]
 display-scale = 2
+coachz-baseband = 1
 
 [adt.product.string]
 artwork-display-gamut = "sRGB"

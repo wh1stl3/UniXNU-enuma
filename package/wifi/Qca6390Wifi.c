@@ -1034,6 +1034,8 @@ void qca6390_qmi_wlfw_init(struct qca6390_qmi_wlfw *qmi, uint32_t wlfw_node, uin
     qmi->wlfw_port = wlfw_port;
     qmi->msa_addr = msa_addr;
     qmi->msa_size = msa_size;
+    qmi->m3_addr = msa_addr;
+    qmi->m3_size = msa_size;
     qmi->board_id = 0xFFu;
 }
 
@@ -1138,15 +1140,15 @@ struct qca6390_svc_ce_cfg {
 };
 
 static const struct qca6390_tgt_ce_cfg kQca6390TgtCeCfg[9] = {
-    { 0u, 2u,  32u,  2048u, 0u }, // CE0: host->target HTC ctrl
-    { 1u, 1u,  32u,  2048u, 0u }, // CE1: target->host HTT + HTC ctrl
-    { 2u, 1u,  32u,  2048u, 0u }, // CE2: target->host WMI
-    { 3u, 2u,  32u,  2048u, 0u }, // CE3: host->target WMI
-    { 4u, 2u, 256u,   256u, 8u }, // CE4: host->target HTT (DIS_INTR)
-    { 5u, 1u,  32u,  2048u, 0u }, // CE5: target->host Pktlog
-    { 6u, 3u,  32u, 16384u, 0u }, // CE6: autonomous hif_memcpy
-    { 7u, 4u,   0u,     0u, 8u }, // CE7: host-to-host (DIS_INTR)
-    { 8u, 3u,  32u, 16384u, 0u }, // CE8: IPA
+    { 0u, 2u,  32u,  2048u,  2u }, // CE0: host->target HTC ctrl (CE_ATTR_FLAGS=2)
+    { 1u, 1u,  32u,  2048u,  2u }, // CE1: target->host HTT + HTC ctrl
+    { 2u, 1u,  32u,  2048u,  2u }, // CE2: target->host WMI
+    { 3u, 2u,  32u,  2048u,  2u }, // CE3: host->target WMI
+    { 4u, 2u, 256u,   256u, 10u }, // CE4: host->target HTT (CE_ATTR_FLAGS|DIS_INTR)
+    { 5u, 1u,  32u,  2048u,  2u }, // CE5: target->host Pktlog
+    { 6u, 3u,  32u, 16384u,  2u }, // CE6: autonomous hif_memcpy
+    { 7u, 2u,  32u,  2048u,  2u }, // CE7: host->target service (non-zero entries for QCA6390)
+    { 8u, 3u,  32u, 16384u,  2u }, // CE8: IPA
 };
 
 static const struct qca6390_svc_ce_cfg kQca6390SvcCeCfg[14] = {
@@ -1180,6 +1182,8 @@ int qca6390_qmi_wlfw_build_next_req(struct qca6390_qmi_wlfw *qmi, const uint8_t 
         msg_id = QMI_WLFW_HOST_CAP_MSG_ID;
         pos += append_tlv_u32(out_buf + pos, 0x10u, 1u); // num_clients (QMI_UNSIGNED_4_BYTE!)
         pos += append_tlv_u8(out_buf + pos, 0x14u, 1u);  // bdf_support
+        pos += append_tlv_u8(out_buf + pos, 0x16u, 1u);  // m3_support
+        pos += append_tlv_u8(out_buf + pos, 0x17u, 1u);  // m3_cache_support
         pos += append_tlv_u8(out_buf + pos, 0x1Au, 0u);  // cal_done
         pos += append_tlv_u8(out_buf + pos, 0x1Cu, 0u);  // mem_cfg_mode = 0
         break;

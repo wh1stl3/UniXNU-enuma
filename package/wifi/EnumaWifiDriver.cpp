@@ -1042,7 +1042,7 @@ static void wifi_worker(void *, wait_result_t)
         unsigned rx_guard = 0u;
         enuma_wifi_bar0_dump[4] = 0u;
         enuma_wifi_bar0_dump[5] = static_cast<uint32_t>(g_wifi.qmi.state);
-        while (idle_polls < 400u && rx_guard < 512u) {
+        while (idle_polls < 800u && rx_guard < 512u) {
             size_t rx_len = 0u;
             int rx_rc = qca6390_mhi_poll_ipcr_rx(&g_wifi, g_wifi_rx_buf, sizeof(g_wifi_rx_buf), &rx_len);
             if (rx_rc == QCA6390_OK) {
@@ -1064,10 +1064,17 @@ static void wifi_worker(void *, wait_result_t)
                 }
             } else {
                 struct mhi_ring_elem ev0;
-                (void)qca6390_mhi_poll_event(&g_wifi, 0u, &ev0);
+                if (qca6390_mhi_poll_event(&g_wifi, 0u, &ev0) == QCA6390_OK) {
+                    g_wifi.last_er0_dw0 = ev0.dword[0];
+                    g_wifi.last_er0_dw1 = ev0.dword[1];
+                }
                 IOSleep(10u);
                 idle_polls++;
             }
+        }
+        if (g_wifi.qmi.state != QMI_WLFW_STATE_READY) {
+            enuma_wifi_bar0_dump[0] = qca_bar0_rd32(nullptr, g_wifi.mhi_base + MHI_STATUS_OFF);
+            enuma_wifi_bar0_dump[1] = g_wifi.last_er0_dw0;
         }
         enuma_wifi_bar0_dump[2] = (static_cast<uint32_t>(g_wifi.qmi.last_rx_msg_id) << 16) |
                                   static_cast<uint32_t>(g_wifi.qmi.last_qmi_err);

@@ -41,6 +41,7 @@ extern "C" volatile uint32_t enuma_dpu_smmu_diag[6] __attribute__((weak_import))
 extern "C" volatile uint32_t enuma_wifi_diag[8] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_wifi_bar0_dump[8] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_wifi_net_diag[8] __attribute__((weak_import));
+extern "C" volatile uint32_t enuma_baseband_diag[8] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_audio_diag[8] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_audio_hal_diag[6] __attribute__((weak_import));
 extern "C" int enuma_audio_retry_lpass(void) __attribute__((weak_import));
@@ -1094,6 +1095,19 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
             ++printed_smrs;
         }
         tx_enqueue_str(c, "=== END WIFI ===\r\n");
+    } else if (strcmp(cmd, "bb") == 0) {
+        char line[192];
+        if (&enuma_baseband_diag) {
+            snprintf(line, sizeof(line),
+                     "BB st=%u rc=%d vid=0x%08x bar0=0x%x mhi=0x%08x ee=%u mst=%u rdy=%u\r\n",
+                     enuma_baseband_diag[0], static_cast<int32_t>(enuma_baseband_diag[1]),
+                     enuma_baseband_diag[2], enuma_baseband_diag[3], enuma_baseband_diag[4],
+                     enuma_baseband_diag[5], enuma_baseband_diag[6], enuma_baseband_diag[7]);
+            tx_enqueue_str(c, line);
+        } else {
+            tx_enqueue_str(c, "BB not linked\r\n");
+        }
+        tx_enqueue_str(c, "=== END BB ===\r\n");
     } else if (strcmp(cmd, "crash") == 0) {
         emit_crash_ring(c);
         tx_enqueue_str(c, "=== END CRASH ===\r\n");
@@ -1143,7 +1157,7 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
         tx_enqueue_str(c, "OK reboot\r\n");
         c->reboot_action = 1u;
     } else if (strcmp(cmd, "help") == 0) {
-        tx_enqueue_str(c, "commands: ping | status | dpu | fps | fps-reset | gpu | wifi | audio | audio-retry | audio-tone | fw-open | fw-hex | fw-close | temp | crash | fastboot | reboot-fastboot | reboot | help\r\n");
+        tx_enqueue_str(c, "commands: ping | status | dpu | fps | fps-reset | gpu | wifi | bb | audio | audio-retry | audio-tone | fw-open | fw-hex | fw-close | temp | crash | fastboot | reboot-fastboot | reboot | help\r\n");
     } else if (cmd[0] != '\0') {
         tx_enqueue_str(c, "unknown command (try: ping, status, dpu, fastboot, reboot, help)\r\n");
     }
