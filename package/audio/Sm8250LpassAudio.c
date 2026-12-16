@@ -1064,6 +1064,10 @@ int glink_smem_poll_rx(struct glink_smem_ring *ring, uint8_t *out_apr,
         (void)glink_push_cmd(ring, GLINK_CMD_RX_INTENT_REQ_ACK,
                              (uint16_t)((ring->local_cid != 0u) ? ring->local_cid : 1u),
                              1u, NULL, 0u);
+        uint32_t req_sz = (param2 >= 64u && param2 <= 4096u) ? param2 : 1024u;
+        uint32_t next_id = ring->local_intent_id + 1u;
+        if (next_id == 0u) next_id = 1u;
+        (void)glink_smem_send_rx_intent(ring, next_id, req_sz);
         return LPASS_OK;
     }
     if (cmd == GLINK_CMD_TX_DATA || cmd == GLINK_CMD_TX_DATA_CONT) {
@@ -1089,6 +1093,9 @@ int glink_smem_poll_rx(struct glink_smem_ring *ring, uint8_t *out_apr,
         wr_ptr(ring->rx_tail_ptr, rx_tail);
         if (left_size == 0u && ring->local_cid != 0u) {
             (void)glink_smem_send_rx_done(ring, ring->local_cid, param2);
+            uint32_t next_id = ring->local_intent_id + 1u;
+            if (next_id == 0u) next_id = 1u;
+            (void)glink_smem_send_rx_intent(ring, next_id, 1024u);
         }
         *out_apr_len = chunk_size;
         return LPASS_OK;

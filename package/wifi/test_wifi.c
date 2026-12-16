@@ -1801,7 +1801,7 @@ static void mock_ce_inject_rx(struct qca6390_ce_pipe *pipe, const uint8_t *paylo
 
     struct hal_ce_srng_dst_status_desc *st =
         &((struct hal_ce_srng_dst_status_desc *)pipe->status_ring.cpu)[hw_hp_idx];
-    st->info0 = (uint32_t)len & 0xFFFFu;
+    st->info0 = ((uint32_t)len & 0xFFFFu) << 16;
     st->info1 = 0u;
     uint32_t next_hp_idx = (hw_hp_idx + 1u) & (pipe->nentries - 1u);
     *pipe->status_hp_shadow_cpu = next_hp_idx * pipe->status_entry_words;
@@ -1836,6 +1836,7 @@ static void test_phase_b_ce_srng_htc_wmi_tlv(void) {
     assert((hw->bar0[(ce1_dst_win + HAL_CE_DST_RING_CTRL_OFF) / 4u] & 0xFFFFu) == QCA6390_CE_RX_BUF_SIZE);
     assert((hw->bar0[(ce2_dst_win + HAL_CE_DST_RING_CTRL_OFF) / 4u] & 0xFFFFu) == QCA6390_CE_RX_BUF_SIZE);
     assert(hw->bar0[(ce2_st_win + HAL_SRNG_REG_BASE_LSB) / 4u] == (uint32_t)(dev.ce_wmi_rx.status_ring.iova & 0xFFFFFFFFu));
+    assert(hw->bar0[(ce2_st_win + HAL_SRNG_REG_ID) / 4u] == (dev.ce_wmi_rx.status_entry_words | ((80u + 2u) << 8)));
     assert(hw->bar0[(ce2_st_win + HAL_SRNG_REG_HP_ADDR_LSB) / 4u] == (uint32_t)(dev.ce_wmi_rx.status_hp_shadow_iova & 0xFFFFFFFFu));
     assert(hw->bar0[(ce2_st_win + HAL_SRNG_REG_HP_ADDR_MSB) / 4u] == (uint32_t)(dev.ce_wmi_rx.status_hp_shadow_iova >> 32));
     assert(hw->bar0[(ce2_st_win + HAL_SRNG_REG_MISC) / 4u] == HAL_SRNG_MISC_SRNG_ENABLE);
@@ -1877,6 +1878,11 @@ static void test_phase_b_ce_srng_htc_wmi_tlv(void) {
     // CE0 sent 2 HTC control frames (CONNECT_SERVICE + SETUP_COMPLETE_EX) -> hp == 2 (8 words in R2).
     assert(dev.ce_htc_tx.hp == 2u);
     assert(hw->bar0[(ce0_r0_win + QCA6390_CE_SRNG_R2_OFF) / 4u] == 8u);
+    const struct ath11k_ce_srng_src_desc *ce0_descs =
+        (const struct ath11k_ce_srng_src_desc *)dev.ce_htc_tx.ring.cpu;
+    assert(((ce0_descs[0].buffer_addr_high >> 16) & 0xFFFFu) == 16u);
+    assert((ce0_descs[0].buffer_addr_high & 0xFFu) == ((uint32_t)(dev.htc_tx_buf.iova >> 32) & 0xFFu));
+    assert(((ce0_descs[1].buffer_addr_high >> 16) & 0xFFFFu) == 20u);
 
     // 3. ath11k WMI-TLV command encoding validation.
     uint8_t tlv_cmd[256];
@@ -1903,6 +1909,9 @@ static void test_phase_b_ce_srng_htc_wmi_tlv(void) {
     // Real HW mode qca6390_wmi_trigger_scan emits WMI-TLV START_SCAN on CE3 with captured wmi_eid=3.
     assert(qca6390_wmi_trigger_scan(&dev, 11u, 0u) == QCA6390_OK);
     assert(dev.ce_wmi_tx.hp == 1u);
+    const struct ath11k_ce_srng_src_desc *ce3_descs =
+        (const struct ath11k_ce_srng_src_desc *)dev.ce_wmi_tx.ring.cpu;
+    assert(((ce3_descs[0].buffer_addr_high >> 16) & 0xFFFFu) == (8u + 108u));
     const uint8_t *wmi_tx = (const uint8_t *)dev.wmi_tx_buf.cpu;
     assert(wmi_tx[0] == 3u);
     assert(get_u32_le_test(wmi_tx + 8u) == WMI_TLV_START_SCAN_CMDID);

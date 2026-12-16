@@ -1114,16 +1114,28 @@ void EnumaAudioDriver::pollGlinkResponses(unsigned max_iters)
     uint8_t rxBuf[256];
     size_t rxLen = 0;
     uint16_t cmd = 0;
+    bool need_db = false;
     for (unsigned i = 0; i < max_iters; ++i) {
         int rc = glink_smem_poll_rx(&m_hw.glink, rxBuf, sizeof(rxBuf), &rxLen, &cmd);
         if (rc == LPASS_ERR_NOENT) {
-            IODelay(50);
+            if (need_db) {
+                lpass_doorbell_thunk(&m_hw);
+                need_db = false;
+            }
+            IOSleep(2u);
             continue;
         }
         if (rc != LPASS_OK) break;
+        if (cmd == GLINK_CMD_RX_INTENT_REQ || cmd == GLINK_CMD_OPEN ||
+            cmd == GLINK_CMD_TX_DATA || cmd == GLINK_CMD_TX_DATA_CONT) {
+            need_db = true;
+        }
         if (cmd == GLINK_CMD_TX_DATA && rxLen > 0u) {
             (void)sm8250_lpass_audio_handle_apr_rx(&m_lpass, rxBuf, rxLen);
         }
+    }
+    if (need_db) {
+        lpass_doorbell_thunk(&m_hw);
     }
 }
 
@@ -1133,12 +1145,20 @@ void EnumaAudioDriver::drainGlinkResponses(unsigned max_iters)
     uint8_t rxBuf[256];
     size_t rxLen = 0;
     uint16_t cmd = 0;
+    bool need_db = false;
     for (unsigned i = 0; i < max_iters; ++i) {
         int rc = glink_smem_poll_rx(&m_hw.glink, rxBuf, sizeof(rxBuf), &rxLen, &cmd);
         if (rc != LPASS_OK) break;
+        if (cmd == GLINK_CMD_RX_INTENT_REQ || cmd == GLINK_CMD_OPEN ||
+            cmd == GLINK_CMD_TX_DATA || cmd == GLINK_CMD_TX_DATA_CONT) {
+            need_db = true;
+        }
         if (cmd == GLINK_CMD_TX_DATA && rxLen > 0u) {
             (void)sm8250_lpass_audio_handle_apr_rx(&m_lpass, rxBuf, rxLen);
         }
+    }
+    if (need_db) {
+        lpass_doorbell_thunk(&m_hw);
     }
 }
 
@@ -1425,6 +1445,7 @@ int EnumaAudioDriver::playTestTone(uint32_t freq_hz, uint32_t duration_ms)
         rc = LPASS_ERR_STATE;
     }
     enuma_audio_diag[4] = static_cast<uint32_t>(rc);
+    enuma_audio_diag[7] = m_lpass.apr_tx_count;
     IOLockUnlock(m_lock);
     return rc;
 }

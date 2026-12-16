@@ -1168,7 +1168,7 @@ static const struct qca6390_tgt_ce_cfg kQca6390TgtCeCfg[9] = {
     { 4u, 2u, 256u,   256u, 10u }, // CE4: host->target HTT (CE_ATTR_FLAGS|DIS_INTR)
     { 5u, 1u,  32u,  2048u,  2u }, // CE5: target->host Pktlog
     { 6u, 3u,  32u, 16384u,  2u }, // CE6: autonomous hif_memcpy
-    { 7u, 2u,  32u,  2048u,  2u }, // CE7: host->target service (non-zero entries for QCA6390)
+    { 7u, 4u,   0u,     0u, 10u }, // CE7: unused on QCA6390 (ath11k_target_ce_config_wlan_qca6390)
     { 8u, 3u,  32u, 16384u,  2u }, // CE8: IPA
 };
 
@@ -1708,7 +1708,7 @@ static int ce_init_rx_pipe_hw(struct qca6390_wifi *dev, struct qca6390_ce_pipe *
 
     ce_srng_hw_init_src(dev, dst_r0, dst_r2, pipe_id, pipe->ring.iova,
                         nentries, pipe->entry_words, pipe->tp_shadow_iova);
-    ce_srng_hw_init_dst(dev, st_r0, st_r2, pipe_id, pipe->status_ring.iova,
+    ce_srng_hw_init_dst(dev, st_r0, st_r2, 80u + pipe_id, pipe->status_ring.iova,
                         nentries, pipe->status_entry_words, pipe->status_hp_shadow_iova);
 
     // Program CE DST ring max RX buffer size (bits [15:0]) before posting RX buffers.
@@ -1793,12 +1793,15 @@ int qca6390_ce_send(struct qca6390_wifi *dev, struct qca6390_ce_pipe *pipe,
 
     volatile struct ath11k_ce_srng_src_desc *desc =
         &((volatile struct ath11k_ce_srng_src_desc *)pipe->ring.cpu)[pipe->hp];
-    desc->buffer_addr_low = (uint32_t)(buf_iova & 0xFFFFFFFFu);
-    desc->buffer_addr_high = (uint32_t)(buf_iova >> 32);
     if (pipe->entry_words != 0u) {
-        desc->info0 = ((uint32_t)len & 0xFFFFu) | (((uint32_t)meta_data & 0x1FFFu) << 19);
+        desc->buffer_addr_low = (uint32_t)(buf_iova & 0xFFFFFFFFu);
+        desc->buffer_addr_high = ((uint32_t)(buf_iova >> 32) & 0xFFu) |
+                                 (((uint32_t)len & 0xFFFFu) << 16);
+        desc->info0 = (uint32_t)meta_data & 0xFFFFu;
         desc->info1 = 0u;
     } else {
+        desc->buffer_addr_low = (uint32_t)(buf_iova & 0xFFFFFFFFu);
+        desc->buffer_addr_high = (uint32_t)(buf_iova >> 32);
         desc->info0 = (uint32_t)len;
         desc->info1 = (uint32_t)meta_data;
     }
@@ -1877,7 +1880,7 @@ int qca6390_ce_poll_rx(struct qca6390_wifi *dev, struct qca6390_ce_pipe *pipe,
     volatile struct hal_ce_srng_dst_status_desc *st =
         &((volatile struct hal_ce_srng_dst_status_desc *)pipe->status_ring.cpu)[pipe->status_tp];
     dma_clean_inval((const void *)st, sizeof(*st));
-    uint32_t nbytes = st->info0 & 0xFFFFu;
+    uint32_t nbytes = (st->info0 >> 16) & 0xFFFFu;
 
     uint32_t buf_idx = pipe->rx_rp;
     uint8_t *src_cpu = (uint8_t *)pipe->rx_pool.cpu + (size_t)buf_idx * pipe->rx_buf_size;
