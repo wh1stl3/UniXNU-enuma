@@ -7,6 +7,20 @@ os_profile = "ipados-17.7.11-21H461"
 summary = "Xiaomi Pad 5 Pro 5G (SM8250-AC) iPadOS 17.7.11 bring-up. Format 2 migration started 2026-11-06: device repo + UniXNU-sm8250-common + uefi-enuma. Every area is planned until hardware evidence is recorded."
 
 [[area]]
+id = "daily-driver-overnight-20261217"
+status = "planned"
+components = []
+paths = ["docs/daily-driver-overnight-20261217-observation.md", "docs/enuma-daily-driver-roadmap-20261215.md", "package/wifi/Qca6390Wifi.c", "package/wifi/EnumaWifiDriver.cpp", "package/audio/Sm8250LpassAudio.c", "package/audio/EnumaAudioDriver.cpp", "package/baseband/EnumaBasebandDriver.cpp", "package/EnumaFirstBootPrefs.c", "package/power/EnumaCpuFreq.cpp", "package/touch/EnumaTouchDriver.cpp", "package/gpu/NativeAdrenoRing.cpp"]
+inputs = ["out/current/bootimg-0.bin (SHA-256 3c358d7fcfac02c2d0b1e11c81866e0ef3a593c2e45312d1c8e3a3f529a988ae, UniXNU-enuma@2eb4715, uefi-enuma@83b8a3f with uefipil.cfg SPSS 0x8E000000)."]
+configuration = ["sheng-lite=1 + nuwa@2b081aa one-shot IconsCache cleanup + 5x 0777 dirs; BB_PRESENTER_TEXT_FIXUP and sheng-gpu-bo-contig=64 removed; QCA6390 32 MiB CB6 IOVA + m3.bin + QRTR RESUME_TX + auto en0; ADSP RPMh lcx.lvl/lmx.lvl + UEFI SPSS 0x8E000000 + vnode_lookup; SDX55M Phase 2 CB7 + coachz_baseband + RAM-only Sdx55Rmtfs; touch-driven CPU/GPU DVFS kick + L3 100%."]
+procedure = ["Run all 7 C ASan+UBSan unit test suites + test_enuma_adt_gate.py + test_enuma_arkv_package.py; build bootimg-0.bin via WSL root with both --cache-root and --work-root; flash d0fd0840 boot_a after product==enuma check; dual-poll fastboot + COM4 every 5s until lockscreen (flips>=3), capture status/wifi/audio/gpu/fps/dpu/crash/bb + audio-retry, and immediately reboot-fastboot."]
+findings = ["Lockscreen reached in 90-102s (down ~65s) with zero backboardd/SpringBoard/iconservicesagent crashes and GPU_AP mode=2 (err=0).", "Wi-Fi QCA6390 reached qmi_st=12 (QMI_WLFW_STATE_READY), WLAN_MODE_RESP err=0, htc=1, WIFI_NET att=1 pwr=1 (en0 attached and powered, zero SYS_ERR).", "ADSP audio-retry eliminated early XPU/VFS panics and reached lpass=1 (PAS_AUTH_AND_RESET r0=0, sub=11 GLINK handshake pending).", "SDX55M Phase 2 verified CB7 Stage-1 SMMU (SMMU[82/83] cb=7 sctlr=0x167) and COM4 bb (BB st=3 rc=-2, zero UFS writes).", "All 9 host test suites (7 C ASan+UBSan + 2 Python) passed 100%."]
+completion = ["Complete attended Wi-Fi AP join + internet verification, resolve ADSP GLINK apr_audio_svc handshake for audible speaker output, visually confirm Home Screen icons, and bring up SDX55M PCIe2 link."]
+limits = ["Self-checked unattended COM4 verification only; bring-up formal stage unchanged; Wi-Fi AP internet, audible speaker output, visual icon check, and PPS charger test await attended user testing."]
+next_action = ["User attended test of 3c358d7f (icons, Wi-Fi AP join, Settings feel); continue ADSP GLINK wakeup and SDX55M PCIe2 link debug."]
+evidence = [{ kind = "host", reference = "docs/daily-driver-overnight-20261217-observation.md", revision = "2eb4715947a25acea504be434d81342648e8386e", command = "7 C ASan+UBSan suites (test_wifi 11/11, test_audio 11/11, test_thermal 2/2, test_fastchg 5/5, test_nvt36523 3/3, test_baseband, test_camera 5/5) + test_enuma_adt_gate.py 6/6 + test_enuma_arkv_package.py 13/13", result = "100% PASS" }, { kind = "device", reference = "docs/daily-driver-overnight-20261217-observation.md", revision = "2eb4715947a25acea504be434d81342648e8386e", command = "fastboot -s d0fd0840 flash boot_a out/current/bootimg-0.bin (3c358d7f); 5s dual-poll COM4 + fastboot; reboot-fastboot", result = "self-checked: LOCKSCREEN_REACHED=True (102s), WIFI qmi_st=12 htc=1 en0 att=1 pwr=1, ADSP PAS_AUTH_AND_RESET r0=0 lpass=1 (zero panic, GLINK sub=11 pending), SDX55M CB7 sctlr=0x167 BB st=3 rc=-2, parked in d0fd0840 fastboot." }]
+
+[[area]]
 id = "dev-ls-dirs-resumed-20261212"
 status = "planned"
 components = []
