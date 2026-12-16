@@ -555,6 +555,26 @@ errno_t handle_a80211_get(struct apple80211req *req)
         req->req_len = static_cast<uint32_t>(n);
         return copyout(cc, reinterpret_cast<user_addr_t>(req->req_data), n);
     }
+    case 28: { // APPLE80211_IOC_LOCALE
+        req->req_val = 1u; // APPLE80211_LOCALE_FCC
+        return 0;
+    }
+    case 43: { // APPLE80211_IOC_DRIVER_VERSION
+        static const char kVer[] = "EnumaQCA6390 1.0";
+        return copyout_bounded(kVer, sizeof(kVer), req);
+    }
+    case 44: { // APPLE80211_IOC_HARDWARE_VERSION
+        static const char kHw[] = "QCA6390 hw2.0";
+        return copyout_bounded(kHw, sizeof(kHw), req);
+    }
+    case 45: { // APPLE80211_IOC_IF_NAME
+        static const char kIf[] = "en0";
+        return copyout_bounded(kIf, sizeof(kIf), req);
+    }
+    case 103: { // APPLE80211_IOC_CURRENT_NETWORK
+        if (!gLink) return ENOENT;
+        return 0;
+    }
     case 383:
     case 470:
     case 471:
@@ -745,6 +765,26 @@ errno_t handle_a80211_set(struct apple80211req *req)
         }
         return 0;
     }
+    case 28: { // APPLE80211_IOC_LOCALE
+        req->req_val = 1u; // APPLE80211_LOCALE_FCC
+        return 0;
+    }
+    case 43: { // APPLE80211_IOC_DRIVER_VERSION
+        static const char kVer[] = "EnumaQCA6390 1.0";
+        return copyout_bounded(kVer, sizeof(kVer), req);
+    }
+    case 44: { // APPLE80211_IOC_HARDWARE_VERSION
+        static const char kHw[] = "QCA6390 hw2.0";
+        return copyout_bounded(kHw, sizeof(kHw), req);
+    }
+    case 45: { // APPLE80211_IOC_IF_NAME
+        static const char kIf[] = "en0";
+        return copyout_bounded(kIf, sizeof(kIf), req);
+    }
+    case 103: { // APPLE80211_IOC_CURRENT_NETWORK
+        if (!gLink) return ENOENT;
+        return 0;
+    }
     case 383:
     case 470:
     case 471:
@@ -758,7 +798,8 @@ errno_t handle_a80211_set(struct apple80211req *req)
 errno_t if_ioctl(ifnet_t, unsigned long cmd, void *data)
 {
     switch (cmd) {
-    case SIOCGIFMEDIA: {
+    case SIOCGIFMEDIA:
+    case SIOCGIFXMEDIA: {
         if (!data) return EINVAL;
         struct ifmediareq *m = static_cast<struct ifmediareq *>(data);
         m->ifm_current = IFM_IEEE80211 | IFM_AUTO;
@@ -1036,8 +1077,6 @@ extern "C" void enuma_wifi_net_start(const uint8_t mac[6])
     ifnet_set_addrlen(ifp, 6);
     ifnet_set_eflags(ifp, IFEF_ENQUEUE_MULTI, IFEF_ENQUEUE_MULTI);
 
-    publish_registry("en0");
-
     e = ifnet_attach(ifp, nullptr);
     if (e) {
         wifi_log("ifnet_attach failed: %d", e);
@@ -1055,6 +1094,9 @@ extern "C" void enuma_wifi_net_start(const uint8_t mac[6])
     gLink = false;
     gState = APPLE80211_S_INIT;
     ifnet_set_flags(ifp, IFF_UP, IFF_UP);
+
+    // Publish IOKit IO80211Interface AFTER BSD en0 is fully attached & UP so wifid never races with ENXIO.
+    publish_registry("en0");
 
     enuma_wifi_net_diag[0] = 1u;
     enuma_wifi_net_diag[1] = 1u;

@@ -3783,7 +3783,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "46b8c259914456263b7f35d816b734a73d91edac6bbfc51dbb15f1d3287706eb"
+          "sha256": "fe17c1e16f8cae61221377d29bff70aa68e17585d0448a616f5b499cd8a67365"
         },
         {
           "path": "scripts/validate_enuma_adt_gate.py",
@@ -3885,7 +3885,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "46b8c259914456263b7f35d816b734a73d91edac6bbfc51dbb15f1d3287706eb"
+          "sha256": "fe17c1e16f8cae61221377d29bff70aa68e17585d0448a616f5b499cd8a67365"
         }
       ],
       "outputs": [
@@ -3912,7 +3912,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "46b8c259914456263b7f35d816b734a73d91edac6bbfc51dbb15f1d3287706eb"
+          "sha256": "fe17c1e16f8cae61221377d29bff70aa68e17585d0448a616f5b499cd8a67365"
         },
         {
           "path": "configs/enuma_ufs_boot.toml",
@@ -4314,6 +4314,18 @@
         },
         {
           "path": "package/power/EnumaBattery.cpp",
+          "kind": "source"
+        },
+        {
+          "path": "package/power/EnumaRtcCore.h",
+          "kind": "source"
+        },
+        {
+          "path": "package/power/EnumaRtcCore.c",
+          "kind": "source"
+        },
+        {
+          "path": "package/power/EnumaRtc.cpp",
           "kind": "source"
         },
         {

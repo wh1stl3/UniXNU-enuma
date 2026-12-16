@@ -18,6 +18,7 @@
 extern "C" {
 #include "Sm8250Dwc3.h"
 #include "EnumaThermal.h"
+#include "EnumaRtcCore.h"
 }
 
 // Live diagnostic globals from sibling drivers (weak so standalone builds never break)
@@ -47,6 +48,8 @@ extern "C" volatile uint32_t enuma_audio_hal_diag[6] __attribute__((weak_import)
 extern "C" int enuma_audio_retry_lpass(void) __attribute__((weak_import));
 extern "C" int enuma_audio_play_test_tone(uint32_t freq_hz, uint32_t duration_ms) __attribute__((weak_import));
 extern "C" void enuma_audio_get_pil_diag(uint32_t out_pil[4]) __attribute__((weak_import));
+extern "C" void enuma_rtc_get_diag(struct enuma_rtc_diag_snap *out) __attribute__((weak_import));
+extern "C" int enuma_rtc_set_utc(long new_secs) __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_gpu_coherent_diag __attribute__((weak_import));
 extern "C" volatile uint32_t native_adreno_fence_wait[8] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_frame_dt_ring[256] __attribute__((weak_import));
@@ -1149,6 +1152,62 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
             tx_enqueue_str(c, line);
         }
         tx_enqueue_str(c, "=== END GPU ===\r\n");
+    } else if (strcmp(cmd, "rtc") == 0) {
+        char line[192];
+        if (&enuma_rtc_get_diag) {
+            struct enuma_rtc_diag_snap snap = {};
+            enuma_rtc_get_diag(&snap);
+            snprintf(line, sizeof(line),
+                     "RTC apid=%d ee=%d ctrl=0x%02x raw=%u off=%lld wall=%lld restored=%u saves=%u errs=%u\r\n",
+                     snap.apid, snap.ee, snap.ctrl, snap.raw,
+                     static_cast<long long>(snap.offset), static_cast<long long>(snap.wall),
+                     snap.restored, snap.saves, snap.errs);
+            tx_enqueue_str(c, line);
+        } else {
+            tx_enqueue_str(c, "RTC not linked\r\n");
+        }
+        tx_enqueue_str(c, "=== END RTC ===\r\n");
+    } else if (strncmp(cmd, "rtc-set ", 8u) == 0) {
+        char line[192];
+        const char *arg = cmd + 8;
+        while (*arg == ' ')
+            ++arg;
+        uint64_t epoch = 0ULL;
+        bool valid = (*arg >= '0' && *arg <= '9');
+        while (*arg >= '0' && *arg <= '9') {
+            const uint64_t d = static_cast<uint64_t>(*arg - '0');
+            if (epoch > (0x7FFFFFFFFFFFFFFFULL - d) / 10ULL) {
+                valid = false;
+                break;
+            }
+            epoch = epoch * 10ULL + d;
+            ++arg;
+        }
+        while (*arg == ' ')
+            ++arg;
+        if (!valid || *arg != '\0' || epoch == 0ULL) {
+            tx_enqueue_str(c, "ERR rtc-set invalid epoch\r\n");
+        } else if (!&enuma_rtc_set_utc) {
+            tx_enqueue_str(c, "RTC not linked\r\n");
+        } else if (enuma_rtc_set_utc(static_cast<long>(epoch)) == 1) {
+            clock_set_calendar_microtime(static_cast<clock_sec_t>(epoch), 0);
+            snprintf(line, sizeof(line), "OK rtc-set epoch=%llu\r\n",
+                     static_cast<unsigned long long>(epoch));
+            tx_enqueue_str(c, line);
+            if (&enuma_rtc_get_diag) {
+                struct enuma_rtc_diag_snap snap = {};
+                enuma_rtc_get_diag(&snap);
+                snprintf(line, sizeof(line),
+                         "RTC apid=%d ee=%d ctrl=0x%02x raw=%u off=%lld wall=%lld restored=%u saves=%u errs=%u\r\n",
+                         snap.apid, snap.ee, snap.ctrl, snap.raw,
+                         static_cast<long long>(snap.offset), static_cast<long long>(snap.wall),
+                         snap.restored, snap.saves, snap.errs);
+                tx_enqueue_str(c, line);
+            }
+        } else {
+            tx_enqueue_str(c, "ERR rtc-set failed\r\n");
+        }
+        tx_enqueue_str(c, "=== END RTC-SET ===\r\n");
     } else if (strcmp(cmd, "fastboot") == 0 || strcmp(cmd, "reboot-fastboot") == 0 ||
                strcmp(cmd, "reboot bootloader") == 0) {
         tx_enqueue_str(c, "OK reboot-fastboot\r\n");
@@ -1157,7 +1216,7 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
         tx_enqueue_str(c, "OK reboot\r\n");
         c->reboot_action = 1u;
     } else if (strcmp(cmd, "help") == 0) {
-        tx_enqueue_str(c, "commands: ping | status | dpu | fps | fps-reset | gpu | wifi | bb | audio | audio-retry | audio-tone | fw-open | fw-hex | fw-close | temp | crash | fastboot | reboot-fastboot | reboot | help\r\n");
+        tx_enqueue_str(c, "commands: ping | status | dpu | fps | fps-reset | gpu | wifi | bb | audio | audio-retry | audio-tone | rtc | rtc-set <epoch> | fw-open | fw-hex | fw-close | temp | crash | fastboot | reboot-fastboot | reboot | help\r\n");
     } else if (cmd[0] != '\0') {
         tx_enqueue_str(c, "unknown command (try: ping, status, dpu, fastboot, reboot, help)\r\n");
     }

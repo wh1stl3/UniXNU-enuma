@@ -19,6 +19,7 @@ extern "C" void enuma_buttons_start(void);
 extern "C" void enuma_gpu_start(void) __attribute__((weak_import));
 extern "C" void enuma_backlight_start(void) __attribute__((weak_import));
 extern "C" void enuma_battery_start(void) __attribute__((weak_import));
+extern "C" void enuma_rtc_start(void) __attribute__((weak_import));
 extern "C" void enuma_cpufreq_start(void) __attribute__((weak_import));
 extern "C" void enuma_usb_cdc_start(void) __attribute__((weak_import));
 extern "C" void enuma_wifi_start(void) __attribute__((weak_import));
@@ -142,6 +143,7 @@ extern "C" void enuma_hid_standin_start(void)
         if (&enuma_gpu_start) enuma_gpu_start();
         if (&enuma_backlight_start) enuma_backlight_start();
         if (&enuma_battery_start) enuma_battery_start();
+        if (&enuma_rtc_start) enuma_rtc_start();
         if (&enuma_cpufreq_start) enuma_cpufreq_start();
         if (&enuma_usb_cdc_start) enuma_usb_cdc_start();
         if (&enuma_wifi_start) enuma_wifi_start();

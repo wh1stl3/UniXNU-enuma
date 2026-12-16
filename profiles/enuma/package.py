@@ -34,11 +34,8 @@ LS_PREFS_TEXT_FIXUP = "dyld_shared_cache_arm64.03,fde9a4,1b0b0094,1f2003d5"
 # bl dispatch_semaphore_wait(DISPATCH_TIME_FOREVER) -> nop after triggerRegistrationForContainerizedContentWithOptions:completion:
 # (return value is ignored; containerized user content is empty on seed).
 LS_CONTAINER_WAIT_TEXT_FIXUP = "dyld_shared_cache_arm64.03,f5ea30,0a470394,1f2003d5"
-# Temporary diagnostic bypass: ChronoServices (0x19477b74c, -[CHSWidgetExtensionProvider _lock_loadContentInitiallySynchronouslyIfNecessary])
-# ret (void) so SBHIconManager skips synchronous XPC wait on chronod.
-CHS_WIDGET_SYNC_TEXT_FIXUP = "dyld_shared_cache_arm64.05,6ce374c,ff8301d1,c0035fd6"
 # Temporary diagnostic bypass: backboardd _CoreAccessoriesInitForHID.
-# (BB_PRESENTER_TEXT_FIXUP removed after live A/B: EnumaFirstBootPrefs.c decouples BKNoWatchdogs/skip-setup.)
+# (BB_PRESENTER_TEXT_FIXUP and CHS_WIDGET_SYNC_TEXT_FIXUP removed: EnumaFirstBootPrefs + sheng-lite=1 + sheng-aks=1.)
 BB_COREACC_TEXT_FIXUP = "backboardd,23bcc,03cd0114,c0035fd6"
 # Qualified telemetry-only omission: CoreBrightness -[CBSliderCommitTelemetry fillEntry:...] (0x1b625c088)
 # str x0, [sp, #72] -> str xzr, [sp, #72] so scalar DisplayBrightness from DisplayOpen does not throw
@@ -184,8 +181,7 @@ def payload_step(out, kernel, audit, random_file, random_sha256, diag_level=2):
     ctx.board["payload"]["kernel_args"] = kernel_args
     text_fixups = list(ctx.board["payload"].get("text_fixups", ()))
     for fixup in (LS_PREFS_TEXT_FIXUP, LS_CONTAINER_WAIT_TEXT_FIXUP,
-                  CHS_WIDGET_SYNC_TEXT_FIXUP, BB_COREACC_TEXT_FIXUP,
-                  CB_SLIDER_TELEMETRY_TEXT_FIXUP):
+                  BB_COREACC_TEXT_FIXUP, CB_SLIDER_TELEMETRY_TEXT_FIXUP):
         if fixup not in text_fixups:
             text_fixups.append(fixup)
     ctx.board["payload"]["text_fixups"] = text_fixups

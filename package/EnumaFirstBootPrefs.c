@@ -326,6 +326,111 @@ enuma_clear_stale_icons_cache(proc_t p, uint64_t scratch)
     printf("enuma icons cache: cleared=%u skipped=%u failed=%u\n", cleared, skipped, failed);
 }
 
+static void
+enuma_clear_stale_mg_cache(proc_t p, uint64_t scratch)
+{
+    static const char sb_dir[] = "/private/var/mobile/Library/SpringBoard";
+    static const char marker[] = "/private/var/mobile/Library/SpringBoard/.enuma-mg-wifi-cleared";
+    static const char src[] =
+        "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist";
+    static const char dst[] =
+        "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist.stale";
+    unsigned cleared = 0, skipped = 0, failed = 0;
+
+    if (copyout(sb_dir, scratch, sizeof(sb_dir)) != 0) {
+        ++failed;
+        return;
+    }
+    struct open_args dir_oa = {.path = scratch, .flags = O_RDONLY | O_DIRECTORY, .mode = 0};
+    int32_t dfd = -1;
+    if (open(p, &dir_oa, &dfd) != 0 || dfd < 0) {
+        ++skipped;
+        return;
+    }
+    struct close_args dcl = {.fd = dfd};
+    int32_t dres = 0;
+    (void)sys_close(p, &dcl, &dres);
+
+    if (copyout(marker, scratch, sizeof(marker)) != 0) {
+        ++failed;
+        return;
+    }
+    struct open_args check_oa = {.path = scratch, .flags = O_RDONLY | O_NOFOLLOW, .mode = 0};
+    int32_t fd = -1;
+    if (open(p, &check_oa, &fd) == 0 && fd >= 0) {
+        struct close_args cla = {.fd = fd};
+        int32_t cres = 0;
+        (void)sys_close(p, &cla, &cres);
+        ++skipped;
+        return;
+    }
+
+    if (copyout(src, scratch, sizeof(src)) == 0 &&
+        copyout(dst, scratch + 0x200, sizeof(dst)) == 0) {
+        struct rename_args ra = {.from = scratch, .to = scratch + 0x200};
+        int32_t rres = 0;
+        if (rename(p, &ra, &rres) == 0) {
+            ++cleared;
+        }
+    }
+
+    if (copyout(marker, scratch, sizeof(marker)) == 0) {
+        struct open_args moa = {
+            .path = scratch,
+            .flags = O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW,
+            .mode = 0644,
+        };
+        fd = -1;
+        if (open(p, &moa, &fd) == 0 && fd >= 0) {
+            struct fchown_args ca = {.fd = fd, .uid = 501, .gid = 501};
+            int32_t cres = 0;
+            (void)fchown(p, &ca, &cres);
+            struct close_args cla = {.fd = fd};
+            (void)sys_close(p, &cla, &cres);
+        } else {
+            ++failed;
+        }
+    }
+    printf("enuma mobilegestalt cache: cleared=%u skipped=%u failed=%u\n", cleared, skipped, failed);
+}
+
+int64_t enuma_rtc_preloaded_offset = 0;
+uint32_t enuma_rtc_preloaded_valid = 0;
+
+static void
+enuma_restore_rtc_offset(proc_t p, uint64_t scratch)
+{
+    static const char path[] = "/private/var/db/unixnu-rtc-offset";
+    if (copyout(path, scratch, sizeof(path)) != 0) return;
+    struct open_args oa = {.path = scratch, .flags = O_RDONLY | O_NOFOLLOW, .mode = 0};
+    int32_t fd = -1;
+    if (open(p, &oa, &fd) != 0 || fd < 0) return;
+    struct read_args ra = {.fd = fd, .cbuf = scratch + 0x200, .nbyte = 63};
+    user_ssize_t nrd = 0;
+    int rerr = read(p, &ra, &nrd);
+    struct close_args cl = {.fd = fd};
+    int32_t cres = 0;
+    (void)sys_close(p, &cl, &cres);
+    if (rerr != 0 || nrd <= 0 || nrd > 63) return;
+    char buf[64];
+    memset(buf, 0, sizeof(buf));
+    if (copyin(scratch + 0x200, buf, (size_t)nrd) != 0) return;
+    int neg = 0;
+    size_t i = 0;
+    if (buf[i] == '-') { neg = 1; ++i; }
+    else if (buf[i] == '+') { ++i; }
+    if (i >= (size_t)nrd || buf[i] < '0' || buf[i] > '9') return;
+    int64_t val = 0;
+    while (i < (size_t)nrd && buf[i] >= '0' && buf[i] <= '9') {
+        val = val * 10 + (int64_t)(buf[i] - '0');
+        ++i;
+    }
+    if (neg) val = -val;
+    enuma_rtc_preloaded_offset = val;
+    enuma_rtc_preloaded_valid = 1u;
+    printf("enuma rtc: restored offset=%lld\n", (long long)val);
+}
+
 void enuma_first_boot_prefs_prepare(void *process, uint64_t scratch);
 
 void
@@ -333,6 +438,8 @@ enuma_first_boot_prefs_prepare(void *process, uint64_t scratch)
 {
     proc_t p = process;
     enuma_clear_stale_icons_cache(p, scratch);
+    enuma_clear_stale_mg_cache(p, scratch);
     enuma_ensure_ls_dirs(p, scratch);
     enuma_ensure_skip_setup_plists(p, scratch);
+    enuma_restore_rtc_offset(p, scratch);
 }

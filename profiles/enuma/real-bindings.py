@@ -826,6 +826,7 @@ def build_board(output, record):
     shutil.copyfile(power_dir / "EnumaThermal.h", out / "EnumaThermal.h")
     shutil.copyfile(power_dir / "Bq25970Pump.h", out / "Bq25970Pump.h")
     shutil.copyfile(power_dir / "Pm8150bPdPhy.h", out / "Pm8150bPdPhy.h")
+    shutil.copyfile(power_dir / "EnumaRtcCore.h", out / "EnumaRtcCore.h")
     shutil.copyfile(usb_dir / "Sm8250Dwc3.h", out / "Sm8250Dwc3.h")
     shutil.copyfile(wifi_dir / "Sm8250Pcie.h", out / "Sm8250Pcie.h")
     shutil.copyfile(wifi_dir / "Qca6390Wifi.h", out / "Qca6390Wifi.h")
@@ -842,6 +843,7 @@ def build_board(output, record):
         return run("board-" + tag, argv, cwd, output)
     hid["compile_cxx"](record, power_dir / "EnumaBacklight.cpp", out / "EnumaBacklight.o", out, call)
     hid["compile_cxx"](record, power_dir / "EnumaBattery.cpp", out / "EnumaBattery.o", out, call)
+    hid["compile_cxx"](record, power_dir / "EnumaRtc.cpp", out / "EnumaRtc.o", out, call)
     hid["compile_cxx"](record, power_dir / "EnumaCpuFreq.cpp", out / "EnumaCpuFreq.o", out, call)
     hid["compile_cxx"](record, power_dir / "EnumaThermal.cpp", out / "EnumaThermal.o", out, call)
     hid["compile_cxx"](record, usb_dir / "EnumaUsbCdc.cpp", out / "EnumaUsbCdc.o", out, call)
@@ -891,6 +893,7 @@ def build_board(output, record):
     compile_c(record, power_dir / "EnumaThermalCore.c", out / "EnumaThermalCore.o", (out,), call)
     compile_c(record, power_dir / "Bq25970Pump.c", out / "Bq25970Pump.o", (out,), call)
     compile_c(record, power_dir / "Pm8150bPdPhy.c", out / "Pm8150bPdPhy.o", (out,), call)
+    compile_c(record, power_dir / "EnumaRtcCore.c", out / "EnumaRtcCore.o", (out,), call)
     compile_c(record, usb_dir / "Sm8250Dwc3.c", out / "Sm8250Dwc3.o", (out,), call)
     compile_c(record, wifi_dir / "Sm8250Pcie.c", out / "Sm8250Pcie.o", (out,), call)
     compile_c(record, wifi_dir / "Qca6390Wifi.c", out / "Qca6390Wifi.o", (out,), call)
@@ -930,7 +933,8 @@ def build_board(output, record):
     amss_obj = out / "qca6390_amss_blob.o"
     call("qca-amss", [record["arguments"][0], "--target=arm64-apple-ios17.0", "-c", amss_asm, "-o", amss_obj], output)
     run("board-archive", ["llvm-ar", "rcsD", output / "libEnumaBoardDrivers.a",
-                          out / "EnumaBacklight.o", out / "EnumaBattery.o", out / "EnumaCpuFreq.o",
+                          out / "EnumaBacklight.o", out / "EnumaBattery.o", out / "EnumaRtc.o",
+                          out / "EnumaRtcCore.o", out / "EnumaCpuFreq.o",
                           out / "EnumaThermal.o", out / "EnumaThermalCore.o",
                           out / "Bq25970Pump.o", out / "Pm8150bPdPhy.o",
                           out / "EnumaUsbCdc.o", out / "EnumaDpuSmmu.o", out / "EnumaWifiDriver.o",

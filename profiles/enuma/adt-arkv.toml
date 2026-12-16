@@ -5,5 +5,8 @@ remove = ["adt.root.string.compatible"]
 display-scale = 2
 coachz-baseband = 1
 
+[adt.chosen.bytes]
+mac-address-wifi0 = "028250639001"
+
 [adt.product.string]
 artwork-display-gamut = "sRGB"

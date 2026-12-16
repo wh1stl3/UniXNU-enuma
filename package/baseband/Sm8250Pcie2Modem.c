@@ -234,6 +234,40 @@ int sm8250_pcie2_rsc_arc_vote(struct sm8250_pcie2_modem *pcie, uint32_t arc_addr
     return done ? SM8250_PCIE2_OK : SM8250_PCIE2_ERR_TIMEOUT;
 }
 
+static uint32_t sm8250_pcie2_cmd_db_arc_hlvl(const uint8_t *db, size_t db_bytes, const char *name, uint16_t target_vlvl) {
+    if (!db || !name || db_bytes < 144u) return 4u;
+    if (le32_at(db + 4u) != SM8250_CMD_DB_MAGIC) return 4u;
+    for (unsigned s = 0; s < 8u; ++s) {
+        const uint8_t *rec = db + 8u + s * 16u;
+        uint16_t slv_id = le16_at(rec + 0u);
+        uint16_t hdr_off = le16_at(rec + 2u);
+        uint16_t data_off = le16_at(rec + 4u);
+        uint16_t cnt = le16_at(rec + 6u);
+        if (slv_id == 0u) break;
+        size_t entries_at = 144u + (size_t)hdr_off;
+        if (entries_at > db_bytes || (size_t)cnt * 24u > db_bytes - entries_at) break;
+        for (uint16_t i = 0; i < cnt; ++i) {
+            const uint8_t *ent = db + entries_at + (size_t)i * 24u;
+            if (!cmd_db_id_eq(ent, name)) continue;
+            uint16_t aux_len = le16_at(ent + 20u);
+            uint16_t aux_off = le16_at(ent + 22u);
+            size_t aux_at = 144u + (size_t)data_off + (size_t)aux_off;
+            if (aux_len >= 2u && aux_at <= db_bytes && aux_len <= db_bytes - aux_at) {
+                uint32_t n = aux_len / 2u;
+                uint32_t best = 0u;
+                for (uint32_t k = 0; k < n; ++k) {
+                    uint16_t v = le16_at(db + aux_at + (size_t)k * 2u);
+                    if (v != 0u) best = k;
+                    if (v >= target_vlvl) return k;
+                }
+                if (best > 0u) return best;
+            }
+            return 4u;
+        }
+    }
+    return 4u;
+}
+
 int sm8250_pcie2_power_rails_enable(struct sm8250_pcie2_modem *pcie, const uint8_t *cmd_db, size_t cmd_db_bytes, int enable) {
     struct pcie2_rail {
         const char *name;
@@ -244,7 +278,7 @@ int sm8250_pcie2_power_rails_enable(struct sm8250_pcie2_modem *pcie, const uint8
     static const struct pcie2_rail k_rails[] = {
         { "ldoa5",  880u,   0 }, // pm8150_l5: 0.88V VRM (0xd6d80 uV)
         { "ldoa9",  1200u,  0 }, // pm8150_l9: 1.2V VRM (0x124f80 uV)
-        { "cx.lvl", 0x100u, 1 }, // pm8150_s3_level: ARC corner level (single address, no +0x4 enable)
+        { "cx.lvl", 0x100u, 1 }, // pm8150_s3_level: ARC corner vlvl=0x100 (NOM) -> translated to 4-bit hlvl
     };
     int rc = validate_pcie(pcie);
     if (rc != SM8250_PCIE2_OK) return rc;
@@ -252,11 +286,14 @@ int sm8250_pcie2_power_rails_enable(struct sm8250_pcie2_modem *pcie, const uint8
     if (!enable) return SM8250_PCIE2_OK;
 
     for (size_t i = 0; i < sizeof(k_rails) / sizeof(k_rails[0]); ++i) {
+        pcie->init_substep = 0x10000000u | (uint32_t)i;
         uint32_t addr = 0u;
         rc = sm8250_pcie2_cmd_db_lookup_addr(cmd_db, cmd_db_bytes, k_rails[i].name, &addr);
         if (rc != SM8250_PCIE2_OK) return rc;
         if (k_rails[i].is_arc) {
-            rc = sm8250_pcie2_rsc_arc_vote(pcie, addr, k_rails[i].mv_or_lvl);
+            uint32_t hlvl = sm8250_pcie2_cmd_db_arc_hlvl(cmd_db, cmd_db_bytes, k_rails[i].name,
+                                                         (uint16_t)k_rails[i].mv_or_lvl);
+            rc = sm8250_pcie2_rsc_arc_vote(pcie, addr, hlvl);
         } else {
             rc = sm8250_pcie2_rsc_vrm_vote(pcie, addr, k_rails[i].mv_or_lvl, 1);
         }

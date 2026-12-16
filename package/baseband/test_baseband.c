@@ -312,7 +312,7 @@ static void test_smmu_and_pcie2_bringup(void) {
     // Verify ldoa5 & ldoa9 use VRM (2 cmds, VOLTAGE CMD0 before ENABLE CMD1), while cx.lvl uses ARC (1 cmd, single addr).
     assert(hw->vote_cmd_en[0] == 3u && hw->vote_cmd0_addr[0] == (0x41000u + SM8250_VRM_VOLTAGE_OFF) && hw->vote_cmd0_data[0] == 880u);
     assert(hw->vote_cmd_en[1] == 3u && hw->vote_cmd0_addr[1] == (0x42000u + SM8250_VRM_VOLTAGE_OFF) && hw->vote_cmd0_data[1] == 1200u);
-    assert(hw->vote_cmd_en[2] == 1u && hw->vote_cmd0_addr[2] == 0x43000u && hw->vote_cmd0_data[2] == 0x100u);
+    assert(hw->vote_cmd_en[2] == 1u && hw->vote_cmd0_addr[2] == 0x43000u && hw->vote_cmd0_data[2] == 4u);
     // Shared rails must not be voted off when enable == 0.
     assert(sm8250_pcie2_power_rails_enable(&pcie2, hw->cmd_db, sizeof(hw->cmd_db), 0) == SM8250_PCIE2_OK);
     assert(hw->vrm_votes == 3u);

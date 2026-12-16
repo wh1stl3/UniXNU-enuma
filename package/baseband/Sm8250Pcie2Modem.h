@@ -95,9 +95,9 @@ extern "C" {
 #define SM8250_RSC_TCS_IRQ_EN           0x0000u
 #define SM8250_RSC_TCS_IRQ_STS          0x0004u
 #define SM8250_RSC_TCS_IRQ_CLR          0x0008u
-#define SM8250_RSC_TCS_STATUS           0x0010u
 #define SM8250_RSC_TCS_CTRL             0x0014u
-#define SM8250_RSC_TCS_CMD_EN           0x0018u
+#define SM8250_RSC_TCS_STATUS           0x0018u
+#define SM8250_RSC_TCS_CMD_EN           0x001Cu
 #define SM8250_RSC_TCS_CMD0_MSGID       0x0030u
 #define SM8250_RSC_TCS_CMD0_ADDR        0x0034u
 #define SM8250_RSC_TCS_CMD0_DATA        0x0038u

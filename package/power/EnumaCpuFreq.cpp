@@ -215,7 +215,7 @@ static void cpufreq_worker(void *, wait_result_t)
     PE_parse_boot_argn("enuma-cpufreq", &mode, sizeof(mode));
     uint32_t boost_ms = 1500u;
     PE_parse_boot_argn("enuma-cpufreq-boost-ms", &boost_ms, sizeof(boost_ms));
-    uint32_t boot_boost_ms = 90000u;
+    uint32_t boot_boost_ms = 150000u;
     PE_parse_boot_argn("enuma-cpufreq-boot-ms", &boot_boost_ms, sizeof(boot_boost_ms));
 
     struct epss_domain doms[EPSS_NUM_DOMAINS] = {
