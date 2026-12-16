@@ -107,6 +107,8 @@ extern "C" {
 #define SM8250_LPASS_ARC_CORNER_TURBO   0x0180u
 
 // SMP2P SMEM items between APPS and ADSP (verified fdt-live.dts:18418: qcom,smem = <443 429>)
+#define SMEM_HOST_GLOBAL                0xFFFEu
+#define SMEM_ADSP_CRASH_REASON          0x1A7u  // 423 (SM8250_LPASS_SMEM_ID)
 #define SMEM_ITEM_SMP2P_ADSP_OUT        443u
 #define SMEM_ITEM_SMP2P_ADSP_IN         429u
 #define SMEM_ITEM_GLINK_XPRT_DESC       478u
@@ -115,6 +117,8 @@ extern "C" {
 
 // SMP2P SMEM item header & ADSP status bits
 #define SM8250_SMP2P_MAGIC              0x504D5324u  // "$SMP"
+#define SM8250_SMP2P_MAX_ENTRIES        16u
+#define SM8250_SMP2P_ITEM_SIZE          (20u + SM8250_SMP2P_MAX_ENTRIES * 20u) // 340 bytes
 #define SM8250_SMP2P_BIT_FATAL          (1u << 0)
 #define SM8250_SMP2P_BIT_READY          (1u << 1)
 #define SM8250_SMP2P_BIT_HANDOVER       (1u << 2)
@@ -429,6 +433,10 @@ int sm8250_qmp_send_adsp_load_state(volatile uint32_t *qmp_msgram,
                                     void *delay_ctx, unsigned max_polls);
 int sm8250_smp2p_read_bits(const uint8_t *part_base, uint32_t part_size,
                            uint16_t item_id, uint32_t *out_bits);
+int sm8250_smp2p_init_outbound(uint8_t *part_base, uint32_t part_size,
+                               uint16_t item_id, uint16_t local_pid,
+                               uint16_t remote_pid,
+                               uint32_t *out_offset, uint32_t *out_size);
 
 // SMEM TOC, partition lookup & allocation
 int sm8250_smem_find_partition(const uint8_t *smem_base, size_t smem_size,

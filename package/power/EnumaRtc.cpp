@@ -305,6 +305,9 @@ extern "C" int enuma_rtc_set_utc(long new_secs)
 
     const int64_t new_off = enuma_rtc_compute_offset(static_cast<int64_t>(new_secs), raw);
     __atomic_store_n(&g_offset, new_off, __ATOMIC_RELEASE);
+    if (enuma_rtc_wall_is_valid(static_cast<int64_t>(new_secs))) {
+        clock_set_calendar_microtime(static_cast<clock_sec_t>(new_secs), 0);
+    }
 
     if (g_save_lock) {
         IOLockLock(g_save_lock);

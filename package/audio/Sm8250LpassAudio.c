@@ -300,28 +300,37 @@ int sm8250_qmp_send(volatile uint32_t *qmp_msgram, volatile uint32_t *ipcc_base,
         return LPASS_ERR_PROTO;
     }
 
-    // Linux drivers/soc/qcom/qcom_aoss.c + NuwaAdsp.cpp:283-302 ownership:
-    //   ucore (AOP, read-only for APPS): 0x0C link, 0x10 link_ack, 0x14 ch, 0x18 ch_ack
-    //   mcore (APPS, write-owned):       0x24 link, 0x28 link_ack, 0x2C ch, 0x30 ch_ack
-    // Never write ucore offsets, and never skip handshake on QMP_STATE_DOWN (0xFFFF0000)
-    // or half-open link/channel state.
+    // Linux drivers/soc/qcom/qcom_aoss.c qmp_open() exact register ownership:
+    //   APPS writes: UCORE_LINK_ACK (0x10), MCORE_LINK_STATE (0x24),
+    //                MCORE_CH_STATE (0x2C), UCORE_CH_ACK (0x18)
+    //   AOP writes:  UCORE_LINK_STATE (0x0C), MCORE_LINK_ACK (0x28),
+    //                UCORE_CH_STATE (0x14), MCORE_CH_ACK (0x30)
+    // Never skip handshake unless all 8 state/ack words are QMP_STATE_UP.
     uint32_t m_link     = qmp_rd(qmp_msgram, QMP_DESC_MCORE_LINK_STATE_OFF);
     uint32_t m_link_ack = qmp_rd(qmp_msgram, QMP_DESC_MCORE_LINK_ACK_OFF);
+    uint32_t u_link     = qmp_rd(qmp_msgram, QMP_DESC_UCORE_LINK_STATE_OFF);
+    uint32_t u_link_ack = qmp_rd(qmp_msgram, QMP_DESC_UCORE_LINK_ACK_OFF);
     uint32_t m_ch       = qmp_rd(qmp_msgram, QMP_DESC_MCORE_CH_STATE_OFF);
     uint32_t m_ch_ack   = qmp_rd(qmp_msgram, QMP_DESC_MCORE_CH_ACK_OFF);
-    uint32_t u_link     = qmp_rd(qmp_msgram, QMP_DESC_UCORE_LINK_STATE_OFF);
     uint32_t u_ch       = qmp_rd(qmp_msgram, QMP_DESC_UCORE_CH_STATE_OFF);
+    uint32_t u_ch_ack   = qmp_rd(qmp_msgram, QMP_DESC_UCORE_CH_ACK_OFF);
 
-    if (m_link != QMP_STATE_UP || m_link_ack != QMP_STATE_UP || u_link != QMP_STATE_UP ||
-        m_ch != QMP_STATE_UP || m_ch_ack != QMP_STATE_UP || u_ch != QMP_STATE_UP) {
+    if (m_link != QMP_STATE_UP || m_link_ack != QMP_STATE_UP ||
+        u_link != QMP_STATE_UP || u_link_ack != QMP_STATE_UP ||
+        m_ch != QMP_STATE_UP || m_ch_ack != QMP_STATE_UP ||
+        u_ch != QMP_STATE_UP || u_ch_ack != QMP_STATE_UP) {
         unsigned wait_iters = (max_polls > 0u) ? max_polls : 1u;
 
+        // 1. APPS acks AOP's link state (0x10) and raises mcore link state (0x24).
+        qmp_wr(qmp_msgram, QMP_DESC_UCORE_LINK_ACK_OFF, QMP_STATE_UP);
         qmp_wr(qmp_msgram, QMP_DESC_MCORE_LINK_STATE_OFF, QMP_STATE_UP);
         sm8250_ipcc_ring_doorbell(ipcc_base, SM8250_IPCC_CLIENT_AOP,
                                   SM8250_IPCC_SIGNAL_QMP);
+
+        // 2. Poll AOP acking APPS link state (0x28).
         int link_ok = 0;
         for (unsigned i = 0u; i < wait_iters; ++i) {
-            if (qmp_rd(qmp_msgram, QMP_DESC_UCORE_LINK_STATE_OFF) == QMP_STATE_UP) {
+            if (qmp_rd(qmp_msgram, QMP_DESC_MCORE_LINK_ACK_OFF) == QMP_STATE_UP) {
                 link_ok = 1;
                 break;
             }
@@ -329,13 +338,16 @@ int sm8250_qmp_send(volatile uint32_t *qmp_msgram, volatile uint32_t *ipcc_base,
         }
         if (!link_ok) return LPASS_ERR_STATE;
 
-        qmp_wr(qmp_msgram, QMP_DESC_MCORE_LINK_ACK_OFF, QMP_STATE_UP);
+        // 3. APPS raises mcore channel state (0x2C).
         qmp_wr(qmp_msgram, QMP_DESC_MCORE_CH_STATE_OFF, QMP_STATE_UP);
         sm8250_ipcc_ring_doorbell(ipcc_base, SM8250_IPCC_CLIENT_AOP,
                                   SM8250_IPCC_SIGNAL_QMP);
+
+        // 4. Poll AOP channel state (0x14) AND AOP acking APPS channel state (0x30).
         int ch_ok = 0;
         for (unsigned i = 0u; i < wait_iters; ++i) {
-            if (qmp_rd(qmp_msgram, QMP_DESC_UCORE_CH_STATE_OFF) == QMP_STATE_UP) {
+            if (qmp_rd(qmp_msgram, QMP_DESC_UCORE_CH_STATE_OFF) == QMP_STATE_UP &&
+                qmp_rd(qmp_msgram, QMP_DESC_MCORE_CH_ACK_OFF) == QMP_STATE_UP) {
                 ch_ok = 1;
                 break;
             }
@@ -343,7 +355,8 @@ int sm8250_qmp_send(volatile uint32_t *qmp_msgram, volatile uint32_t *ipcc_base,
         }
         if (!ch_ok) return LPASS_ERR_STATE;
 
-        qmp_wr(qmp_msgram, QMP_DESC_MCORE_CH_ACK_OFF, QMP_STATE_UP);
+        // 5. APPS acks AOP's channel state (0x18).
+        qmp_wr(qmp_msgram, QMP_DESC_UCORE_CH_ACK_OFF, QMP_STATE_UP);
         sm8250_ipcc_ring_doorbell(ipcc_base, SM8250_IPCC_CLIENT_AOP,
                                   SM8250_IPCC_SIGNAL_QMP);
     }
@@ -513,6 +526,13 @@ int sm8250_lpass_vote_arc_rails(const uint8_t *cmd_db, size_t cmd_db_bytes,
         rc = lpass_rsc_send_amc(rsc_base, addr, level, delay_us, delay_ctx);
         if (rc != LPASS_OK) return rc;
     }
+    // Best-effort VRM enable vote for "xo.lvl" (addr + 0x4 = VRM enable, data = 1).
+    uint32_t xo_addr = 0u, xo_unused = 0u;
+    if (lpass_cmd_db_lookup_arc(cmd_db, cmd_db_bytes, "xo.lvl",
+                                0u, &xo_addr, &xo_unused) == LPASS_OK &&
+        xo_addr != 0u) {
+        (void)lpass_rsc_send_amc(rsc_base, xo_addr + 0x4u, 1u, delay_us, delay_ctx);
+    }
     return LPASS_OK;
 }
 
@@ -575,6 +595,48 @@ int sm8250_smp2p_read_bits(const uint8_t *part_base, uint32_t part_size,
         }
     }
     *out_bits = val;
+    return LPASS_OK;
+}
+
+int sm8250_smp2p_init_outbound(uint8_t *part_base, uint32_t part_size,
+                               uint16_t item_id, uint16_t local_pid,
+                               uint16_t remote_pid,
+                               uint32_t *out_offset, uint32_t *out_size)
+{
+    if (!part_base || part_size < 32u) {
+        return LPASS_ERR_PARAM;
+    }
+    uint32_t off = 0u, sz = 0u;
+    int rc = sm8250_smem_alloc_item(part_base, (size_t)part_size, item_id,
+                                    SM8250_SMP2P_ITEM_SIZE, &off, &sz);
+    if (rc != LPASS_OK) {
+        return rc;
+    }
+    if (sz < SM8250_SMP2P_ITEM_SIZE ||
+        (size_t)off + SM8250_SMP2P_ITEM_SIZE > (size_t)part_size) {
+        return LPASS_ERR_PROTO;
+    }
+    uint8_t *item = part_base + off;
+    if (get_le32(&item[0]) != SM8250_SMP2P_MAGIC) {
+        uint8_t buf[SM8250_SMP2P_ITEM_SIZE];
+        memset(buf, 0, sizeof(buf));
+        put_le32(&buf[0], SM8250_SMP2P_MAGIC);
+        buf[4] = 1u; // version = 1, features[5..7] = 0
+        put_le16(&buf[8], local_pid);
+        put_le16(&buf[10], remote_pid);
+        put_le16(&buf[12], SM8250_SMP2P_MAX_ENTRIES); // total_entries = 16
+        put_le16(&buf[14], 1u);                        // valid_entries = 1
+        static const char kMasterKernel[] = "master-kernel";
+        memcpy(&buf[20], kMasterKernel, sizeof(kMasterKernel) - 1u);
+        // entry[0].value at [36..39] is 0
+        volatile uint8_t *dst = (volatile uint8_t *)item;
+        for (size_t i = 0u; i < sizeof(buf); ++i) {
+            dst[i] = buf[i];
+        }
+        mb_dsb();
+    }
+    if (out_offset) *out_offset = off;
+    if (out_size) *out_size = sz;
     return LPASS_OK;
 }
 

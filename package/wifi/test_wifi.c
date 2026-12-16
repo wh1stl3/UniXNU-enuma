@@ -777,6 +777,35 @@ static void test_qmi_wlfw_handshake(void) {
 
     assert(qca6390_qmi_wlfw_build_next_req(&qmi, bdf, sizeof(bdf), req, sizeof(req), &req_len) == QCA6390_OK);
     assert(((uint16_t)req[3] | ((uint16_t)req[4] << 8)) == QMI_WLFW_WLAN_CFG_MSG_ID);
+    // Verify TLV 0x12 (svc_to_pipe_map) routes RSVD_CTRL (0x0001) RX (dir=1) -> CE1 (matching ath11k).
+    {
+        int found_rsvd_rx_ce1 = 0;
+        size_t pos = QMI_HDR_SIZE;
+        while (pos + 3u <= req_len) {
+            uint8_t t = req[pos];
+            uint16_t l = (uint16_t)req[pos + 1u] | ((uint16_t)req[pos + 2u] << 8);
+            assert(pos + 3u + l <= req_len);
+            if (t == 0x12u && l >= 1u) {
+                uint8_t cnt = req[pos + 3u];
+                assert((size_t)l == 1u + (size_t)cnt * 12u);
+                for (uint8_t i = 0u; i < cnt; ++i) {
+                    size_t off = pos + 4u + (size_t)i * 12u;
+                    uint32_t svc = (uint32_t)req[off] | ((uint32_t)req[off + 1u] << 8) |
+                                   ((uint32_t)req[off + 2u] << 16) | ((uint32_t)req[off + 3u] << 24);
+                    uint32_t dir = (uint32_t)req[off + 4u] | ((uint32_t)req[off + 5u] << 8) |
+                                   ((uint32_t)req[off + 6u] << 16) | ((uint32_t)req[off + 7u] << 24);
+                    uint32_t pipe = (uint32_t)req[off + 8u] | ((uint32_t)req[off + 9u] << 8) |
+                                    ((uint32_t)req[off + 10u] << 16) | ((uint32_t)req[off + 11u] << 24);
+                    if (svc == 0x0001u && dir == 1u) {
+                        assert(pipe == 1u);
+                        found_rsvd_rx_ce1 = 1;
+                    }
+                }
+            }
+            pos += 3u + l;
+        }
+        assert(found_rsvd_rx_ce1 == 1);
+    }
     build_qmi_ok_resp(resp, 9u, QMI_WLFW_WLAN_CFG_MSG_ID, QMI_RESULT_SUCCESS);
     assert(qca6390_qmi_wlfw_handle_resp(&qmi, resp, 14u) == QCA6390_OK);
     assert(qmi.state == QMI_WLFW_STATE_WLAN_MODE);
@@ -1129,6 +1158,9 @@ static void test_ipcr_rx_pool_and_wlfw_step(void) {
         uint16_t txn_id = (uint16_t)tx_msg.payload[1] | ((uint16_t)tx_msg.payload[2] << 8);
         uint16_t msg_id = (uint16_t)tx_msg.payload[3] | ((uint16_t)tx_msg.payload[4] << 8);
         assert(msg_id == expected_msgs[step]);
+        // CE pipes must NOT be touched during QMI WLFW (doing so before QMI_WLFW_STATE_READY
+        // causes QCA6390 MHI SYS_ERR 0xFF05 on live hardware).
+        assert(dev.ce_hw_ready == 0u);
 
         // Interleave an unsolicited QMI INDICATION (0x003E cold_boot_cal_done) before CAP_RESP to verify no state corruption.
         if (step == 3u) {

@@ -15,7 +15,9 @@ extern "C" {
 #define SDX55_PCI_VENDOR_ID             0x17CBu
 #define SDX55_PCI_DEVICE_ID             0x0306u
 #define SDX55_DEFAULT_BDF               0x0100u
-#define SDX55_DEFAULT_MHI_BASE          0x0100u
+// Matches Linux mhi/host/pci_generic.c for SDX55 (17CB:0306) BAR0 = 4 KiB:
+// MHIREGLEN at +0x0000, MHIVER at +0x0008, CHDBOFF/ERDBOFF/BHIOFF/BHIEOFF relative to BAR0.
+#define SDX55_DEFAULT_MHI_BASE          0x0000u
 
 // MHI MMIO register offsets (relative to mhi_base in BAR0, aligned with Linux mhi/host/internal.h).
 #define SDX55_MHI_REGLEN_OFF            0x0000u

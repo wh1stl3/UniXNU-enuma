@@ -1132,7 +1132,13 @@ static void wifi_worker(void *, wait_result_t)
                                            g_ce_rx_buf, sizeof(g_ce_rx_buf), &rx_len) != QCA6390_OK) {
                         break;
                     }
-                    if (rx_len > 8u) {
+                    if (!g_wifi.htc.ready) {
+                        // Belt-and-suspenders fallback in case target delivers HTC control on CE2.
+                        (void)qca6390_htc_step_rx(&g_wifi, g_ce_rx_buf, rx_len);
+                        if (g_wifi.htc.ready && !g_wmi_init_sent) {
+                            wifi_send_wmi_init_and_vdev(&g_wifi, kFallbackMac);
+                        }
+                    } else if (rx_len > 8u) {
                         int updated = 0;
                         (void)qca6390_wmi_handle_event(&g_wifi, g_ce_rx_buf + 8u, rx_len - 8u,
                                                        &g_scan_cache, &updated);

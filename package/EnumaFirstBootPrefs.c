@@ -404,7 +404,17 @@ enuma_restore_rtc_offset(proc_t p, uint64_t scratch)
     if (copyout(path, scratch, sizeof(path)) != 0) return;
     struct open_args oa = {.path = scratch, .flags = O_RDONLY | O_NOFOLLOW, .mode = 0};
     int32_t fd = -1;
-    if (open(p, &oa, &fd) != 0 || fd < 0) return;
+    if (open(p, &oa, &fd) != 0 || fd < 0) {
+        // Pre-create empty file so EnumaRtc.cpp persist_offset_to_vfs() can vnode_lookup + vn_rdwr safely.
+        struct open_args coa = {.path = scratch, .flags = O_WRONLY | O_CREAT | O_NOFOLLOW, .mode = 0644};
+        int32_t cfd = -1;
+        if (open(p, &coa, &cfd) == 0 && cfd >= 0) {
+            struct close_args ccl = {.fd = cfd};
+            int32_t ccres = 0;
+            (void)sys_close(p, &ccl, &ccres);
+        }
+        return;
+    }
     struct read_args ra = {.fd = fd, .cbuf = scratch + 0x200, .nbyte = 63};
     user_ssize_t nrd = 0;
     int rerr = read(p, &ra, &nrd);

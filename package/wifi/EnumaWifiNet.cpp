@@ -802,10 +802,59 @@ errno_t handle_a80211_set(struct apple80211req *req)
     }
 }
 
+errno_t dispatch_a80211_ioctl(unsigned long cmd, void *data)
+{
+    if (!data) return EINVAL;
+    const uint32_t parm_len = static_cast<uint32_t>(IOCPARM_LEN(cmd));
+    const bool is_get = ((cmd & 0xFFu) == 201u);
+    uint8_t *raw = static_cast<uint8_t *>(data);
+
+    // Normalize 36-byte (packed-4), 40-byte (0x28), and iPadOS 17.7.11 44-byte (0x2C)
+    // struct apple80211req layouts into a canonical local struct apple80211req.
+    // Offsets 0..27 (req_if_name[16], req_type, req_val, req_len_lo) are invariant.
+    struct apple80211req req = {};
+    memcpy(req.req_if_name, raw, IFNAMSIZ);
+    memcpy(&req.req_type, raw + 16u, sizeof(req.req_type));
+    memcpy(&req.req_val, raw + 20u, sizeof(req.req_val));
+    memcpy(&req.req_len, raw + 24u, sizeof(req.req_len));
+
+    uint64_t user_ptr = 0u;
+    if (parm_len == 36u) {
+        memcpy(&user_ptr, raw + 28u, sizeof(user_ptr));
+    } else {
+        memcpy(&user_ptr, raw + 32u, sizeof(user_ptr));
+        if (parm_len == 44u && (user_ptr < 0x10000ULL || user_ptr >= 0x0001000000000000ULL)) {
+            uint64_t p28 = 0u;
+            memcpy(&p28, raw + 28u, sizeof(p28));
+            if (p28 >= 0x100000000ULL && p28 < 0x0001000000000000ULL) {
+                user_ptr = p28;
+            }
+        }
+    }
+    req.req_data = reinterpret_cast<void *>(static_cast<uintptr_t>(user_ptr));
+
+    enuma_wifi_net_diag[4] = static_cast<uint32_t>(req.req_type);
+    const errno_t err = is_get ? handle_a80211_get(&req) : handle_a80211_set(&req);
+
+    // Write back mutated output fields (req_val, req_len) at invariant offsets 20 & 24.
+    memcpy(raw + 20u, &req.req_val, sizeof(req.req_val));
+    memcpy(raw + 24u, &req.req_len, sizeof(req.req_len));
+    return err;
+}
+
 errno_t if_ioctl(ifnet_t, unsigned long cmd, void *data)
 {
     enuma_wifi_net_diag[3] = enuma_wifi_net_diag[3] + 1u;
     enuma_wifi_net_diag[4] = static_cast<uint32_t>(cmd);
+
+    // Match any Apple80211 SET (200) or GET (201) ioctl in group 'i' with >= 36B payload
+    // (covers 40B 0x802869C8/0xC02869C9 and iPadOS 17.7.11 44B 0xC02C69C8/0xC02C69C9,
+    // while excluding 32B struct ifreq ioctls like SIOCSIFLOWPOWER).
+    const uint32_t ioc_num = static_cast<uint32_t>(cmd & 0xFFu);
+    if (IOCGROUP(cmd) == 'i' && (ioc_num == 200u || ioc_num == 201u) && IOCPARM_LEN(cmd) >= 36u) {
+        return dispatch_a80211_ioctl(cmd, data);
+    }
+
     switch (cmd) {
     case SIOCGIFMEDIA:
     case SIOCGIFXMEDIA: {
@@ -825,18 +874,6 @@ errno_t if_ioctl(ifnet_t, unsigned long cmd, void *data)
     case SIOCSIFADDR:
     case SIOCSIFMEDIA:
         return 0;
-    case SIOCGA80211: {
-        if (!data) return EINVAL;
-        auto *req = static_cast<struct apple80211req *>(data);
-        enuma_wifi_net_diag[4] = static_cast<uint32_t>(req->req_type);
-        return handle_a80211_get(req);
-    }
-    case SIOCSA80211: {
-        if (!data) return EINVAL;
-        auto *req = static_cast<struct apple80211req *>(data);
-        enuma_wifi_net_diag[4] = static_cast<uint32_t>(req->req_type);
-        return handle_a80211_set(req);
-    }
     default:
         return EOPNOTSUPP;
     }

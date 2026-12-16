@@ -4376,6 +4376,14 @@
           "kind": "source"
         },
         {
+          "path": "package/wifi/EnumaWifiNet.h",
+          "kind": "source"
+        },
+        {
+          "path": "package/wifi/EnumaWifiNet.cpp",
+          "kind": "source"
+        },
+        {
           "path": "package/wifi/Sm8250Pcie.h",
           "sha256": "bfaf3f0bb3487ea11719bb009d098781fd4aa66460a7846f657c46a16f4bf37c",
           "kind": "source"

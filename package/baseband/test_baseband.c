@@ -20,6 +20,7 @@ _Static_assert(SDX55_MHI_EV_CC_SUCCESS == 1u, "MHI_EV_CC_SUCCESS must be 1");
 _Static_assert(SDX55_MHI_EV_CC_EOT == 2u, "MHI_EV_CC_EOT must be 2");
 _Static_assert(SDX55_MHI_EV_CC_OVERFLOW == 3u, "MHI_EV_CC_OVERFLOW must be 3");
 _Static_assert(SDX55_MHI_EV_CC_EOB == 4u, "MHI_EV_CC_EOB must be 4");
+_Static_assert(SDX55_DEFAULT_MHI_BASE == 0x0000u, "SDX55 BAR0 MHI base must be 0x0000");
 _Static_assert(SDX55_MHI_BHI_OFFSET_REG == 0x0028u, "BHIOFF must be 0x28");
 _Static_assert(SDX55_MHI_BHIE_OFFSET_REG == 0x002Cu, "BHIEOFF must be 0x2C");
 _Static_assert(SDX55_MHI_STATUS_READY_MASK == (1u << 0), "MHISTATUS READY must be bit 0");
@@ -546,9 +547,11 @@ static void test_mhi_sahara_qrtr_and_qmap(void) {
     hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_VER_OFF) / 4u] = 0x01000000u;
     hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_CFG_OFF) / 4u] = 0x04001000u; // NHWER=4, NHWCH=16
     hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_BHI_OFFSET_REG) / 4u] = 0x0200u;
+    hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_BHIE_OFFSET_REG) / 4u] = 0x0280u;
     hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_CHDBOFF_OFF) / 4u] = 0x0300u;
     hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_ERDBOFF_OFF) / 4u] = 0x0700u;
-    hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_STATUS_OFF) / 4u] = SDX55_MHI_STATUS_READY_MASK;
+    hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_STATUS_OFF) / 4u] =
+        (SDX55_MHI_STATE_READY << SDX55_MHI_STATUS_STATE_SHIFT) | SDX55_MHI_STATUS_READY_MASK;
     hw->bar0[(0x0200u + SDX55_BHI_EXECENV_OFF) / 4u] = SDX55_MHI_EE_PBL;
 
     struct sdx55_mhi_modem dev;
@@ -558,8 +561,14 @@ static void test_mhi_sahara_qrtr_and_qmap(void) {
     };
 
     assert(sdx55_mhi_init(&dev, &bus, SDX55_DEFAULT_MHI_BASE) == SDX55_OK);
+    assert(dev.mhi_base == 0x0000u);
+    assert(dev.bhi_base == 0x0200u);
+    assert(dev.bhie_base == 0x0280u);
+    assert(dev.chdb_base == 0x0300u);
+    assert(dev.erdb_base == 0x0700u);
     assert(dev.mhi_ver == 0x01000000u);
     assert(dev.exec_env == SDX55_MHI_EE_PBL);
+    assert(dev.mhi_state == SDX55_MHI_STATE_READY);
 
     // Normal READY state -> power_up must NOT issue MHICTRL.RESET and MUST assert DEV_WAKE on M0.
     assert(sdx55_mhi_power_up(&dev) == SDX55_OK);

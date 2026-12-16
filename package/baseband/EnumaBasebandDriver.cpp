@@ -651,6 +651,7 @@ static void baseband_worker(void *, wait_result_t)
     enuma_baseband_diag[1] = static_cast<uint32_t>(rc);
     enuma_baseband_diag[4] = g_mhi.mhi_ver;
     enuma_baseband_diag[5] = static_cast<uint32_t>(g_mhi.exec_env);
+    enuma_baseband_diag[6] = static_cast<uint32_t>(g_mhi.mhi_state);
     if (rc != SDX55_OK) {
         IOLog("enuma bb: sdx55_mhi_init failed rc=%d ver=0x%08x\n", rc, g_mhi.mhi_ver);
         unmap_all_windows();
@@ -669,6 +670,8 @@ static void baseband_worker(void *, wait_result_t)
 
     rc = sdx55_mhi_power_up(&g_mhi);
     enuma_baseband_diag[1] = static_cast<uint32_t>(rc);
+    enuma_baseband_diag[4] = g_mhi.mhi_ver;
+    enuma_baseband_diag[5] = static_cast<uint32_t>(g_mhi.exec_env);
     enuma_baseband_diag[6] = static_cast<uint32_t>(g_mhi.mhi_state);
     if (rc != SDX55_OK) {
         IOLog("enuma bb: sdx55_mhi_power_up failed rc=%d mst=%u\n", rc, static_cast<unsigned>(g_mhi.mhi_state));
@@ -682,6 +685,8 @@ static void baseband_worker(void *, wait_result_t)
     if (rc == SDX55_OK) rc = sdx55_mhi_start_channel(&g_mhi, SDX55_MHI_CHAN_IPCR_OUT);
     if (rc == SDX55_OK) rc = sdx55_mhi_start_channel(&g_mhi, SDX55_MHI_CHAN_IPCR_IN);
     enuma_baseband_diag[1] = static_cast<uint32_t>(rc);
+    enuma_baseband_diag[5] = static_cast<uint32_t>(g_mhi.exec_env);
+    enuma_baseband_diag[6] = static_cast<uint32_t>(g_mhi.mhi_state);
     if (rc != SDX55_OK) {
         IOLog("enuma bb: IPCR channel start failed rc=%d ch=%u cc=0x%02x\n",
               rc, g_mhi.last_cmd_chan, g_mhi.last_cmd_cc);

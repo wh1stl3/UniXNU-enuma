@@ -62,6 +62,7 @@ __attribute__((weak)) size_t g_enuma_adsp_mbn_len = 0u;
 //   [6] = volume_db_q8 (cast uint32_t)
 //   [7] = apr_tx_count
 volatile uint32_t enuma_audio_diag[8] = {};
+char enuma_audio_adsp_crash[128] = {};
 }
 
 static uint32_t audio_mmio_rd(void *ctx, uint32_t reg)
@@ -532,9 +533,10 @@ static int lpass_pil_boot_cb(void *ctx)
         vfs_len = 0u;
     }
 
-    // Pre-allocate and pre-zero SMEM GLINK-SMEM ring (items 478/479/480) BEFORE PAS_AUTH_AND_RESET
-    // (matching NuwaAdsp.cpp:608-641) so ADSP sees clean zeroed descriptors immediately on boot.
-    if (rc == LPASS_OK && hw->smem_base && !hw->glink_ready) {
+    // Pre-allocate outbound SMP2P item 443 and SMEM GLINK-SMEM ring (items 478/479/480) BEFORE
+    // PAS_AUTH_AND_RESET (matching NuwaAdsp.cpp:608-641) so ADSP sees clean descriptors and
+    // APPS SMP2P endpoint immediately on boot.
+    if (rc == LPASS_OK && hw->smem_base) {
         uint32_t partOff = 0u, partSize = 0u;
         if (sm8250_smem_find_partition(hw->smem_base, SM8250_SMEM_SIZE,
                                        SMEM_HOST_APPS, SMEM_HOST_ADSP,
@@ -543,17 +545,33 @@ static int lpass_pil_boot_cb(void *ctx)
             uint32_t descOff = 0u, descSize = 0u;
             uint32_t txOff = 0u, txSize = 0u;
             uint32_t rxOff = 0u, rxSize = 0u;
-            int dRc = sm8250_smem_alloc_item(partBase, partSize, SMEM_ITEM_GLINK_XPRT_DESC,
+            uint32_t smpOff = 0u, smpSize = 0u;
+            bool hwlock_held = (hw->tcsr_hwlock != nullptr) &&
+                               (sm8250_tcsr_hwlock_try_lock(hw->tcsr_hwlock, 1000u) == LPASS_OK);
+            int smpRc = sm8250_smp2p_init_outbound(partBase, partSize,
+                                                   SMEM_ITEM_SMP2P_ADSP_OUT,
+                                                   SMEM_HOST_APPS, SMEM_HOST_ADSP,
+                                                   &smpOff, &smpSize);
+            int dRc = LPASS_ERR_STATE, tRc = LPASS_ERR_STATE, rRc = LPASS_ERR_STATE;
+            if (!hw->glink_ready) {
+                dRc = sm8250_smem_alloc_item(partBase, partSize, SMEM_ITEM_GLINK_XPRT_DESC,
                                              16u, &descOff, &descSize);
-            int tRc = (dRc == LPASS_OK)
+                tRc = (dRc == LPASS_OK)
                           ? sm8250_smem_alloc_item(partBase, partSize, SMEM_ITEM_GLINK_TX_FIFO,
                                                    16384u, &txOff, &txSize)
                           : dRc;
-            int rRc = (tRc == LPASS_OK)
+                rRc = (tRc == LPASS_OK)
                           ? sm8250_smem_alloc_item(partBase, partSize, SMEM_ITEM_GLINK_RX_FIFO,
                                                    16384u, &rxOff, &rxSize)
                           : tRc;
-            if (dRc == LPASS_OK && tRc == LPASS_OK && rRc == LPASS_OK &&
+            }
+            if (hwlock_held) {
+                sm8250_tcsr_hwlock_unlock(hw->tcsr_hwlock);
+            }
+            if (smpRc == LPASS_OK && smpSize >= SM8250_SMP2P_ITEM_SIZE) {
+                clean_dcache_range(partBase + smpOff, smpSize);
+            }
+            if (!hw->glink_ready && dRc == LPASS_OK && tRc == LPASS_OK && rRc == LPASS_OK &&
                 descSize >= 16u && txSize >= 1024u && rxSize >= 1024u) {
                 volatile uint32_t *d32 = reinterpret_cast<volatile uint32_t *>(partBase + descOff);
                 d32[0] = 0u; d32[1] = 0u; d32[2] = 0u; d32[3] = 0u;
@@ -693,14 +711,89 @@ static int lpass_glink_open_cb(void *ctx, const char *, const char *chan)
                                   lpass_doorbell_thunk, hw, 1000u);
     if (rc == LPASS_OK && hw->lpass) {
         hw->lpass->pil_substep = static_cast<uint32_t>(PIL_SUBSTEP_READY);
-    } else if (hw->lpass && hw->glink.rx_head_ptr && hw->glink.tx_tail_ptr) {
-        // Pack GLINK ring state into pas_last_r1: [31:24]=flags, [23:12]=rx_head, [11:0]=tx_tail.
-        uint32_t flags = (hw->glink.version_acked ? 1u : 0u) |
-                         (hw->glink.channel_open ? 2u : 0u) |
-                         (hw->glink.remote_intent_ready ? 4u : 0u);
-        uint32_t rxh = (*hw->glink.rx_head_ptr) & 0xFFFu;
-        uint32_t txt = (*hw->glink.tx_tail_ptr) & 0xFFFu;
-        hw->lpass->pas_last_r1 = (flags << 24) | (rxh << 12) | txt;
+    } else {
+        if (hw->lpass && hw->glink.rx_head_ptr && hw->glink.tx_tail_ptr) {
+            // Pack GLINK ring state into pas_last_r1: [31:24]=flags, [23:12]=rx_head, [11:0]=tx_tail.
+            uint32_t flags = (hw->glink.version_acked ? 1u : 0u) |
+                             (hw->glink.channel_open ? 2u : 0u) |
+                             (hw->glink.remote_intent_ready ? 4u : 0u);
+            uint32_t rxh = (*hw->glink.rx_head_ptr) & 0xFFFu;
+            uint32_t txt = (*hw->glink.tx_tail_ptr) & 0xFFFu;
+            hw->lpass->pas_last_r1 = (flags << 24) | (rxh << 12) | txt;
+        }
+        // On GLINK handshake timeout, re-read SMP2P item 429 and check SMEM item 423 (ADSP crash reason).
+        if (hw->smem_base) {
+            uint32_t partOff = 0u, partSize = 0u;
+            const uint8_t *crashPtr = nullptr;
+            uint32_t crashLen = 0u;
+            if (sm8250_smem_find_partition(hw->smem_base, SM8250_SMEM_SIZE,
+                                           SMEM_HOST_APPS, SMEM_HOST_ADSP,
+                                           &partOff, &partSize) == LPASS_OK) {
+                const uint8_t *partBase = hw->smem_base + partOff;
+                uint32_t bits = 0u;
+                if (sm8250_smp2p_read_bits(partBase, partSize,
+                                           SMEM_ITEM_SMP2P_ADSP_IN, &bits) == LPASS_OK) {
+                    if (hw->lpass) hw->lpass->smp2p_last_bits = bits;
+                    IOLog("enuma audio glink: timeout re-read smp2p=0x%x\n", bits);
+                }
+                uint32_t cOff = 0u, cSz = 0u;
+                if (sm8250_smem_find_item(partBase, partSize, SMEM_ADSP_CRASH_REASON,
+                                          &cOff, &cSz) == LPASS_OK && cSz > 0u) {
+                    crashPtr = partBase + cOff;
+                    crashLen = cSz;
+                }
+            }
+            // Fallback 1: SMEM global partition (0xFFFE, 0xFFFE)
+            if (!crashPtr) {
+                uint32_t gOff = 0u, gSz = 0u;
+                if (sm8250_smem_find_partition(hw->smem_base, SM8250_SMEM_SIZE,
+                                               SMEM_HOST_GLOBAL, SMEM_HOST_GLOBAL,
+                                               &gOff, &gSz) == LPASS_OK) {
+                    uint32_t cOff = 0u, cSz = 0u;
+                    if (sm8250_smem_find_item(hw->smem_base + gOff, gSz,
+                                              SMEM_ADSP_CRASH_REASON, &cOff, &cSz) == LPASS_OK &&
+                        cSz > 0u) {
+                        crashPtr = hw->smem_base + gOff + cOff;
+                        crashLen = cSz;
+                    }
+                }
+            }
+            // Fallback 2: Legacy global SMEM header toc[423] at offset 0xD0 + 423 * 16
+            if (!crashPtr) {
+                const size_t entOff = 0xD0u + static_cast<size_t>(SMEM_ADSP_CRASH_REASON) * 16u;
+                if (entOff + 16u <= SM8250_SMEM_SIZE) {
+                    const volatile uint32_t *ent =
+                        reinterpret_cast<const volatile uint32_t *>(hw->smem_base + entOff);
+                    const uint32_t allocd = ent[0];
+                    const uint32_t off = ent[1];
+                    const uint32_t sz = ent[2];
+                    if (allocd == 1u && off > 0u && sz > 0u &&
+                        static_cast<uint64_t>(off) + static_cast<uint64_t>(sz) <= SM8250_SMEM_SIZE) {
+                        crashPtr = hw->smem_base + off;
+                        crashLen = sz;
+                    }
+                }
+            }
+            if (crashPtr && crashLen > 0u) {
+                const volatile uint8_t *src = reinterpret_cast<const volatile uint8_t *>(crashPtr);
+                size_t outIdx = 0u;
+                const size_t maxRead = (crashLen < 256u) ? static_cast<size_t>(crashLen) : 256u;
+                for (size_t i = 0u; i < maxRead && outIdx + 1u < sizeof(enuma_audio_adsp_crash); ++i) {
+                    const uint8_t ch = src[i];
+                    if (ch == 0u) break;
+                    if (ch >= 0x20u && ch <= 0x7Eu) {
+                        enuma_audio_adsp_crash[outIdx++] = static_cast<char>(ch);
+                    } else if (ch == '\n' || ch == '\r' || ch == '\t') {
+                        enuma_audio_adsp_crash[outIdx++] = ' ';
+                    }
+                }
+                enuma_audio_adsp_crash[outIdx] = '\0';
+                if (outIdx > 0u) {
+                    IOLog("enuma audio glink: ADSP crash reason (423): %s\n",
+                          enuma_audio_adsp_crash);
+                }
+            }
+        }
     }
     return rc;
 }

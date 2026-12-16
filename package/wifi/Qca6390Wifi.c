@@ -1178,7 +1178,7 @@ static const struct qca6390_svc_ce_cfg kQca6390SvcCeCfg[14] = {
     { 0x0101u, 2u, 3u }, { 0x0101u, 1u, 2u }, // WMI_DATA_BE
     { 0x0103u, 2u, 3u }, { 0x0103u, 1u, 2u }, // WMI_DATA_VI
     { 0x0100u, 2u, 3u }, { 0x0100u, 1u, 2u }, // WMI_CONTROL
-    { 0x0001u, 2u, 0u }, { 0x0001u, 1u, 2u }, // RSVD_CTRL
+    { 0x0001u, 2u, 0u }, { 0x0001u, 1u, 1u }, // RSVD_CTRL
     { 0x0300u, 2u, 4u }, { 0x0300u, 1u, 1u }, // HTT_DATA_MSG
 };
 
@@ -1470,6 +1470,8 @@ static int qca6390_wlfw_send_next_req(struct qca6390_wifi *dev, const uint8_t *b
     if (!dev || !dev->ipcr_ready || !dev->qmi.wlfw_discovered || dev->qmi.wlfw_port == 0u) {
         return QCA6390_ERR_PARAM;
     }
+    // Live-verified Wave 11: NEVER touch CE BAR0 remap (0x310C -> 0x01B80000) before QMI_WLFW_STATE_READY;
+    // doing so before WLAN_MODE_REQ(MISSION) triggers QCA6390 MHI SYS_ERR (0xFF05).
     uint8_t *tx_pkt = dev->wlfw_tx_staging;
     const size_t tx_cap = sizeof(dev->wlfw_tx_staging);
     size_t qmi_len = 0u;

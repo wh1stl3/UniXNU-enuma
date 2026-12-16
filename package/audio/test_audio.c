@@ -665,16 +665,20 @@ static void mock_qmp_aop_delay(void *ctx, unsigned us)
     (void)us;
     struct mock_qmp_aop_ctx *q = (struct mock_qmp_aop_ctx *)ctx;
     if (q->unresponsive) return;
-    // Real Qualcomm AOP (ucore) ONLY writes 0x0C/0x10/0x14/0x18 (never mcore 0x24..0x30).
-    if (q->msgram[QMP_DESC_MCORE_LINK_STATE_OFF / 4u] == QMP_STATE_UP &&
-        q->msgram[QMP_DESC_UCORE_LINK_STATE_OFF / 4u] != QMP_STATE_UP) {
+    // Exact Linux qcom_aoss.c AOP responder behavior:
+    //   - Responds to UCORE_LINK_ACK (0x10) + MCORE_LINK_STATE (0x24) by setting MCORE_LINK_ACK (0x28)
+    //   - Responds to MCORE_CH_STATE (0x2C) by setting UCORE_CH_STATE (0x14) + MCORE_CH_ACK (0x30)
+    if (q->msgram[QMP_DESC_UCORE_LINK_ACK_OFF / 4u] == QMP_STATE_UP &&
+        q->msgram[QMP_DESC_MCORE_LINK_STATE_OFF / 4u] == QMP_STATE_UP &&
+        q->msgram[QMP_DESC_MCORE_LINK_ACK_OFF / 4u] != QMP_STATE_UP) {
         q->msgram[QMP_DESC_UCORE_LINK_STATE_OFF / 4u] = QMP_STATE_UP;
-        q->msgram[QMP_DESC_UCORE_LINK_ACK_OFF / 4u] = QMP_STATE_UP;
+        q->msgram[QMP_DESC_MCORE_LINK_ACK_OFF / 4u] = QMP_STATE_UP;
     }
     if (q->msgram[QMP_DESC_MCORE_CH_STATE_OFF / 4u] == QMP_STATE_UP &&
-        q->msgram[QMP_DESC_UCORE_CH_STATE_OFF / 4u] != QMP_STATE_UP) {
+        (q->msgram[QMP_DESC_UCORE_CH_STATE_OFF / 4u] != QMP_STATE_UP ||
+         q->msgram[QMP_DESC_MCORE_CH_ACK_OFF / 4u] != QMP_STATE_UP)) {
         q->msgram[QMP_DESC_UCORE_CH_STATE_OFF / 4u] = QMP_STATE_UP;
-        q->msgram[QMP_DESC_UCORE_CH_ACK_OFF / 4u] = QMP_STATE_UP;
+        q->msgram[QMP_DESC_MCORE_CH_ACK_OFF / 4u] = QMP_STATE_UP;
     }
     uint32_t len = q->msgram[q->mbox_off / 4u];
     if (len > 0u && len <= QMP_MSG_MAX_LEN) {
@@ -725,38 +729,55 @@ static void test_hwlock_qmp_and_smp2p(void)
     msgram[QMP_DESC_MCORE_MBOX_SIZE_OFF / 4u] = 0x60u;
     msgram[QMP_DESC_MCORE_MBOX_OFF / 4u] = 0x40u;
 
-    // Cold start (m_link=0, m_ch=0): APPS writes mcore acks (0x28/0x30), AOP writes ucore (0x0C/0x10/0x14/0x18)
+    // Cold start (m_link=0, m_ch=0): APPS writes UCORE_*_ACK (0x10/0x18) + MCORE_*_STATE (0x24/0x2C),
+    // AOP writes MCORE_*_ACK (0x28/0x30) + UCORE_*_STATE (0x0C/0x14).
+    msgram[QMP_DESC_UCORE_LINK_STATE_OFF / 4u] = QMP_STATE_UP;
     assert(sm8250_qmp_send_adsp_load_state(msgram, ipcc, 1, mock_qmp_aop_delay, &qctx, 8u) == LPASS_OK);
+    assert(msgram[QMP_DESC_UCORE_LINK_STATE_OFF / 4u] == QMP_STATE_UP);
+    assert(msgram[QMP_DESC_UCORE_LINK_ACK_OFF / 4u] == QMP_STATE_UP);
+    assert(msgram[QMP_DESC_MCORE_LINK_STATE_OFF / 4u] == QMP_STATE_UP);
     assert(msgram[QMP_DESC_MCORE_LINK_ACK_OFF / 4u] == QMP_STATE_UP);
     assert(msgram[QMP_DESC_MCORE_CH_STATE_OFF / 4u] == QMP_STATE_UP);
+    assert(msgram[QMP_DESC_UCORE_CH_STATE_OFF / 4u] == QMP_STATE_UP);
     assert(msgram[QMP_DESC_MCORE_CH_ACK_OFF / 4u] == QMP_STATE_UP);
+    assert(msgram[QMP_DESC_UCORE_CH_ACK_OFF / 4u] == QMP_STATE_UP);
     assert(qctx.captured_len == 56u);
     assert(strcmp(qctx.captured_msg, "{class: image, res: load_state, name: adsp, val: on}") == 0);
     assert(ipcc[SM8250_IPCC_REG_SEND_ID / 4u] == ((SM8250_IPCC_CLIENT_AOP << 16) | SM8250_IPCC_SIGNAL_QMP));
 
-    // Already fully open (all 6 words UP): sends directly without re-handshaking
+    // Already fully open (all 8 words UP): sends directly without re-handshaking
     assert(sm8250_qmp_send_adsp_load_state(msgram, ipcc, 0, mock_qmp_aop_delay, &qctx, 8u) == LPASS_OK);
     assert(strcmp(qctx.captured_msg, "{class: image, res: load_state, name: adsp, val: off}") == 0);
 
     // UEFI closed channel (QMP_STATE_DOWN = 0xFFFF0000): must NOT skip handshake; must re-open cleanly
     msgram[QMP_DESC_MCORE_LINK_STATE_OFF / 4u] = QMP_STATE_DOWN;
+    msgram[QMP_DESC_MCORE_LINK_ACK_OFF / 4u] = QMP_STATE_DOWN;
     msgram[QMP_DESC_MCORE_CH_STATE_OFF / 4u] = QMP_STATE_DOWN;
-    msgram[QMP_DESC_UCORE_LINK_STATE_OFF / 4u] = QMP_STATE_DOWN;
+    msgram[QMP_DESC_MCORE_CH_ACK_OFF / 4u] = QMP_STATE_DOWN;
+    msgram[QMP_DESC_UCORE_LINK_ACK_OFF / 4u] = QMP_STATE_DOWN;
     msgram[QMP_DESC_UCORE_CH_STATE_OFF / 4u] = QMP_STATE_DOWN;
+    msgram[QMP_DESC_UCORE_CH_ACK_OFF / 4u] = QMP_STATE_DOWN;
     qctx.captured_len = 0u;
     assert(sm8250_qmp_send_adsp_load_state(msgram, ipcc, 1, mock_qmp_aop_delay, &qctx, 8u) == LPASS_OK);
+    assert(msgram[QMP_DESC_UCORE_LINK_ACK_OFF / 4u] == QMP_STATE_UP);
     assert(msgram[QMP_DESC_MCORE_LINK_STATE_OFF / 4u] == QMP_STATE_UP);
+    assert(msgram[QMP_DESC_MCORE_LINK_ACK_OFF / 4u] == QMP_STATE_UP);
     assert(msgram[QMP_DESC_MCORE_CH_STATE_OFF / 4u] == QMP_STATE_UP);
+    assert(msgram[QMP_DESC_UCORE_CH_STATE_OFF / 4u] == QMP_STATE_UP);
+    assert(msgram[QMP_DESC_MCORE_CH_ACK_OFF / 4u] == QMP_STATE_UP);
+    assert(msgram[QMP_DESC_UCORE_CH_ACK_OFF / 4u] == QMP_STATE_UP);
     assert(qctx.captured_len == 56u);
 
-    // Unresponsive AOP with QMP_STATE_DOWN: must fail LPASS_ERR_STATE without touching mbox_off or ucore words
+    // Unresponsive AOP with QMP_STATE_DOWN: must fail LPASS_ERR_STATE without touching AOP-owned ACKs or mbox_off
     msgram[QMP_DESC_MCORE_LINK_STATE_OFF / 4u] = QMP_STATE_DOWN;
     msgram[QMP_DESC_UCORE_LINK_STATE_OFF / 4u] = QMP_STATE_DOWN;
-    msgram[QMP_DESC_UCORE_LINK_ACK_OFF / 4u] = 0x12345678u;
+    msgram[QMP_DESC_MCORE_LINK_ACK_OFF / 4u] = 0x12345678u;
     msgram[0x40u / 4u] = 0u;
     qctx.unresponsive = 1;
     assert(sm8250_qmp_send_adsp_load_state(msgram, ipcc, 1, mock_qmp_aop_delay, &qctx, 4u) == LPASS_ERR_STATE);
-    assert(msgram[QMP_DESC_UCORE_LINK_ACK_OFF / 4u] == 0x12345678u);
+    assert(msgram[QMP_DESC_UCORE_LINK_ACK_OFF / 4u] == QMP_STATE_UP);
+    assert(msgram[QMP_DESC_MCORE_LINK_ACK_OFF / 4u] == 0x12345678u);
+    assert(msgram[QMP_DESC_UCORE_LINK_STATE_OFF / 4u] == QMP_STATE_DOWN);
     assert(msgram[0x40u / 4u] == 0u);
     qctx.unresponsive = 0;
 
@@ -796,6 +817,93 @@ static void test_hwlock_qmp_and_smp2p(void)
     put_le32(&smp[20 + 16], SM8250_SMP2P_BIT_READY | SM8250_SMP2P_BIT_HANDOVER);
     assert(sm8250_smp2p_read_bits(part, sizeof(part), SMEM_ITEM_SMP2P_ADSP_IN, &bits) == LPASS_OK);
     assert(bits == (SM8250_SMP2P_BIT_READY | SM8250_SMP2P_BIT_HANDOVER));
+
+    // 4. Outbound SMP2P item 443 (SMEM_ITEM_SMP2P_ADSP_OUT, 340B) layout verification
+    uint8_t part_out[1024];
+    memset(part_out, 0, sizeof(part_out));
+    put_le32(&part_out[0], SMEM_PART_MAGIC);
+    put_le16(&part_out[4], SMEM_HOST_APPS);
+    put_le16(&part_out[6], SMEM_HOST_ADSP);
+    put_le32(&part_out[8], sizeof(part_out));
+    put_le32(&part_out[12], 32u); // free_uncached
+
+    uint32_t out_off = 0u, out_sz = 0u;
+    assert(sm8250_smp2p_init_outbound(part_out, sizeof(part_out), SMEM_ITEM_SMP2P_ADSP_OUT,
+                                      SMEM_HOST_APPS, SMEM_HOST_ADSP, &out_off, &out_sz) == LPASS_OK);
+    assert(out_sz == SM8250_SMP2P_ITEM_SIZE && out_sz == 340u);
+
+    uint32_t find_off = 0u, find_sz = 0u;
+    assert(sm8250_smem_find_item(part_out, sizeof(part_out), SMEM_ITEM_SMP2P_ADSP_OUT,
+                                 &find_off, &find_sz) == LPASS_OK);
+    assert(find_off == out_off && find_sz == 340u);
+
+    const uint8_t *smp_out = part_out + out_off;
+    assert(get_le32(&smp_out[0]) == SM8250_SMP2P_MAGIC);
+    assert(smp_out[4] == 1u); // version = 1
+    assert(smp_out[5] == 0u && smp_out[6] == 0u && smp_out[7] == 0u); // features = 0
+    assert(get_le16(&smp_out[8]) == SMEM_HOST_APPS);
+    assert(get_le16(&smp_out[10]) == SMEM_HOST_ADSP);
+    assert(get_le16(&smp_out[12]) == 16u); // total_entries = 16
+    assert(get_le16(&smp_out[14]) == 1u);  // valid_entries = 1
+    assert(get_le32(&smp_out[16]) == 0u);  // flags = 0
+    assert(strcmp((const char *)&smp_out[20], "master-kernel") == 0);
+    assert(get_le32(&smp_out[20 + 16]) == 0u); // entry[0].value = 0
+
+    // Idempotency: re-calling must not clobber existing entry[0].value
+    put_le32(&part_out[out_off + 20 + 16], 0x5Au);
+    uint32_t out_off2 = 0u, out_sz2 = 0u;
+    assert(sm8250_smp2p_init_outbound(part_out, sizeof(part_out), SMEM_ITEM_SMP2P_ADSP_OUT,
+                                      SMEM_HOST_APPS, SMEM_HOST_ADSP, &out_off2, &out_sz2) == LPASS_OK);
+    assert(out_off2 == out_off && out_sz2 == 340u);
+    assert(get_le32(&part_out[out_off + 20 + 16]) == 0x5Au);
+
+    // 5. RPMh ARC rail voting (lcx.lvl, lmx.lvl) + best-effort "xo.lvl" VRM enable (addr+0x4, data=1)
+    uint8_t cmd_db[512];
+    memset(cmd_db, 0, sizeof(cmd_db));
+    put_le32(&cmd_db[4], 0x0C0330DBu); // cmd-db magic
+    // Section 0 (ARC, slv_id=3): hdr_off=0, data_off=96, cnt=2
+    put_le16(&cmd_db[8 + 0], 3u);
+    put_le16(&cmd_db[8 + 2], 0u);
+    put_le16(&cmd_db[8 + 4], 96u);
+    put_le16(&cmd_db[8 + 6], 2u);
+    // Entry 0: "lcx.lvl" @ addr=0x30000, aux_len=8, aux_off=0
+    memcpy(&cmd_db[144 + 0], "lcx.lvl", 7u);
+    put_le32(&cmd_db[144 + 16], 0x30000u);
+    put_le16(&cmd_db[144 + 20], 8u);
+    put_le16(&cmd_db[144 + 22], 0u);
+    // Entry 1: "lmx.lvl" @ addr=0x30040, aux_len=8, aux_off=0
+    memcpy(&cmd_db[144 + 24], "lmx.lvl", 7u);
+    put_le32(&cmd_db[144 + 24 + 16], 0x30040u);
+    put_le16(&cmd_db[144 + 24 + 20], 8u);
+    put_le16(&cmd_db[144 + 24 + 22], 0u);
+    // Aux table at 144 + 96 = 240: {0x40, 0x80, 0x100, 0x180} -> target 0x180 selects index 3
+    put_le16(&cmd_db[240 + 0], 0x0040u);
+    put_le16(&cmd_db[240 + 2], 0x0080u);
+    put_le16(&cmd_db[240 + 4], 0x0100u);
+    put_le16(&cmd_db[240 + 6], 0x0180u);
+
+    uint32_t rsc[0x1000u / 4u];
+    memset(rsc, 0, sizeof(rsc));
+    rsc[(0x0D00u + 0x18u) / 4u] = 1u; // TCS0 idle
+    rsc[(0x0D00u + 0x04u) / 4u] = 1u; // TCS0 IRQ done
+
+    // Without "xo.lvl": succeeds and last AMC write is lmx.lvl (0x30040, level 3)
+    assert(sm8250_lpass_vote_arc_rails(cmd_db, sizeof(cmd_db), rsc,
+                                       SM8250_LPASS_ARC_CORNER_TURBO, NULL, NULL) == LPASS_OK);
+    assert(rsc[(0x0D00u + 0x34u) / 4u] == 0x30040u);
+    assert(rsc[(0x0D00u + 0x38u) / 4u] == 3u);
+
+    // Add Section 1 (VRM, slv_id=4) with "xo.lvl" @ addr=0x40000 -> votes addr+0x4 (0x40004), data=1
+    put_le16(&cmd_db[8 + 16 + 0], 4u);
+    put_le16(&cmd_db[8 + 16 + 2], 48u);
+    put_le16(&cmd_db[8 + 16 + 4], 96u);
+    put_le16(&cmd_db[8 + 16 + 6], 1u);
+    memcpy(&cmd_db[144 + 48], "xo.lvl", 6u);
+    put_le32(&cmd_db[144 + 48 + 16], 0x40000u);
+    assert(sm8250_lpass_vote_arc_rails(cmd_db, sizeof(cmd_db), rsc,
+                                       SM8250_LPASS_ARC_CORNER_TURBO, NULL, NULL) == LPASS_OK);
+    assert(rsc[(0x0D00u + 0x34u) / 4u] == 0x40004u);
+    assert(rsc[(0x0D00u + 0x38u) / 4u] == 1u);
 
     printf("PASS: test_hwlock_qmp_and_smp2p\n");
 }

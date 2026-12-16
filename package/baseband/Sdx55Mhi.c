@@ -158,7 +158,7 @@ int sdx55_mhi_init(struct sdx55_mhi_modem *dev, const struct sdx55_bus_ops *ops,
 
     memset(dev, 0, sizeof(*dev));
     dev->ops = ops;
-    dev->mhi_base = mhi_base ? mhi_base : SDX55_DEFAULT_MHI_BASE;
+    dev->mhi_base = mhi_base;
     dev->mhi_ver = bar0_rd32(dev, dev->mhi_base + SDX55_MHI_VER_OFF);
     if (dev->mhi_ver == 0xFFFFFFFFu || dev->mhi_ver == 0u) {
         return SDX55_ERR_IO;
@@ -173,6 +173,10 @@ int sdx55_mhi_init(struct sdx55_mhi_modem *dev, const struct sdx55_bus_ops *ops,
 
     if (dev->bhi_base != 0u && dev->bhi_base != 0xFFFFFFFFu) {
         dev->exec_env = (enum sdx55_mhi_ee)bar0_rd32(dev, dev->bhi_base + SDX55_BHI_EXECENV_OFF);
+    }
+    uint32_t init_st = bar0_rd32(dev, dev->mhi_base + SDX55_MHI_STATUS_OFF);
+    if (init_st != 0xFFFFFFFFu) {
+        dev->mhi_state = (enum sdx55_mhi_state)((init_st & SDX55_MHI_STATUS_STATE_MASK) >> SDX55_MHI_STATUS_STATE_SHIFT);
     }
 
     int rc = ops->dma_alloc(ops->ctx, SDX55_MHI_MAX_CHANNELS * sizeof(struct sdx55_mhi_chan_ctxt),
@@ -314,7 +318,12 @@ int sdx55_mhi_reset_and_ready(struct sdx55_mhi_modem *dev) {
         }
         delay_ms(dev, 5u);
     }
-    if (!ready_ok) return SDX55_ERR_TIMEOUT;
+    if (!ready_ok) {
+        if (st != 0xFFFFFFFFu) {
+            dev->mhi_state = (enum sdx55_mhi_state)((st & SDX55_MHI_STATUS_STATE_MASK) >> SDX55_MHI_STATUS_STATE_SHIFT);
+        }
+        return SDX55_ERR_TIMEOUT;
+    }
 
     // Re-read CHDBOFF/ERDBOFF after MHI_STATUS_READY so doorbell bases reflect post-AMSS BAR0 offsets.
     uint32_t chdboff = bar0_rd32(dev, dev->mhi_base + SDX55_MHI_CHDBOFF_OFF);
@@ -402,6 +411,9 @@ int sdx55_mhi_reset_and_ready(struct sdx55_mhi_modem *dev) {
             return SDX55_ERR_STATE;
         }
         delay_ms(dev, 5u);
+    }
+    if (st != 0xFFFFFFFFu) {
+        dev->mhi_state = (enum sdx55_mhi_state)((st & SDX55_MHI_STATUS_STATE_MASK) >> SDX55_MHI_STATUS_STATE_SHIFT);
     }
     return SDX55_ERR_TIMEOUT;
 }

@@ -54,6 +54,7 @@ extern "C" volatile uint32_t enuma_audio_hal_diag[6] __attribute__((weak_import)
 extern "C" int enuma_audio_retry_lpass(void) __attribute__((weak_import));
 extern "C" int enuma_audio_play_test_tone(uint32_t freq_hz, uint32_t duration_ms) __attribute__((weak_import));
 extern "C" void enuma_audio_get_pil_diag(uint32_t out_pil[4]) __attribute__((weak_import));
+extern "C" char enuma_audio_adsp_crash[128] __attribute__((weak_import));
 extern "C" void enuma_rtc_get_diag(struct enuma_rtc_diag_snap *out) __attribute__((weak_import));
 extern "C" int enuma_rtc_set_utc(long new_secs) __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_gpu_coherent_diag __attribute__((weak_import));
@@ -938,7 +939,7 @@ static uint32_t g_fps_reset_idle = 0u;
 // Static BSS scratch buffers for COM4 autotest (zero kernel stack bloat).
 static uint64_t g_snap_pas[4096];
 static uint8_t  g_snap_row_bgra[10240];
-static uint16_t g_snap_row_rgb565[640];
+static uint16_t g_snap_preview_buf[400u * 640u];
 static uint8_t  g_vfs_buf[4096];
 
 static const char *skip_spaces(const char *p)
@@ -1220,13 +1221,13 @@ static void handle_snap_cmd(UsbCdcContext *c, const char *args)
         const uint32_t out_h = h / 4u;
         const uint32_t out_stride = out_w * 2u;
         const uint32_t payload_bytes = out_stride * out_h;
-        if (out_w == 0u || out_h == 0u || out_w > 640u) {
+        if (out_w == 0u || out_h == 0u || out_w > 640u || (out_w * out_h) > (400u * 640u)) {
             rdr.release();
             (void)tx_write_str(c, "ERR_SNAP_GEOM\n");
             return;
         }
-        // Pass 1: compute CRC32 row-by-row with zero extra allocation.
-        uint32_t crc = 0u;
+        // Single-pass capture into static BSS preview buffer so live clock/animation
+        // redraws can never cause a mid-frame CRC32 mismatch.
         for (uint32_t ry = 0u; ry < out_h; ++ry) {
             const uint64_t row_off = static_cast<uint64_t>(ry * 4u) * static_cast<uint64_t>(stride);
             if (!rdr.read_range(row_off, g_snap_row_bgra, stride)) {
@@ -1235,33 +1236,22 @@ static void handle_snap_cmd(UsbCdcContext *c, const char *args)
                 return;
             }
             const size_t px = enuma_autotest_downsample_bgra_to_rgb565_row(
-                g_snap_row_bgra, w, stride, g_snap_row_rgb565, 640u);
+                g_snap_row_bgra, w, stride, &g_snap_preview_buf[ry * out_w], out_w);
             if (px != out_w) {
                 rdr.release();
                 (void)tx_write_str(c, "ERR_SNAP_DS\n");
                 return;
             }
-            crc = enuma_autotest_crc32_update(
-                crc, reinterpret_cast<const uint8_t *>(g_snap_row_rgb565), out_stride);
         }
+        const uint8_t *payload_ptr = reinterpret_cast<const uint8_t *>(g_snap_preview_buf);
+        const uint32_t crc = enuma_autotest_crc32(payload_ptr, payload_bytes);
         struct enuma_snap_hdr hdr;
         uint8_t wire_hdr[32];
         enuma_autotest_snap_hdr_init(&hdr, out_w, out_h, out_stride,
                                      ENUMA_SNAP_FMT_RGB565, payload_bytes, crc);
         enuma_autotest_snap_hdr_encode(&hdr, wire_hdr);
-        if (tx_write_all(c, wire_hdr, sizeof(wire_hdr)) != 0) {
-            rdr.release();
-            return;
-        }
-        // Pass 2: stream downsampled rows over bulk IN.
-        for (uint32_t ry = 0u; ry < out_h; ++ry) {
-            const uint64_t row_off = static_cast<uint64_t>(ry * 4u) * static_cast<uint64_t>(stride);
-            if (!rdr.read_range(row_off, g_snap_row_bgra, stride))
-                break;
-            (void)enuma_autotest_downsample_bgra_to_rgb565_row(
-                g_snap_row_bgra, w, stride, g_snap_row_rgb565, 640u);
-            if (tx_write_all(c, reinterpret_cast<const uint8_t *>(g_snap_row_rgb565), out_stride) != 0)
-                break;
+        if (tx_write_all(c, wire_hdr, sizeof(wire_hdr)) == 0) {
+            (void)tx_write_all(c, payload_ptr, payload_bytes);
         }
     } else {
         const uint32_t payload_bytes = stride * h;
@@ -1696,6 +1686,10 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
                 snprintf(line, sizeof(line),
                          "AUDIO_PIL sub=%u r0=0x%x r1=0x%x smp2p=0x%x\r\n",
                          pil[0], pil[1], pil[2], pil[3]);
+                tx_enqueue_str(c, line);
+            }
+            if (&enuma_audio_adsp_crash && enuma_audio_adsp_crash[0] != '\0') {
+                snprintf(line, sizeof(line), "AUDIO_CRASH %.127s\r\n", enuma_audio_adsp_crash);
                 tx_enqueue_str(c, line);
             }
         } else {
