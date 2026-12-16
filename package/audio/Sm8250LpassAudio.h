@@ -147,9 +147,11 @@ extern "C" {
 #define APR_PKT_VER                     0x0u
 #define APR_HDR_SIZE                    20u
 #define APR_HDR_LEN_WORDS               (APR_HDR_SIZE / 4u)
-#define APR_MSG_TYPE_SEQ_CMD            0x0u
-#define APR_MSG_TYPE_EVENT              0x1u
-#define APR_MSG_TYPE_CMD_RSP            0x2u
+// Linux include/linux/soc/qcom/apr.h exact message types
+#define APR_MSG_TYPE_EVENT              0x0u
+#define APR_MSG_TYPE_CMD_RSP            0x1u
+#define APR_MSG_TYPE_SEQ_CMD            0x2u
+#define APR_MSG_TYPE_NSEQ_CMD           0x3u
 
 #define APR_DOMAIN_ADSP                 0x04u
 #define APR_DOMAIN_APPS                 0x05u

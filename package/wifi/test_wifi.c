@@ -1885,13 +1885,26 @@ static void test_phase_b_ce_srng_htc_wmi_tlv(void) {
     assert(((ce0_descs[1].buffer_addr_high >> 16) & 0xFFFFu) == 20u);
 
     // 3. ath11k WMI-TLV command encoding validation.
-    uint8_t tlv_cmd[256];
+    uint8_t tlv_cmd[512];
     size_t tlv_len = 0u;
     assert(qca6390_wmi_tlv_encode_init(tlv_cmd, sizeof(tlv_cmd), &tlv_len, 1u) == QCA6390_OK);
-    assert(tlv_len == 88u);
+    assert(tlv_len == 332u);
     assert(get_u32_le_test(tlv_cmd + 0u) == WMI_INIT_CMDID);
-    assert(get_u32_le_test(tlv_cmd + 4u) == (((uint32_t)WMITLV_TAG_STRUCT_INIT_CMD << 16) | 8u));
-    assert((get_u32_le_test(tlv_cmd + 16u) >> 16) == WMITLV_TAG_STRUCT_RESOURCE_CONFIG);
+    assert(WMITLV_TAG_STRUCT_INIT_CMD == 0x004Cu);
+    assert(WMITLV_TAG_STRUCT_RESOURCE_CONFIG == 0x004Du);
+    assert(WMITLV_TAG_ARRAY_STRUC == 0x0012u);
+    assert(get_u32_le_test(tlv_cmd + 4u) == (((uint32_t)WMITLV_TAG_STRUCT_INIT_CMD << 16) | 28u));
+    for (size_t z = 8u; z < 36u; ++z) {
+        assert(tlv_cmd[z] == 0u);
+    }
+    assert(get_u32_le_test(tlv_cmd + 36u) == (((uint32_t)WMITLV_TAG_STRUCT_RESOURCE_CONFIG << 16) | 288u));
+    assert(get_u32_le_test(tlv_cmd + 40u + 0u) == 16u);      // num_vdevs
+    assert(get_u32_le_test(tlv_cmd + 40u + 4u) == 16u);      // num_peers
+    assert(get_u32_le_test(tlv_cmd + 40u + 48u) == 100u);    // rx_timeout_pri[3]
+    assert(get_u32_le_test(tlv_cmd + 40u + 112u) == 0x400u); // num_msdu_desc
+    assert(get_u32_le_test(tlv_cmd + 40u + 168u) == 0x20u);  // flag1 = BIT(5)
+    assert(get_u32_le_test(tlv_cmd + 40u + 208u) == 1u);     // use_pdev_id
+    assert(get_u32_le_test(tlv_cmd + 328u) == (((uint32_t)WMITLV_TAG_ARRAY_STRUC << 16) | 0u));
 
     const uint8_t mac[6] = { 0x02, 0x82, 0x50, 0x63, 0x90, 0x01 };
     assert(qca6390_wmi_tlv_encode_vdev_create(tlv_cmd, sizeof(tlv_cmd), &tlv_len, 0u, mac) == QCA6390_OK);

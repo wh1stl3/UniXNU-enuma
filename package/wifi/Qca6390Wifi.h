@@ -284,17 +284,17 @@ enum qca6390_qmi_state {
 #define WMI_PEER_DELETE_CMDID           0x6002u
 #define WMI_PEER_ASSOC_CMDID            0x600Cu
 
-// ath11k WMI-TLV tags (drivers/net/wireless/ath/ath11k/wmi.h).
-#define WMITLV_TAG_STRUCT_START_SCAN_CMD  0x0017u
-#define WMITLV_TAG_ARRAY_UINT32           0x001Cu
-#define WMITLV_TAG_ARRAY_STRUC            0x001Eu
-#define WMITLV_TAG_ARRAY_BYTE             0x001Fu
-#define WMITLV_TAG_STRUCT_INIT_CMD        0x002Bu
-#define WMITLV_TAG_STRUCT_RESOURCE_CONFIG 0x002Cu
+// ath11k WMI-TLV tags (drivers/net/wireless/ath/ath11k/wmi.h, enum wmi_tlv_tag).
+#define WMITLV_TAG_ARRAY_UINT32           0x0010u
+#define WMITLV_TAG_ARRAY_BYTE             0x0011u
+#define WMITLV_TAG_ARRAY_STRUC            0x0012u
+#define WMITLV_TAG_STRUCT_MGMT_RX_HDR     0x002Cu
 #define WMITLV_TAG_STRUCT_READY_EVENT     0x0031u
 #define WMITLV_TAG_STRUCT_SCAN_EVENT      0x0032u
-#define WMITLV_TAG_STRUCT_VDEV_CREATE_CMD 0x0046u
-#define WMITLV_TAG_STRUCT_MGMT_RX_HDR     0x004Cu
+#define WMITLV_TAG_STRUCT_INIT_CMD        0x004Cu
+#define WMITLV_TAG_STRUCT_RESOURCE_CONFIG 0x004Du
+#define WMITLV_TAG_STRUCT_START_SCAN_CMD  0x004Fu
+#define WMITLV_TAG_STRUCT_VDEV_CREATE_CMD 0x0058u
 
 #define QCA6390_WMI_CIPHER_NONE         0u
 #define QCA6390_WMI_CIPHER_CCMP_128     4u

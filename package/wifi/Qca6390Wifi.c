@@ -2041,38 +2041,49 @@ int qca6390_wmi_encode_init(uint8_t *buf, size_t cap, size_t *out_len, uint32_t 
 
 int qca6390_wmi_tlv_encode_init(uint8_t *buf, size_t cap, size_t *out_len, uint32_t abi_ver) {
     (void)abi_ver;
-    const size_t total = 4u + 12u + 68u + 4u;
+    const size_t total = 4u + (4u + 28u) + (4u + 288u) + 4u; // 332 bytes
     if (!buf || !out_len || cap < total) return QCA6390_ERR_PARAM;
     memset(buf, 0, total);
     size_t pos = 0u;
     put_le32(buf + pos, WMI_INIT_CMDID);
     pos += 4u;
 
-    // WMITLV_TAG_STRUCT_INIT_CMD (8B payload: tlv_res_cfg_present, num_host_mem_chunks)
-    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_STRUCT_INIT_CMD, 8u);
-    pos += 4u;
-    put_le32(buf + pos + 0u, 1u);       // tlv_res_cfg_present
-    put_le32(buf + pos + 4u, 0u);       // num_host_mem_chunks
-    pos += 8u;
+    // WMITLV_TAG_STRUCT_INIT_CMD (28B zeroed: struct wmi_abi_version[6] = 24B + num_host_mem_chunks = 0)
+    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_STRUCT_INIT_CMD, 28u);
+    pos += 4u + 28u;
 
-    // WMITLV_TAG_STRUCT_RESOURCE_CONFIG (64B payload)
-    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_STRUCT_RESOURCE_CONFIG, 64u);
+    // WMITLV_TAG_STRUCT_RESOURCE_CONFIG (288B payload, ath11k_init_wmi_config_qca6390() defaults)
+    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_STRUCT_RESOURCE_CONFIG, 288u);
     pos += 4u;
-    put_le32(buf + pos + 0u, 4u);       // num_vdevs
-    put_le32(buf + pos + 4u, 32u);      // num_peers
-    put_le32(buf + pos + 16u, 2u);      // num_peer_keys
-    put_le32(buf + pos + 20u, 64u);     // num_tids
-    put_le32(buf + pos + 24u, 16u);     // ast_skid_limit
-    put_le32(buf + pos + 28u, 3u);      // tx_chain_mask (2x2)
-    put_le32(buf + pos + 32u, 3u);      // rx_chain_mask (2x2)
-    put_le32(buf + pos + 36u, 40u);     // rx_timeout_pri[0]
-    put_le32(buf + pos + 40u, 40u);     // rx_timeout_pri[1]
-    put_le32(buf + pos + 44u, 40u);     // rx_timeout_pri[2]
-    put_le32(buf + pos + 48u, 40u);     // rx_timeout_pri[3]
-    put_le32(buf + pos + 52u, 1u);      // rx_decap_mode = Ethernet
-    put_le32(buf + pos + 56u, 4u);      // scan_max_pending_req
-    put_le32(buf + pos + 60u, 3u);      // bmiss_offload_max_vdev
-    pos += 64u;
+    put_le32(buf + pos + 0u,   16u);    // num_vdevs
+    put_le32(buf + pos + 4u,   16u);    // num_peers
+    put_le32(buf + pos + 8u,   3u);     // num_offload_peers
+    put_le32(buf + pos + 12u,  3u);     // num_offload_reorder_buffs
+    put_le32(buf + pos + 16u,  2u);     // num_peer_keys
+    put_le32(buf + pos + 20u,  32u);    // num_tids
+    put_le32(buf + pos + 24u,  16u);    // ast_skid_limit
+    put_le32(buf + pos + 28u,  3u);     // tx_chain_mask
+    put_le32(buf + pos + 32u,  3u);     // rx_chain_mask
+    put_le32(buf + pos + 36u,  40u);    // rx_timeout_pri[0]
+    put_le32(buf + pos + 40u,  40u);    // rx_timeout_pri[1]
+    put_le32(buf + pos + 44u,  40u);    // rx_timeout_pri[2]
+    put_le32(buf + pos + 48u,  100u);   // rx_timeout_pri[3]
+    put_le32(buf + pos + 52u,  1u);     // rx_decap_mode
+    put_le32(buf + pos + 56u,  4u);     // scan_max_pending_req
+    put_le32(buf + pos + 60u,  3u);     // bmiss_offload_max_vdev
+    put_le32(buf + pos + 64u,  3u);     // roam_offload_max_vdev
+    put_le32(buf + pos + 68u,  32u);    // roam_offload_max_ap_profiles
+    put_le32(buf + pos + 108u, 2u);     // gtk_offload_max_vdev
+    put_le32(buf + pos + 112u, 0x400u); // num_msdu_desc
+    put_le32(buf + pos + 116u, 0xAu);   // max_frag_entries
+    put_le32(buf + pos + 120u, 1u);     // num_tdls_vdevs
+    put_le32(buf + pos + 124u, 8u);     // num_tdls_conn_table_entries
+    put_le32(buf + pos + 128u, 2u);     // beacon_tx_offload_max_vdev
+    put_le32(buf + pos + 132u, 0x20u);  // num_multicast_filter_entries
+    put_le32(buf + pos + 136u, 0x16u);  // num_wow_filters
+    put_le32(buf + pos + 168u, 0x20u);  // flag1 = BIT(5)
+    put_le32(buf + pos + 208u, 1u);     // use_pdev_id
+    pos += 288u;
 
     // WMITLV_TAG_ARRAY_STRUC (0 host_mem_chunks)
     wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_ARRAY_STRUC, 0u);

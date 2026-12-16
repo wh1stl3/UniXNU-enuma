@@ -677,7 +677,7 @@ static void wifi_update_htc_diag(const struct qca6390_wifi *dev)
 static void wifi_send_wmi_init(struct qca6390_wifi *dev)
 {
     if (!dev || !dev->htc.ready || g_wmi_init_sent) return;
-    uint8_t wmi_cmd[160];
+    uint8_t wmi_cmd[512];
     size_t wmi_len = 0u;
     if (qca6390_wmi_tlv_encode_init(wmi_cmd, sizeof(wmi_cmd), &wmi_len, 1u) == QCA6390_OK) {
         (void)wifi_send_wmi_cmd(dev, wmi_cmd, wmi_len);
