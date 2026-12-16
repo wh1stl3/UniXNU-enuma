@@ -46,7 +46,7 @@ systemos_volume_uuid = "8846FE78-2910-4297-AF97-D59BB6F8FC16"
 
 [payload]
 volume = "ENUMAESP"
-size_mib = 160
+size_mib = 176
 loader = "firmware"
 title = "UniXNU"
 tools = true

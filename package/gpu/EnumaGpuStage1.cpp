@@ -56,6 +56,7 @@ extern "C" struct NativeAdrenoMetalDiag {
     uint32_t attach_status, inflight, inflight_since_calls, forced_unmaps;
 } native_adreno_metal_diag;
 extern "C" volatile uint32_t native_adreno_mount_fail[4];
+extern "C" volatile uint32_t native_adreno_cp_aperture[4];
 extern "C" volatile uint32_t native_adreno_wc_enabled;
 extern "C" volatile uint32_t native_adreno_io_coherent;
 extern "C" volatile uint32_t enuma_gpu_coherent_diag = 0u;
@@ -1532,8 +1533,65 @@ void gpu_stage1_thread(void *, wait_result_t) {
                                 }
                             }
                             enuma_gpu_coherent_diag = coh_diag;
+                            {
+                                uint32_t tm2_en = 1u;
+                                (void)PE_parse_boot_argn("enuma-gpu-tm2", &tm2_en, sizeof(tm2_en));
+                                if (tm2_en != 0u) {
+                                    auto smc4 = [](uint32_t fnid, uint32_t arginfo,
+                                                   uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
+                                                   int64_t *out_r0, uint64_t *out_r1) {
+                                        for (unsigned tries = 0u; tries < 64u; ++tries) {
+                                            register uint64_t x0 __asm__("x0") = fnid;
+                                            register uint64_t x1 __asm__("x1") = arginfo;
+                                            register uint64_t x2 __asm__("x2") = a0;
+                                            register uint64_t x3 __asm__("x3") = a1;
+                                            register uint64_t x4 __asm__("x4") = a2;
+                                            register uint64_t x5 __asm__("x5") = a3;
+                                            register uint64_t x6 __asm__("x6") = 0u;
+                                            __asm__ volatile("smc #0"
+                                                             : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3),
+                                                               "+r"(x4), "+r"(x5), "+r"(x6)
+                                                             :
+                                                             : "x7", "x8", "x9", "x10", "x11", "x12",
+                                                               "x13", "x14", "x15", "x16", "x17", "memory");
+                                            const int64_t s0 = static_cast<int64_t>(x0);
+                                            if (s0 == 1) {
+                                                // SMCCC_RET_INTERRUPTED: resume with session id in x6.
+                                                a0 = x6;
+                                                continue;
+                                            }
+                                            if (s0 == -12) {
+                                                spin_us(1000u);
+                                                continue;
+                                            }
+                                            if (out_r0) *out_r0 = s0;
+                                            if (out_r1) *out_r1 = x1;
+                                            return;
+                                        }
+                                        if (out_r0) *out_r0 = -12;
+                                        if (out_r1) *out_r1 = 0u;
+                                    };
+                                    int64_t r0 = -1;
+                                    uint64_t r1 = 0u;
+                                    smc4(0x42000601u, 0x01u, 0x02000c1bu, 0u, 0u, 0u, &r0, &r1);
+                                    if (r0 == 0 && r1 != 0u) {
+                                        native_adreno_cp_aperture[0] = static_cast<uint32_t>(r1);
+                                        int64_t set_r0 = -1;
+                                        uint64_t set_r1 = 0u;
+                                        smc4(0x42000c1bu, 0x04u, 0xffff0000u, 0xffffffffu,
+                                             0xffffffffu, 0xffffffffu, &set_r0, &set_r1);
+                                        native_adreno_cp_aperture[1] = static_cast<uint32_t>(set_r0);
+                                    } else {
+                                        native_adreno_cp_aperture[0] = 0x80000000u | static_cast<uint32_t>(r0 & 0xFFFFu);
+                                        native_adreno_cp_aperture[1] = 0xFFFFFFFFu;
+                                    }
+                                }
+                            }
                             rc = native_adreno_publish(vm, &g_submit, &g_ring, &g_clock,
                                                        &g_timer, &g_dev_info, ias, oas);
+                            printf("enuma gpu: cp_aperture avail=0x%x set=0x%x chk=0x%x mode=%u\n",
+                                   native_adreno_cp_aperture[0], native_adreno_cp_aperture[1],
+                                   native_adreno_cp_aperture[2], native_adreno_cp_aperture[3]);
                             enuma_gpu_diag[0] = 10u;
                             enuma_gpu_diag[1] = static_cast<uint32_t>(rc);
                             if (rc == kIOReturnSuccess) {

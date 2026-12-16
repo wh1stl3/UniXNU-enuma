@@ -103,6 +103,9 @@ enum mhi_ee {
 #define QCA6390_MHI_MAX_CHANNELS        128u
 #define QCA6390_MHI_NUM_EVENT_RINGS     2u
 #define QCA6390_MHI_RING_ELEMENTS       32u
+#define QCA6390_MHI_ER0_ELEMENTS        32u
+#define QCA6390_MHI_ER1_ELEMENTS        256u
+#define QCA6390_MHI_IPCR_ELEMENTS       64u
 #define QCA6390_IPCR_RX_BUF_COUNT       8u
 #define QCA6390_IPCR_RX_BUF_SIZE        4096u
 
@@ -168,14 +171,14 @@ enum qca6390_qmi_state {
 #define QCA6390_CE_HTT_RX_PIPE          1u
 
 // MHI control segment layout (32 KiB total; every ring is 4 KiB-aligned >= rlen).
-#define QCA6390_CTRL_SEG_CHAN_OFF       0x0000u   // 128 x 64B = 0x2000 (4 KiB aligned)
-#define QCA6390_CTRL_SEG_EVT_OFF        0x2000u   // 4 x 64B   = 0x0100 (4 KiB aligned)
-#define QCA6390_CTRL_SEG_CMD_CTXT_OFF   0x2100u   // 1 x 64B   = 0x0040 (64B aligned)
+#define QCA6390_CTRL_SEG_CHAN_OFF       0x0000u   // 128 x 44B = 0x1600 (4 KiB aligned)
+#define QCA6390_CTRL_SEG_EVT_OFF        0x2000u   // 2 x 44B   = 0x0058 (4 KiB aligned)
+#define QCA6390_CTRL_SEG_CMD_CTXT_OFF   0x2100u   // 1 x 44B   = 0x002C (64B aligned)
 #define QCA6390_CTRL_SEG_CMD_RING_OFF   0x3000u   // 32 x 16B  = 0x0200 (4 KiB aligned)
 #define QCA6390_CTRL_SEG_EVT0_RING_OFF  0x4000u   // 32 x 16B  = 0x0200 (4 KiB aligned)
-#define QCA6390_CTRL_SEG_EVT1_RING_OFF  0x5000u   // 32 x 16B  = 0x0200 (4 KiB aligned)
-#define QCA6390_CTRL_SEG_IPCR_TX_OFF    0x6000u   // 32 x 16B  = 0x0200 (4 KiB aligned)
-#define QCA6390_CTRL_SEG_IPCR_RX_OFF    0x7000u   // 32 x 16B  = 0x0200 (4 KiB aligned)
+#define QCA6390_CTRL_SEG_EVT1_RING_OFF  0x5000u   // 256 x 16B = 0x1000 (4 KiB aligned)
+#define QCA6390_CTRL_SEG_IPCR_TX_OFF    0x6000u   // 64 x 16B  = 0x0400 (4 KiB aligned)
+#define QCA6390_CTRL_SEG_IPCR_RX_OFF    0x7000u   // 64 x 16B  = 0x0400 (4 KiB aligned)
 #define QCA6390_CTRL_SEG_TOTAL_SIZE     0x8000u   // 32 KiB total
 
 // MHI Channel Context CHCFG bitfields (MHI v1.0).
@@ -203,9 +206,11 @@ enum qca6390_qmi_state {
 #define MHI_EV_TYPE_TX                  0x22u
 #define MHI_EV_TYPE_EE                  0x40u
 #define MHI_EV_CC_SUCCESS               1u
-#define MHI_EV_CC_EOT                   1u
-#define MHI_EV_CC_OVERFLOW              2u
-#define MHI_EV_CC_EOB                   3u
+#define MHI_EV_CC_EOT                   2u
+#define MHI_EV_CC_OVERFLOW              3u
+#define MHI_EV_CC_EOB                   4u
+#define MHI_EV_CC_OOB                   5u
+#define MHI_EV_CC_DB_MODE               6u
 #define MHI_EV_CC_UNDEFINED_ERR         0x10u
 #define MHI_EV_CC_BAD_TRE               0x11u
 
@@ -265,7 +270,8 @@ enum qca6390_qmi_state {
 #define QCA6390_ERR_PROTO               (-71)
 #define QCA6390_ERR_TIMEOUT             (-110)
 
-// MHI v1.0 hardware context layouts (exact 64-byte stride; rbase/rlen/rp/wp start at +0x0C, packed!).
+// MHI v1.0 hardware context layouts (exact 44-byte stride matching Linux drivers/bus/mhi/common.h;
+// rbase/rlen/rp/wp start at +0x0C, packed, NO trailing padding!).
 struct __attribute__((packed, aligned(4))) mhi_chan_ctxt {
     uint32_t chcfg;
     uint32_t chtype;
@@ -274,7 +280,6 @@ struct __attribute__((packed, aligned(4))) mhi_chan_ctxt {
     uint64_t rlen;
     uint64_t rp;
     uint64_t wp;
-    uint32_t rsvd[5];
 };
 
 struct __attribute__((packed, aligned(4))) mhi_event_ctxt {
@@ -285,7 +290,6 @@ struct __attribute__((packed, aligned(4))) mhi_event_ctxt {
     uint64_t rlen;
     uint64_t rp;
     uint64_t wp;
-    uint32_t rsvd[5];
 };
 
 struct __attribute__((packed, aligned(4))) mhi_cmd_ctxt {
@@ -294,7 +298,6 @@ struct __attribute__((packed, aligned(4))) mhi_cmd_ctxt {
     uint64_t rlen;
     uint64_t rp;
     uint64_t wp;
-    uint32_t rsvd1[5];
 };
 
 struct mhi_ring_elem {

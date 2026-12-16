@@ -100,11 +100,19 @@ extern void CFDictionarySetValue(CFMutableDictionaryRef theDict, const void *key
 
 extern uint64_t      mach_absolute_time(void);
 extern kern_return_t mach_timebase_info(mach_timebase_info_data_t *info);
+extern mach_port_t   mach_task_self_;
 
+typedef io_object_t  io_connect_t;
 extern CFMutableDictionaryRef IOServiceMatching(const char *name);
 extern io_service_t  IOServiceGetMatchingService(mach_port_t mainPort, CFDictionaryRef matching);
 extern kern_return_t IORegistryEntrySetCFProperties(io_registry_entry_t entry,
                                                     CFTypeRef properties);
+extern kern_return_t IOServiceOpen(io_service_t service, mach_port_t owningTask,
+                                   uint32_t type, io_connect_t *connect);
+extern kern_return_t IOServiceClose(io_connect_t connect);
+extern kern_return_t IOConnectCallStructMethod(io_connect_t connection, uint32_t selector,
+                                               const void *inputStruct, size_t inputStructCnt,
+                                               void *outputStruct, size_t *outputStructCnt);
 extern kern_return_t IOObjectRelease(io_object_t object);
 
 // ---------------------------------------------------------------------------
@@ -418,9 +426,15 @@ static Float32  gVolumeScalar = 0.75f;  // -16.0 dB default
 static Boolean  gMuted = 0;
 static Boolean  gStreamActive = 1;
 static io_service_t gKernelAudioSvc = 0;
+static io_connect_t gKernelAudioConn = 0;
+
+#define ENUMA_AUDIO_SEL_START_IO      0u
+#define ENUMA_AUDIO_SEL_STOP_IO       1u
+#define ENUMA_AUDIO_SEL_WRITE_PCM_S16 2u
+#define ENUMA_PCM_CHUNK_FRAMES        512u
 
 // ---------------------------------------------------------------------------
-// Kernel EnumaAudioDriver Bridge (IORegistryEntrySetCFProperties)
+// Kernel EnumaAudioDriver Bridge (IORegistryEntrySetCFProperties + IOUserClient)
 // ---------------------------------------------------------------------------
 
 static io_service_t get_kernel_audio_service_locked(void)
@@ -434,6 +448,38 @@ static io_service_t get_kernel_audio_service_locked(void)
     }
     gKernelAudioSvc = IOServiceGetMatchingService(0, matching);
     return gKernelAudioSvc;
+}
+
+static io_connect_t get_kernel_audio_conn_locked(void)
+{
+    io_connect_t conn = __atomic_load_n(&gKernelAudioConn, __ATOMIC_ACQUIRE);
+    if (conn != 0) {
+        return conn;
+    }
+    io_service_t svc = get_kernel_audio_service_locked();
+    if (svc == 0) {
+        return 0;
+    }
+    io_connect_t opened = 0;
+    if (IOServiceOpen(svc, mach_task_self_, 0u, &opened) == 0 && opened != 0) {
+        __atomic_store_n(&gKernelAudioConn, opened, __ATOMIC_RELEASE);
+        return opened;
+    }
+    return 0;
+}
+
+static void kernel_notify_io_locked(Boolean active)
+{
+    io_connect_t conn = get_kernel_audio_conn_locked();
+    if (conn == 0) {
+        return;
+    }
+    uint32_t sel = active ? ENUMA_AUDIO_SEL_START_IO : ENUMA_AUDIO_SEL_STOP_IO;
+    kern_return_t kr = IOConnectCallStructMethod(conn, sel, NULL, 0u, NULL, NULL);
+    if (kr != 0) {
+        __atomic_store_n(&gKernelAudioConn, 0, __ATOMIC_RELEASE);
+        IOServiceClose(conn);
+    }
 }
 
 static void kernel_sync_volume_locked(Float32 scalar)
@@ -1498,6 +1544,9 @@ static OSStatus Enuma_StartIO(AudioServerPlugInDriverRef inDriver,
         }
         gAnchorHostTime = mach_absolute_time();
         gTimestampSeed++;
+        kernel_sync_volume_locked(gVolumeScalar);
+        kernel_sync_mute_locked(gMuted);
+        kernel_notify_io_locked(1);
     }
     gIOClientCount++;
     pthread_mutex_unlock(&gStateLock);
@@ -1514,6 +1563,9 @@ static OSStatus Enuma_StopIO(AudioServerPlugInDriverRef inDriver,
     pthread_mutex_lock(&gStateLock);
     if (gIOClientCount > 0u) {
         gIOClientCount--;
+        if (gIOClientCount == 0u) {
+            kernel_notify_io_locked(0);
+        }
     }
     pthread_mutex_unlock(&gStateLock);
     return kAudioHardwareNoError;
@@ -1594,9 +1646,42 @@ static OSStatus Enuma_DoIOOperation(AudioServerPlugInDriverRef inDriver,
                                     void *ioSecondaryBuffer)
 {
     (void)inDriver; (void)inDeviceObjectID; (void)inStreamObjectID;
-    (void)inClientID; (void)inOperationID; (void)inIOBufferFrameSize;
-    (void)inIOCycleInfo; (void)ioMainBuffer; (void)ioSecondaryBuffer;
-    // PCM mix buffer accepted cleanly; DSP streaming ring will be wired here once adsp.mbn boots.
+    (void)inClientID; (void)inIOCycleInfo; (void)ioSecondaryBuffer;
+    if (inOperationID != kAudioServerPlugInIOOperationWriteMix ||
+        !ioMainBuffer || inIOBufferFrameSize == 0u) {
+        return kAudioHardwareNoError;
+    }
+
+    io_connect_t conn = __atomic_load_n(&gKernelAudioConn, __ATOMIC_ACQUIRE);
+    if (conn == 0) {
+        return kAudioHardwareNoError;
+    }
+
+    const Float32 *src = (const Float32 *)ioMainBuffer;
+    int16_t pcmChunk[ENUMA_PCM_CHUNK_FRAMES * ENUMA_CHANNELS];
+    UInt32 framesRemaining = inIOBufferFrameSize;
+    UInt32 frameOffset = 0u;
+    while (framesRemaining > 0u) {
+        UInt32 chunkFrames = (framesRemaining > ENUMA_PCM_CHUNK_FRAMES)
+                                 ? ENUMA_PCM_CHUNK_FRAMES
+                                 : framesRemaining;
+        UInt32 sampleCount = chunkFrames * ENUMA_CHANNELS;
+        const Float32 *inPtr = src + (size_t)frameOffset * ENUMA_CHANNELS;
+        for (UInt32 i = 0u; i < sampleCount; ++i) {
+            Float32 s = inPtr[i];
+            if (!(s >= -1.0f)) {
+                s = -1.0f;
+            } else if (s > 1.0f) {
+                s = 1.0f;
+            }
+            pcmChunk[i] = (int16_t)(s * 32767.0f);
+        }
+        (void)IOConnectCallStructMethod(conn, ENUMA_AUDIO_SEL_WRITE_PCM_S16,
+                                        pcmChunk, (size_t)sampleCount * sizeof(int16_t),
+                                        NULL, NULL);
+        frameOffset += chunkFrames;
+        framesRemaining -= chunkFrames;
+    }
     return kAudioHardwareNoError;
 }
 

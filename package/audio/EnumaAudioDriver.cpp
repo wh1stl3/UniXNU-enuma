@@ -8,8 +8,10 @@
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOService.h>
+#include <IOKit/IOUserClient.h>
 #include <kern/thread.h>
 #include <libkern/c++/OSBoolean.h>
+#include <libkern/c++/OSData.h>
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSMetaClass.h>
 #include <libkern/c++/OSNumber.h>
@@ -576,6 +578,8 @@ private:
     unsigned m_probedCount = 0;
     int16_t m_volumeDbQ8 = (int16_t)(-12 * 256);
     bool m_muted = true;
+    bool m_ampsPowered = false;
+    uint32_t m_ioActiveCount = 0u;
     static constexpr uint32_t kStreamChunkFrames = 256u;
     int16_t m_tdm8Scratch[kStreamChunkFrames * ENUMA_AUDIO_CHANNELS] = {};
     uint32_t m_streamPeriodIdx = 0u;
@@ -587,20 +591,113 @@ private:
     void publishAudioProperties();
     bool initHardwareAndSmem();
     void pollGlinkResponses(unsigned max_iters);
+    void drainGlinkResponses(unsigned max_iters);
 
 public:
     virtual bool start(IOService *provider) override;
     virtual void stop(IOService *provider) override;
     virtual IOReturn setProperties(OSObject *properties) override;
+    virtual IOReturn newUserClient(task_t owningTask, void *securityID,
+                                   UInt32 type, OSDictionary *properties,
+                                   IOUserClient **handler) override;
 
     int applyVolumeDbQ8(int16_t db_q8);
     int applyMute(bool mute);
+    void setIoActive(bool active);
     int playTestTone(uint32_t freq_hz, uint32_t duration_ms);
     int tryBringupLpass();
     void submitStereoPcm(const int16_t *stereo_in, uint32_t frames);
 };
 
 OSDefineMetaClassAndStructors(EnumaAudioDriver, IOService)
+
+enum {
+    kEnumaAudioSelStartIO      = 0u,
+    kEnumaAudioSelStopIO       = 1u,
+    kEnumaAudioSelWritePcmS16  = 2u,
+};
+
+class EnumaAudioUserClient : public IOUserClient {
+    OSDeclareDefaultStructors(EnumaAudioUserClient)
+
+private:
+    EnumaAudioDriver *m_owner = nullptr;
+    bool m_ioStarted = false;
+
+public:
+    virtual bool start(IOService *provider) override
+    {
+        if (!IOUserClient::start(provider)) {
+            return false;
+        }
+        m_owner = OSDynamicCast(EnumaAudioDriver, provider);
+        return m_owner != nullptr;
+    }
+
+    virtual void stop(IOService *provider) override
+    {
+        if (m_owner && m_ioStarted) {
+            m_ioStarted = false;
+            m_owner->setIoActive(false);
+        }
+        m_owner = nullptr;
+        IOUserClient::stop(provider);
+    }
+
+    virtual IOReturn clientClose() override
+    {
+        if (m_owner && m_ioStarted) {
+            m_ioStarted = false;
+            m_owner->setIoActive(false);
+        }
+        terminate();
+        return kIOReturnSuccess;
+    }
+
+    virtual IOReturn externalMethod(uint32_t selector,
+                                    IOExternalMethodArguments *arguments,
+                                    IOExternalMethodDispatch *dispatch = nullptr,
+                                    OSObject *target = nullptr,
+                                    void *reference = nullptr) override
+    {
+        (void)dispatch;
+        (void)target;
+        (void)reference;
+        if (!m_owner) {
+            return kIOReturnNotAttached;
+        }
+        switch (selector) {
+        case kEnumaAudioSelStartIO:
+            if (!m_ioStarted) {
+                m_ioStarted = true;
+                m_owner->setIoActive(true);
+            }
+            return kIOReturnSuccess;
+        case kEnumaAudioSelStopIO:
+            if (m_ioStarted) {
+                m_ioStarted = false;
+                m_owner->setIoActive(false);
+            }
+            return kIOReturnSuccess;
+        case kEnumaAudioSelWritePcmS16: {
+            if (!arguments || !arguments->structureInput ||
+                arguments->structureInputSize < 4u ||
+                (arguments->structureInputSize & 3u) != 0u ||
+                arguments->structureInputSize > 16384u) {
+                return kIOReturnBadArgument;
+            }
+            const int16_t *pcm = static_cast<const int16_t *>(arguments->structureInput);
+            const uint32_t frames = arguments->structureInputSize / 4u;
+            m_owner->submitStereoPcm(pcm, frames);
+            return kIOReturnSuccess;
+        }
+        default:
+            return kIOReturnUnsupported;
+        }
+    }
+};
+
+OSDefineMetaClassAndStructors(EnumaAudioUserClient, IOUserClient)
 
 static EnumaAudioDriver *g_enumaAudioInstance = nullptr;
 
@@ -746,6 +843,21 @@ void EnumaAudioDriver::pollGlinkResponses(unsigned max_iters)
             IODelay(50);
             continue;
         }
+        if (rc != LPASS_OK) break;
+        if (cmd == GLINK_CMD_TX_DATA && rxLen > 0u) {
+            (void)sm8250_lpass_audio_handle_apr_rx(&m_lpass, rxBuf, rxLen);
+        }
+    }
+}
+
+void EnumaAudioDriver::drainGlinkResponses(unsigned max_iters)
+{
+    if (!m_hw.glink_ready) return;
+    uint8_t rxBuf[256];
+    size_t rxLen = 0;
+    uint16_t cmd = 0;
+    for (unsigned i = 0; i < max_iters; ++i) {
+        int rc = glink_smem_poll_rx(&m_hw.glink, rxBuf, sizeof(rxBuf), &rxLen, &cmd);
         if (rc != LPASS_OK) break;
         if (cmd == GLINK_CMD_TX_DATA && rxLen > 0u) {
             (void)sm8250_lpass_audio_handle_apr_rx(&m_lpass, rxBuf, rxLen);
@@ -921,6 +1033,56 @@ int EnumaAudioDriver::applyMute(bool mute)
     return rc;
 }
 
+void EnumaAudioDriver::setIoActive(bool active)
+{
+    if (!m_lock) return;
+    IOLockLock(m_lock);
+    if (active) {
+        m_ioActiveCount++;
+        if (m_ioActiveCount == 1u && m_lpass.state >= LPASS_STATE_ASM_RUNNING && !m_ampsPowered) {
+            (void)cs35l41_array_set_power(m_amps, 1);
+            (void)cs35l41_array_set_mute(m_amps, m_muted ? 1 : 0);
+            m_ampsPowered = true;
+        }
+    } else {
+        if (m_ioActiveCount > 0u) {
+            m_ioActiveCount--;
+        }
+        if (m_ioActiveCount == 0u && m_ampsPowered) {
+            (void)cs35l41_array_set_mute(m_amps, 1);
+            (void)cs35l41_array_set_power(m_amps, 0);
+            m_ampsPowered = false;
+        }
+    }
+    IOLockUnlock(m_lock);
+}
+
+IOReturn EnumaAudioDriver::newUserClient(task_t owningTask, void *securityID,
+                                         UInt32 type, OSDictionary *properties,
+                                         IOUserClient **handler)
+{
+    (void)properties;
+    if (!handler) {
+        return kIOReturnBadArgument;
+    }
+    EnumaAudioUserClient *client = OSTypeAlloc(EnumaAudioUserClient);
+    if (!client || !client->initWithTask(owningTask, securityID, type)) {
+        OSSafeReleaseNULL(client);
+        return kIOReturnNoMemory;
+    }
+    if (!client->attach(this)) {
+        client->release();
+        return kIOReturnError;
+    }
+    if (!client->start(this)) {
+        client->detach(this);
+        client->release();
+        return kIOReturnError;
+    }
+    *handler = client;
+    return kIOReturnSuccess;
+}
+
 int EnumaAudioDriver::playTestTone(uint32_t freq_hz, uint32_t duration_ms)
 {
     if (!m_lock) return LPASS_ERR_PARAM;
@@ -957,6 +1119,7 @@ int EnumaAudioDriver::playTestTone(uint32_t freq_hz, uint32_t duration_ms)
         } else {
             // AFE BCLK is running -> now power up and unmute CS35L41 amps.
             (void)cs35l41_array_set_power(m_amps, 1);
+            m_ampsPowered = true;
             (void)cs35l41_array_set_mute(m_amps, 0);
             uint32_t chunks = (duration_ms + 19u) / 20u;
             for (uint32_t i = 0; i < chunks; ++i) {
@@ -990,6 +1153,11 @@ void EnumaAudioDriver::submitStereoPcm(const int16_t *stereo_in, uint32_t frames
     }
     if (m_lpass.state >= LPASS_STATE_ASM_RUNNING && m_lpass.pcm_dma_va &&
         m_lpass.pcm_dma_phys != 0ULL && m_lpass.pcm_dma_size >= 2u) {
+        if (!m_ampsPowered) {
+            (void)cs35l41_array_set_power(m_amps, 1);
+            (void)cs35l41_array_set_mute(m_amps, m_muted ? 1 : 0);
+            m_ampsPowered = true;
+        }
         uint32_t offset = 0u;
         while (offset < frames) {
             uint32_t chunk = frames - offset;
@@ -1005,6 +1173,7 @@ void EnumaAudioDriver::submitStereoPcm(const int16_t *stereo_in, uint32_t frames
             }
             offset += chunk;
         }
+        drainGlinkResponses(8u);
         enuma_audio_diag[7] = m_lpass.apr_tx_count;
     }
     IOLockUnlock(m_lock);
@@ -1027,6 +1196,15 @@ IOReturn EnumaAudioDriver::setProperties(OSObject *properties)
     if (OSBoolean *retryBool = OSDynamicCast(OSBoolean, dict->getObject("lpass-retry"))) {
         if (retryBool->getValue()) {
             (void)tryBringupLpass();
+        }
+    }
+    if (OSBoolean *ioBool = OSDynamicCast(OSBoolean, dict->getObject("io-active"))) {
+        setIoActive(ioBool->getValue());
+    }
+    if (OSData *pcmData = OSDynamicCast(OSData, dict->getObject("pcm-s16"))) {
+        uint32_t len = pcmData->getLength();
+        if (len >= 4u && (len & 3u) == 0u && len <= 16384u) {
+            submitStereoPcm(static_cast<const int16_t *>(pcmData->getBytesNoCopy()), len / 4u);
         }
     }
     if (OSBoolean *toneBool = OSDynamicCast(OSBoolean, dict->getObject("test-tone"))) {

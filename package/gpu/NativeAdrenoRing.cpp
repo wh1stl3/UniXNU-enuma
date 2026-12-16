@@ -53,8 +53,9 @@ enum : uint32_t {
     RingWaitRegMem = 0x3c,
     RingWaitWriteEq = 3,
     RingResetWords = 1,
+    RingWaitMemWrites = 0x12,
     RingSmmuTableUpdate = 0x53,
-    RingTableWords = 5,
+    RingTableWords = 7,
     RingMemWrite = 0x3d,
     RingTableSnapshotWords = 6,
     RingTableSnapshotOffset = 128, /* separate cache line from fence/rptr and the postamble */
@@ -207,15 +208,17 @@ IOReturn NativeAdrenoRing::emitPrologue(uint32_t at,bool reset,bool table,uint32
     size_t n=0;
     if(reset) {
         if(table) {
+            n=packet(words,n,RingWaitMemWrites,nullptr,0);
+            if(n)n=packet(words,n,RingWaitForIdle,nullptr,0);
             const uint32_t update[4]={(uint32_t)table_,(uint32_t)(table_>>32),0,0};
-            n=packet(words,n,RingSmmuTableUpdate,update,4);
+            if(n)n=packet(words,n,RingSmmuTableUpdate,update,4);
             if(n && preempt_) {
                 const uint64_t address=fence_iova_+RingTableSnapshotOffset;
                 const uint32_t snapshot[5]={(uint32_t)address,(uint32_t)(address>>32),(uint32_t)table_,(uint32_t)(table_>>32),0};
                 n=packet(words,n,RingMemWrite,snapshot,5);
             }
         }
-        n=packet(words,n,RingWaitForIdle,nullptr,0);
+        if(n)n=packet(words,n,RingWaitForIdle,nullptr,0);
         if(!n)return poison();
     }
     /* A6xx 6-word submit prologue: CACHE_INVALIDATE (0x31), CCU_INVALIDATE_DEPTH (0x18), CCU_INVALIDATE_COLOR (0x19). */

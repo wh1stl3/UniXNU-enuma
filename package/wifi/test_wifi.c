@@ -8,10 +8,15 @@
 #include <stdlib.h>
 #include <string.h>
 
-// Lock critical MHI v1.0, RSC, GCC, CE, BAR0, WMI offsets & struct sizes.
-_Static_assert(sizeof(struct mhi_chan_ctxt) == 64u, "mhi_chan_ctxt must be 64 bytes");
-_Static_assert(sizeof(struct mhi_event_ctxt) == 64u, "mhi_event_ctxt must be 64 bytes");
-_Static_assert(sizeof(struct mhi_cmd_ctxt) == 64u, "mhi_cmd_ctxt must be 64 bytes");
+// Lock critical MHI v1.0, RSC, GCC, CE, BAR0, WMI offsets & struct sizes (Linux drivers/bus/mhi/common.h).
+_Static_assert(sizeof(struct mhi_chan_ctxt) == 44u, "mhi_chan_ctxt must be 44 bytes");
+_Static_assert(sizeof(struct mhi_event_ctxt) == 44u, "mhi_event_ctxt must be 44 bytes");
+_Static_assert(sizeof(struct mhi_cmd_ctxt) == 44u, "mhi_cmd_ctxt must be 44 bytes");
+_Static_assert(offsetof(struct mhi_chan_ctxt, rbase) == 12u, "mhi_chan_ctxt.rbase must be at +0x0C");
+_Static_assert(offsetof(struct mhi_event_ctxt, rbase) == 12u, "mhi_event_ctxt.rbase must be at +0x0C");
+_Static_assert(offsetof(struct mhi_cmd_ctxt, rbase) == 12u, "mhi_cmd_ctxt.rbase must be at +0x0C");
+_Static_assert(MHI_EV_CC_EOT == 2u, "MHI_EV_CC_EOT must be 2");
+_Static_assert(MHI_EV_CC_EOB == 4u, "MHI_EV_CC_EOB must be 4");
 _Static_assert(sizeof(struct mhi_ring_elem) == 16u, "mhi_ring_elem must be 16 bytes");
 _Static_assert(QCA6390_DEFAULT_MHI_BASE == 0x0000u, "QCA6390 BAR0 MHI base must be 0x0000");
 _Static_assert(MHI_CHDBOFF_OFF == 0x0018u, "MHI_CHDBOFF_OFF must be 0x18");
@@ -864,14 +869,14 @@ static void mock_inject_er1_event(struct qca6390_wifi *dev, uint32_t chid, uint6
     ev1[cur_idx].ptr = tre_iova;
     ev1[cur_idx].dword[0] = ((uint32_t)MHI_EV_CC_EOT << 24) | (uint32_t)len;
     ev1[cur_idx].dword[1] = (chid << 24) | ((uint32_t)MHI_EV_TYPE_TX << 16);
-    uint32_t next_idx = (cur_idx + 1u) % QCA6390_MHI_RING_ELEMENTS;
+    uint32_t next_idx = (cur_idx + 1u) % QCA6390_MHI_ER1_ELEMENTS;
     ectxt->rp = ectxt->rbase + (uint64_t)next_idx * sizeof(struct mhi_ring_elem);
 }
 
 static void mock_deliver_ipcr_rx(struct qca6390_wifi *dev, uint32_t *rx_tre_cursor,
                                  const uint8_t *pkt, size_t pkt_len) {
     struct mhi_ring_elem *rx_ring = (struct mhi_ring_elem *)dev->ipcr_rx_ring.cpu;
-    uint32_t tre_idx = (*rx_tre_cursor) % QCA6390_MHI_RING_ELEMENTS;
+    uint32_t tre_idx = (*rx_tre_cursor) % QCA6390_MHI_IPCR_ELEMENTS;
     uint64_t buf_iova = rx_ring[tre_idx].ptr;
     void *buf_cpu = NULL;
     for (uint32_t i = 0u; i < QCA6390_IPCR_RX_BUF_COUNT; ++i) {
@@ -884,7 +889,7 @@ static void mock_deliver_ipcr_rx(struct qca6390_wifi *dev, uint32_t *rx_tre_curs
     memcpy(buf_cpu, pkt, pkt_len);
     uint64_t tre_iova = dev->ipcr_rx_ring.iova + (uint64_t)tre_idx * sizeof(struct mhi_ring_elem);
     mock_inject_er1_event(dev, MHI_CHAN_IPCR_IN, tre_iova, (uint16_t)pkt_len);
-    *rx_tre_cursor = (tre_idx + 1u) % QCA6390_MHI_RING_ELEMENTS;
+    *rx_tre_cursor = (tre_idx + 1u) % QCA6390_MHI_IPCR_ELEMENTS;
 }
 
 static void build_qrtr_new_server(uint8_t *buf, uint32_t src_node, uint32_t svc,
@@ -991,7 +996,7 @@ static void test_ipcr_rx_pool_and_wlfw_step(void) {
     for (unsigned step = 0u; step < 9u; ++step) {
         // Inspect the QRTR DATA request that qca6390_wlfw_step_rx just sent into dev.ipcr_tx_pkt.
         const struct mhi_ring_elem *tx_ring = (const struct mhi_ring_elem *)dev.ipcr_tx_ring.cpu;
-        uint32_t last_tx_idx = (dev.ipcr_tx_wp + QCA6390_MHI_RING_ELEMENTS - 1u) % QCA6390_MHI_RING_ELEMENTS;
+        uint32_t last_tx_idx = (dev.ipcr_tx_wp + QCA6390_MHI_IPCR_ELEMENTS - 1u) % QCA6390_MHI_IPCR_ELEMENTS;
         size_t tx_len = tx_ring[last_tx_idx].dword[0];
         struct qca6390_qrtr_msg tx_msg;
         assert(qca6390_qrtr_parse_packet((const uint8_t *)dev.ipcr_tx_pkt.cpu, tx_len, &tx_msg) == QCA6390_OK);

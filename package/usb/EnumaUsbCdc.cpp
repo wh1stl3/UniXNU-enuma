@@ -89,6 +89,7 @@ extern volatile uint32_t enuma_crash_count __attribute__((weak_import));
 extern volatile uint32_t enuma_gpu_diag2[6] __attribute__((weak_import));
 extern volatile uint32_t enuma_gpu_diag3[6] __attribute__((weak_import));
 extern volatile uint32_t native_adreno_table_switches[8] __attribute__((weak_import));
+extern volatile uint32_t native_adreno_cp_aperture[4] __attribute__((weak_import));
 extern volatile uint32_t native_adreno_recovery[8] __attribute__((weak_import));
 extern volatile uint32_t native_adreno_recovery_fault[5] __attribute__((weak_import));
 }
@@ -1105,6 +1106,13 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
                      native_adreno_table_switches[2], native_adreno_table_switches[3],
                      native_adreno_table_switches[4], native_adreno_table_switches[5],
                      native_adreno_table_switches[6], native_adreno_table_switches[7]);
+            tx_enqueue_str(c, line);
+        }
+        if (&native_adreno_cp_aperture) {
+            snprintf(line, sizeof(line),
+                     "GPU_AP avail=0x%x set=0x%x chk=0x%x mode=%u\r\n",
+                     native_adreno_cp_aperture[0], native_adreno_cp_aperture[1],
+                     native_adreno_cp_aperture[2], native_adreno_cp_aperture[3]);
             tx_enqueue_str(c, line);
         }
         if (&native_adreno_recovery && &native_adreno_recovery_fault) {

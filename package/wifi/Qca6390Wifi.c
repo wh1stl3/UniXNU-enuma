@@ -90,6 +90,10 @@ static void ring_doorbell(const struct qca6390_wifi *dev, uint32_t db_off, uint6
     bar0_wr32(dev, db_off, (uint32_t)(val & 0xFFFFFFFFu));
 }
 
+static uint32_t mhi_er_num_elements(uint32_t er_idx) {
+    return (er_idx == 0u) ? QCA6390_MHI_ER0_ELEMENTS : QCA6390_MHI_ER1_ELEMENTS;
+}
+
 static void mhi_assert_dev_wake(const struct qca6390_wifi *dev) {
     uint32_t wake_db = dev->chdb_base + MHI_DEV_WAKE_DB_INDEX * 8u;
     bar0_wr32(dev, wake_db + 4u, 0u);
@@ -390,18 +394,20 @@ int qca6390_mhi_power_up(struct qca6390_wifi *dev) {
     volatile struct mhi_event_ctxt *ectxt =
         (volatile struct mhi_event_ctxt *)((uint8_t *)dev->ctrl_seg.cpu + CTRL_SEG_EVT_OFF);
     for (uint32_t er = 0; er < QCA6390_MHI_NUM_EVENT_RINGS; ++er) {
+        uint32_t nelem = mhi_er_num_elements(er);
         uint64_t rbase = dev->ctrl_seg.iova + (er == 0u ? CTRL_SEG_EVT0_RING_OFF : CTRL_SEG_EVT1_RING_OFF);
-        uint64_t init_wp = rbase + (uint64_t)(QCA6390_MHI_RING_ELEMENTS - 1u) * sizeof(struct mhi_ring_elem);
-        ectxt[er].intmod = 0u;
+        uint64_t init_wp = rbase + (uint64_t)(nelem - 1u) * sizeof(struct mhi_ring_elem);
+        // Match Linux ath11k_mhi_events_qca6390: ER0 intmod=0 (32 elem), ER1 intmod=1ms (256 elem).
+        ectxt[er].intmod = (er == 0u) ? 0u : (1u << 16);
         ectxt[er].ertype = 1u;
         ectxt[er].msivec = er + 1u;
         ectxt[er].rbase = rbase;
-        ectxt[er].rlen = (uint64_t)QCA6390_MHI_RING_ELEMENTS * sizeof(struct mhi_ring_elem);
+        ectxt[er].rlen = (uint64_t)nelem * sizeof(struct mhi_ring_elem);
         // Must expose free slots (wp = init_wp) before M0 so QCA6390 can post M0/EE events without ER0 overflow SYSERR (0xff05).
         ectxt[er].rp = rbase;
         ectxt[er].wp = init_wp;
         dev->er_rp_idx[er] = 0u;
-        dev->er_wp_idx[er] = QCA6390_MHI_RING_ELEMENTS - 1u;
+        dev->er_wp_idx[er] = nelem - 1u;
     }
 
     // Pre-populate IPCR channel contexts (20=OUT, 21=IN) in CCA BEFORE MHI_CTRL=M0
@@ -476,10 +482,11 @@ int qca6390_mhi_power_up(struct qca6390_wifi *dev) {
             // ER WP was already initialized to (N-1) before M0; compute init_wp from ctrl_seg.iova
             // without touching ectxt[er] (which shares a 64B cache line with device-owned ectxt[er].rp).
             for (uint32_t er = 0; er < QCA6390_MHI_NUM_EVENT_RINGS; ++er) {
+                uint32_t nelem = mhi_er_num_elements(er);
                 uint64_t ring_base = dev->ctrl_seg.iova +
                                      (er == 0u ? CTRL_SEG_EVT0_RING_OFF : CTRL_SEG_EVT1_RING_OFF);
                 uint64_t init_wp = ring_base +
-                                   (uint64_t)(QCA6390_MHI_RING_ELEMENTS - 1u) * sizeof(struct mhi_ring_elem);
+                                   (uint64_t)(nelem - 1u) * sizeof(struct mhi_ring_elem);
                 ring_doorbell(dev, dev->erdb_base + er * 8u, init_wp);
             }
             return QCA6390_OK;
@@ -529,7 +536,7 @@ int qca6390_mhi_setup_ipcr_rings(struct qca6390_wifi *dev) {
         return QCA6390_ERR_IO;
     }
 
-    const size_t ring_bytes = (size_t)QCA6390_MHI_RING_ELEMENTS * sizeof(struct mhi_ring_elem);
+    const size_t ring_bytes = (size_t)QCA6390_MHI_IPCR_ELEMENTS * sizeof(struct mhi_ring_elem);
     // Place IPCR transfer rings inside ctrl_seg so they lie strictly within [MHICTRLBASE, MHICTRLLIMIT].
     dev->ipcr_tx_ring.cpu = (uint8_t *)dev->ctrl_seg.cpu + CTRL_SEG_IPCR_TX_OFF;
     dev->ipcr_tx_ring.iova = dev->ctrl_seg.iova + CTRL_SEG_IPCR_TX_OFF;
@@ -628,9 +635,10 @@ int qca6390_mhi_poll_event(struct qca6390_wifi *dev, uint32_t er_idx, struct mhi
     }
 
     // Per MHI v1.0, device owns ectxt->rp; for non-burst ERs host advances local rp_idx and
-    // rings ERDB with next_wp WITHOUT dirtying ectxt->wp (same 64B cache line as device-owned rp).
-    dev->er_rp_idx[er_idx] = (dev->er_rp_idx[er_idx] + 1u) % QCA6390_MHI_RING_ELEMENTS;
-    uint32_t next_wp_idx = (dev->er_rp_idx[er_idx] + QCA6390_MHI_RING_ELEMENTS - 1u) % QCA6390_MHI_RING_ELEMENTS;
+    // rings ERDB with next_wp WITHOUT dirtying ectxt->wp (same cache line as device-owned rp).
+    uint32_t nelem = mhi_er_num_elements(er_idx);
+    dev->er_rp_idx[er_idx] = (dev->er_rp_idx[er_idx] + 1u) % nelem;
+    uint32_t next_wp_idx = (dev->er_rp_idx[er_idx] + nelem - 1u) % nelem;
     dev->er_wp_idx[er_idx] = next_wp_idx;
     uint64_t next_wp = rbase + (uint64_t)next_wp_idx * sizeof(struct mhi_ring_elem);
     int skip_erdb = 0;
@@ -732,12 +740,12 @@ int qca6390_mhi_send_ipcr(struct qca6390_wifi *dev, const void *data, size_t len
     dma_copy_to(dev->ipcr_tx_pkt.cpu, data, len);
 
     volatile struct mhi_ring_elem *ring = (volatile struct mhi_ring_elem *)dev->ipcr_tx_ring.cpu;
-    uint32_t idx = dev->ipcr_tx_wp % QCA6390_MHI_RING_ELEMENTS;
+    uint32_t idx = dev->ipcr_tx_wp % QCA6390_MHI_IPCR_ELEMENTS;
     ring[idx].ptr = dev->ipcr_tx_pkt.iova;
     ring[idx].dword[0] = (uint32_t)len;
     ring[idx].dword[1] = ((uint32_t)MHI_TRE_TYPE_TRANSFER << MHI_TRE_TYPE_SHIFT) | MHI_TRE_IEOT;
 
-    dev->ipcr_tx_wp = (idx + 1u) % QCA6390_MHI_RING_ELEMENTS;
+    dev->ipcr_tx_wp = (idx + 1u) % QCA6390_MHI_IPCR_ELEMENTS;
     uint64_t wp_iova = dev->ipcr_tx_ring.iova + (uint64_t)dev->ipcr_tx_wp * sizeof(struct mhi_ring_elem);
     // BRST_DISABLE channel delivers wp via CHDB doorbell; do NOT dirty chans[MHI_CHAN_IPCR_OUT] after M0.
     dma_clean_inval((const void *)&ring[idx], sizeof(struct mhi_ring_elem));
@@ -780,11 +788,11 @@ int qca6390_mhi_post_ipcr_rx_bufs(struct qca6390_wifi *dev) {
     for (uint32_t i = 0u; i < QCA6390_IPCR_RX_BUF_COUNT; ++i) {
         dma_zero(dev->ipcr_rx_bufs[i].cpu, QCA6390_IPCR_RX_BUF_SIZE);
 
-        uint32_t idx = dev->ipcr_rx_wp % QCA6390_MHI_RING_ELEMENTS;
+        uint32_t idx = dev->ipcr_rx_wp % QCA6390_MHI_IPCR_ELEMENTS;
         ring[idx].ptr = dev->ipcr_rx_bufs[i].iova;
         ring[idx].dword[0] = QCA6390_IPCR_RX_BUF_SIZE;
         ring[idx].dword[1] = ((uint32_t)MHI_TRE_TYPE_TRANSFER << MHI_TRE_TYPE_SHIFT) | MHI_TRE_IEOT;
-        dev->ipcr_rx_wp = (idx + 1u) % QCA6390_MHI_RING_ELEMENTS;
+        dev->ipcr_rx_wp = (idx + 1u) % QCA6390_MHI_IPCR_ELEMENTS;
     }
 
     uint64_t wp_iova = dev->ipcr_rx_ring.iova + (uint64_t)dev->ipcr_rx_wp * sizeof(struct mhi_ring_elem);
@@ -802,11 +810,11 @@ int qca6390_mhi_poll_ipcr_rx(struct qca6390_wifi *dev, uint8_t *out_buf, size_t 
     }
     *out_len = 0u;
 
-    const size_t ring_bytes = (size_t)QCA6390_MHI_RING_ELEMENTS * sizeof(struct mhi_ring_elem);
+    const size_t ring_bytes = (size_t)QCA6390_MHI_IPCR_ELEMENTS * sizeof(struct mhi_ring_elem);
     volatile struct mhi_ring_elem *rx_ring = (volatile struct mhi_ring_elem *)dev->ipcr_rx_ring.cpu;
     struct mhi_ring_elem ev;
 
-    for (uint32_t tries = 0u; tries < QCA6390_MHI_RING_ELEMENTS; ++tries) {
+    for (uint32_t tries = 0u; tries < QCA6390_MHI_ER1_ELEMENTS; ++tries) {
         rc = qca6390_mhi_poll_event(dev, 1u, &ev);
         if (rc != QCA6390_OK) return rc;
 
@@ -860,11 +868,11 @@ int qca6390_mhi_poll_ipcr_rx(struct qca6390_wifi *dev, uint8_t *out_buf, size_t 
 
         // Re-post the RX buffer back to MHI_CHAN_IPCR_IN and ring CHDB[21].
         dma_clean_inval(rx_buf->cpu, QCA6390_IPCR_RX_BUF_SIZE);
-        uint32_t wp_idx = dev->ipcr_rx_wp % QCA6390_MHI_RING_ELEMENTS;
+        uint32_t wp_idx = dev->ipcr_rx_wp % QCA6390_MHI_IPCR_ELEMENTS;
         rx_ring[wp_idx].ptr = rx_buf->iova;
         rx_ring[wp_idx].dword[0] = QCA6390_IPCR_RX_BUF_SIZE;
         rx_ring[wp_idx].dword[1] = ((uint32_t)MHI_TRE_TYPE_TRANSFER << MHI_TRE_TYPE_SHIFT) | MHI_TRE_IEOT;
-        dev->ipcr_rx_wp = (wp_idx + 1u) % QCA6390_MHI_RING_ELEMENTS;
+        dev->ipcr_rx_wp = (wp_idx + 1u) % QCA6390_MHI_IPCR_ELEMENTS;
 
         uint64_t wp_iova = dev->ipcr_rx_ring.iova + (uint64_t)dev->ipcr_rx_wp * sizeof(struct mhi_ring_elem);
         // BRST_DISABLE channel delivers wp via CHDB doorbell; only clean the reposted TRE.

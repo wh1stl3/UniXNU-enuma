@@ -34,7 +34,7 @@ install-name:    '/usr/lib/libSystem.B.dylib'
 exports:
   - targets:         [ arm64-ios ]
     symbols:         [ ___stack_chk_fail, ___stack_chk_guard, _mach_absolute_time,
-                       _mach_timebase_info, _memcpy, _memset,
+                       _mach_task_self_, _mach_timebase_info, _memcpy, _memset,
                        _pthread_mutex_lock, _pthread_mutex_unlock,
                        dyld_stub_binder ]
 ...
@@ -61,8 +61,10 @@ targets:         [ arm64-ios ]
 install-name:    '/System/Library/Frameworks/IOKit.framework/IOKit'
 exports:
   - targets:         [ arm64-ios ]
-    symbols:         [ _IOObjectRelease, _IORegistryEntrySetCFProperties,
-                       _IOServiceGetMatchingService, _IOServiceMatching ]
+    symbols:         [ _IOConnectCallStructMethod, _IOObjectRelease,
+                       _IORegistryEntrySetCFProperties, _IOServiceClose,
+                       _IOServiceGetMatchingService, _IOServiceMatching,
+                       _IOServiceOpen ]
 ...
 """
 
@@ -214,7 +216,8 @@ def pad8(b: bytes) -> bytes:
     return b + bytes(-len(b) % 8)
 
 
-def pack_addon(addon_in: Path, addon_out: Path, prefix: str, src_dir: Path) -> int:
+def pack_addon(addon_in: Path, addon_out: Path, prefix: str, src_dir: Path,
+               extra_files: list[tuple[str, int, bytes]] | None = None) -> int:
     data = addon_in.read_bytes()
     assert data[:8] == b"NGPUADD2", "Not an NGPUADD2 addon"
     count = struct.unpack_from("<I", data, 8)[0]
@@ -233,6 +236,9 @@ def pack_addon(addon_in: Path, addon_out: Path, prefix: str, src_dir: Path) -> i
         name = prefix.rstrip("/") + "/" + p.relative_to(src_dir).as_posix()
         body = p.read_bytes()
         mode = 0o755 if body[:4] in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe") else 0o644
+        files = [f for f in files if f[0] != name] + [(name, mode, body)]
+
+    for name, mode, body in (extra_files or []):
         files = [f for f in files if f[0] != name] + [(name, mode, body)]
 
     out = b""
@@ -277,6 +283,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out", type=Path, default=REPO_ROOT / "build/enuma-audio-hal")
     ap.add_argument("--pack", action="store_true", help="Pack into .cache/firmware/adreno/gpuaddon.bin and owner-trust.bundle")
+    ap.add_argument("--with-adsp", action="store_true", help="With --pack, also pack .cache/firmware/adsp/adsp.mbn as firmware/adsp/adsp.mbn (not added to owner-trust.bundle)")
     args = ap.parse_args()
 
     out_dir: Path = args.out
@@ -355,10 +362,23 @@ def main() -> None:
             shutil.copy2(trust, trust_bak)
             print(f"Backed up {trust.name} -> {trust_bak.name}")
 
+        extra_files: list[tuple[str, int, bytes]] = []
+        if args.with_adsp:
+            adsp_path = REPO_ROOT / ".cache/firmware/adsp/adsp.mbn"
+            assert adsp_path.is_file(), f"Missing ADSP firmware: {adsp_path}"
+            adsp_bytes = adsp_path.read_bytes()
+            assert adsp_bytes[:4] == b"\x7fELF", f"Expected ELF header in {adsp_path}"
+            adsp_bak = adreno_dir / "gpuaddon.bin.pre-adsp.bak"
+            if not adsp_bak.exists():
+                shutil.copy2(addon, adsp_bak)
+                print(f"Backed up {addon.name} -> {adsp_bak.name}")
+            extra_files.append(("firmware/adsp/adsp.mbn", 0o644, adsp_bytes))
+
         tmp_addon = adreno_dir / "gpuaddon.bin.tmp"
-        nfiles = pack_addon(addon, tmp_addon, "audio/EnumaAudio.driver", bundle)
+        nfiles = pack_addon(addon, tmp_addon, "audio/EnumaAudio.driver", bundle, extra_files=extra_files)
         tmp_addon.replace(addon)
-        print(f"Packed audio/EnumaAudio.driver into {addon} ({nfiles} total files)")
+        adsp_note = f" + firmware/adsp/adsp.mbn ({len(extra_files[0][2])} B raw)" if extra_files else ""
+        print(f"Packed audio/EnumaAudio.driver{adsp_note} into {addon} ({nfiles} total files, {addon.stat().st_size} B)")
 
         tmp_trust = adreno_dir / "owner-trust.bundle.tmp"
         # Always rebuild owner-trust.bundle from the pristine .bak baseline so
