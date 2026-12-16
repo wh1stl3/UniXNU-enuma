@@ -37,9 +37,9 @@ LS_CONTAINER_WAIT_TEXT_FIXUP = "dyld_shared_cache_arm64.03,f5ea30,0a470394,1f200
 # Temporary diagnostic bypass: ChronoServices (0x19477b74c, -[CHSWidgetExtensionProvider _lock_loadContentInitiallySynchronouslyIfNecessary])
 # ret (void) so SBHIconManager skips synchronous XPC wait on chronod.
 CHS_WIDGET_SYNC_TEXT_FIXUP = "dyld_shared_cache_arm64.05,6ce374c,ff8301d1,c0035fd6"
-# Temporary diagnostic bypass: backboardd _CoreAccessoriesInitForHID & BKBootUIPresenter dispatch_sync.
+# Temporary diagnostic bypass: backboardd _CoreAccessoriesInitForHID.
+# (BB_PRESENTER_TEXT_FIXUP removed after live A/B: EnumaFirstBootPrefs.c decouples BKNoWatchdogs/skip-setup.)
 BB_COREACC_TEXT_FIXUP = "backboardd,23bcc,03cd0114,c0035fd6"
-BB_PRESENTER_TEXT_FIXUP = "backboardd,8ba08,452f0094,1f2003d5"
 # Qualified telemetry-only omission: CoreBrightness -[CBSliderCommitTelemetry fillEntry:...] (0x1b625c088)
 # str x0, [sp, #72] -> str xzr, [sp, #72] so scalar DisplayBrightness from DisplayOpen does not throw
 # -[__NSCFNumber objectForKey:@"NitsPhysical"] on brightness slider release after sleep/wake.
@@ -50,7 +50,7 @@ KERNEL_ARGS = (
     "offline-legacy-gop=1", "offline-legacy-pm=1", "offline-legacy-validate=1",
     "offline-legacy-transfer=1", "offline-legacy-cpu-present=1", "sheng-vsync=120",
     "sheng-vsync-fixed=1", "sheng-fb-gpu=1", "sheng-dpu-scanout=2", "sheng-gpu-bo-contig=64",
-    "sheng-aks=1", "amfi_get_out_of_my_way=1", "sheng-disable-watchdogd=1", "sheng-lite=2", "-no_corpses",
+    "sheng-aks=1", "amfi_get_out_of_my_way=1", "sheng-disable-watchdogd=1", "sheng-lite=1", "-no_corpses",
     "sheng-no-lc=1", "enuma-cpufreq=2",
     "sheng-staged-apps=1", "sheng-touch-hid=1", "dk=0", "sheng-smp=1", "armcpu-diagnostics=1",
     "armcpu-self-ipi=1", "boot-progress=2", "enuma-live-banner=1", "enuma-gpu=1", "enuma-usb-cdc=1", "enuma-wifi=1",
@@ -185,7 +185,7 @@ def payload_step(out, kernel, audit, random_file, random_sha256, diag_level=2):
     text_fixups = list(ctx.board["payload"].get("text_fixups", ()))
     for fixup in (LS_PREFS_TEXT_FIXUP, LS_CONTAINER_WAIT_TEXT_FIXUP,
                   CHS_WIDGET_SYNC_TEXT_FIXUP, BB_COREACC_TEXT_FIXUP,
-                  BB_PRESENTER_TEXT_FIXUP, CB_SLIDER_TELEMETRY_TEXT_FIXUP):
+                  CB_SLIDER_TELEMETRY_TEXT_FIXUP):
         if fixup not in text_fixups:
             text_fixups.append(fixup)
     ctx.board["payload"]["text_fixups"] = text_fixups

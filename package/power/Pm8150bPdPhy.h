@@ -156,6 +156,26 @@ int enuma_pps_pm_init(struct enuma_pps_pm *pm,
                       struct bq25970_dev *slave);
 void enuma_pps_pm_reset(struct enuma_pps_pm *pm);
 
+// Tier 3 (33W-65W USB-PD PPS + Dual BQ25970) board-level safety gate inputs.
+struct enuma_pps_gate_input {
+    uint8_t  ext_connected;
+    uint8_t  pc_usb_host;
+    uint8_t  pps_cap_valid;
+    uint8_t  both_packs_ok;
+    uint32_t fg_fail_streak;
+    uint32_t soc_pct;
+    int32_t  min_temp_c;
+    int32_t  max_temp_c;
+    uint32_t max_volt_mv;
+    uint32_t volt_diff_mv;
+    uint32_t thermal_active;
+    uint32_t thermal_level;
+    uint32_t thermal_chg_max_fcc_ma;
+};
+
+// Returns 1 iff ALL Tier 3 hardware safety invariants hold; 0 mandates immediate BQ25970 disable & PM8150B fallback.
+int enuma_pps_check_safety_gate(const struct enuma_pps_gate_input *g);
+
 // Execute one policy tick, enforcing all safety hard-guards on every call.
 int enuma_pps_pm_step(struct enuma_pps_pm *pm,
                       const struct enuma_pps_pm_input *in,

@@ -83,9 +83,10 @@ void enuma_gcc_vote_bits(const struct enuma_geni_io *gcc, uint32_t reg, uint32_t
 
 int enuma_geni_i2c_enable_clocks(const struct enuma_geni_io *gcc, unsigned wrap, unsigned se)
 {
-    if (!gcc || !gcc->rd || !gcc->wr || wrap > 1u || se > 7u)
+    if (!gcc || !gcc->rd || !gcc->wr || wrap > 2u || se > 7u || (wrap == 2u && se > 5u))
         return GENI_I2C_ERR_PARAM;
 
+    uint32_t vote_reg = ENUMA_GCC_APCS_CLK_ENA_VOTE_1;
     uint32_t vote_mask;
     uint32_t halt_regs[2];
     if (wrap == 0u) {
@@ -93,15 +94,21 @@ int enuma_geni_i2c_enable_clocks(const struct enuma_geni_io *gcc, unsigned wrap,
         vote_mask = (1u << 6) | (1u << 7) | (1u << 8) | (1u << 9) | (1u << (10u + se));
         halt_regs[0] = ENUMA_GCC_QUPV3_WRAP0_M_AHB;
         halt_regs[1] = ENUMA_GCC_QUPV3_WRAP0_S0_CBCR + se * ENUMA_GCC_QUPV3_SE_CBCR_STRIDE;
-    } else {
+    } else if (wrap == 1u) {
         // wrap1: core(18), core_2x(19), m_ahb(20), s_ahb(21), s0..s7(22..29)
         vote_mask = (1u << 18) | (1u << 19) | (1u << 20) | (1u << 21) | (1u << (22u + se));
         halt_regs[0] = ENUMA_GCC_QUPV3_WRAP1_M_AHB;
         halt_regs[1] = ENUMA_GCC_QUPV3_WRAP1_S0_CBCR + se * ENUMA_GCC_QUPV3_SE_CBCR_STRIDE;
+    } else {
+        // wrap2 (VOTE_2 @ 0x52010): core/core_2x(0,3), s_ahb(1), m_ahb(2), s0..s5(4..9)
+        vote_reg = ENUMA_GCC_APCS_CLK_ENA_VOTE_2;
+        vote_mask = (1u << 0) | (1u << 1) | (1u << 2) | (1u << 3) | (1u << (4u + se));
+        halt_regs[0] = ENUMA_GCC_QUPV3_WRAP2_M_AHB;
+        halt_regs[1] = ENUMA_GCC_QUPV3_WRAP2_S0_CBCR + se * ENUMA_GCC_QUPV3_SE_CBCR_STRIDE;
     }
 
-    enuma_gcc_vote_bits(gcc, ENUMA_GCC_APCS_CLK_ENA_VOTE_1, vote_mask);
-    uint32_t vote_rb = gcc->rd(gcc->ctx, ENUMA_GCC_APCS_CLK_ENA_VOTE_1);
+    enuma_gcc_vote_bits(gcc, vote_reg, vote_mask);
+    uint32_t vote_rb = gcc->rd(gcc->ctx, vote_reg);
     if (vote_rb == 0xffffffffu || (vote_rb & vote_mask) != vote_mask)
         return GENI_I2C_ERR_IO;
 

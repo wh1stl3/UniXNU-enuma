@@ -421,10 +421,18 @@ int sm8250_smp2p_read_bits(const uint8_t *part_base, uint32_t part_size,
         return LPASS_OK;
     }
     uint32_t val = get_le32(&item[20u + 16u]);
+    static const char kMasterKernel[14] = "master-kernel";
     for (uint16_t i = 0u; i < valid_entries; ++i) {
-        const uint8_t *entry = item + 20u + (size_t)i * 20u;
-        if (strncmp((const char *)entry, "master-kernel", 16u) == 0) {
-            val = get_le32(&entry[16]);
+        const volatile uint8_t *entry = item + 20u + (size_t)i * 20u;
+        int eq = 1;
+        for (size_t k = 0u; k < 14u; ++k) {
+            if (entry[k] != (uint8_t)kMasterKernel[k]) {
+                eq = 0;
+                break;
+            }
+        }
+        if (eq) {
+            val = get_le32((const uint8_t *)(item + 20u + (size_t)i * 20u + 16u));
             break;
         }
     }
@@ -450,12 +458,13 @@ int sm8250_smem_find_partition(const uint8_t *smem_base, size_t smem_size,
         return LPASS_ERR_PROTO;
     }
     uint32_t num_entries = get_le32(&toc[8]);
-    if (num_entries > SMEM_TOC_MAX_ENTRIES || 32u + num_entries * 16u > 0x1000u) {
+    // Qualcomm SMEM v12 smem_ptable_entry is 48 bytes: offset(4), size(4), flags(4), host0(2), host1(2), cacheline(4), rsvd[7](28).
+    if (num_entries > SMEM_TOC_MAX_ENTRIES || 32u + num_entries * 48u > 0x1000u) {
         return LPASS_ERR_PROTO;
     }
 
     for (uint32_t i = 0; i < num_entries; ++i) {
-        const uint8_t *e = toc + 32u + i * 16u;
+        const uint8_t *e = toc + 32u + i * 48u;
         uint32_t off = get_le32(&e[0]);
         uint32_t sz = get_le32(&e[4]);
         uint16_t e_h0 = get_le16(&e[12]);

@@ -39,10 +39,14 @@ class ArkvPackageTests(unittest.TestCase):
 
     def test_enabled_arkv_arguments_preserve_trace_and_fixups(self):
         args = package.KERNEL_ARGS
-        for value in ("sheng-lite=2", "sheng-data-persist=2", "enuma-gpu=1",
-                      "text-fixup0=backboardd,23bcc,03cd0114,c0035fd6",
-                      "text-fixup1=backboardd,8ba08,452f0094,1f2003d5"):
+        for value in ("sheng-lite=1", "sheng-data-persist=2", "enuma-gpu=1"):
             self.assertEqual(args.count(value), 1)
+        self.assertNotIn("sheng-lite=2", args)
+        self.assertEqual(package.BB_COREACC_TEXT_FIXUP,
+                         "backboardd,23bcc,03cd0114,c0035fd6")
+        self.assertEqual(package.CB_SLIDER_TELEMETRY_TEXT_FIXUP,
+                         "dyld_shared_cache_arm64.17,29e8088,e02700f9,ff2700f9")
+        self.assertFalse(hasattr(package, "BB_PRESENTER_TEXT_FIXUP"))
         self.assertNotIn("trace=1", args)
         self.assertNotIn("enuma-gpu-wc=1", args)
         self.assertNotIn("armcpu-spi-ipi=1", args)

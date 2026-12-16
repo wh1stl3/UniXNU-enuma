@@ -436,12 +436,73 @@ static void test_pps_pm_safety_fault_exits(void)
     printf("PASS: test_pps_pm_safety_fault_exits\n");
 }
 
+static void test_pps_tier3_safety_gate(void)
+{
+    struct enuma_pps_gate_input base;
+    memset(&base, 0, sizeof(base));
+    base.ext_connected = 1u;
+    base.pc_usb_host = 0u;
+    base.pps_cap_valid = 1u;
+    base.both_packs_ok = 1u;
+    base.fg_fail_streak = 0u;
+    base.soc_pct = 55u;
+    base.min_temp_c = 24;
+    base.max_temp_c = 30;
+    base.max_volt_mv = 4050u;
+    base.volt_diff_mv = 25u;
+    base.thermal_active = 1u;
+    base.thermal_level = 0u;
+    base.thermal_chg_max_fcc_ma = 0u; // 0 = uncapped in EnumaThermalCore
+
+    // Baseline all-clear passes
+    assert(enuma_pps_check_safety_gate(&base) == 1);
+    assert(enuma_pps_check_safety_gate(NULL) == 0);
+
+    // Explicit >= 3000 mA thermal allowance passes; < 3000 mA fails
+    struct enuma_pps_gate_input g = base;
+    g.thermal_chg_max_fcc_ma = 3000u;
+    assert(enuma_pps_check_safety_gate(&g) == 1);
+    g.thermal_chg_max_fcc_ma = 2950u;
+    assert(enuma_pps_check_safety_gate(&g) == 0);
+    g = base;
+    g.thermal_level = 2u;
+    assert(enuma_pps_check_safety_gate(&g) == 0);
+
+    // NEVER activate on PC USB host (SDP/CDP) or unplugged or non-PPS adapter
+    g = base; g.pc_usb_host = 1u;   assert(enuma_pps_check_safety_gate(&g) == 0);
+    g = base; g.ext_connected = 0u; assert(enuma_pps_check_safety_gate(&g) == 0);
+    g = base; g.pps_cap_valid = 0u; assert(enuma_pps_check_safety_gate(&g) == 0);
+
+    // Both bq27z561 packs must be readable with fg_fail_streak == 0
+    g = base; g.both_packs_ok = 0u; assert(enuma_pps_check_safety_gate(&g) == 0);
+    g = base; g.fg_fail_streak = 1u; assert(enuma_pps_check_safety_gate(&g) == 0);
+
+    // SoC < 80%
+    g = base; g.soc_pct = 79u; assert(enuma_pps_check_safety_gate(&g) == 1);
+    g = base; g.soc_pct = 80u; assert(enuma_pps_check_safety_gate(&g) == 0);
+
+    // Temperature window [10..42] C
+    g = base; g.min_temp_c = 10; g.max_temp_c = 42; assert(enuma_pps_check_safety_gate(&g) == 1);
+    g = base; g.min_temp_c = 9;  g.max_temp_c = 25; assert(enuma_pps_check_safety_gate(&g) == 0);
+    g = base; g.min_temp_c = 9;  g.max_temp_c = 9;  assert(enuma_pps_check_safety_gate(&g) == 0);
+    g = base; g.max_temp_c = 43; assert(enuma_pps_check_safety_gate(&g) == 0);
+
+    // Voltage < 4350 mV and dual-cell imbalance < 150 mV
+    g = base; g.max_volt_mv = 4349u; assert(enuma_pps_check_safety_gate(&g) == 1);
+    g = base; g.max_volt_mv = 4350u; assert(enuma_pps_check_safety_gate(&g) == 0);
+    g = base; g.volt_diff_mv = 149u; assert(enuma_pps_check_safety_gate(&g) == 1);
+    g = base; g.volt_diff_mv = 150u; assert(enuma_pps_check_safety_gate(&g) == 0);
+
+    printf("PASS: test_pps_tier3_safety_gate\n");
+}
+
 int main(void)
 {
     test_bq25970_init_adc_and_faults();
     test_usbpd_cuktech10_and_rdo();
     test_pps_pm_full_lifecycle();
     test_pps_pm_safety_fault_exits();
+    test_pps_tier3_safety_gate();
     printf("ALL FASTCHG TIER3 UNIT TESTS PASSED\n");
     return 0;
 }

@@ -18,35 +18,37 @@ enuma_ensure_ls_dirs(proc_t p, uint64_t scratch)
         const char *path;
         uid_t uid;
         gid_t gid;
+        mode_t mode;
     } ls_dirs[] = {
-        {"/private/var/containers", 0, 0},
-        {"/private/var/containers/Bundle", 0, 0},
-        {"/private/var/containers/Bundle/Application", 0, 0},
-        {"/private/var/containers/Data", 0, 0},
-        {"/private/var/containers/Data/Application", 0, 0},
-        {"/private/var/containers/Data/PluginKitPlugin", 0, 0},
-        {"/private/var/containers/Data/InternalDaemon", 0, 0},
-        {"/private/var/containers/Data/Temp", 0, 0},
-        {"/private/var/containers/Shared", 0, 0},
-        {"/private/var/containers/Shared/SystemGroup", 0, 0},
-        {"/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache", 501, 501},
-        {"/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache/Library", 501, 501},
-        {"/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache/Library/Caches", 501, 501},
-        {"/private/var/mobile/Containers", 501, 501},
-        {"/private/var/mobile/Containers/Data", 501, 501},
-        {"/private/var/mobile/Containers/Data/Application", 501, 501},
-        {"/private/var/mobile/Containers/Data/PluginKitPlugin", 501, 501},
-        {"/private/var/mobile/Containers/Data/InternalDaemon", 501, 501},
-        {"/private/var/mobile/Containers/Shared", 501, 501},
-        {"/private/var/mobile/Containers/Shared/AppGroup", 501, 501},
-        {"/private/var/mobile/Library/Caches", 501, 501},
-        {"/private/var/mobile/Library/Caches/com.apple.LaunchServices", 501, 501},
-        {"/private/var/mobile/Library/Caches/com.apple.IconsCache", 501, 501},
+        {"/private/var/containers", 0, 0, 0755},
+        {"/private/var/containers/Bundle", 0, 0, 0755},
+        {"/private/var/containers/Bundle/Application", 0, 0, 0755},
+        {"/private/var/containers/Data", 0, 0, 0755},
+        {"/private/var/containers/Data/Application", 0, 0, 0755},
+        {"/private/var/containers/Data/PluginKitPlugin", 0, 0, 0755},
+        {"/private/var/containers/Data/InternalDaemon", 0, 0, 0755},
+        {"/private/var/containers/Data/Temp", 0, 0, 0755},
+        {"/private/var/containers/Shared", 0, 0, 0755},
+        {"/private/var/containers/Shared/SystemGroup", 0, 0, 0755},
+        {"/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache", 501, 501, 0777},
+        {"/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache/Library", 501, 501, 0777},
+        {"/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache/Library/Caches", 501, 501, 0777},
+        {"/private/var/mobile/Containers", 501, 501, 0755},
+        {"/private/var/mobile/Containers/Data", 501, 501, 0755},
+        {"/private/var/mobile/Containers/Data/Application", 501, 501, 0755},
+        {"/private/var/mobile/Containers/Data/PluginKitPlugin", 501, 501, 0755},
+        {"/private/var/mobile/Containers/Data/InternalDaemon", 501, 501, 0755},
+        {"/private/var/mobile/Containers/Shared", 501, 501, 0755},
+        {"/private/var/mobile/Containers/Shared/AppGroup", 501, 501, 0755},
+        {"/private/var/mobile/Library/Caches", 501, 501, 0755},
+        {"/private/var/mobile/Library/Caches/com.apple.LaunchServices", 501, 501, 0755},
+        {"/private/var/mobile/Library/Caches/com.apple.IconsCache", 501, 501, 0755},
     };
     unsigned created = 0, existed = 0, failed = 0;
 
     for (size_t i = 0; i < sizeof(ls_dirs) / sizeof(ls_dirs[0]); ++i) {
         const char *dir = ls_dirs[i].path;
+        mode_t want_mode = ls_dirs[i].mode;
         size_t len = strlen(dir) + 1;
         int32_t result = 0;
         int error = copyout(dir, scratch, len);
@@ -54,9 +56,19 @@ enuma_ensure_ls_dirs(proc_t p, uint64_t scratch)
             ++failed;
             continue;
         }
-        struct mkdir_args md = {.path = scratch, .mode = 0755};
+        struct mkdir_args md = {.path = scratch, .mode = want_mode};
         error = mkdir(p, &md, &result);
         if (error == EEXIST) {
+            if (want_mode == 0777) {
+                struct open_args op = {.path = scratch, .flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW, .mode = 0};
+                if (open(p, &op, &result) == 0) {
+                    int fd = result;
+                    struct fchmod_args mode = {.fd = fd, .mode = want_mode};
+                    (void)fchmod(p, &mode, &result);
+                    struct close_args cl = {.fd = fd};
+                    (void)sys_close(p, &cl, &result);
+                }
+            }
             ++existed;
             continue;
         }
@@ -72,7 +84,7 @@ enuma_ensure_ls_dirs(proc_t p, uint64_t scratch)
         }
         int fd = result;
         struct fchown_args owner = {.fd = fd, .uid = ls_dirs[i].uid, .gid = ls_dirs[i].gid};
-        struct fchmod_args mode = {.fd = fd, .mode = 0755};
+        struct fchmod_args mode = {.fd = fd, .mode = want_mode};
         int chown_err = fchown(p, &owner, &result);
         int chmod_err = fchmod(p, &mode, &result);
         struct close_args cl = {.fd = fd};

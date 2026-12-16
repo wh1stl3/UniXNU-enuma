@@ -210,6 +210,37 @@ static void pps_pm_fill_output(const struct enuma_pps_pm *pm,
     }
 }
 
+int enuma_pps_check_safety_gate(const struct enuma_pps_gate_input *g)
+{
+    if (g == NULL) {
+        return 0;
+    }
+    if (!g->ext_connected || g->pc_usb_host || !g->pps_cap_valid) {
+        return 0;
+    }
+    if (!g->both_packs_ok || g->fg_fail_streak != 0u) {
+        return 0;
+    }
+    if (g->soc_pct >= 80u) {
+        return 0;
+    }
+    if (g->min_temp_c < 10 || g->max_temp_c < 10 || g->max_temp_c > 42) {
+        return 0;
+    }
+    if (g->max_volt_mv >= 4350u || g->volt_diff_mv >= 150u) {
+        return 0;
+    }
+    if (g->thermal_active) {
+        if (g->thermal_level >= ENUMA_PPS_SOC_THERM_MAX_LVL) {
+            return 0;
+        }
+        if (g->thermal_chg_max_fcc_ma > 0u && g->thermal_chg_max_fcc_ma < 3000u) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 int enuma_pps_pm_step(struct enuma_pps_pm *pm,
                       const struct enuma_pps_pm_input *in,
                       struct enuma_pps_pm_output *out)
