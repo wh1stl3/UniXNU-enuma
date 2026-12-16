@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Host unit tests for enuma CS35L41 octa-amp driver and SM8250 SMEM/GLINK/PIL/APR/Q6AFE/Q6ASM layer.
+#include "BoleroTxMacro.h"
 #include "Cs35l41Amp.h"
 #include "Sm8250LpassAudio.h"
 #include <assert.h>
@@ -900,16 +901,370 @@ static void test_stereo_to_tdm8_and_pcm_stream(void)
     printf("PASS: test_stereo_to_tdm8_and_pcm_stream\n");
 }
 
+static int mock_pas_err_smc(void *ctx, uint32_t func_id, uint32_t arginfo,
+                            uint64_t a0, uint64_t a1, uint64_t a2,
+                            int64_t *out_r0, uint64_t *out_r1)
+{
+    (void)ctx; (void)func_id; (void)arginfo; (void)a0; (void)a1; (void)a2;
+    if (out_r0) *out_r0 = -2;
+    if (out_r1) *out_r1 = 0xDEADBEEFULL;
+    return 0;
+}
+
+static void test_pil_elf_bss_past_eof_fix(void)
+{
+    // Reproduces stock SM8250 adsp.mbn layout:
+    //   ELF32, phnum=4:
+    //     [0] PT_NULL ehdr/phdr
+    //     [1] PT_NULL hash segment (pbt=2) at off=0x1000, filesz=0x200
+    //     [2] PT_LOAD code/data at off=0x2000, paddr=0x89500000, filesz=0xAC, memsz=0x1000 (ends at 0x20AC == file_len)
+    //     [3] PT_LOAD BSS-only at off=0x3000 (> file_len 0x20AC!), paddr=0x8b5dc000, filesz=0x0, memsz=0x424000
+    const size_t file_len = 0x20ACu;
+    uint8_t *mbn = (uint8_t *)calloc(1u, file_len);
+    assert(mbn != NULL);
+
+    mbn[0] = 0x7Fu; mbn[1] = 'E'; mbn[2] = 'L'; mbn[3] = 'F';
+    mbn[4] = 1u; // ELF32
+    put_le32(&mbn[24], 0x89500000u); // e_entry
+    put_le32(&mbn[28], 52u);         // e_phoff
+    put_le16(&mbn[42], 32u);         // e_phentsize
+    put_le16(&mbn[44], 4u);          // e_phnum
+
+    // ph[0]: PT_NULL metadata
+    uint8_t *ph0 = mbn + 52u;
+    put_le32(&ph0[0], 0u);
+    put_le32(&ph0[16], 52u + 4u * 32u);
+    put_le32(&ph0[24], 0x07000000u);
+
+    // ph[1]: PT_NULL hash segment (pbt=2)
+    uint8_t *ph1 = mbn + 52u + 32u;
+    put_le32(&ph1[0], 0u);
+    put_le32(&ph1[4], 0x1000u);
+    put_le32(&ph1[12], 0x8BA00000u);
+    put_le32(&ph1[16], 0x200u);
+    put_le32(&ph1[20], 0x2000u);
+    put_le32(&ph1[24], 0x02200000u);
+
+    // ph[2]: PT_LOAD data ending exactly at EOF (0x2000 + 0xAC == 0x20AC)
+    uint8_t *ph2 = mbn + 52u + 64u;
+    put_le32(&ph2[0], 1u);
+    put_le32(&ph2[4], 0x2000u);
+    put_le32(&ph2[12], 0x89500000u);
+    put_le32(&ph2[16], 0xACu);
+    put_le32(&ph2[20], 0x1000u);
+    put_le32(&ph2[24], 0x08000005u); // relocatable
+
+    // ph[3]: PT_LOAD BSS-only with p_offset (0x3000) > file_len (0x20AC) and p_filesz == 0
+    uint8_t *ph3 = mbn + 52u + 96u;
+    put_le32(&ph3[0], 1u);
+    put_le32(&ph3[4], 0x3000u);
+    put_le32(&ph3[12], 0x8B5DC000u);
+    put_le32(&ph3[16], 0u);
+    put_le32(&ph3[20], 0x424000u);
+    put_le32(&ph3[24], 0x08000004u); // relocatable
+
+    struct pil_elf_plan plan;
+    assert(pil_elf_plan_segments(mbn, file_len, SM8250_PIL_ADSP_PHYS,
+                                 SM8250_PIL_ADSP_SIZE, &plan) == LPASS_OK);
+    assert(plan.has_hash == 1u);
+    assert(plan.seg_count == 2u);
+    assert(plan.span_size == SM8250_PIL_ADSP_SIZE);
+    assert(plan.segs[1].filesz == 0u);
+    assert(plan.segs[1].file_offset == 0x3000u);
+    assert(plan.segs[1].file_offset > file_len);
+
+    // Fix verification: BSS-only segment past EOF MUST pass validation (previously returned -71!).
+    assert(pil_elf_validate_file_bounds(&plan, file_len) == LPASS_OK);
+
+    // Non-empty segment (filesz > 0) extending past EOF MUST still fail with LPASS_ERR_PROTO (-71).
+    assert(pil_elf_validate_file_bounds(&plan, file_len - 1u) == LPASS_ERR_PROTO);
+
+    // Missing hash segment MUST fail with LPASS_ERR_PROTO (-71).
+    plan.has_hash = 0u;
+    assert(pil_elf_validate_file_bounds(&plan, file_len) == LPASS_ERR_PROTO);
+    assert(pil_elf_validate_file_bounds(NULL, file_len) == LPASS_ERR_PROTO);
+
+    // Verify sm8250_pas_call_ex captures exact SMC r0/r1 on failure.
+    struct sm8250_pas_ops pas = { NULL, mock_pas_err_smc, NULL };
+    int64_t r0 = 0;
+    uint64_t r1 = 0;
+    assert(sm8250_pas_call_ex(&pas, TZ_PIL_INIT_ID, TZ_PIL_INIT_ARGINFO,
+                              SM8250_LPASS_PAS_ID, 0x90000000ULL, 0ULL,
+                              &r0, &r1) == LPASS_ERR_IO);
+    assert(r0 == -2 && r1 == 0xDEADBEEFULL);
+
+    free(mbn);
+    printf("PASS: test_pil_elf_bss_past_eof_fix\n");
+}
+
+struct mock_bolero_mmio {
+    uint32_t regs[0x4000u]; // up to 0x10000 bytes (covers LPI TLMM GPIO 0..13 and TX macro 0x0..0xFFF)
+    unsigned wr_count;
+    unsigned delay_calls;
+};
+
+static uint32_t mock_bolero_rd32(void *ctx, uint32_t off)
+{
+    struct mock_bolero_mmio *m = (struct mock_bolero_mmio *)ctx;
+    assert((off & 3u) == 0u && (off / 4u) < 0x4000u);
+    return m->regs[off / 4u];
+}
+
+static void mock_bolero_wr32(void *ctx, uint32_t off, uint32_t val)
+{
+    struct mock_bolero_mmio *m = (struct mock_bolero_mmio *)ctx;
+    assert((off & 3u) == 0u && (off / 4u) < 0x4000u);
+    m->regs[off / 4u] = val;
+    m->wr_count++;
+}
+
+static void mock_bolero_delay(void *ctx, unsigned us)
+{
+    struct mock_bolero_mmio *m = (struct mock_bolero_mmio *)ctx;
+    (void)us;
+    m->delay_calls++;
+}
+
+static void test_bolero_tx_macro_dmic4(void)
+{
+    struct mock_bolero_mmio tx_mmio;
+    struct mock_bolero_mmio lpi_mmio;
+    memset(&tx_mmio, 0, sizeof(tx_mmio));
+    memset(&lpi_mmio, 0, sizeof(lpi_mmio));
+
+    struct bolero_tx_io tx_io = { &tx_mmio, mock_bolero_rd32, mock_bolero_wr32, mock_bolero_delay };
+    struct bolero_tx_io lpi_io = { &lpi_mmio, mock_bolero_rd32, mock_bolero_wr32, NULL };
+
+    struct bolero_tx_macro tx;
+    assert(bolero_tx_macro_init(NULL, &tx_io, &lpi_io) == BOLERO_ERR_PARAM);
+    assert(bolero_tx_macro_init(&tx, NULL, &lpi_io) == BOLERO_ERR_PARAM);
+    assert(bolero_tx_macro_init(&tx, &tx_io, &lpi_io) == BOLERO_OK);
+
+    // Start before configure -> BOLERO_ERR_STATE
+    assert(bolero_tx_macro_start(&tx) == BOLERO_ERR_STATE);
+    // Invalid sample rate / mic mask -> BOLERO_ERR_PARAM
+    assert(bolero_tx_macro_configure_dmic4(&tx, 12345u, 2400000u, 0x0Fu) == BOLERO_ERR_PARAM);
+    assert(bolero_tx_macro_configure_dmic4(&tx, 48000u, 2400000u, 0x00u) == BOLERO_ERR_PARAM);
+    assert(bolero_tx_macro_configure_dmic4(&tx, 48000u, 2400000u, 0x10u) == BOLERO_ERR_PARAM);
+
+    // Configure 4-mic DMIC0..3 @ 48 kHz, 2.4 MHz DMIC clock (div code 2)
+    assert(bolero_tx_macro_configure_dmic4(&tx, 48000u, BOLERO_TX_DMIC_CLK_DEFAULT_HZ, 0x0Fu) == BOLERO_OK);
+    assert((tx_mmio.regs[CDC_TX_CLK_RST_CTRL_MCLK_CONTROL / 4u] & (CDC_TX_MCLK_EN | CDC_TX_MCLK2_EN)) ==
+           (CDC_TX_MCLK_EN | CDC_TX_MCLK2_EN));
+    assert((tx_mmio.regs[CDC_TX_CLK_RST_CTRL_FS_CNT_CONTROL / 4u] & CDC_TX_FS_CNT_EN) != 0u);
+    assert(tx_mmio.regs[CDC_TX_TOP_CSR_DMIC0_CTL / 4u] == (2u << CDC_TX_DMIC_CTL_CLK_DIV_SHIFT));
+    assert(tx_mmio.regs[CDC_TX_TOP_CSR_DMIC1_CTL / 4u] == (2u << CDC_TX_DMIC_CTL_CLK_DIV_SHIFT));
+
+    for (uint8_t d = 0u; d < 4u; ++d) {
+        assert(tx_mmio.regs[CDC_TX_INP_MUX_ADC_MUX_CFG0(d) / 4u] == d);
+        assert(tx_mmio.regs[CDC_TX_INP_MUX_ADC_MUX_CFG1(d) / 4u] == 0u); // DMIC mode
+        assert((tx_mmio.regs[CDC_TX_PATH_CFG0(d) / 4u] & CDC_TX_PATH_CFG0_ADC_DMIC_SEL) != 0u);
+        assert(tx_mmio.regs[CDC_TX_PATH_CTL(d) / 4u] == (4u | CDC_TX_PATH_CTL_PGA_MUTE)); // 48kHz, muted
+    }
+
+    // Gain clamping [-84, +40] dB & per-decimator mute
+    assert(bolero_tx_macro_set_gain_db(&tx, 4u, 0) == BOLERO_ERR_PARAM);
+    assert(bolero_tx_macro_set_gain_db(&tx, 0u, 12) == BOLERO_OK);
+    assert(tx.gain_db[0] == 12 && tx_mmio.regs[CDC_TX_VOL_CTL(0) / 4u] == 12u);
+    assert(bolero_tx_macro_set_gain_db(&tx, 1u, 100) == BOLERO_OK);
+    assert(tx.gain_db[1] == 40);
+    assert(bolero_tx_macro_set_gain_db(&tx, 2u, -120) == BOLERO_OK);
+    assert(tx.gain_db[2] == -84);
+
+    // Start: configures LPI TLMM GPIO 6..9 active, enables DMIC clocks, unmutes DEC0..3
+    assert(bolero_tx_macro_start(&tx) == BOLERO_OK);
+    assert(tx.active == 1u && tx_mmio.delay_calls == 1u);
+    assert((tx_mmio.regs[CDC_TX_TOP_CSR_DMIC_CFG / 4u] & CDC_TX_DMIC_CFG_CLK_EN) != 0u);
+    assert((tx_mmio.regs[CDC_TX_TOP_CSR_DMIC0_CTL / 4u] & CDC_TX_DMIC_CTL_CLK_EN) != 0u);
+    assert((tx_mmio.regs[CDC_TX_TOP_CSR_DMIC1_CTL / 4u] & CDC_TX_DMIC_CTL_CLK_EN) != 0u);
+    for (uint8_t d = 0u; d < 4u; ++d) {
+        uint32_t ctl = tx_mmio.regs[CDC_TX_PATH_CTL(d) / 4u];
+        assert((ctl & CDC_TX_PATH_CTL_CLK_EN) != 0u);
+        assert((ctl & CDC_TX_PATH_CTL_PGA_MUTE) == 0u);
+        assert(tx.muted[d] == 0u);
+    }
+
+    // Verify LPI TLMM GPIO 6..9 active pinmux (func1, 8mA=3, clk OE=1 out-high, data OE=0)
+    uint32_t exp_clk_active  = (LPI_GPIO_PULL_NONE) | (1u << 2) | (LPI_GPIO_DRV_8MA << 6) | (1u << 9);
+    uint32_t exp_data_active = (LPI_GPIO_PULL_NONE) | (1u << 2) | (LPI_GPIO_DRV_8MA << 6);
+    assert(lpi_mmio.regs[(6u * SM8250_LPI_TLMM_GPIO_STRIDE) / 4u] == exp_clk_active);
+    assert(lpi_mmio.regs[(6u * SM8250_LPI_TLMM_GPIO_STRIDE + 4u) / 4u] == (1u << 1));
+    assert(lpi_mmio.regs[(7u * SM8250_LPI_TLMM_GPIO_STRIDE) / 4u] == exp_data_active);
+    assert(lpi_mmio.regs[(8u * SM8250_LPI_TLMM_GPIO_STRIDE) / 4u] == exp_clk_active);
+    assert(lpi_mmio.regs[(9u * SM8250_LPI_TLMM_GPIO_STRIDE) / 4u] == exp_data_active);
+
+    // Runtime mute toggle on DEC3
+    assert(bolero_tx_macro_set_mute(&tx, 3u, 1) == BOLERO_OK);
+    assert(tx.muted[3] == 1u && (tx_mmio.regs[CDC_TX_PATH_CTL(3) / 4u] & CDC_TX_PATH_CTL_PGA_MUTE) != 0u);
+    assert(bolero_tx_macro_set_mute(&tx, 3u, 0) == BOLERO_OK);
+    assert(tx.muted[3] == 0u && (tx_mmio.regs[CDC_TX_PATH_CTL(3) / 4u] & CDC_TX_PATH_CTL_PGA_MUTE) == 0u);
+
+    // Stop: mutes & disables clocks, sets LPI TLMM GPIO 6..9 to sleep state
+    assert(bolero_tx_macro_stop(&tx) == BOLERO_OK);
+    assert(tx.active == 0u);
+    assert((tx_mmio.regs[CDC_TX_TOP_CSR_DMIC_CFG / 4u] & CDC_TX_DMIC_CFG_CLK_EN) == 0u);
+    uint32_t exp_data_sleep = (LPI_GPIO_PULL_DOWN) | (1u << 2) | (LPI_GPIO_DRV_2MA << 6);
+    assert(lpi_mmio.regs[(7u * SM8250_LPI_TLMM_GPIO_STRIDE) / 4u] == exp_data_sleep);
+    assert(lpi_mmio.regs[(9u * SM8250_LPI_TLMM_GPIO_STRIDE) / 4u] == exp_data_sleep);
+
+    printf("PASS: test_bolero_tx_macro_dmic4\n");
+}
+
+struct mock_tx_apr_ctx {
+    uint32_t opcodes[16];
+    uint32_t tx_count;
+    uint32_t last_read_size;
+    uint64_t last_read_phys;
+    uint8_t pending_adm_rsp;
+};
+
+static int mock_tx_send_apr(void *ctx, const uint8_t *pkt, size_t len)
+{
+    struct mock_tx_apr_ctx *m = (struct mock_tx_apr_ctx *)ctx;
+    struct apr_pkt_hdr hdr;
+    assert(apr_decode_header(pkt, len, &hdr) == LPASS_OK);
+    if (m->tx_count < 16u) {
+        m->opcodes[m->tx_count] = hdr.opcode;
+    }
+    m->tx_count++;
+    if (hdr.opcode == ADM_CMD_DEVICE_OPEN_V5) {
+        // Verify TX mode (2) and port TX_CDC_DMA_TX_3 (0xB037)
+        assert(get_le16(&pkt[APR_HDR_SIZE + 2u]) == ADM_CMD_DEVICE_OPEN_MODE_TX);
+        assert(get_le16(&pkt[APR_HDR_SIZE + 4u]) == AFE_PORT_ID_TX_CODEC_DMA_TX_3);
+        m->pending_adm_rsp = 1u;
+    }
+    if (hdr.opcode == ADM_CMD_MATRIX_MAP_ROUTINGS_V5) {
+        assert(get_le32(&pkt[APR_HDR_SIZE + 0u]) == ADM_MATRIX_ID_AUDIO_TX);
+        assert(get_le16(&pkt[APR_HDR_SIZE + 12u]) == 0x0042u); // copp_id from ADM response
+    }
+    if (hdr.opcode == ASM_DATA_CMD_READ_V2) {
+        m->last_read_phys = (uint64_t)get_le32(&pkt[APR_HDR_SIZE + 0u]) |
+                            ((uint64_t)get_le32(&pkt[APR_HDR_SIZE + 4u]) << 32);
+        m->last_read_size = get_le32(&pkt[APR_HDR_SIZE + 12u]);
+    }
+    return 0;
+}
+
+static int mock_tx_recv_apr(void *ctx, uint8_t *buf, size_t cap, size_t *out_len)
+{
+    struct mock_tx_apr_ctx *m = (struct mock_tx_apr_ctx *)ctx;
+    if (!m->pending_adm_rsp) {
+        *out_len = 0u;
+        return LPASS_ERR_NOENT;
+    }
+    m->pending_adm_rsp = 0u;
+    struct apr_pkt_hdr hdr;
+    memset(&hdr, 0, sizeof(hdr));
+    hdr.hdr_field = apr_make_hdr_field(APR_MSG_TYPE_CMD_RSP, APR_HDR_SIZE);
+    hdr.opcode = ADM_CMDRSP_DEVICE_OPEN_V5;
+    uint8_t pl[8];
+    memset(pl, 0, sizeof(pl));
+    put_le32(&pl[0], 0u);      // status OK
+    put_le16(&pl[4], 0x0042u); // tx_adm_copp_id
+    return apr_encode_packet(buf, cap, &hdr, pl, sizeof(pl), out_len);
+}
+
+static void test_lpass_tx_capture_open_read_v3(void)
+{
+    // 1. Standalone builder checks
+    uint8_t pkt[128];
+    size_t len = 0u;
+    struct apr_pkt_hdr hdr;
+
+    assert(q6afe_build_cdc_dma_set_param(pkt, sizeof(pkt), 1u,
+                                         AFE_PORT_ID_TX_CODEC_DMA_TX_3,
+                                         48000u, 4u, 16u, 0x0Fu, &len) == LPASS_OK);
+    assert(len == APR_HDR_SIZE + 44u);
+    assert(apr_decode_header(pkt, len, &hdr) == LPASS_OK);
+    assert(hdr.opcode == AFE_PORT_CMD_SET_PARAM_V2);
+    assert(get_le16(&pkt[APR_HDR_SIZE + 0u]) == AFE_PORT_ID_TX_CODEC_DMA_TX_3);
+    assert(get_le32(&pkt[APR_HDR_SIZE + 20u]) == AFE_PARAM_ID_CDC_DMA_CONFIG);
+    assert(get_le32(&pkt[APR_HDR_SIZE + 32u]) == 48000u);
+    assert(get_le16(&pkt[APR_HDR_SIZE + 36u]) == 4u);
+    assert(get_le32(&pkt[APR_HDR_SIZE + 40u]) == 0x0Fu);
+
+    assert(q6asm_build_open_read_v3(pkt, sizeof(pkt), 2u, 2u, 1u,
+                                    48000u, 4u, 16u, &len) == LPASS_OK);
+    assert(len == APR_HDR_SIZE + 20u);
+    assert(apr_decode_header(pkt, len, &hdr) == LPASS_OK);
+    assert(hdr.opcode == ASM_STREAM_CMD_OPEN_READ_V3);
+    assert(get_le32(&pkt[APR_HDR_SIZE + 12u]) == ASM_MEDIA_FMT_MULTI_CHANNEL_PCM_V2);
+    assert(get_le16(&pkt[APR_HDR_SIZE + 16u]) == 16u);
+
+    assert(q6asm_build_read_v2(pkt, sizeof(pkt), 3u, 2u, 1u, 0xCAFEu,
+                               0x92000000ULL, 4096u, 7u, &len) == LPASS_OK);
+    assert(len == APR_HDR_SIZE + 20u);
+    assert(apr_decode_header(pkt, len, &hdr) == LPASS_OK);
+    assert(hdr.opcode == ASM_DATA_CMD_READ_V2);
+    assert(get_le32(&pkt[APR_HDR_SIZE + 8u]) == 0xCAFEu);
+    assert(get_le32(&pkt[APR_HDR_SIZE + 12u]) == 4096u);
+    assert(get_le32(&pkt[APR_HDR_SIZE + 16u]) == 7u);
+
+    // 2. Full TX capture lifecycle
+    struct mock_tx_apr_ctx mctx;
+    memset(&mctx, 0, sizeof(mctx));
+    struct sm8250_lpass_transport_ops ops = {
+        &mctx, NULL, NULL, mock_tx_send_apr, mock_tx_recv_apr, NULL, NULL
+    };
+    struct sm8250_lpass_audio lpass;
+    sm8250_lpass_audio_init(&lpass, &ops);
+
+    // Before APR ready -> LPASS_ERR_STATE
+    assert(sm8250_lpass_audio_start_tx_capture(&lpass, AFE_PORT_ID_TX_CODEC_DMA_TX_3,
+                                               48000u, 4u, 16u, 0x0Fu) == LPASS_ERR_STATE);
+    lpass.state = LPASS_STATE_APR_READY;
+    lpass.tx_mem_map_handle = 0xBEEFu;
+
+    assert(sm8250_lpass_audio_start_tx_capture(&lpass, AFE_PORT_ID_TX_CODEC_DMA_TX_3,
+                                               48000u, 4u, 16u, 0x0Fu) == LPASS_OK);
+    assert(lpass.tx_active == 1u);
+    assert(lpass.tx_adm_copp_id == 0x0042u);
+    assert(mctx.tx_count == 6u);
+    assert(mctx.opcodes[0] == AFE_PORT_CMD_SET_PARAM_V2);
+    assert(mctx.opcodes[1] == AFE_PORT_CMD_DEVICE_START);
+    assert(mctx.opcodes[2] == ASM_STREAM_CMD_OPEN_READ_V3);
+    assert(mctx.opcodes[3] == ADM_CMD_DEVICE_OPEN_V5);
+    assert(mctx.opcodes[4] == ADM_CMD_MATRIX_MAP_ROUTINGS_V5);
+    assert(mctx.opcodes[5] == ASM_SESSION_CMD_RUN_V2);
+
+    // Submit capture buffer & handle ASM_DATA_EVENT_READ_DONE_V2
+    assert(sm8250_lpass_audio_submit_capture_buf(&lpass, 0x92001000ULL, 3840u) == LPASS_OK);
+    assert(lpass.tx_frames_submitted == 1u);
+    assert(mctx.last_read_phys == 0x92001000ULL && mctx.last_read_size == 3840u);
+
+    struct apr_pkt_hdr ev_hdr;
+    memset(&ev_hdr, 0, sizeof(ev_hdr));
+    ev_hdr.hdr_field = apr_make_hdr_field(APR_MSG_TYPE_EVENT, APR_HDR_SIZE);
+    ev_hdr.opcode = ASM_DATA_EVENT_READ_DONE_V2;
+    uint8_t ev_pl[44];
+    memset(ev_pl, 0, sizeof(ev_pl));
+    put_le32(&ev_pl[0], 0u);     // status OK
+    put_le32(&ev_pl[16], 3840u); // enc_frames_total_size
+    assert(apr_encode_packet(pkt, sizeof(pkt), &ev_hdr, ev_pl, sizeof(ev_pl), &len) == LPASS_OK);
+    assert(sm8250_lpass_audio_handle_apr_rx(&lpass, pkt, len) == LPASS_OK);
+    assert(lpass.tx_frames_completed == 1u && lpass.tx_last_read_bytes == 3840u);
+
+    // Stop TX capture
+    assert(sm8250_lpass_audio_stop_tx_capture(&lpass) == LPASS_OK);
+    assert(lpass.tx_active == 0u);
+    assert(sm8250_lpass_audio_submit_capture_buf(&lpass, 0x92001000ULL, 3840u) == LPASS_ERR_STATE);
+
+    printf("PASS: test_lpass_tx_capture_open_read_v3\n");
+}
+
 int main(void)
 {
     test_cs35l41_octa_probe_and_config();
     test_cs35l41_error_paths();
     test_smem_and_glink_ring();
     test_pil_elf_planner();
+    test_pil_elf_bss_past_eof_fix();
     test_lpass_apr_q6afe_q6asm_and_tone();
     test_tlmm_and_pas_smc();
     test_hwlock_qmp_and_smp2p();
     test_stereo_to_tdm8_and_pcm_stream();
+    test_bolero_tx_macro_dmic4();
+    test_lpass_tx_capture_open_read_v3();
     printf("ALL ENUMA AUDIO HOST TESTS PASSED\n");
     return 0;
 }

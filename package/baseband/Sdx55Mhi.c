@@ -650,7 +650,7 @@ int sdx55_mhi_start_channel(struct sdx55_mhi_modem *dev, uint32_t chan) {
     uint64_t next_wp = cmd->ring_buf.iova + cmd->wp_idx * sizeof(struct sdx55_mhi_tre);
     struct sdx55_mhi_cmd_ctxt *cmd_c = (struct sdx55_mhi_cmd_ctxt *)dev->cmd_ctxt_buf.cpu;
     cmd_c->wp = next_wp;
-    dma_sync_range(dev, &cmd_c->wp, sizeof(cmd_c->wp));
+    dma_sync_range(dev, (uint8_t *)cmd_c + offsetof(struct sdx55_mhi_cmd_ctxt, wp), sizeof(cmd_c->wp));
     ring_doorbell(dev, cmd->db_off, next_wp);
 
     struct sdx55_mhi_ring *er0 = &dev->ev_rings[0];

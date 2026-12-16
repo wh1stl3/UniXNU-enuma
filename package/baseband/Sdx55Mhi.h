@@ -100,6 +100,13 @@ enum sdx55_mhi_ee {
 #define SDX55_MHI_CTRL_RING_ELEMENTS    32u
 #define SDX55_MHI_DATA_RING_ELEMENTS    64u
 #define SDX55_MHI_EV_CC_SUCCESS         1u
+#define SDX55_MHI_EV_CC_EOT             2u
+#define SDX55_MHI_EV_CC_OVERFLOW        3u
+#define SDX55_MHI_EV_CC_EOB             4u
+#define SDX55_MHI_EV_CC_OOB             5u
+#define SDX55_MHI_EV_CC_DB_MODE         6u
+#define SDX55_MHI_EV_CC_UNDEFINED_ERR   0x10u
+#define SDX55_MHI_EV_CC_BAD_TRE         0x11u
 
 // MHI ring types & commands.
 #define SDX55_MHI_TRE_TYPE_SHIFT        16u
@@ -223,42 +230,51 @@ struct sdx55_bus_ops {
     void (*dma_sync)(void *ctx, void *addr, size_t len);
 };
 
-// MHI specification data structures (16-byte TREs, 48-byte contexts).
+// MHI v1.0 hardware context layouts (16-byte TREs, exact 44-byte / 0x2C contexts matching
+// Linux drivers/bus/mhi/common.h; rbase/rlen/rp/wp start at +0x0C, packed, NO trailing padding).
 struct sdx55_mhi_tre {
     uint64_t ptr;
     uint32_t dword0;
     uint32_t dword1;
 };
 
-struct sdx55_mhi_chan_ctxt {
+struct __attribute__((packed, aligned(4))) sdx55_mhi_chan_ctxt {
     uint32_t chcfg;
     uint32_t chtype;
     uint32_t erindex;
-    uint32_t rsvd0;
     uint64_t rbase;
     uint64_t rlen;
     uint64_t rp;
     uint64_t wp;
 };
 
-struct sdx55_mhi_ev_ctxt {
+struct __attribute__((packed, aligned(4))) sdx55_mhi_ev_ctxt {
     uint32_t intmod;
     uint32_t ertype;
     uint32_t msivec;
-    uint32_t rsvd0;
     uint64_t rbase;
     uint64_t rlen;
     uint64_t rp;
     uint64_t wp;
 };
 
-struct sdx55_mhi_cmd_ctxt {
-    uint32_t rsvd[4];
+struct __attribute__((packed, aligned(4))) sdx55_mhi_cmd_ctxt {
+    uint32_t rsvd[3];
     uint64_t rbase;
     uint64_t rlen;
     uint64_t rp;
     uint64_t wp;
 };
+
+#ifdef __cplusplus
+static_assert(sizeof(struct sdx55_mhi_chan_ctxt) == 44, "sdx55_mhi_chan_ctxt must be 44 bytes");
+static_assert(sizeof(struct sdx55_mhi_ev_ctxt) == 44, "sdx55_mhi_ev_ctxt must be 44 bytes");
+static_assert(sizeof(struct sdx55_mhi_cmd_ctxt) == 44, "sdx55_mhi_cmd_ctxt must be 44 bytes");
+#else
+_Static_assert(sizeof(struct sdx55_mhi_chan_ctxt) == 44, "sdx55_mhi_chan_ctxt must be 44 bytes");
+_Static_assert(sizeof(struct sdx55_mhi_ev_ctxt) == 44, "sdx55_mhi_ev_ctxt must be 44 bytes");
+_Static_assert(sizeof(struct sdx55_mhi_cmd_ctxt) == 44, "sdx55_mhi_cmd_ctxt must be 44 bytes");
+#endif
 
 struct sdx55_mhi_ring {
     struct sdx55_dma_buf ring_buf;

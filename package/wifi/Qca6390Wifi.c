@@ -186,6 +186,9 @@ void qca6390_wifi_deinit(struct qca6390_wifi *dev) {
         for (uint32_t i = 0u; i < QCA6390_IPCR_RX_BUF_COUNT; ++i) {
             if (dev->ipcr_rx_bufs[i].cpu) dev->ops->dma_free(dev->ops->ctx, &dev->ipcr_rx_bufs[i]);
         }
+        for (uint32_t i = 0u; i < QCA6390_QMI_MAX_MEM_SEGS; ++i) {
+            if (dev->qmi_mem_bufs[i].cpu) dev->ops->dma_free(dev->ops->ctx, &dev->qmi_mem_bufs[i]);
+        }
         if (dev->ipcr_tx_pkt.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->ipcr_tx_pkt);
         if (dev->wmi_tx_buf.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->wmi_tx_buf);
         if (dev->ce_wmi_rx.ring.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->ce_wmi_rx.ring);
@@ -208,6 +211,7 @@ void qca6390_wifi_deinit(struct qca6390_wifi *dev) {
     }
     memset(&dev->dp, 0, sizeof(dev->dp));
     memset(dev->ipcr_rx_bufs, 0, sizeof(dev->ipcr_rx_bufs));
+    memset(dev->qmi_mem_bufs, 0, sizeof(dev->qmi_mem_bufs));
     memset(&dev->ipcr_tx_pkt, 0, sizeof(dev->ipcr_tx_pkt));
     memset(&dev->wmi_tx_buf, 0, sizeof(dev->wmi_tx_buf));
     memset(&dev->ce_wmi_rx, 0, sizeof(dev->ce_wmi_rx));
@@ -1004,6 +1008,7 @@ void qca6390_qmi_wlfw_init(struct qca6390_qmi_wlfw *qmi, uint32_t wlfw_node, uin
     qmi->wlfw_port = wlfw_port;
     qmi->msa_addr = msa_addr;
     qmi->msa_size = msa_size;
+    qmi->board_id = 0xFFu;
 }
 
 static size_t append_tlv_u8(uint8_t *p, uint8_t type, uint8_t val) {
@@ -1034,6 +1039,100 @@ static size_t append_tlv_bytes(uint8_t *p, uint8_t type, const uint8_t *data, ui
     return 3u + (size_t)len;
 }
 
+static size_t append_tlv_len16_bytes(uint8_t *p, uint8_t type, const uint8_t *data, uint16_t len) {
+    p[0] = type;
+    put_le16(p + 1u, (uint16_t)(2u + len));
+    put_le16(p + 3u, len);
+    if (len > 0u && data) memcpy(p + 5u, data, len);
+    return 5u + (size_t)len;
+}
+
+static int qmi_state_expects_host_req(enum qca6390_qmi_state st) {
+    switch (st) {
+    case QMI_WLFW_STATE_IND_REG:
+    case QMI_WLFW_STATE_HOST_CAP:
+    case QMI_WLFW_STATE_RESPOND_MEM:
+    case QMI_WLFW_STATE_CAP:
+    case QMI_WLFW_STATE_BDF_DOWNLOAD:
+    case QMI_WLFW_STATE_M3_INFO:
+    case QMI_WLFW_STATE_WLAN_CFG:
+    case QMI_WLFW_STATE_WLAN_MODE:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+static int qmi_parse_request_mem_ind(struct qca6390_qmi_wlfw *qmi, const uint8_t *payload, size_t payload_len) {
+    size_t pos = 0u;
+    while (pos + 3u <= payload_len) {
+        uint8_t t = payload[pos];
+        uint16_t l = get_le16(payload + pos + 1u);
+        if (pos + 3u + l > payload_len) return QCA6390_ERR_PROTO;
+        if (t == 0x01u && l >= 1u) {
+            const uint8_t *v = payload + pos + 3u;
+            uint8_t count = v[0];
+            if (count > QCA6390_QMI_MAX_MEM_SEGS) return QCA6390_ERR_PROTO;
+            size_t off = 1u;
+            for (uint8_t i = 0u; i < count; ++i) {
+                if (off + 9u > l) return QCA6390_ERR_PROTO;
+                uint32_t seg_size = get_le32(v + off);
+                uint32_t seg_type = get_le32(v + off + 4u);
+                uint8_t cfg_len = v[off + 8u];
+                off += 9u;
+                size_t cfg_bytes = (size_t)cfg_len * 13u; // u64 offset + u32 size + u8 secure_flag
+                if (off + cfg_bytes > l) return QCA6390_ERR_PROTO;
+                off += cfg_bytes;
+                qmi->mem_segs[i].addr = 0ULL;
+                qmi->mem_segs[i].size = seg_size;
+                qmi->mem_segs[i].type = seg_type;
+            }
+            qmi->mem_seg_count = count;
+            qmi->mem_delayed = 0u;
+            return QCA6390_OK;
+        }
+        pos += 3u + l;
+    }
+    return QCA6390_ERR_PROTO;
+}
+
+// QCA6390 target CE pipe configuration & service-to-CE map (Linux ath11k hw.c).
+struct qca6390_tgt_ce_cfg {
+    uint32_t pipe_num;
+    uint32_t pipe_dir;
+    uint32_t nentries;
+    uint32_t nbytes_max;
+    uint32_t flags;
+};
+
+struct qca6390_svc_ce_cfg {
+    uint32_t service_id;
+    uint32_t pipe_dir;
+    uint32_t pipe_num;
+};
+
+static const struct qca6390_tgt_ce_cfg kQca6390TgtCeCfg[9] = {
+    { 0u, 2u,  32u,  2048u, 0u }, // CE0: host->target HTC ctrl
+    { 1u, 1u,  32u,  2048u, 0u }, // CE1: target->host HTT + HTC ctrl
+    { 2u, 1u,  32u,  2048u, 0u }, // CE2: target->host WMI
+    { 3u, 2u,  32u,  2048u, 0u }, // CE3: host->target WMI
+    { 4u, 2u, 256u,   256u, 8u }, // CE4: host->target HTT (DIS_INTR)
+    { 5u, 1u,  32u,  2048u, 0u }, // CE5: target->host Pktlog
+    { 6u, 3u,  32u, 16384u, 0u }, // CE6: autonomous hif_memcpy
+    { 7u, 4u,   0u,     0u, 8u }, // CE7: host-to-host (DIS_INTR)
+    { 8u, 3u,  32u, 16384u, 0u }, // CE8: IPA
+};
+
+static const struct qca6390_svc_ce_cfg kQca6390SvcCeCfg[14] = {
+    { 0x0104u, 2u, 3u }, { 0x0104u, 1u, 2u }, // WMI_DATA_VO
+    { 0x0102u, 2u, 3u }, { 0x0102u, 1u, 2u }, // WMI_DATA_BK
+    { 0x0101u, 2u, 3u }, { 0x0101u, 1u, 2u }, // WMI_DATA_BE
+    { 0x0103u, 2u, 3u }, { 0x0103u, 1u, 2u }, // WMI_DATA_VI
+    { 0x0100u, 2u, 3u }, { 0x0100u, 1u, 2u }, // WMI_CONTROL
+    { 0x0001u, 2u, 0u }, { 0x0001u, 1u, 2u }, // RSVD_CTRL
+    { 0x0300u, 2u, 4u }, { 0x0300u, 1u, 1u }, // HTT_DATA_MSG
+};
+
 int qca6390_qmi_wlfw_build_next_req(struct qca6390_qmi_wlfw *qmi, const uint8_t *bdf_data, size_t bdf_size,
                                     uint8_t *out_buf, size_t cap, size_t *out_len) {
     if (!qmi || !out_buf || !out_len || cap < 128u) return QCA6390_ERR_PARAM;
@@ -1044,23 +1143,41 @@ int qca6390_qmi_wlfw_build_next_req(struct qca6390_qmi_wlfw *qmi, const uint8_t 
     switch (qmi->state) {
     case QMI_WLFW_STATE_IND_REG:
         msg_id = QMI_WLFW_IND_REG_MSG_ID;
-        pos += append_tlv_u8(out_buf + pos, 0x10u, 1u); // fw_ready_enable
-        pos += append_tlv_u8(out_buf + pos, 0x12u, 1u); // msa_ready_enable
-        pos += append_tlv_u8(out_buf + pos, 0x13u, 1u); // pin_connect_result_enable
+        pos += append_tlv_u8(out_buf + pos, 0x10u, 1u);                   // fw_ready_enable
+        pos += append_tlv_u32(out_buf + pos, 0x15u, QMI_WLFW_CLIENT_ID);  // client_id = 0x4b4e454c
+        pos += append_tlv_u8(out_buf + pos, 0x16u, 1u);                   // request_mem_enable
+        pos += append_tlv_u8(out_buf + pos, 0x17u, 1u);                   // fw_mem_ready_enable
+        pos += append_tlv_u8(out_buf + pos, 0x18u, 1u);                   // fw_init_done_enable
+        pos += append_tlv_u8(out_buf + pos, 0x1Bu, 1u);                   // cal_done_enable
         break;
     case QMI_WLFW_STATE_HOST_CAP:
         msg_id = QMI_WLFW_HOST_CAP_MSG_ID;
-        pos += append_tlv_u8(out_buf + pos, 0x10u, 1u); // num_clients
-        pos += append_tlv_u32(out_buf + pos, 0x11u, 1u); // wake_msi
+        pos += append_tlv_u32(out_buf + pos, 0x10u, 1u); // num_clients (QMI_UNSIGNED_4_BYTE!)
+        pos += append_tlv_u8(out_buf + pos, 0x14u, 1u);  // bdf_support
+        pos += append_tlv_u8(out_buf + pos, 0x1Au, 0u);  // cal_done
+        pos += append_tlv_u8(out_buf + pos, 0x1Cu, 0u);  // mem_cfg_mode = 0
         break;
-    case QMI_WLFW_STATE_MSA_INFO:
-        msg_id = QMI_WLFW_MSA_INFO_MSG_ID;
-        pos += append_tlv_u64(out_buf + pos, 0x01u, qmi->msa_addr);
-        pos += append_tlv_u32(out_buf + pos, 0x02u, qmi->msa_size);
+    case QMI_WLFW_STATE_RESPOND_MEM: {
+        msg_id = QMI_WLFW_RESPOND_MEM_MSG_ID;
+        uint8_t n = qmi->mem_delayed ? 0u : qmi->mem_seg_count;
+        if (n > QCA6390_QMI_MAX_MEM_SEGS) return QCA6390_ERR_PROTO;
+        uint16_t tlv_len = (uint16_t)(1u + (size_t)n * 17u);
+        if (pos + 3u + tlv_len > cap) return QCA6390_ERR_NOMEM;
+        out_buf[pos] = 0x01u;
+        put_le16(out_buf + pos + 1u, tlv_len);
+        out_buf[pos + 3u] = n;
+        pos += 4u;
+        for (uint8_t i = 0u; i < n; ++i) {
+            put_le64(out_buf + pos, qmi->mem_segs[i].addr);
+            put_le32(out_buf + pos + 8u, qmi->mem_segs[i].size);
+            put_le32(out_buf + pos + 12u, qmi->mem_segs[i].type);
+            out_buf[pos + 16u] = 0u; // restore = 0
+            pos += 17u;
+        }
         break;
-    case QMI_WLFW_STATE_MSA_READY:
-        msg_id = QMI_WLFW_MSA_READY_MSG_ID;
-        pos += append_tlv_u8(out_buf + pos, 0x10u, 1u); // msa_ready
+    }
+    case QMI_WLFW_STATE_CAP:
+        msg_id = QMI_WLFW_CAP_MSG_ID; // 0x0024: empty request (0 TLVs)
         break;
     case QMI_WLFW_STATE_BDF_DOWNLOAD: {
         msg_id = QMI_WLFW_BDF_DOWNLOAD_MSG_ID;
@@ -1068,28 +1185,70 @@ int qca6390_qmi_wlfw_build_next_req(struct qca6390_qmi_wlfw *qmi, const uint8_t 
         qmi->bdf_total = (uint32_t)bdf_size;
         uint32_t rem = (bdf_size > qmi->bdf_offset) ? (uint32_t)(bdf_size - qmi->bdf_offset) : 0u;
         uint16_t chunk = (rem > 2048u) ? 2048u : (uint16_t)rem;
-        if (pos + 32u + chunk > cap) return QCA6390_ERR_NOMEM;
+        if (pos + 48u + chunk > cap) return QCA6390_ERR_NOMEM;
         uint8_t is_end = (qmi->bdf_offset + chunk >= bdf_size) ? 1u : 0u;
-        pos += append_tlv_u8(out_buf + pos, 0x01u, 1u); // valid
-        pos += append_tlv_u8(out_buf + pos, 0x10u, is_end);
-        pos += append_tlv_u32(out_buf + pos, 0x11u, qmi->bdf_total);
-        if (chunk > 0u) {
-            pos += append_tlv_bytes(out_buf + pos, 0x12u, bdf_data + qmi->bdf_offset, chunk);
+        uint8_t bdf_type = QCA6390_QMI_BDF_TYPE_BIN;
+        if (bdf_data && bdf_size >= 4u &&
+            bdf_data[0] == 0x7Fu && bdf_data[1] == 'E' &&
+            bdf_data[2] == 'L' && bdf_data[3] == 'F') {
+            bdf_type = QCA6390_QMI_BDF_TYPE_ELF;
         }
+        pos += append_tlv_u8(out_buf + pos, 0x01u, 1u);                // valid
+        pos += append_tlv_u32(out_buf + pos, 0x10u, qmi->board_id);    // file_id
+        pos += append_tlv_u32(out_buf + pos, 0x11u, rem);              // total_size (remaining)
+        pos += append_tlv_u32(out_buf + pos, 0x12u, qmi->bdf_seg_id);  // seg_id
+        if (chunk > 0u) {
+            pos += append_tlv_len16_bytes(out_buf + pos, 0x13u, bdf_data + qmi->bdf_offset, chunk);
+        }
+        pos += append_tlv_u8(out_buf + pos, 0x14u, is_end);            // end
+        pos += append_tlv_u8(out_buf + pos, 0x15u, bdf_type);          // bdf_type (ELF=1, BIN=0)
         qmi->bdf_offset += chunk;
+        qmi->bdf_seg_id++;
         break;
     }
-    case QMI_WLFW_STATE_CAL_REPORT:
-        msg_id = QMI_WLFW_CAL_REPORT_MSG_ID;
-        pos += append_tlv_u8(out_buf + pos, 0x10u, 0u); // cal_file_available=0
+    case QMI_WLFW_STATE_M3_INFO:
+        msg_id = QMI_WLFW_M3_INFO_MSG_ID;
+        pos += append_tlv_u64(out_buf + pos, 0x01u, qmi->m3_addr);
+        pos += append_tlv_u32(out_buf + pos, 0x02u, qmi->m3_size);
         break;
-    case QMI_WLFW_STATE_WLAN_CFG:
+    case QMI_WLFW_STATE_WLAN_CFG: {
         msg_id = QMI_WLFW_WLAN_CFG_MSG_ID;
-        pos += append_tlv_u32(out_buf + pos, 0x10u, 1u); // host_version
+        static const char kHostVer[] = "enuma-ath11k";
+        const uint16_t hv_len = (uint16_t)(sizeof(kHostVer) - 1u);
+        const uint16_t tgt_tlv_len = (uint16_t)(1u + 9u * 20u);
+        const uint16_t svc_tlv_len = (uint16_t)(1u + 14u * 12u);
+        if (pos + (3u + hv_len) + (3u + tgt_tlv_len) + (3u + svc_tlv_len) > cap) {
+            return QCA6390_ERR_NOMEM;
+        }
+        pos += append_tlv_bytes(out_buf + pos, 0x10u, (const uint8_t *)kHostVer, hv_len);
+        out_buf[pos] = 0x11u;
+        put_le16(out_buf + pos + 1u, tgt_tlv_len);
+        out_buf[pos + 3u] = 9u;
+        pos += 4u;
+        for (size_t i = 0u; i < 9u; ++i) {
+            put_le32(out_buf + pos + 0u,  kQca6390TgtCeCfg[i].pipe_num);
+            put_le32(out_buf + pos + 4u,  kQca6390TgtCeCfg[i].pipe_dir);
+            put_le32(out_buf + pos + 8u,  kQca6390TgtCeCfg[i].nentries);
+            put_le32(out_buf + pos + 12u, kQca6390TgtCeCfg[i].nbytes_max);
+            put_le32(out_buf + pos + 16u, kQca6390TgtCeCfg[i].flags);
+            pos += 20u;
+        }
+        out_buf[pos] = 0x12u;
+        put_le16(out_buf + pos + 1u, svc_tlv_len);
+        out_buf[pos + 3u] = 14u;
+        pos += 4u;
+        for (size_t i = 0u; i < 14u; ++i) {
+            put_le32(out_buf + pos + 0u, kQca6390SvcCeCfg[i].service_id);
+            put_le32(out_buf + pos + 4u, kQca6390SvcCeCfg[i].pipe_dir);
+            put_le32(out_buf + pos + 8u, kQca6390SvcCeCfg[i].pipe_num);
+            pos += 12u;
+        }
         break;
+    }
     case QMI_WLFW_STATE_WLAN_MODE:
         msg_id = QMI_WLFW_WLAN_MODE_MSG_ID;
         pos += append_tlv_u32(out_buf + pos, 0x01u, 0u); // mode = MISSION (0)
+        pos += append_tlv_u8(out_buf + pos, 0x10u, 0u);  // hw_debug = 0
         break;
     default:
         return QCA6390_ERR_PROTO;
@@ -1110,24 +1269,42 @@ int qca6390_qmi_wlfw_handle_resp(struct qca6390_qmi_wlfw *qmi, const uint8_t *re
     uint16_t msg_id = get_le16(resp_buf + 3u);
     uint16_t msg_len = get_le16(resp_buf + 5u);
     if ((size_t)msg_len > resp_len - QMI_HDR_SIZE) return QCA6390_ERR_PROTO;
+    qmi->last_rx_msg_id = msg_id;
 
-    // Parse TLV 0x02 (QMI Result Code: 2 bytes result + 2 bytes error).
+    // Parse TLV 0x02 (QMI Result Code: 2B result + 2B error) and optional CAP_RESP TLV 0x11 (board_id).
     size_t pos = QMI_HDR_SIZE;
     int found_result = 0;
     uint16_t result = QMI_RESULT_FAILURE;
+    uint16_t qmi_err = 0u;
     while (pos + 3u <= QMI_HDR_SIZE + msg_len) {
         uint8_t t = resp_buf[pos];
         uint16_t l = get_le16(resp_buf + pos + 1u);
         if (pos + 3u + l > QMI_HDR_SIZE + msg_len) return QCA6390_ERR_PROTO;
         if (t == 0x02u && l >= 4u) {
             result = get_le16(resp_buf + pos + 3u);
+            qmi_err = get_le16(resp_buf + pos + 5u);
             found_result = 1;
-            break;
+        } else if (msg_id == QMI_WLFW_CAP_MSG_ID && t == 0x11u && l >= 4u) {
+            qmi->board_id = get_le32(resp_buf + pos + 3u);
         }
         pos += 3u + l;
     }
+    qmi->last_qmi_err = qmi_err;
+
+    // For QCA6390 delayed memory requests (mem_seg_len=0), FW replies with result=FAILURE, err=0
+    // before sending a second REQUEST_MEM_IND broken into smaller chunks.
+    if (qmi->state == QMI_WLFW_STATE_RESPOND_MEM && msg_id == QMI_WLFW_RESPOND_MEM_MSG_ID &&
+        qmi->mem_delayed && found_result && result != QMI_RESULT_SUCCESS &&
+        (qmi_err == 0u || qmi_err == 0x0030u)) {
+        qmi->last_result = QMI_RESULT_SUCCESS;
+        qmi->mem_delayed = 0u;
+        qmi->state = QMI_WLFW_STATE_WAIT_MEM_REQ;
+        return QCA6390_OK;
+    }
+
     if (!found_result || result != QMI_RESULT_SUCCESS) {
         qmi->last_result = found_result ? (int)result : -1;
+        qmi->fail_state = (uint8_t)qmi->state;
         qmi->state = QMI_WLFW_STATE_ERROR;
         return QCA6390_ERR_IO;
     }
@@ -1136,22 +1313,30 @@ int qca6390_qmi_wlfw_handle_resp(struct qca6390_qmi_wlfw *qmi, const uint8_t *re
     if (qmi->state == QMI_WLFW_STATE_IND_REG && msg_id == QMI_WLFW_IND_REG_MSG_ID) {
         qmi->state = QMI_WLFW_STATE_HOST_CAP;
     } else if (qmi->state == QMI_WLFW_STATE_HOST_CAP && msg_id == QMI_WLFW_HOST_CAP_MSG_ID) {
-        qmi->state = QMI_WLFW_STATE_MSA_INFO;
-    } else if (qmi->state == QMI_WLFW_STATE_MSA_INFO && msg_id == QMI_WLFW_MSA_INFO_MSG_ID) {
-        qmi->state = QMI_WLFW_STATE_MSA_READY;
-    } else if (qmi->state == QMI_WLFW_STATE_MSA_READY && msg_id == QMI_WLFW_MSA_READY_MSG_ID) {
+        qmi->state = QMI_WLFW_STATE_WAIT_MEM_REQ;
+    } else if (qmi->state == QMI_WLFW_STATE_RESPOND_MEM && msg_id == QMI_WLFW_RESPOND_MEM_MSG_ID) {
+        if (qmi->mem_delayed) {
+            qmi->mem_delayed = 0u;
+            qmi->state = QMI_WLFW_STATE_WAIT_MEM_REQ;
+        } else {
+            qmi->state = QMI_WLFW_STATE_WAIT_MEM_RDY;
+        }
+    } else if (qmi->state == QMI_WLFW_STATE_CAP && msg_id == QMI_WLFW_CAP_MSG_ID) {
+        qmi->bdf_offset = 0u;
+        qmi->bdf_seg_id = 0u;
         qmi->state = QMI_WLFW_STATE_BDF_DOWNLOAD;
     } else if (qmi->state == QMI_WLFW_STATE_BDF_DOWNLOAD && msg_id == QMI_WLFW_BDF_DOWNLOAD_MSG_ID) {
         if (qmi->bdf_offset >= qmi->bdf_total) {
-            qmi->state = QMI_WLFW_STATE_CAL_REPORT;
+            qmi->state = QMI_WLFW_STATE_M3_INFO;
         }
-    } else if (qmi->state == QMI_WLFW_STATE_CAL_REPORT && msg_id == QMI_WLFW_CAL_REPORT_MSG_ID) {
-        qmi->state = QMI_WLFW_STATE_WLAN_CFG;
+    } else if (qmi->state == QMI_WLFW_STATE_M3_INFO && msg_id == QMI_WLFW_M3_INFO_MSG_ID) {
+        qmi->state = QMI_WLFW_STATE_WAIT_INIT;
     } else if (qmi->state == QMI_WLFW_STATE_WLAN_CFG && msg_id == QMI_WLFW_WLAN_CFG_MSG_ID) {
         qmi->state = QMI_WLFW_STATE_WLAN_MODE;
     } else if (qmi->state == QMI_WLFW_STATE_WLAN_MODE && msg_id == QMI_WLFW_WLAN_MODE_MSG_ID) {
         qmi->state = QMI_WLFW_STATE_READY;
     } else {
+        qmi->fail_state = (uint8_t)qmi->state;
         qmi->state = QMI_WLFW_STATE_ERROR;
         return QCA6390_ERR_PROTO;
     }
@@ -1167,11 +1352,67 @@ int qca6390_qmi_wlfw_handle_rx(struct qca6390_qmi_wlfw *qmi, const uint8_t *rx_b
         uint16_t msg_id = get_le16(rx_buf + 3u);
         uint16_t msg_len = get_le16(rx_buf + 5u);
         if ((size_t)msg_len > rx_len - QMI_HDR_SIZE) return QCA6390_ERR_PROTO;
+        qmi->last_rx_msg_id = msg_id;
         qmi->last_ind_msg_id = msg_id;
         qmi->ind_count++;
+        if (msg_id == QMI_WLFW_REQUEST_MEM_IND_MSG_ID &&
+            (qmi->state == QMI_WLFW_STATE_WAIT_MEM_REQ || qmi->state == QMI_WLFW_STATE_HOST_CAP)) {
+            int rc = qmi_parse_request_mem_ind(qmi, rx_buf + QMI_HDR_SIZE, msg_len);
+            if (rc != QCA6390_OK) {
+                qmi->fail_state = (uint8_t)qmi->state;
+                qmi->state = QMI_WLFW_STATE_ERROR;
+                return rc;
+            }
+            qmi->state = QMI_WLFW_STATE_RESPOND_MEM;
+        } else if (msg_id == QMI_WLFW_FW_MEM_READY_IND_MSG_ID &&
+                   qmi->state == QMI_WLFW_STATE_WAIT_MEM_RDY) {
+            qmi->state = QMI_WLFW_STATE_CAP;
+        } else if ((msg_id == QMI_WLFW_FW_INIT_DONE_IND_MSG_ID ||
+                    msg_id == QMI_WLFW_FW_READY_IND_MSG_ID) &&
+                   qmi->state == QMI_WLFW_STATE_WAIT_INIT) {
+            qmi->state = QMI_WLFW_STATE_WLAN_CFG;
+        }
         return QCA6390_OK;
     }
     return QCA6390_ERR_PROTO;
+}
+
+static void qca6390_wlfw_alloc_mem_segs(struct qca6390_wifi *dev) {
+    if (!dev || !dev->ops || !dev->ops->dma_alloc) {
+        dev->qmi.mem_delayed = 1u;
+        return;
+    }
+    // Free any previously allocated segments before allocating the new set.
+    if (dev->ops->dma_free) {
+        for (uint32_t i = 0u; i < QCA6390_QMI_MAX_MEM_SEGS; ++i) {
+            if (dev->qmi_mem_bufs[i].cpu) {
+                dev->ops->dma_free(dev->ops->ctx, &dev->qmi_mem_bufs[i]);
+                memset(&dev->qmi_mem_bufs[i], 0, sizeof(dev->qmi_mem_bufs[i]));
+            }
+        }
+    }
+    dev->qmi.mem_delayed = 0u;
+    for (uint8_t i = 0u; i < dev->qmi.mem_seg_count; ++i) {
+        uint32_t sz = dev->qmi.mem_segs[i].size;
+        if (sz == 0u) {
+            dev->qmi.mem_segs[i].addr = 0ULL;
+            continue;
+        }
+        int rc = dev->ops->dma_alloc(dev->ops->ctx, sz, &dev->qmi_mem_bufs[i]);
+        if (rc != 0 || !dev->qmi_mem_bufs[i].cpu) {
+            if (dev->ops->dma_free) {
+                for (uint8_t j = 0u; j < i; ++j) {
+                    if (dev->qmi_mem_bufs[j].cpu) {
+                        dev->ops->dma_free(dev->ops->ctx, &dev->qmi_mem_bufs[j]);
+                        memset(&dev->qmi_mem_bufs[j], 0, sizeof(dev->qmi_mem_bufs[j]));
+                    }
+                }
+            }
+            dev->qmi.mem_delayed = 1u;
+            return;
+        }
+        dev->qmi.mem_segs[i].addr = dev->qmi_mem_bufs[i].iova;
+    }
 }
 
 static int qca6390_wlfw_send_next_req(struct qca6390_wifi *dev, const uint8_t *bdf_data, size_t bdf_size) {
@@ -1236,12 +1477,15 @@ int qca6390_wlfw_step_rx(struct qca6390_wifi *dev, const uint8_t *pkt, size_t pk
         }
         {
             int is_resp = (msg.payload[0] == QMI_CTL_RESPONSE) ? 1 : 0;
+            enum qca6390_qmi_state prev_state = dev->qmi.state;
             rc = qca6390_qmi_wlfw_handle_rx(&dev->qmi, msg.payload, msg.size);
             if (rc != QCA6390_OK) return rc;
-            if (is_resp && dev->ipcr_ready && dev->qmi.wlfw_discovered &&
-                dev->qmi.state != QMI_WLFW_STATE_INIT &&
-                dev->qmi.state != QMI_WLFW_STATE_READY &&
-                dev->qmi.state != QMI_WLFW_STATE_ERROR) {
+            if (dev->qmi.state == QMI_WLFW_STATE_RESPOND_MEM && prev_state != QMI_WLFW_STATE_RESPOND_MEM) {
+                qca6390_wlfw_alloc_mem_segs(dev);
+            }
+            if (dev->ipcr_ready && dev->qmi.wlfw_discovered &&
+                qmi_state_expects_host_req(dev->qmi.state) &&
+                (is_resp || dev->qmi.state != prev_state)) {
                 return qca6390_wlfw_send_next_req(dev, bdf_data, bdf_size);
             }
         }

@@ -10,9 +10,16 @@
 #include <string.h>
 
 // Compile-time ABI & register checks.
-_Static_assert(sizeof(struct sdx55_mhi_chan_ctxt) == 48, "mhi_chan_ctxt must be 48 bytes");
-_Static_assert(sizeof(struct sdx55_mhi_ev_ctxt) == 48, "mhi_ev_ctxt must be 48 bytes");
-_Static_assert(sizeof(struct sdx55_mhi_cmd_ctxt) == 48, "mhi_cmd_ctxt must be 48 bytes");
+_Static_assert(sizeof(struct sdx55_mhi_chan_ctxt) == 44, "mhi_chan_ctxt must be 44 bytes");
+_Static_assert(sizeof(struct sdx55_mhi_ev_ctxt) == 44, "mhi_ev_ctxt must be 44 bytes");
+_Static_assert(sizeof(struct sdx55_mhi_cmd_ctxt) == 44, "mhi_cmd_ctxt must be 44 bytes");
+_Static_assert(offsetof(struct sdx55_mhi_chan_ctxt, rbase) == 0x0Cu, "mhi_chan_ctxt.rbase must be at +0x0C");
+_Static_assert(offsetof(struct sdx55_mhi_ev_ctxt, rbase) == 0x0Cu, "mhi_ev_ctxt.rbase must be at +0x0C");
+_Static_assert(offsetof(struct sdx55_mhi_cmd_ctxt, rbase) == 0x0Cu, "mhi_cmd_ctxt.rbase must be at +0x0C");
+_Static_assert(SDX55_MHI_EV_CC_SUCCESS == 1u, "MHI_EV_CC_SUCCESS must be 1");
+_Static_assert(SDX55_MHI_EV_CC_EOT == 2u, "MHI_EV_CC_EOT must be 2");
+_Static_assert(SDX55_MHI_EV_CC_OVERFLOW == 3u, "MHI_EV_CC_OVERFLOW must be 3");
+_Static_assert(SDX55_MHI_EV_CC_EOB == 4u, "MHI_EV_CC_EOB must be 4");
 _Static_assert(SDX55_MHI_BHI_OFFSET_REG == 0x0028u, "BHIOFF must be 0x28");
 _Static_assert(SDX55_MHI_BHIE_OFFSET_REG == 0x002Cu, "BHIEOFF must be 0x2C");
 _Static_assert(SDX55_MHI_STATUS_READY_MASK == (1u << 0), "MHISTATUS READY must be bit 0");

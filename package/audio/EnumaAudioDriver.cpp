@@ -3,6 +3,7 @@
 // Wires 8x CS35L41 (i2c@984000 + i2c@98c000 + TLMM resets/pinmux), SMEM (0x80900000),
 // GLINK ("lpass"/"apr_audio_svc"), IPCC (0x00408000), TLMM tert_tdm, Q6AFE/Q6ASM & 48kHz test tone.
 #include <IOKit/IOBufferMemoryDescriptor.h>
+#include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
 #include <IOKit/IOMemoryDescriptor.h>
@@ -91,6 +92,29 @@ static bool audio_map_mmio(uint64_t phys, uint64_t size,
     *outDesc = IOMemoryDescriptor::withPhysicalAddress(phys, size, kIODirectionInOut);
     if (!*outDesc) return false;
     *outMap = (*outDesc)->map(kIOMapInhibitCache);
+    if (!*outMap) {
+        OSSafeReleaseNULL(*outDesc);
+        return false;
+    }
+    *outVa = reinterpret_cast<void *>((*outMap)->getVirtualAddress());
+    if (!*outVa) {
+        OSSafeReleaseNULL(*outMap);
+        OSSafeReleaseNULL(*outDesc);
+        return false;
+    }
+    return true;
+}
+
+static bool audio_map_dram(uint64_t phys, uint64_t size,
+                           IOMemoryDescriptor **outDesc,
+                           IOMemoryMap **outMap, void **outVa)
+{
+    // Match NuwaAdsp.cpp: map PIL carveout as Write-Combine via IODeviceMemory so
+    // unaligned memcpy tails succeed without WB cache speculation into neighbor XPU regions.
+    IODeviceMemory *mem = IODeviceMemory::withRange(phys, size);
+    if (!mem) return false;
+    *outDesc = mem;
+    *outMap = mem->map(kIOMapAnywhere | kIOMapWriteCombineCache);
     if (!*outMap) {
         OSSafeReleaseNULL(*outDesc);
         return false;
@@ -291,7 +315,12 @@ static int lpass_pil_boot_cb(void *ctx)
     if (!hw) return LPASS_ERR_PARAM;
     if (hw->adsp_pil_ready) return LPASS_OK;
 
+    auto set_substep = [&](enum sm8250_pil_substep step) {
+        if (hw->lpass) hw->lpass->pil_substep = static_cast<uint32_t>(step);
+    };
+
     // Prefer embedded adsp.mbn if linked; otherwise dynamically load from Data volume VFS.
+    set_substep(PIL_SUBSTEP_VFS_LOAD);
     const uint8_t *mbn = g_enuma_adsp_mbn_ptr;
     size_t mbn_len = g_enuma_adsp_mbn_len;
     uint8_t *vfs_buf = nullptr;
@@ -305,20 +334,22 @@ static int lpass_pil_boot_cb(void *ctx)
         mbn_len = vfs_len;
     }
 
+    set_substep(PIL_SUBSTEP_ELF_PLAN);
     struct pil_elf_plan plan = {};
     int rc = pil_elf_plan_segments(mbn, mbn_len, SM8250_PIL_ADSP_PHYS,
                                    SM8250_PIL_ADSP_SIZE, &plan);
-    if (rc != LPASS_OK || !plan.has_hash || plan.ehdr_bytes > mbn_len ||
-        plan.hash_offset > mbn_len || plan.hash_bytes > mbn_len - plan.hash_offset) {
+    if (rc != LPASS_OK) {
         if (vfs_buf) IOFreeData(vfs_buf, vfs_len);
-        return LPASS_ERR_PROTO;
+        printf("enuma audio pil: elf plan failed rc=%d len=%zu\n", rc, mbn_len);
+        return rc;
     }
-    for (uint32_t i = 0u; i < plan.seg_count; ++i) {
-        const struct pil_elf_seg *s = &plan.segs[i];
-        if (s->file_offset > mbn_len || s->filesz > mbn_len - s->file_offset) {
-            if (vfs_buf) IOFreeData(vfs_buf, vfs_len);
-            return LPASS_ERR_PROTO;
-        }
+    set_substep(PIL_SUBSTEP_ELF_BOUNDS);
+    rc = pil_elf_validate_file_bounds(&plan, mbn_len);
+    if (rc != LPASS_OK) {
+        if (vfs_buf) IOFreeData(vfs_buf, vfs_len);
+        printf("enuma audio pil: elf file bounds failed rc=%d len=%zu segs=%u\n",
+               rc, mbn_len, plan.seg_count);
+        return rc;
     }
 
     // Map TCSR SMEM hwlock 3 and AOSS QMP mailbox safely on demand.
@@ -344,6 +375,7 @@ static int lpass_pil_boot_cb(void *ctx)
     }
 
     // Build contiguous .mdt metadata buffer (ehdr + phdrs + hash segment) for TZ PAS.
+    set_substep(PIL_SUBSTEP_META_ALLOC);
     IOBufferMemoryDescriptor *metaBuf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
         kernel_task, kIODirectionOut | kIOMemoryPhysicallyContiguous,
         static_cast<mach_vm_size_t>(plan.meta_bytes), 0x00000000FFFFFFFFULL);
@@ -371,18 +403,34 @@ static int lpass_pil_boot_cb(void *ctx)
     clean_dcache_range(metaVa, static_cast<size_t>(plan.meta_bytes));
 
     struct sm8250_pas_ops pas = { nullptr, sm8250_tz_smc_default, pas_delay_us };
-    rc = sm8250_pas_init_image(&pas, SM8250_LPASS_PAS_ID, metaPhys);
+    int64_t smc_r0 = 0;
+    uint64_t smc_r1 = 0;
+
+    set_substep(PIL_SUBSTEP_PAS_INIT);
+    rc = sm8250_pas_call_ex(&pas, TZ_PIL_INIT_ID, TZ_PIL_INIT_ARGINFO,
+                            SM8250_LPASS_PAS_ID, metaPhys, 0ULL, &smc_r0, &smc_r1);
+    if (hw->lpass) {
+        hw->lpass->pas_last_r0 = static_cast<int32_t>(smc_r0);
+        hw->lpass->pas_last_r1 = static_cast<uint32_t>(smc_r1);
+    }
     if (rc == LPASS_OK) {
-        rc = sm8250_pas_mem_setup(&pas, SM8250_LPASS_PAS_ID,
-                                  SM8250_PIL_ADSP_PHYS, plan.span_size);
+        set_substep(PIL_SUBSTEP_PAS_MEM_SETUP);
+        rc = sm8250_pas_call_ex(&pas, TZ_PIL_MEM_ID, TZ_PIL_MEM_ARGINFO,
+                                SM8250_LPASS_PAS_ID, SM8250_PIL_ADSP_PHYS,
+                                plan.span_size, &smc_r0, &smc_r1);
+        if (hw->lpass) {
+            hw->lpass->pas_last_r0 = static_cast<int32_t>(smc_r0);
+            hw->lpass->pas_last_r1 = static_cast<uint32_t>(smc_r1);
+        }
     }
 
-    // Map PIL ADSP region on demand, copy segments, clean cache, and unmap before TZ auth_and_reset.
+    // Map PIL ADSP DRAM as normal cacheable memory, copy segments, clean cache, and unmap before TZ auth_and_reset.
     if (rc == LPASS_OK) {
+        set_substep(PIL_SUBSTEP_SEG_COPY);
         IOMemoryDescriptor *pilDesc = nullptr;
         IOMemoryMap *pilMap = nullptr;
         void *pilVaRaw = nullptr;
-        if (!audio_map_mmio(SM8250_PIL_ADSP_PHYS, SM8250_PIL_ADSP_SIZE,
+        if (!audio_map_dram(SM8250_PIL_ADSP_PHYS, SM8250_PIL_ADSP_SIZE,
                             &pilDesc, &pilMap, &pilVaRaw)) {
             rc = LPASS_ERR_NOMEM;
         } else {
@@ -397,7 +445,7 @@ static int lpass_pil_boot_cb(void *ctx)
                     memset(dst + s->filesz, 0, static_cast<size_t>(s->memsz - s->filesz));
                 }
             }
-            clean_dcache_range(pilVa, static_cast<size_t>(plan.span_size));
+            __asm__ volatile("dsb sy" ::: "memory");
             OSSafeReleaseNULL(pilMap);
             OSSafeReleaseNULL(pilDesc);
         }
@@ -411,16 +459,26 @@ static int lpass_pil_boot_cb(void *ctx)
     }
 
     if (rc == LPASS_OK) {
-        rc = sm8250_pas_auth_and_reset(&pas, SM8250_LPASS_PAS_ID);
+        set_substep(PIL_SUBSTEP_PAS_AUTH_RESET);
+        rc = sm8250_pas_call_ex(&pas, TZ_PIL_AUTH_RESET_ID, TZ_PIL_AUTH_ARGINFO,
+                                SM8250_LPASS_PAS_ID, 0ULL, 0ULL, &smc_r0, &smc_r1);
+        if (hw->lpass) {
+            hw->lpass->pas_last_r0 = static_cast<int32_t>(smc_r0);
+            hw->lpass->pas_last_r1 = static_cast<uint32_t>(smc_r1);
+        }
     }
 
     metaBuf->complete(kIODirectionOut);
     metaBuf->release();
     if (rc != LPASS_OK) {
+        printf("enuma audio pil: failed step=%u rc=%d r0=%d r1=0x%x\n",
+               hw->lpass ? hw->lpass->pil_substep : 0u, rc,
+               static_cast<int>(smc_r0), static_cast<unsigned>(smc_r1));
         return rc;
     }
 
     // Poll ADSP->APPS SMP2P item 443 for ready (bit 1) or fatal (bit 0).
+    set_substep(PIL_SUBSTEP_SMP2P_WAIT);
     if (hw->smem_base) {
         uint32_t partOff = 0u, partSize = 0u;
         if (sm8250_smem_find_partition(hw->smem_base, SM8250_SMEM_SIZE,
@@ -433,7 +491,9 @@ static int lpass_pil_boot_cb(void *ctx)
                 int src = sm8250_smp2p_read_bits(partBase, partSize,
                                                  SMEM_ITEM_SMP2P_ADSP_IN, &bits);
                 if (src == LPASS_OK) {
+                    if (hw->lpass) hw->lpass->smp2p_last_bits = bits;
                     if ((bits & SM8250_SMP2P_BIT_FATAL) != 0u) {
+                        printf("enuma audio pil: ADSP SMP2P fatal bits=0x%x\n", bits);
                         return LPASS_ERR_IO;
                     }
                     if ((bits & SM8250_SMP2P_BIT_READY) != 0u) {
@@ -444,12 +504,16 @@ static int lpass_pil_boot_cb(void *ctx)
                 IOSleep(10u);
             }
             if (!smp2pReady) {
+                printf("enuma audio pil: ADSP SMP2P timeout bits=0x%x\n",
+                       hw->lpass ? hw->lpass->smp2p_last_bits : 0u);
                 return LPASS_ERR_STATE;
             }
         }
     }
 
     hw->adsp_pil_ready = true;
+    printf("enuma audio pil: ADSP booted OK (span=0x%llx segs=%u)\n",
+           static_cast<unsigned long long>(plan.span_size), plan.seg_count);
     return LPASS_OK;
 }
 
@@ -516,11 +580,17 @@ static int lpass_glink_open_cb(void *ctx, const char *, const char *chan)
     auto *hw = static_cast<struct enuma_audio_hw_ctx *>(ctx);
     if (!hw) return LPASS_ERR_STATE;
     if (!hw->glink_ready) {
+        if (hw->lpass) hw->lpass->pil_substep = static_cast<uint32_t>(PIL_SUBSTEP_GLINK_DISCOVER);
         int rc = discover_glink_rings(hw);
         if (rc != LPASS_OK) return rc;
     }
-    return glink_smem_handshake(&hw->glink, 1u, chan,
-                                lpass_doorbell_thunk, hw, 500u);
+    if (hw->lpass) hw->lpass->pil_substep = static_cast<uint32_t>(PIL_SUBSTEP_GLINK_HANDSHAKE);
+    int rc = glink_smem_handshake(&hw->glink, 1u, chan,
+                                  lpass_doorbell_thunk, hw, 500u);
+    if (rc == LPASS_OK && hw->lpass) {
+        hw->lpass->pil_substep = static_cast<uint32_t>(PIL_SUBSTEP_READY);
+    }
+    return rc;
 }
 
 static int lpass_send_apr_cb(void *ctx, const uint8_t *pkt, size_t len)
@@ -878,6 +948,12 @@ void EnumaAudioDriver::publishAudioProperties()
     setProperty("enuma-audio-amps-probed", m_probedCount, 32);
     setProperty("enuma-audio-lpass-state", static_cast<uint32_t>(m_lpass.state), 32);
     setProperty("enuma-audio-glink-ready", m_hw.glink_ready ? kOSBooleanTrue : kOSBooleanFalse);
+    setProperty("enuma-audio-pil-substep", m_lpass.pil_substep, 32);
+    setProperty("enuma-audio-pas-r0", static_cast<uint32_t>(m_lpass.pas_last_r0), 32);
+    setProperty("enuma-audio-pas-r1", m_lpass.pas_last_r1, 32);
+    setProperty("enuma-audio-smp2p-bits", m_lpass.smp2p_last_bits, 32);
+    setProperty("enuma-audio-mem-map-handle", m_lpass.mem_map_handle, 32);
+    setProperty("enuma-audio-adm-copp-id", static_cast<uint32_t>(m_lpass.adm_copp_id), 32);
 }
 
 bool EnumaAudioDriver::start(IOService *provider)
@@ -929,8 +1005,9 @@ bool EnumaAudioDriver::start(IOService *provider)
         }
     }
 
-    // Power-up order: boot ADSP (PIL) -> discover SMEM/GLINK rings -> configure tert_tdm pinmux & start AFE BCLK.
-    (void)tryBringupLpass();
+    // Defer ADSP PIL boot out of early start() so COM4 and lockscreen are never blocked;
+    // trigger via COM4 `audio-retry` or boot-arg `enuma-adsp-auto=1`.
+    enuma_audio_diag[4] = static_cast<uint32_t>(LPASS_ERR_NOENT);
 
     g_enumaAudioInstance = this;
     publishAudioProperties();
@@ -1307,19 +1384,19 @@ static void audio_start_worker(void *, wait_result_t)
         enuma_audio_hal_publish();
     }
 
-    // If ADSP firmware was not yet reachable at t=5s (before Data volume /private/var mounts),
-    // retry boundedly up to 65s so VFS-staged adsp.mbn boots automatically once mounted.
-    for (unsigned attempt = 0u;
-         attempt < 12u && g_enumaAudioInstance &&
-         static_cast<int32_t>(enuma_audio_diag[4]) == LPASS_ERR_NOENT;
-         ++attempt) {
-        IOSleep(5000u);
-        if (!g_enumaAudioInstance) {
-            break;
-        }
-        int rc = g_enumaAudioInstance->tryBringupLpass();
-        if (rc == LPASS_OK || rc != LPASS_ERR_NOENT) {
-            break;
+    uint32_t adsp_auto = 0u;
+    if (PE_parse_boot_argn("enuma-adsp-auto", &adsp_auto, sizeof(adsp_auto)) &&
+        adsp_auto == 1u && g_enumaAudioInstance) {
+        IOSleep(35000u);
+        for (unsigned attempt = 0u;
+             attempt < 8u && g_enumaAudioInstance &&
+             static_cast<int32_t>(enuma_audio_diag[4]) == LPASS_ERR_NOENT;
+             ++attempt) {
+            int rc = g_enumaAudioInstance->tryBringupLpass();
+            if (rc == LPASS_OK || rc != LPASS_ERR_NOENT) {
+                break;
+            }
+            IOSleep(5000u);
         }
     }
 }
@@ -1385,4 +1462,22 @@ extern "C" void enuma_audio_get_diag(uint32_t out_diag[8])
     for (unsigned i = 0; i < 8u; ++i) {
         out_diag[i] = enuma_audio_diag[i];
     }
+}
+
+extern "C" void enuma_audio_get_pil_diag(uint32_t out_pil[4])
+{
+    if (!out_pil) return;
+    out_pil[0] = 0u;
+    out_pil[1] = 0u;
+    out_pil[2] = 0u;
+    out_pil[3] = 0u;
+    if (!g_enumaAudioInstance) return;
+    if (OSNumber *n = OSDynamicCast(OSNumber, g_enumaAudioInstance->getProperty("enuma-audio-pil-substep")))
+        out_pil[0] = n->unsigned32BitValue();
+    if (OSNumber *n = OSDynamicCast(OSNumber, g_enumaAudioInstance->getProperty("enuma-audio-pas-r0")))
+        out_pil[1] = n->unsigned32BitValue();
+    if (OSNumber *n = OSDynamicCast(OSNumber, g_enumaAudioInstance->getProperty("enuma-audio-pas-r1")))
+        out_pil[2] = n->unsigned32BitValue();
+    if (OSNumber *n = OSDynamicCast(OSNumber, g_enumaAudioInstance->getProperty("enuma-audio-smp2p-bits")))
+        out_pil[3] = n->unsigned32BitValue();
 }

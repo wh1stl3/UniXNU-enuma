@@ -130,22 +130,33 @@ enum mhi_ee {
 #define QMI_RESULT_FAILURE              0x0001u
 
 #define QMI_WLFW_IND_REG_MSG_ID         0x0020u
+#define QMI_WLFW_FW_READY_IND_MSG_ID    0x0021u
 #define QMI_WLFW_WLAN_MODE_MSG_ID       0x0022u
-#define QMI_WLFW_MSA_INFO_MSG_ID        0x0024u
+#define QMI_WLFW_WLAN_CFG_MSG_ID        0x0023u
+#define QMI_WLFW_CAP_MSG_ID             0x0024u
 #define QMI_WLFW_BDF_DOWNLOAD_MSG_ID    0x0025u
-#define QMI_WLFW_MSA_READY_MSG_ID       0x0026u
-#define QMI_WLFW_CAL_REPORT_MSG_ID      0x002Bu
 #define QMI_WLFW_HOST_CAP_MSG_ID        0x0034u
-#define QMI_WLFW_WLAN_CFG_MSG_ID        0x0036u
+#define QMI_WLFW_REQUEST_MEM_IND_MSG_ID 0x0035u
+#define QMI_WLFW_RESPOND_MEM_MSG_ID     0x0036u
+#define QMI_WLFW_FW_MEM_READY_IND_MSG_ID 0x0037u
+#define QMI_WLFW_FW_INIT_DONE_IND_MSG_ID 0x0038u
+#define QMI_WLFW_M3_INFO_MSG_ID         0x003Cu
+#define QMI_WLFW_CLIENT_ID              0x4B4E454Cu
+#define QCA6390_QMI_MAX_MEM_SEGS        16u
+#define QCA6390_QMI_BDF_TYPE_BIN        0u
+#define QCA6390_QMI_BDF_TYPE_ELF        1u
 
 enum qca6390_qmi_state {
     QMI_WLFW_STATE_INIT = 0,
     QMI_WLFW_STATE_IND_REG,
     QMI_WLFW_STATE_HOST_CAP,
-    QMI_WLFW_STATE_MSA_INFO,
-    QMI_WLFW_STATE_MSA_READY,
+    QMI_WLFW_STATE_WAIT_MEM_REQ,
+    QMI_WLFW_STATE_RESPOND_MEM,
+    QMI_WLFW_STATE_WAIT_MEM_RDY,
+    QMI_WLFW_STATE_CAP,
     QMI_WLFW_STATE_BDF_DOWNLOAD,
-    QMI_WLFW_STATE_CAL_REPORT,
+    QMI_WLFW_STATE_M3_INFO,
+    QMI_WLFW_STATE_WAIT_INIT,
     QMI_WLFW_STATE_WLAN_CFG,
     QMI_WLFW_STATE_WLAN_MODE,
     QMI_WLFW_STATE_READY,
@@ -371,6 +382,12 @@ struct qca6390_qrtr_msg {
     const uint8_t *payload;
 };
 
+struct qca6390_qmi_mem_seg {
+    uint64_t addr;
+    uint32_t size;
+    uint32_t type;
+};
+
 struct qca6390_qmi_wlfw {
     enum qca6390_qmi_state state;
     uint16_t txn_id;
@@ -378,9 +395,19 @@ struct qca6390_qmi_wlfw {
     uint32_t wlfw_port;
     uint64_t msa_addr;
     uint32_t msa_size;
+    uint32_t board_id;
     uint32_t bdf_offset;
     uint32_t bdf_total;
+    uint32_t bdf_seg_id;
+    uint64_t m3_addr;
+    uint32_t m3_size;
+    uint8_t mem_seg_count;
+    uint8_t mem_delayed;
+    struct qca6390_qmi_mem_seg mem_segs[QCA6390_QMI_MAX_MEM_SEGS];
     int last_result;
+    uint16_t last_qmi_err;
+    uint16_t last_rx_msg_id;
+    uint8_t fail_state;
     uint8_t wlfw_discovered;
     uint16_t last_ind_msg_id;
     uint32_t ind_count;
@@ -480,6 +507,7 @@ struct qca6390_wifi {
     struct qca6390_dma_buf bhie_vec_buf;
     struct qca6390_dma_buf ipcr_tx_pkt;
     struct qca6390_dma_buf ipcr_rx_bufs[QCA6390_IPCR_RX_BUF_COUNT];
+    struct qca6390_dma_buf qmi_mem_bufs[QCA6390_QMI_MAX_MEM_SEGS];
     uint32_t cmd_ring_wp;
     uint32_t ipcr_tx_wp;
     uint32_t ipcr_rx_wp;

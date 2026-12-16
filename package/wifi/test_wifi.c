@@ -649,30 +649,150 @@ static void build_qmi_ok_resp(uint8_t *resp, uint16_t txn_id, uint16_t msg_id, u
     resp[12] = 0u; resp[13] = 0u;
 }
 
+static size_t build_qmi_ind(uint8_t *buf, uint16_t txn_id, uint16_t msg_id,
+                            const uint8_t *tlv, size_t tlv_len) {
+    buf[0] = QMI_CTL_INDICATION;
+    buf[1] = (uint8_t)(txn_id & 0xFFu);
+    buf[2] = (uint8_t)(txn_id >> 8);
+    buf[3] = (uint8_t)(msg_id & 0xFFu);
+    buf[4] = (uint8_t)(msg_id >> 8);
+    buf[5] = (uint8_t)(tlv_len & 0xFFu);
+    buf[6] = (uint8_t)(tlv_len >> 8);
+    if (tlv_len > 0u && tlv) memcpy(buf + QMI_HDR_SIZE, tlv, tlv_len);
+    return QMI_HDR_SIZE + tlv_len;
+}
+
+static size_t build_request_mem_ind(uint8_t *buf, uint16_t txn_id,
+                                    uint8_t count, const uint32_t *sizes, const uint32_t *types) {
+    uint8_t tlv[256];
+    size_t pos = 0u;
+    tlv[pos++] = 0x01u;
+    uint16_t val_len = (uint16_t)(1u + (size_t)count * 9u);
+    tlv[pos++] = (uint8_t)(val_len & 0xFFu);
+    tlv[pos++] = (uint8_t)(val_len >> 8);
+    tlv[pos++] = count;
+    for (uint8_t i = 0u; i < count; ++i) {
+        tlv[pos++] = (uint8_t)(sizes[i] & 0xFFu);
+        tlv[pos++] = (uint8_t)((sizes[i] >> 8) & 0xFFu);
+        tlv[pos++] = (uint8_t)((sizes[i] >> 16) & 0xFFu);
+        tlv[pos++] = (uint8_t)((sizes[i] >> 24) & 0xFFu);
+        tlv[pos++] = (uint8_t)(types[i] & 0xFFu);
+        tlv[pos++] = (uint8_t)((types[i] >> 8) & 0xFFu);
+        tlv[pos++] = (uint8_t)((types[i] >> 16) & 0xFFu);
+        tlv[pos++] = (uint8_t)((types[i] >> 24) & 0xFFu);
+        tlv[pos++] = 0u; // mem_cfg_len = 0
+    }
+    return build_qmi_ind(buf, txn_id, QMI_WLFW_REQUEST_MEM_IND_MSG_ID, tlv, pos);
+}
+
 static void test_qmi_wlfw_handshake(void) {
     struct qca6390_qmi_wlfw qmi;
     qca6390_qmi_wlfw_init(&qmi, 1u, 1u, 0xA0100000ULL, 0x00100000u);
 
     uint8_t bdf[3000];
     memset(bdf, 0xA5, sizeof(bdf));
+    bdf[0] = 0x7Fu; bdf[1] = 'E'; bdf[2] = 'L'; bdf[3] = 'F';
     uint8_t req[2560];
-    uint8_t resp[32];
+    uint8_t resp[64];
+    uint8_t ind[128];
     size_t req_len = 0;
 
-    for (int step = 0; step < 9; ++step) {
+    // 1. IND_REG (0x0020)
+    assert(qca6390_qmi_wlfw_build_next_req(&qmi, bdf, sizeof(bdf), req, sizeof(req), &req_len) == QCA6390_OK);
+    assert(((uint16_t)req[3] | ((uint16_t)req[4] << 8)) == QMI_WLFW_IND_REG_MSG_ID);
+    build_qmi_ok_resp(resp, 1u, QMI_WLFW_IND_REG_MSG_ID, QMI_RESULT_SUCCESS);
+    assert(qca6390_qmi_wlfw_handle_resp(&qmi, resp, 14u) == QCA6390_OK);
+    assert(qmi.state == QMI_WLFW_STATE_HOST_CAP);
+
+    // 2. HOST_CAP (0x0034): verify TLV 0x10 (num_clients) is 4 bytes (QMI_UNSIGNED_4_BYTE)!
+    assert(qca6390_qmi_wlfw_build_next_req(&qmi, bdf, sizeof(bdf), req, sizeof(req), &req_len) == QCA6390_OK);
+    assert(((uint16_t)req[3] | ((uint16_t)req[4] << 8)) == QMI_WLFW_HOST_CAP_MSG_ID);
+    assert(req[7] == 0x10u && req[8] == 4u && req[9] == 0u);
+    build_qmi_ok_resp(resp, 2u, QMI_WLFW_HOST_CAP_MSG_ID, QMI_RESULT_SUCCESS);
+    assert(qca6390_qmi_wlfw_handle_resp(&qmi, resp, 14u) == QCA6390_OK);
+    assert(qmi.state == QMI_WLFW_STATE_WAIT_MEM_REQ);
+
+    // 3. Delayed REQUEST_MEM_IND (0x0035) -> RESPOND_MEM (0x0036) with mem_delayed=1 -> FAILURE/err=0 -> WAIT_MEM_REQ
+    uint32_t big_sz[1] = { 0x400000u };
+    uint32_t big_ty[1] = { 1u };
+    size_t ind_len = build_request_mem_ind(ind, 1u, 1u, big_sz, big_ty);
+    assert(qca6390_qmi_wlfw_handle_rx(&qmi, ind, ind_len) == QCA6390_OK);
+    assert(qmi.state == QMI_WLFW_STATE_RESPOND_MEM && qmi.mem_seg_count == 1u);
+    qmi.mem_delayed = 1u;
+    assert(qca6390_qmi_wlfw_build_next_req(&qmi, bdf, sizeof(bdf), req, sizeof(req), &req_len) == QCA6390_OK);
+    assert(((uint16_t)req[3] | ((uint16_t)req[4] << 8)) == QMI_WLFW_RESPOND_MEM_MSG_ID);
+    assert(req[7] == 0x01u && req[8] == 1u && req[9] == 0u && req[10] == 0u); // mem_seg_len = 0
+    build_qmi_ok_resp(resp, 3u, QMI_WLFW_RESPOND_MEM_MSG_ID, QMI_RESULT_FAILURE);
+    assert(qca6390_qmi_wlfw_handle_resp(&qmi, resp, 14u) == QCA6390_OK);
+    assert(qmi.state == QMI_WLFW_STATE_WAIT_MEM_REQ && qmi.mem_delayed == 0u);
+
+    // 4. Chunked REQUEST_MEM_IND (0x0035) -> RESPOND_MEM (0x0036) -> FW_MEM_READY_IND (0x0037)
+    uint32_t seg_sz[2] = { 0x20000u, 0x10000u };
+    uint32_t seg_ty[2] = { 1u, 4u };
+    ind_len = build_request_mem_ind(ind, 2u, 2u, seg_sz, seg_ty);
+    assert(qca6390_qmi_wlfw_handle_rx(&qmi, ind, ind_len) == QCA6390_OK);
+    assert(qmi.state == QMI_WLFW_STATE_RESPOND_MEM && qmi.mem_seg_count == 2u);
+    qmi.mem_segs[0].addr = 0xA0500000ULL;
+    qmi.mem_segs[1].addr = 0xA0580000ULL;
+    assert(qca6390_qmi_wlfw_build_next_req(&qmi, bdf, sizeof(bdf), req, sizeof(req), &req_len) == QCA6390_OK);
+    assert(req[7] == 0x01u && req[10] == 2u);
+    build_qmi_ok_resp(resp, 4u, QMI_WLFW_RESPOND_MEM_MSG_ID, QMI_RESULT_SUCCESS);
+    assert(qca6390_qmi_wlfw_handle_resp(&qmi, resp, 14u) == QCA6390_OK);
+    assert(qmi.state == QMI_WLFW_STATE_WAIT_MEM_RDY);
+
+    ind_len = build_qmi_ind(ind, 3u, QMI_WLFW_FW_MEM_READY_IND_MSG_ID, NULL, 0u);
+    assert(qca6390_qmi_wlfw_handle_rx(&qmi, ind, ind_len) == QCA6390_OK);
+    assert(qmi.state == QMI_WLFW_STATE_CAP);
+
+    // 5. CAP_REQ (0x0024, 0 TLVs) -> CAP_RESP with board_id=0x0123 in TLV 0x11
+    assert(qca6390_qmi_wlfw_build_next_req(&qmi, bdf, sizeof(bdf), req, sizeof(req), &req_len) == QCA6390_OK);
+    assert(((uint16_t)req[3] | ((uint16_t)req[4] << 8)) == QMI_WLFW_CAP_MSG_ID);
+    assert(req_len == QMI_HDR_SIZE);
+    build_qmi_ok_resp(resp, 5u, QMI_WLFW_CAP_MSG_ID, QMI_RESULT_SUCCESS);
+    resp[5] = 14u; resp[6] = 0u;
+    resp[14] = 0x11u; resp[15] = 4u; resp[16] = 0u;
+    resp[17] = 0x23u; resp[18] = 0x01u; resp[19] = 0u; resp[20] = 0u;
+    assert(qca6390_qmi_wlfw_handle_resp(&qmi, resp, 21u) == QCA6390_OK);
+    assert(qmi.board_id == 0x0123u && qmi.state == QMI_WLFW_STATE_BDF_DOWNLOAD);
+
+    // 6. BDF_DOWNLOAD (0x0025): 2 chunks (2048 + 952), ELF bdf_type=1
+    for (int chunk = 0; chunk < 2; ++chunk) {
         assert(qca6390_qmi_wlfw_build_next_req(&qmi, bdf, sizeof(bdf), req, sizeof(req), &req_len) == QCA6390_OK);
-        uint16_t txn_id = (uint16_t)req[1] | ((uint16_t)req[2] << 8);
-        uint16_t msg_id = (uint16_t)req[3] | ((uint16_t)req[4] << 8);
-        build_qmi_ok_resp(resp, txn_id, msg_id, QMI_RESULT_SUCCESS);
+        assert(((uint16_t)req[3] | ((uint16_t)req[4] << 8)) == QMI_WLFW_BDF_DOWNLOAD_MSG_ID);
+        build_qmi_ok_resp(resp, (uint16_t)(6 + chunk), QMI_WLFW_BDF_DOWNLOAD_MSG_ID, QMI_RESULT_SUCCESS);
         assert(qca6390_qmi_wlfw_handle_resp(&qmi, resp, 14u) == QCA6390_OK);
     }
+    assert(qmi.state == QMI_WLFW_STATE_M3_INFO && qmi.bdf_offset == sizeof(bdf));
+
+    // 7. M3_INFO (0x003C) -> FW_INIT_DONE_IND (0x0038) -> WLAN_CFG (0x0023) -> WLAN_MODE (0x0022) -> READY
+    assert(qca6390_qmi_wlfw_build_next_req(&qmi, bdf, sizeof(bdf), req, sizeof(req), &req_len) == QCA6390_OK);
+    assert(((uint16_t)req[3] | ((uint16_t)req[4] << 8)) == QMI_WLFW_M3_INFO_MSG_ID);
+    build_qmi_ok_resp(resp, 8u, QMI_WLFW_M3_INFO_MSG_ID, QMI_RESULT_SUCCESS);
+    assert(qca6390_qmi_wlfw_handle_resp(&qmi, resp, 14u) == QCA6390_OK);
+    assert(qmi.state == QMI_WLFW_STATE_WAIT_INIT);
+
+    ind_len = build_qmi_ind(ind, 4u, QMI_WLFW_FW_INIT_DONE_IND_MSG_ID, NULL, 0u);
+    assert(qca6390_qmi_wlfw_handle_rx(&qmi, ind, ind_len) == QCA6390_OK);
+    assert(qmi.state == QMI_WLFW_STATE_WLAN_CFG);
+
+    assert(qca6390_qmi_wlfw_build_next_req(&qmi, bdf, sizeof(bdf), req, sizeof(req), &req_len) == QCA6390_OK);
+    assert(((uint16_t)req[3] | ((uint16_t)req[4] << 8)) == QMI_WLFW_WLAN_CFG_MSG_ID);
+    build_qmi_ok_resp(resp, 9u, QMI_WLFW_WLAN_CFG_MSG_ID, QMI_RESULT_SUCCESS);
+    assert(qca6390_qmi_wlfw_handle_resp(&qmi, resp, 14u) == QCA6390_OK);
+    assert(qmi.state == QMI_WLFW_STATE_WLAN_MODE);
+
+    assert(qca6390_qmi_wlfw_build_next_req(&qmi, bdf, sizeof(bdf), req, sizeof(req), &req_len) == QCA6390_OK);
+    assert(((uint16_t)req[3] | ((uint16_t)req[4] << 8)) == QMI_WLFW_WLAN_MODE_MSG_ID);
+    build_qmi_ok_resp(resp, 10u, QMI_WLFW_WLAN_MODE_MSG_ID, QMI_RESULT_SUCCESS);
+    assert(qca6390_qmi_wlfw_handle_resp(&qmi, resp, 14u) == QCA6390_OK);
     assert(qmi.state == QMI_WLFW_STATE_READY);
 
+    // 8. Error path: IND_REG failure -> QMI_WLFW_STATE_ERROR with fail_state recorded.
     qca6390_qmi_wlfw_init(&qmi, 1u, 1u, 0xA0100000ULL, 0x00100000u);
     assert(qca6390_qmi_wlfw_build_next_req(&qmi, bdf, sizeof(bdf), req, sizeof(req), &req_len) == QCA6390_OK);
     build_qmi_ok_resp(resp, 1u, QMI_WLFW_IND_REG_MSG_ID, QMI_RESULT_FAILURE);
     assert(qca6390_qmi_wlfw_handle_resp(&qmi, resp, 14u) == QCA6390_ERR_IO);
-    assert(qmi.state == QMI_WLFW_STATE_ERROR);
+    assert(qmi.state == QMI_WLFW_STATE_ERROR && qmi.fail_state == QMI_WLFW_STATE_IND_REG);
     printf("PASS: test_qmi_wlfw_handshake\n");
 }
 
@@ -981,15 +1101,16 @@ static void test_ipcr_rx_pool_and_wlfw_step(void) {
     assert(dev.qmi.state == QMI_WLFW_STATE_IND_REG);
     assert(hw->ipcr_chdb_writes == 1u);
 
-    // 5. Drive full QMI WLFW handshake (including 2-chunk BDF_DOWNLOAD + 1 mid-flight QMI indication).
+    // 5. Drive full QCA6390 ath11k QMI WLFW handshake (9 host requests + 3 FW indications + 1 unsolicited ind).
+    bdf[0] = 0x7Fu; bdf[1] = 'E'; bdf[2] = 'L'; bdf[3] = 'F';
     const uint16_t expected_msgs[9] = {
         QMI_WLFW_IND_REG_MSG_ID,
         QMI_WLFW_HOST_CAP_MSG_ID,
-        QMI_WLFW_MSA_INFO_MSG_ID,
-        QMI_WLFW_MSA_READY_MSG_ID,
+        QMI_WLFW_RESPOND_MEM_MSG_ID,
+        QMI_WLFW_CAP_MSG_ID,
         QMI_WLFW_BDF_DOWNLOAD_MSG_ID,
         QMI_WLFW_BDF_DOWNLOAD_MSG_ID,
-        QMI_WLFW_CAL_REPORT_MSG_ID,
+        QMI_WLFW_M3_INFO_MSG_ID,
         QMI_WLFW_WLAN_CFG_MSG_ID,
         QMI_WLFW_WLAN_MODE_MSG_ID,
     };
@@ -1008,18 +1129,19 @@ static void test_ipcr_rx_pool_and_wlfw_step(void) {
         uint16_t msg_id = (uint16_t)tx_msg.payload[3] | ((uint16_t)tx_msg.payload[4] << 8);
         assert(msg_id == expected_msgs[step]);
 
-        // Interleave an unsolicited QMI INDICATION before MSA_READY response to verify it does not break state.
+        // Interleave an unsolicited QMI INDICATION (0x003E cold_boot_cal_done) before CAP_RESP to verify no state corruption.
         if (step == 3u) {
-            uint8_t ind_qmi[QMI_HDR_SIZE] = { QMI_CTL_INDICATION, 0x01u, 0x00u, 0x21u, 0x00u, 0x00u, 0x00u };
+            uint8_t ind_qmi[QMI_HDR_SIZE];
+            size_t ind_qmi_len = build_qmi_ind(ind_qmi, 99u, 0x003Eu, NULL, 0u);
             uint8_t ind_qrtr[64];
             size_t ind_qrtr_len = 0u;
             assert(qca6390_qrtr_encode_data(ind_qrtr, sizeof(ind_qrtr), &ind_qrtr_len,
-                                            7u, 0x1234u, 1u, 1u, ind_qmi, sizeof(ind_qmi)) == QCA6390_OK);
+                                            7u, 0x1234u, 1u, 1u, ind_qmi, ind_qmi_len) == QCA6390_OK);
             mock_deliver_ipcr_rx(&dev, &rx_tre_cursor, ind_qrtr, ind_qrtr_len);
             assert(qca6390_mhi_poll_ipcr_rx(&dev, rx_buf, sizeof(rx_buf), &rx_len) == QCA6390_OK);
             assert(qca6390_wlfw_step_rx(&dev, rx_buf, rx_len, bdf, sizeof(bdf)) == QCA6390_OK);
-            assert(dev.qmi.ind_count == 1u && dev.qmi.last_ind_msg_id == 0x0021u);
-            assert(dev.qmi.state == QMI_WLFW_STATE_MSA_READY);
+            assert(dev.qmi.last_ind_msg_id == 0x003Eu);
+            assert(dev.qmi.state == QMI_WLFW_STATE_CAP);
         }
 
         uint8_t qmi_resp[14];
@@ -1031,10 +1153,53 @@ static void test_ipcr_rx_pool_and_wlfw_step(void) {
         mock_deliver_ipcr_rx(&dev, &rx_tre_cursor, qrtr_resp, qrtr_resp_len);
         assert(qca6390_mhi_poll_ipcr_rx(&dev, rx_buf, sizeof(rx_buf), &rx_len) == QCA6390_OK);
         assert(qca6390_wlfw_step_rx(&dev, rx_buf, rx_len, bdf, sizeof(bdf)) == QCA6390_OK);
+
+        // Deliver firmware indications when state machine enters WAIT_* states.
+        if (step == 1u) {
+            assert(dev.qmi.state == QMI_WLFW_STATE_WAIT_MEM_REQ);
+            uint32_t seg_sz[2] = { 0x4000u, 0x2000u };
+            uint32_t seg_ty[2] = { 1u, 4u };
+            uint8_t mem_ind[128];
+            size_t mem_ind_len = build_request_mem_ind(mem_ind, 10u, 2u, seg_sz, seg_ty);
+            uint8_t mem_qrtr[192];
+            size_t mem_qrtr_len = 0u;
+            assert(qca6390_qrtr_encode_data(mem_qrtr, sizeof(mem_qrtr), &mem_qrtr_len,
+                                            7u, 0x1234u, 1u, 1u, mem_ind, mem_ind_len) == QCA6390_OK);
+            mock_deliver_ipcr_rx(&dev, &rx_tre_cursor, mem_qrtr, mem_qrtr_len);
+            assert(qca6390_mhi_poll_ipcr_rx(&dev, rx_buf, sizeof(rx_buf), &rx_len) == QCA6390_OK);
+            assert(qca6390_wlfw_step_rx(&dev, rx_buf, rx_len, bdf, sizeof(bdf)) == QCA6390_OK);
+            assert(dev.qmi.state == QMI_WLFW_STATE_RESPOND_MEM && dev.qmi.mem_seg_count == 2u);
+            assert(dev.qmi_mem_bufs[0].cpu != NULL && dev.qmi_mem_bufs[1].cpu != NULL);
+        } else if (step == 2u) {
+            assert(dev.qmi.state == QMI_WLFW_STATE_WAIT_MEM_RDY);
+            uint8_t rdy_ind[QMI_HDR_SIZE];
+            size_t rdy_ind_len = build_qmi_ind(rdy_ind, 11u, QMI_WLFW_FW_MEM_READY_IND_MSG_ID, NULL, 0u);
+            uint8_t rdy_qrtr[64];
+            size_t rdy_qrtr_len = 0u;
+            assert(qca6390_qrtr_encode_data(rdy_qrtr, sizeof(rdy_qrtr), &rdy_qrtr_len,
+                                            7u, 0x1234u, 1u, 1u, rdy_ind, rdy_ind_len) == QCA6390_OK);
+            mock_deliver_ipcr_rx(&dev, &rx_tre_cursor, rdy_qrtr, rdy_qrtr_len);
+            assert(qca6390_mhi_poll_ipcr_rx(&dev, rx_buf, sizeof(rx_buf), &rx_len) == QCA6390_OK);
+            assert(qca6390_wlfw_step_rx(&dev, rx_buf, rx_len, bdf, sizeof(bdf)) == QCA6390_OK);
+            assert(dev.qmi.state == QMI_WLFW_STATE_CAP);
+        } else if (step == 6u) {
+            assert(dev.qmi.state == QMI_WLFW_STATE_WAIT_INIT);
+            uint8_t init_ind[QMI_HDR_SIZE];
+            size_t init_ind_len = build_qmi_ind(init_ind, 12u, QMI_WLFW_FW_INIT_DONE_IND_MSG_ID, NULL, 0u);
+            uint8_t init_qrtr[64];
+            size_t init_qrtr_len = 0u;
+            assert(qca6390_qrtr_encode_data(init_qrtr, sizeof(init_qrtr), &init_qrtr_len,
+                                            7u, 0x1234u, 1u, 1u, init_ind, init_ind_len) == QCA6390_OK);
+            mock_deliver_ipcr_rx(&dev, &rx_tre_cursor, init_qrtr, init_qrtr_len);
+            assert(qca6390_mhi_poll_ipcr_rx(&dev, rx_buf, sizeof(rx_buf), &rx_len) == QCA6390_OK);
+            assert(qca6390_wlfw_step_rx(&dev, rx_buf, rx_len, bdf, sizeof(bdf)) == QCA6390_OK);
+            assert(dev.qmi.state == QMI_WLFW_STATE_WLAN_CFG);
+        }
     }
 
     assert(dev.qmi.state == QMI_WLFW_STATE_READY);
     assert(dev.qmi.bdf_offset == sizeof(bdf));
+    assert(dev.qmi.ind_count == 4u);
     assert(hw->ipcr_chdb_writes == 9u);
 
     qca6390_wifi_deinit(&dev);

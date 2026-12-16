@@ -45,6 +45,7 @@ extern "C" volatile uint32_t enuma_audio_diag[8] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_audio_hal_diag[6] __attribute__((weak_import));
 extern "C" int enuma_audio_retry_lpass(void) __attribute__((weak_import));
 extern "C" int enuma_audio_play_test_tone(uint32_t freq_hz, uint32_t duration_ms) __attribute__((weak_import));
+extern "C" void enuma_audio_get_pil_diag(uint32_t out_pil[4]) __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_gpu_coherent_diag __attribute__((weak_import));
 extern "C" volatile uint32_t native_adreno_fence_wait[8] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_frame_dt_ring[256] __attribute__((weak_import));
@@ -972,6 +973,14 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
                          "AUDIO_HAL pub=0x%x run=%u vol=%u mute=%u sio=%u ctrl=%u\r\n",
                          enuma_audio_hal_diag[0], enuma_audio_hal_diag[1], enuma_audio_hal_diag[2],
                          enuma_audio_hal_diag[3], enuma_audio_hal_diag[4], enuma_audio_hal_diag[5]);
+                tx_enqueue_str(c, line);
+            }
+            if (&enuma_audio_get_pil_diag) {
+                uint32_t pil[4] = {0u, 0u, 0u, 0u};
+                enuma_audio_get_pil_diag(pil);
+                snprintf(line, sizeof(line),
+                         "AUDIO_PIL sub=%u r0=0x%x r1=0x%x smp2p=0x%x\r\n",
+                         pil[0], pil[1], pil[2], pil[3]);
                 tx_enqueue_str(c, line);
             }
         } else {

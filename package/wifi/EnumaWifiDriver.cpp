@@ -204,11 +204,13 @@ static void dma_cache_clean_inval(void *addr, size_t size)
     __asm__ volatile("dsb sy; isb" ::: "memory");
 }
 
-// 8 MiB Stage-1 IOVA arena (0xA0000000..0xA07FFFFF) on apps-smmu CB6 (SID 0x1C00/0x1C01).
-// Prevents QCA6390 DMA from touching out-of-bounds physical memory and guarantees 512 KiB alignment at 0xA0000000.
-static constexpr uint64_t kWifiIovaBase   = 0xA0000000ULL;
-static constexpr uint32_t kWifiArenaChunks = 16u;       // 16 x 512 KiB = 8 MiB
+// 24 MiB Stage-1 IOVA arena (0xA0000000..0xA17FFFFF) on apps-smmu CB6 (SID 0x1C00/0x1C01).
+// Prevents QCA6390 DMA from touching out-of-bounds physical memory and guarantees 512 KiB alignment at 0xA0000000,
+// with headroom for amss20.bin (4.5 MiB) + QMI REQUEST_MEM_IND target chunks + IPCR/CE/DP rings.
+static constexpr uint64_t kWifiIovaBase    = 0xA0000000ULL;
+static constexpr uint32_t kWifiArenaChunks = 48u;       // 48 x 512 KiB = 24 MiB
 static constexpr size_t   kWifiChunkBytes  = 0x80000u;  // 512 KiB
+static constexpr uint32_t kWifiL3Pages     = (kWifiArenaChunks * kWifiChunkBytes) / 0x200000u; // 12 L3 pages (2 MiB each)
 static constexpr uint64_t kWifiMsiSinkIova = kWifiIovaBase + (kWifiArenaChunks * kWifiChunkBytes) - 4096ULL;
 
 struct WifiSmmuArena {
@@ -245,8 +247,8 @@ static int wifi_smmu_cb6_init(uint32_t cb)
         return SM8250_PCIE_ERR_NODEV; // CBA2R.VA64 == 0 (needs UEFI GR1 VA64 init)
     }
 
-    // Allocate 6 contiguous 4 KiB page-table pages: 1 L1 + 1 L2 + 4 L3 (covers 0xA0000000..0xA07FFFFF = 8 MiB).
-    constexpr size_t kPtPages = 6u;
+    // Allocate contiguous 4 KiB page-table pages: 1 L1 + 1 L2 + kWifiL3Pages L3 (covers 0xA0000000..0xA17FFFFF = 24 MiB).
+    constexpr size_t kPtPages = 2u + kWifiL3Pages;
     constexpr size_t kPtBytes = kPtPages * 4096u;
     g_arena.pt_desc = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
         kernel_task, kIODirectionInOut | kIOMemoryPhysicallyContiguous | kIOMemoryMapperNone,
@@ -268,7 +270,7 @@ static int wifi_smmu_cb6_init(uint32_t cb)
     uint64_t *l1 = pt_va;
     uint64_t *l2 = pt_va + 512u;
     l1[(kWifiIovaBase >> 30) & 3u] = ((pt_pa + 4096ULL) & kPaMask) | kDescTable;
-    for (uint32_t i = 0u; i < 4u; ++i) {
+    for (uint32_t i = 0u; i < kWifiL3Pages; ++i) {
         const uint64_t l3_pa = pt_pa + static_cast<uint64_t>(2u + i) * 4096ULL;
         l2[((kWifiIovaBase >> 21) & 511u) + i] = (l3_pa & kPaMask) | kDescTable;
     }
@@ -774,7 +776,7 @@ static void wifi_update_er_diag(const struct qca6390_wifi *dev)
 static void wifi_worker(void *, wait_result_t)
 {
     // Let early boot & USB CDC-ACM initialize first.
-    IOSleep(8000u);
+    IOSleep(12000u);
     enuma_wifi_diag[0] = 1u;
     g_win.parf_map       = map_phys_window(SM8250_PCIE0_PARF_PHYS, SM8250_PCIE0_PARF_SIZE, &g_win.parf);
     g_win.phy_map        = map_phys_window(SM8250_PCIE0_PHY_PHYS, SM8250_PCIE0_PHY_SIZE, &g_win.phy);
@@ -1008,21 +1010,28 @@ static void wifi_worker(void *, wait_result_t)
     if (rc == QCA6390_OK) rc = qca6390_mhi_send_ipcr(&g_wifi, hello_pkt, hello_len);
 
     if (rc == QCA6390_OK) {
-        // Poll IPCR_IN (ER1) in a bounded loop (~2s max) for QRTR HELLO + NEW_SERVER(0x45) and QMI WLFW progress.
+        // Poll IPCR_IN (ER1) in a bounded loop (~4s max idle) for QRTR HELLO + NEW_SERVER(0x45) and QMI WLFW progress.
         // Do NOT touch CE BAR0 remap before QMI WLFW reaches READY!
         uint32_t qrtr_rx_cnt = 0u;
         unsigned idle_polls = 0u;
         unsigned rx_guard = 0u;
         enuma_wifi_bar0_dump[4] = 0u;
         enuma_wifi_bar0_dump[5] = static_cast<uint32_t>(g_wifi.qmi.state);
-        while (idle_polls < 200u && rx_guard < 256u) {
+        while (idle_polls < 400u && rx_guard < 512u) {
             size_t rx_len = 0u;
             int rx_rc = qca6390_mhi_poll_ipcr_rx(&g_wifi, g_wifi_rx_buf, sizeof(g_wifi_rx_buf), &rx_len);
             if (rx_rc == QCA6390_OK) {
                 qrtr_rx_cnt++;
                 rx_guard++;
+                idle_polls = 0u;
                 const size_t bdf_len = static_cast<size_t>(g_qca6390_bdf_fw_end - g_qca6390_bdf_fw);
                 (void)qca6390_wlfw_step_rx(&g_wifi, g_wifi_rx_buf, rx_len, g_qca6390_bdf_fw, bdf_len);
+                enuma_wifi_bar0_dump[2] = (static_cast<uint32_t>(g_wifi.qmi.last_rx_msg_id) << 16) |
+                                          static_cast<uint32_t>(g_wifi.qmi.last_qmi_err);
+                enuma_wifi_bar0_dump[3] = (static_cast<uint32_t>(g_wifi.qmi.mem_seg_count) << 24) |
+                                          ((g_wifi.qmi.ind_count & 0xFFu) << 16) |
+                                          (static_cast<uint32_t>(g_wifi.qmi.fail_state) << 8) |
+                                          (g_wifi.htc.ready ? 1u : 0u);
                 enuma_wifi_bar0_dump[4] = (qrtr_rx_cnt << 16) | (g_wifi.qmi.wlfw_port & 0xFFFFu);
                 enuma_wifi_bar0_dump[5] = static_cast<uint32_t>(g_wifi.qmi.state);
                 if (g_wifi.qmi.state == QMI_WLFW_STATE_READY || g_wifi.qmi.state == QMI_WLFW_STATE_ERROR) {
@@ -1035,6 +1044,12 @@ static void wifi_worker(void *, wait_result_t)
                 idle_polls++;
             }
         }
+        enuma_wifi_bar0_dump[2] = (static_cast<uint32_t>(g_wifi.qmi.last_rx_msg_id) << 16) |
+                                  static_cast<uint32_t>(g_wifi.qmi.last_qmi_err);
+        enuma_wifi_bar0_dump[3] = (static_cast<uint32_t>(g_wifi.qmi.mem_seg_count) << 24) |
+                                  ((g_wifi.qmi.ind_count & 0xFFu) << 16) |
+                                  (static_cast<uint32_t>(g_wifi.qmi.fail_state) << 8) |
+                                  (g_wifi.htc.ready ? 1u : 0u);
         enuma_wifi_bar0_dump[4] = (qrtr_rx_cnt << 16) | (g_wifi.qmi.wlfw_port & 0xFFFFu);
         enuma_wifi_bar0_dump[5] = static_cast<uint32_t>(g_wifi.qmi.state);
         wifi_update_er_diag(&g_wifi);
@@ -1043,6 +1058,10 @@ static void wifi_worker(void *, wait_result_t)
     if (rc == QCA6390_OK) {
         if (g_wifi.qmi.state == QMI_WLFW_STATE_READY) {
             wifi_post_qmi_wmi_bringup(&g_wifi, kFallbackMac);
+            enuma_wifi_bar0_dump[3] = (static_cast<uint32_t>(g_wifi.qmi.mem_seg_count) << 24) |
+                                      ((g_wifi.qmi.ind_count & 0xFFu) << 16) |
+                                      (static_cast<uint32_t>(g_wifi.qmi.fail_state) << 8) |
+                                      (g_wifi.htc.ready ? 1u : 0u);
         }
         enuma_wifi_net_set_scan_cb(wifi_scan_cb, &g_wifi);
         enuma_wifi_net_set_assoc_cb(wifi_assoc_cb, wifi_disassoc_cb, &g_wifi);
@@ -1050,7 +1069,7 @@ static void wifi_worker(void *, wait_result_t)
         enuma_wifi_diag[7] = 1u;
         uint32_t net_force = 0u;
         PE_parse_boot_argn("enuma-wifi-net", &net_force, sizeof(net_force));
-        if (g_wifi.qmi.state == QMI_WLFW_STATE_READY || net_force >= 1u) {
+        if (net_force >= 1u) {
             enuma_wifi_net_start(kFallbackMac);
         }
         IOLog("enuma wifi: QCA6390 M0/IPCR/QRTR ready (ver=0x%08x ee=%u msa=0x%llx htc=%d)\n",

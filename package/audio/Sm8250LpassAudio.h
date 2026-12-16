@@ -150,6 +150,7 @@ extern "C" {
 #define AFE_PORT_ID_TERTIARY_TDM_TX_1   0x9023u
 #define AFE_TDM_GROUP_ID_TERT_RX        0x9120u
 #define AFE_TDM_GROUP_ID_TERT_TX        0x9121u
+#define AFE_PORT_ID_TX_CODEC_DMA_TX_3   0xB037u
 
 // Q6AFE opcodes & param IDs
 #define AFE_PORT_CMD_DEVICE_START       0x000100E5u
@@ -159,8 +160,11 @@ extern "C" {
 #define AFE_MODULE_CLOCK_SET            0x0001028Fu
 #define AFE_PARAM_ID_CLOCK_SET          0x00010290u
 #define AFE_PARAM_ID_TDM_CONFIG         0x0001029Du
+#define AFE_PARAM_ID_CDC_DMA_CONFIG     0x0001029Fu
 #define AFE_API_VERSION_TDM_CONFIG      0x1u
+#define AFE_API_VERSION_CDC_DMA_CONFIG  0x1u
 #define Q6AFE_LPASS_CLK_ID_TER_TDM_IBIT 0x00000204u
+#define Q6AFE_LPASS_CLK_ID_TX_CORE_MCLK 0x0000030Cu
 #define Q6AFE_LPASS_CLK_ATTR_COUPLE_NO  0x1u
 
 // TCSR hardware spinlock 3 for SMEM allocation (from fdt-live.dts: syscon 0x1f40000, stride 0x1000)
@@ -178,12 +182,19 @@ extern "C" {
 #define ASM_MEDIA_FMT_MULTI_CHANNEL_PCM_V2 0x00010DA5u
 #define ASM_SESSION_CMD_RUN_V2          0x00010DAAu
 #define ASM_DATA_CMD_WRITE_V2           0x00010DABu
+#define ASM_DATA_CMD_READ_V2            0x00010DACu
+#define ASM_DATA_EVENT_READ_DONE_V2     0x00010DADu
 #define ASM_STREAM_CMD_OPEN_WRITE_V3    0x00010DB3u
+#define ASM_STREAM_CMD_OPEN_READ_V3     0x00010DB4u
 #define ASM_BASIC_RSP_RESULT            0x000110E8u
 #define ADM_CMD_MATRIX_MAP_ROUTINGS_V5  0x00010325u
 #define ADM_CMD_DEVICE_OPEN_V5          0x00010326u
 #define ADM_CMDRSP_DEVICE_OPEN_V5       0x00010329u
 #define ADM_BASIC_RSP_RESULT            0x000110E8u
+#define ADM_CMD_DEVICE_OPEN_MODE_RX     1u
+#define ADM_CMD_DEVICE_OPEN_MODE_TX     2u
+#define ADM_MATRIX_ID_AUDIO_RX          0u
+#define ADM_MATRIX_ID_AUDIO_TX          1u
 
 // TDM sync/format constants (matching fdt-live.dts qcom,msm-dai-tdm-tert-rx)
 #define AFE_TDM_SYNC_SHORT              0u
@@ -303,6 +314,23 @@ struct sm8250_lpass_transport_ops {
     void (*delay_us)(void *ctx, unsigned us);
 };
 
+// PIL boot diagnostic substep codes
+enum sm8250_pil_substep {
+    PIL_SUBSTEP_NONE = 0,
+    PIL_SUBSTEP_VFS_LOAD = 1,
+    PIL_SUBSTEP_ELF_PLAN = 2,
+    PIL_SUBSTEP_ELF_BOUNDS = 3,
+    PIL_SUBSTEP_META_ALLOC = 4,
+    PIL_SUBSTEP_PAS_INIT = 5,
+    PIL_SUBSTEP_PAS_MEM_SETUP = 6,
+    PIL_SUBSTEP_SEG_COPY = 7,
+    PIL_SUBSTEP_PAS_AUTH_RESET = 8,
+    PIL_SUBSTEP_SMP2P_WAIT = 9,
+    PIL_SUBSTEP_GLINK_DISCOVER = 10,
+    PIL_SUBSTEP_GLINK_HANDSHAKE = 11,
+    PIL_SUBSTEP_READY = 12,
+};
+
 struct sm8250_lpass_audio {
     const struct sm8250_lpass_transport_ops *ops;
     enum sm8250_lpass_state state;
@@ -321,6 +349,21 @@ struct sm8250_lpass_audio {
     uint64_t pcm_dma_phys;
     uint32_t pcm_dma_size;
     uint32_t pcm_periods_sent;
+    // PIL / PAS diagnostics
+    uint32_t pil_substep;
+    int32_t pas_last_r0;
+    uint32_t pas_last_r1;
+    uint32_t smp2p_last_bits;
+    // TX capture stream state (Bolero DMIC / TX_CDC_DMA_TX_3)
+    uint8_t tx_active;
+    uint16_t tx_afe_port_id;
+    uint16_t tx_asm_session_id;
+    uint16_t tx_asm_stream_id;
+    uint16_t tx_adm_copp_id;
+    uint32_t tx_mem_map_handle;
+    uint32_t tx_frames_submitted;
+    uint32_t tx_frames_completed;
+    uint32_t tx_last_read_bytes;
 };
 
 // IPCC doorbell & TLMM pinmux helpers
@@ -343,6 +386,9 @@ int sm8250_tlmm_config_tert_tdm_tiles(volatile uint32_t *west,
 int sm8250_tz_smc_default(void *ctx, uint32_t func_id, uint32_t arginfo,
                           uint64_t a0, uint64_t a1, uint64_t a2,
                           int64_t *out_r0, uint64_t *out_r1);
+int sm8250_pas_call_ex(const struct sm8250_pas_ops *pas, uint32_t func_id,
+                       uint32_t arginfo, uint64_t a0, uint64_t a1, uint64_t a2,
+                       int64_t *out_r0, uint64_t *out_r1);
 int sm8250_pas_init_image(const struct sm8250_pas_ops *pas, uint32_t pas_id,
                           uint64_t mdt_phys);
 int sm8250_pas_mem_setup(const struct sm8250_pas_ops *pas, uint32_t pas_id,
@@ -396,10 +442,11 @@ int glink_smem_handshake(struct glink_smem_ring *ring, uint32_t local_cid,
                          void (*ring_doorbell)(void *), void *doorbell_ctx,
                          unsigned max_polls);
 
-// ADSP PIL ELF32/ELF64 .mdt segment planner
+// ADSP PIL ELF32/ELF64 .mdt segment planner & file-bounds validator
 int pil_elf_plan_segments(const uint8_t *mdt_buf, size_t mdt_len,
                           uint64_t region_phys, uint64_t region_size,
                           struct pil_elf_plan *out_plan);
+int pil_elf_validate_file_bounds(const struct pil_elf_plan *plan, size_t file_len);
 
 // APR packet helpers
 uint16_t apr_make_hdr_field(uint8_t msg_type, uint8_t hdr_bytes);
@@ -413,12 +460,23 @@ int q6afe_build_clock_set(uint8_t *out, size_t cap, uint32_t token,
                           uint32_t freq_hz, uint32_t enable, size_t *out_len);
 int q6afe_build_tdm_set_param(uint8_t *out, size_t cap, uint32_t token,
                               const struct q6afe_tdm_cfg *cfg, size_t *out_len);
+int q6afe_build_cdc_dma_set_param(uint8_t *out, size_t cap, uint32_t token,
+                                  uint16_t port_id, uint32_t sample_rate,
+                                  uint16_t channels, uint16_t bit_width,
+                                  uint32_t active_ch_mask, size_t *out_len);
 int q6afe_build_port_cmd(uint8_t *out, size_t cap, uint32_t token,
                          uint16_t port_id, uint32_t opcode, size_t *out_len);
+int q6adm_build_device_open_v5_mode(uint8_t *out, size_t cap, uint32_t token,
+                                    uint16_t afe_port_id, uint16_t mode,
+                                    uint16_t channels, uint32_t sample_rate,
+                                    uint16_t bits_per_sample, size_t *out_len);
 int q6adm_build_device_open_v5(uint8_t *out, size_t cap, uint32_t token,
                                uint16_t afe_port_id, uint16_t channels,
                                uint32_t sample_rate, uint16_t bits_per_sample,
                                size_t *out_len);
+int q6adm_build_matrix_map_routings_v5_dir(uint8_t *out, size_t cap, uint32_t token,
+                                           uint32_t matrix_id, uint16_t session_id,
+                                           uint16_t copp_id, size_t *out_len);
 int q6adm_build_matrix_map_routings_v5(uint8_t *out, size_t cap, uint32_t token,
                                        uint16_t session_id, uint16_t copp_id,
                                        size_t *out_len);
@@ -432,6 +490,10 @@ int q6asm_build_open_write_v3(uint8_t *out, size_t cap, uint32_t token,
                               uint16_t session_id, uint16_t stream_id,
                               uint32_t sample_rate, uint16_t channels,
                               uint16_t bits_per_sample, size_t *out_len);
+int q6asm_build_open_read_v3(uint8_t *out, size_t cap, uint32_t token,
+                             uint16_t session_id, uint16_t stream_id,
+                             uint32_t sample_rate, uint16_t channels,
+                             uint16_t bits_per_sample, size_t *out_len);
 int q6asm_build_media_fmt_update_v2(uint8_t *out, size_t cap, uint32_t token,
                                     uint16_t session_id, uint16_t stream_id,
                                     uint32_t sample_rate, uint16_t channels,
@@ -442,6 +504,10 @@ int q6asm_build_write_v2(uint8_t *out, size_t cap, uint32_t token,
                          uint16_t session_id, uint16_t stream_id,
                          uint32_t mem_map_handle, uint64_t phys_addr,
                          uint32_t size_bytes, uint32_t flags, size_t *out_len);
+int q6asm_build_read_v2(uint8_t *out, size_t cap, uint32_t token,
+                        uint16_t session_id, uint16_t stream_id,
+                        uint32_t mem_map_handle, uint64_t phys_addr,
+                        uint32_t size_bytes, uint32_t seq_id, size_t *out_len);
 int q6asm_build_close(uint8_t *out, size_t cap, uint32_t token,
                       uint16_t session_id, uint16_t stream_id, size_t *out_len);
 
@@ -463,6 +529,18 @@ int sm8250_lpass_audio_submit_pcm(struct sm8250_lpass_audio *ctx,
 int sm8250_lpass_audio_handle_apr_rx(struct sm8250_lpass_audio *ctx,
                                      const uint8_t *pkt, size_t len);
 int sm8250_lpass_audio_stop(struct sm8250_lpass_audio *ctx);
+
+// TX capture lifecycle (Bolero DMIC / TX_CDC_DMA_TX_3 -> Q6AFE/Q6ADM/Q6ASM READ_V2)
+int sm8250_lpass_audio_start_tx_capture(struct sm8250_lpass_audio *ctx,
+                                        uint16_t afe_port_id,
+                                        uint32_t sample_rate,
+                                        uint16_t channels,
+                                        uint16_t bits_per_sample,
+                                        uint32_t active_ch_mask);
+int sm8250_lpass_audio_submit_capture_buf(struct sm8250_lpass_audio *ctx,
+                                          uint64_t phys_addr,
+                                          uint32_t size_bytes);
+int sm8250_lpass_audio_stop_tx_capture(struct sm8250_lpass_audio *ctx);
 
 // Pure-integer 48kHz multi-channel S16LE test tone generator (no libm required).
 int enuma_audio_generate_test_tone_s16(int16_t *pcm_out, size_t frames,
