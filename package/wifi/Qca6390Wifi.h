@@ -165,12 +165,12 @@ enum qca6390_qmi_state {
     QMI_WLFW_STATE_ERROR,
 };
 
-// QCA6390 BAR0 sliding 512KB window remap (0x80000..0xFFFFF) for SoC CE registers (0x01B80000).
+// QCA6390 BAR0 sliding 512KB window remap (0x80000..0xFFFFF) for SoC CE registers (0x00A00000).
 #define QCA6390_PCIE_REMAP_CTRL_OFF     0x0000310Cu
 #define QCA6390_PCIE_REMAP_ENABLE       (1u << 30)
 #define QCA6390_PCIE_WINDOW_START       0x00080000u
 #define QCA6390_PCIE_WINDOW_MASK        0x0007FFFFu
-#define QCA6390_CE_SOC_BASE             0x01B80000u
+#define QCA6390_CE_SOC_BASE             0x00A00000u
 #define QCA6390_CE_PIPE_STRIDE          0x00001000u
 #define QCA6390_CE_SRNG_SRC_HP_OFF      0x00000400u
 #define QCA6390_CE_SRNG_DST_HP_OFF      0x00000404u
@@ -189,18 +189,19 @@ enum qca6390_qmi_state {
 #define QCA6390_CE_SRNG_R2_OFF          0x00000400u
 #define QCA6390_CE_DST_STATUS_R2_OFF    0x00000408u
 
-// HAL SRNG R0 register group offsets (relative to ring R0 base).
+// HAL SRNG R0 register group offsets (relative to ring R0 base, ath11k qca6390_regs).
 #define HAL_SRNG_REG_BASE_LSB           0x00000000u
 #define HAL_SRNG_REG_BASE_MSB           0x00000004u
 #define HAL_SRNG_REG_ID                 0x00000008u
 #define HAL_SRNG_REG_STATUS             0x0000000Cu
 #define HAL_SRNG_REG_MISC               0x00000010u
-#define HAL_SRNG_REG_HP_ADDR_LSB        0x00000048u
-#define HAL_SRNG_REG_HP_ADDR_MSB        0x0000004Cu
-#define HAL_SRNG_REG_TP_ADDR_LSB        0x00000048u
-#define HAL_SRNG_REG_TP_ADDR_MSB        0x0000004Cu
+#define HAL_SRNG_REG_HP_ADDR_LSB        0x00000014u
+#define HAL_SRNG_REG_HP_ADDR_MSB        0x00000018u
+#define HAL_SRNG_REG_TP_ADDR_LSB        0x0000001Cu
+#define HAL_SRNG_REG_TP_ADDR_MSB        0x00000020u
+#define HAL_CE_DST_RING_CTRL_OFF        0x000000B0u
 #define HAL_SRNG_MISC_SRNG_ENABLE       (1u << 6)
-#define HAL_SRNG_MISC_LOOPCNT_DISABLE   (1u << 11)
+#define HAL_SRNG_MISC_LOOPCNT_DISABLE   (1u << 1)
 
 #define QCA6390_CE_RX_BUF_COUNT         16u
 #define QCA6390_CE_RX_BUF_SIZE          2048u

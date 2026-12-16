@@ -49,8 +49,8 @@ extern "C" {
 extern "C" {
 int enuma_wifi_kev_post(struct kev_msg *) __asm__("_kev_post_msg");
 
-// [0]=attached, [1]=power, [2]=state, [3]=ioctl_a80211_cnt,
-// [4]=last_req_type, [5]=scan_req_cnt, [6]=rx_frames, [7]=tx_frames
+// [0]=attached, [1]=power, [2]=state|(regMask<<16), [3]=(a80211_cnt<<16)|(total_ioctl_cnt&0xFFFF),
+// [4]=last_a80211_req_type (or last_cmd if a80211_cnt==0), [5]=scan_req_cnt, [6]=rx_frames, [7]=tx_frames
 volatile uint32_t enuma_wifi_net_diag[8] = {};
 }
 
@@ -258,6 +258,8 @@ uint32_t gScanResultCount = 0u;
 uint32_t gScanResultCursor = 0u;
 // publish_registry() bitmask: bit0=chosen, bit1=stack, bit2=ctrl, bit3=iface
 uint32_t gRegMask = 0u;
+volatile uint32_t gTotalIoctlCount = 0u;
+volatile uint32_t gA80211IoctlCount = 0u;
 
 static inline void update_state_diag()
 {
@@ -833,6 +835,8 @@ errno_t dispatch_a80211_ioctl(unsigned long cmd, void *data)
     }
     req.req_data = reinterpret_cast<void *>(static_cast<uintptr_t>(user_ptr));
 
+    gA80211IoctlCount = gA80211IoctlCount + 1u;
+    enuma_wifi_net_diag[3] = (gA80211IoctlCount << 16) | (gTotalIoctlCount & 0xFFFFu);
     enuma_wifi_net_diag[4] = static_cast<uint32_t>(req.req_type);
     const errno_t err = is_get ? handle_a80211_get(&req) : handle_a80211_set(&req);
 
@@ -844,8 +848,11 @@ errno_t dispatch_a80211_ioctl(unsigned long cmd, void *data)
 
 errno_t if_ioctl(ifnet_t, unsigned long cmd, void *data)
 {
-    enuma_wifi_net_diag[3] = enuma_wifi_net_diag[3] + 1u;
-    enuma_wifi_net_diag[4] = static_cast<uint32_t>(cmd);
+    gTotalIoctlCount = gTotalIoctlCount + 1u;
+    enuma_wifi_net_diag[3] = (gA80211IoctlCount << 16) | (gTotalIoctlCount & 0xFFFFu);
+    if (gA80211IoctlCount == 0u) {
+        enuma_wifi_net_diag[4] = static_cast<uint32_t>(cmd);
+    }
 
     // Match any Apple80211 SET (200) or GET (201) ioctl in group 'i' with >= 36B payload
     // (covers 40B 0x802869C8/0xC02869C9 and iPadOS 17.7.11 44B 0xC02C69C8/0xC02C69C9,
@@ -863,8 +870,8 @@ errno_t if_ioctl(ifnet_t, unsigned long cmd, void *data)
         m->ifm_current = IFM_IEEE80211 | IFM_AUTO;
         m->ifm_mask = 0;
         m->ifm_status = IFM_AVALID | (gLink ? IFM_ACTIVE : 0);
-        m->ifm_active = IFM_IEEE80211 | (gLink ? IFM_AUTO : IFM_NONE);
-        m->ifm_count = 0;
+        m->ifm_active = IFM_IEEE80211 | IFM_AUTO;
+        m->ifm_count = 1;
         return 0;
     }
     case SIOCSIFFLAGS:
@@ -1075,6 +1082,7 @@ void publish_registry(const char *ifname)
     iface->setProperty("IO80211CountryCode", gCountry);
     iface->setProperty("IO80211HardwareVersion", "QCA6390");
     iface->setProperty("IO80211DriverVersion", "enuma-1.0");
+    iface->setProperty("IO80211InterfaceRole", "Infrastructure");
     publish_link_properties();
 
     if (!publish_service(iface, controller, ifname)) {

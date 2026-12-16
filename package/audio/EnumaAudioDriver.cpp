@@ -544,7 +544,6 @@ static int lpass_pil_boot_cb(void *ctx)
             uint8_t *partBase = hw->smem_base + partOff;
             uint32_t descOff = 0u, descSize = 0u;
             uint32_t txOff = 0u, txSize = 0u;
-            uint32_t rxOff = 0u, rxSize = 0u;
             uint32_t smpOff = 0u, smpSize = 0u;
             bool hwlock_held = (hw->tcsr_hwlock != nullptr) &&
                                (sm8250_tcsr_hwlock_try_lock(hw->tcsr_hwlock, 1000u) == LPASS_OK);
@@ -552,18 +551,16 @@ static int lpass_pil_boot_cb(void *ctx)
                                                    SMEM_ITEM_SMP2P_ADSP_OUT,
                                                    SMEM_HOST_APPS, SMEM_HOST_ADSP,
                                                    &smpOff, &smpSize);
-            int dRc = LPASS_ERR_STATE, tRc = LPASS_ERR_STATE, rRc = LPASS_ERR_STATE;
+            int dRc = LPASS_ERR_STATE, tRc = LPASS_ERR_STATE;
             if (!hw->glink_ready) {
+                // Linux qcom_glink_smem.c allocates 32 bytes for item 478 (XPRT_DESC)
+                // and 16 KiB for item 479 (TX FIFO); ADSP itself allocates item 480 (RX FIFO).
                 dRc = sm8250_smem_alloc_item(partBase, partSize, SMEM_ITEM_GLINK_XPRT_DESC,
-                                             16u, &descOff, &descSize);
+                                             32u, &descOff, &descSize);
                 tRc = (dRc == LPASS_OK)
                           ? sm8250_smem_alloc_item(partBase, partSize, SMEM_ITEM_GLINK_TX_FIFO,
                                                    16384u, &txOff, &txSize)
                           : dRc;
-                rRc = (tRc == LPASS_OK)
-                          ? sm8250_smem_alloc_item(partBase, partSize, SMEM_ITEM_GLINK_RX_FIFO,
-                                                   16384u, &rxOff, &rxSize)
-                          : tRc;
             }
             if (hwlock_held) {
                 sm8250_tcsr_hwlock_unlock(hw->tcsr_hwlock);
@@ -571,16 +568,14 @@ static int lpass_pil_boot_cb(void *ctx)
             if (smpRc == LPASS_OK && smpSize >= SM8250_SMP2P_ITEM_SIZE) {
                 clean_dcache_range(partBase + smpOff, smpSize);
             }
-            if (!hw->glink_ready && dRc == LPASS_OK && tRc == LPASS_OK && rRc == LPASS_OK &&
-                descSize >= 16u && txSize >= 1024u && rxSize >= 1024u) {
+            if (dRc == LPASS_OK && descSize >= 16u) {
                 volatile uint32_t *d32 = reinterpret_cast<volatile uint32_t *>(partBase + descOff);
-                d32[0] = 0u; d32[1] = 0u; d32[2] = 0u; d32[3] = 0u;
+                uint32_t nwords = (descSize >= 32u) ? 8u : 4u;
+                for (uint32_t wi = 0u; wi < nwords; ++wi) d32[wi] = 0u;
                 __asm__ volatile("dsb sy" ::: "memory");
-                if (glink_smem_ring_init(&hw->glink, d32, partBase + txOff, txSize,
-                                         partBase + rxOff, rxSize) == LPASS_OK) {
-                    hw->glink_ready = true;
-                }
+                clean_dcache_range(partBase + descOff, descSize);
             }
+            (void)tRc; (void)txOff; (void)txSize;
         }
     }
 
@@ -666,7 +661,7 @@ static int discover_glink_rings(struct enuma_audio_hw_ctx *hw)
     rc = sm8250_tcsr_hwlock_try_lock(hw->tcsr_hwlock, 1000u);
     if (rc != LPASS_OK) return rc;
     int descRc = sm8250_smem_alloc_item(partBase, partSize, SMEM_ITEM_GLINK_XPRT_DESC,
-                                        16u, &descOff, &descSize);
+                                        32u, &descOff, &descSize);
     int txRc = (descRc == LPASS_OK)
                    ? sm8250_smem_alloc_item(partBase, partSize, SMEM_ITEM_GLINK_TX_FIFO,
                                             16384u, &txOff, &txSize)
@@ -677,9 +672,9 @@ static int discover_glink_rings(struct enuma_audio_hw_ctx *hw)
         return LPASS_ERR_STATE;
     }
 
-    // ADSP creates RX FIFO (item 480) after PIL boot; poll briefly if not yet published.
+    // ADSP creates RX FIFO (item 480) after PIL boot; poll up to 5s for ADSP rcinit.
     int rxRc = LPASS_ERR_NOENT;
-    for (unsigned i = 0u; i < 100u; ++i) {
+    for (unsigned i = 0u; i < 500u; ++i) {
         rxRc = sm8250_smem_find_item(partBase, partSize, SMEM_ITEM_GLINK_RX_FIFO,
                                      &rxOff, &rxSize);
         if (rxRc == LPASS_OK) break;
@@ -708,7 +703,7 @@ static int lpass_glink_open_cb(void *ctx, const char *, const char *chan)
     hw->glink.poll_delay_us = glink_sleep_us;
     hw->glink.poll_delay_ctx = nullptr;
     int rc = glink_smem_handshake(&hw->glink, 1u, chan,
-                                  lpass_doorbell_thunk, hw, 1000u);
+                                  lpass_doorbell_thunk, hw, 2000u);
     if (rc == LPASS_OK && hw->lpass) {
         hw->lpass->pil_substep = static_cast<uint32_t>(PIL_SUBSTEP_READY);
     } else {

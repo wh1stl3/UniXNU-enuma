@@ -1607,7 +1607,7 @@ static void ce_srng_hw_init_dst(struct qca6390_wifi *dev, uint32_t r0_base, uint
     qca6390_bar0_remap_write32(dev, r2_base + 0x00u, 0u); // HP = 0
     qca6390_bar0_remap_write32(dev, r2_base + 0x04u, 0u); // TP = 0
     qca6390_bar0_remap_write32(dev, r0_base + HAL_SRNG_REG_MISC,
-                               HAL_SRNG_MISC_SRNG_ENABLE | HAL_SRNG_MISC_LOOPCNT_DISABLE);
+                               HAL_SRNG_MISC_SRNG_ENABLE);
 }
 
 int qca6390_ce_init_pipe(struct qca6390_wifi *dev, struct qca6390_ce_pipe *pipe,
@@ -1710,6 +1710,11 @@ static int ce_init_rx_pipe_hw(struct qca6390_wifi *dev, struct qca6390_ce_pipe *
                         nentries, pipe->entry_words, pipe->tp_shadow_iova);
     ce_srng_hw_init_dst(dev, st_r0, st_r2, pipe_id, pipe->status_ring.iova,
                         nentries, pipe->status_entry_words, pipe->status_hp_shadow_iova);
+
+    // Program CE DST ring max RX buffer size (bits [15:0]) before posting RX buffers.
+    uint32_t dst_ctrl = qca6390_bar0_remap_read32(dev, dst_r0 + HAL_CE_DST_RING_CTRL_OFF);
+    dst_ctrl = (dst_ctrl & ~0xFFFFu) | (pipe->rx_buf_size & 0xFFFFu);
+    qca6390_bar0_remap_write32(dev, dst_r0 + HAL_CE_DST_RING_CTRL_OFF, dst_ctrl);
 
     // Post all RX buffers into the DST ring immediately so target can DMA HTC/WMI packets.
     for (uint32_t i = 0u; i < pipe->rx_buf_count; ++i) {

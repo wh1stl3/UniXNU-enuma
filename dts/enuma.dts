@@ -16,6 +16,7 @@
 
 	wlan {
 		compatible = "qcom,qca6390";
+		device_type = "wlan";
 		unixnu,adt-name = "wlan";
 		status = "okay";
 	};

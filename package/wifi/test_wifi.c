@@ -40,7 +40,13 @@ _Static_assert(MHI_EV_TYPE_CMD == 0x21u, "MHI_EV_TYPE_CMD must be 0x21");
 _Static_assert(MHI_EV_TYPE_TX == 0x22u, "MHI_EV_TYPE_TX must be 0x22");
 _Static_assert(MHI_DEV_WAKE_DB_INDEX == 127u, "MHI_DEV_WAKE_DB_INDEX must be 127");
 _Static_assert(QCA6390_PCIE_REMAP_ENABLE == 0x40000000u, "BAR0 remap enable must be BIT(30)");
-_Static_assert(QCA6390_CE_SOC_BASE == 0x01B80000u, "QCA6390 CE SoC base must be 0x01B80000");
+_Static_assert(QCA6390_CE_SOC_BASE == 0x00A00000u, "QCA6390 CE SoC base must be 0x00A00000");
+_Static_assert(HAL_SRNG_REG_HP_ADDR_LSB == 0x00000014u, "HAL_SRNG_REG_HP_ADDR_LSB must be 0x14");
+_Static_assert(HAL_SRNG_REG_HP_ADDR_MSB == 0x00000018u, "HAL_SRNG_REG_HP_ADDR_MSB must be 0x18");
+_Static_assert(HAL_SRNG_REG_TP_ADDR_LSB == 0x0000001Cu, "HAL_SRNG_REG_TP_ADDR_LSB must be 0x1C");
+_Static_assert(HAL_SRNG_REG_TP_ADDR_MSB == 0x00000020u, "HAL_SRNG_REG_TP_ADDR_MSB must be 0x20");
+_Static_assert(HAL_CE_DST_RING_CTRL_OFF == 0x000000B0u, "HAL_CE_DST_RING_CTRL_OFF must be 0xB0");
+_Static_assert(HAL_SRNG_MISC_LOOPCNT_DISABLE == (1u << 1), "HAL_SRNG_MISC_LOOPCNT_DISABLE must be BIT(1)");
 _Static_assert(WMI_INIT_CMDID == 0x0001u, "WMI_INIT_CMDID must be 0x0001");
 _Static_assert(WMI_START_SCAN_CMDID == 0x3000u, "WMI_START_SCAN_CMDID must be 0x3000");
 _Static_assert(WMI_MGMT_RX_EVENTID == 0x4001u, "WMI_MGMT_RX_EVENTID must be 0x4001");
@@ -969,7 +975,7 @@ static void test_mhi_remap_ce_htc_wmi(void) {
     const struct mhi_ring_elem *tx_ring = (const struct mhi_ring_elem *)dev.ipcr_tx_ring.cpu;
     assert(tx_ring[0].dword[1] == ((MHI_TRE_TYPE_TRANSFER << MHI_TRE_TYPE_SHIFT) | MHI_TRE_IEOT));
 
-    // CE pipes at 0x01B80000 -> must trigger PCIE_REMAP_CTRL_OFF (0x310C) with BIT(30).
+    // CE pipes at 0x00A00000 -> must trigger PCIE_REMAP_CTRL_OFF (0x310C) with BIT(30).
     uint32_t tx_hp = QCA6390_CE_SOC_BASE + QCA6390_CE_WMI_TX_PIPE * QCA6390_CE_PIPE_STRIDE + QCA6390_CE_SRNG_SRC_HP_OFF;
     uint32_t rx_hp = QCA6390_CE_SOC_BASE + QCA6390_CE_WMI_RX_PIPE * QCA6390_CE_PIPE_STRIDE + QCA6390_CE_SRNG_DST_HP_OFF;
     assert(qca6390_ce_init_pipe(&dev, &dev.ce_wmi_tx, QCA6390_CE_WMI_TX_PIPE, 4u, tx_hp, tx_hp + 8u) == QCA6390_OK);
@@ -1819,13 +1825,20 @@ static void test_phase_b_ce_srng_htc_wmi_tlv(void) {
     // Verify CE0 SRC, CE1 DST+STATUS, CE2 DST+STATUS, CE3 SRC registers programmed in BAR0 window.
     uint32_t ce0_r0_win = QCA6390_PCIE_WINDOW_START + ((QCA6390_CE_SOC_BASE + 0u * QCA6390_CE_SRC_STRIDE) & QCA6390_PCIE_WINDOW_MASK);
     uint32_t ce1_dst_win = QCA6390_PCIE_WINDOW_START + ((QCA6390_CE_SOC_BASE + 1u * QCA6390_CE_SRC_STRIDE + QCA6390_CE_DST_OFFSET) & QCA6390_PCIE_WINDOW_MASK);
+    uint32_t ce2_dst_win = QCA6390_PCIE_WINDOW_START + ((QCA6390_CE_SOC_BASE + 2u * QCA6390_CE_SRC_STRIDE + QCA6390_CE_DST_OFFSET) & QCA6390_PCIE_WINDOW_MASK);
     uint32_t ce2_st_win = QCA6390_PCIE_WINDOW_START + ((QCA6390_CE_SOC_BASE + 2u * QCA6390_CE_SRC_STRIDE + QCA6390_CE_DST_OFFSET + QCA6390_CE_DST_STATUS_R0_OFF) & QCA6390_PCIE_WINDOW_MASK);
     uint32_t ce3_r0_win = QCA6390_PCIE_WINDOW_START + ((QCA6390_CE_SOC_BASE + 3u * QCA6390_CE_SRC_STRIDE) & QCA6390_PCIE_WINDOW_MASK);
     assert(hw->bar0[(ce0_r0_win + HAL_SRNG_REG_BASE_LSB) / 4u] == (uint32_t)(dev.ce_htc_tx.ring.iova & 0xFFFFFFFFu));
-    assert((hw->bar0[(ce0_r0_win + HAL_SRNG_REG_MISC) / 4u] & HAL_SRNG_MISC_SRNG_ENABLE) != 0u);
+    assert(hw->bar0[(ce0_r0_win + HAL_SRNG_REG_TP_ADDR_LSB) / 4u] == (uint32_t)(dev.ce_htc_tx.tp_shadow_iova & 0xFFFFFFFFu));
+    assert(hw->bar0[(ce0_r0_win + HAL_SRNG_REG_TP_ADDR_MSB) / 4u] == (uint32_t)(dev.ce_htc_tx.tp_shadow_iova >> 32));
+    assert(hw->bar0[(ce0_r0_win + HAL_SRNG_REG_MISC) / 4u] == (HAL_SRNG_MISC_SRNG_ENABLE | HAL_SRNG_MISC_LOOPCNT_DISABLE));
     assert(hw->bar0[(ce1_dst_win + HAL_SRNG_REG_BASE_LSB) / 4u] == (uint32_t)(dev.ce_htc_rx.ring.iova & 0xFFFFFFFFu));
+    assert((hw->bar0[(ce1_dst_win + HAL_CE_DST_RING_CTRL_OFF) / 4u] & 0xFFFFu) == QCA6390_CE_RX_BUF_SIZE);
+    assert((hw->bar0[(ce2_dst_win + HAL_CE_DST_RING_CTRL_OFF) / 4u] & 0xFFFFu) == QCA6390_CE_RX_BUF_SIZE);
     assert(hw->bar0[(ce2_st_win + HAL_SRNG_REG_BASE_LSB) / 4u] == (uint32_t)(dev.ce_wmi_rx.status_ring.iova & 0xFFFFFFFFu));
     assert(hw->bar0[(ce2_st_win + HAL_SRNG_REG_HP_ADDR_LSB) / 4u] == (uint32_t)(dev.ce_wmi_rx.status_hp_shadow_iova & 0xFFFFFFFFu));
+    assert(hw->bar0[(ce2_st_win + HAL_SRNG_REG_HP_ADDR_MSB) / 4u] == (uint32_t)(dev.ce_wmi_rx.status_hp_shadow_iova >> 32));
+    assert(hw->bar0[(ce2_st_win + HAL_SRNG_REG_MISC) / 4u] == HAL_SRNG_MISC_SRNG_ENABLE);
     assert(hw->bar0[(ce3_r0_win + HAL_SRNG_REG_BASE_LSB) / 4u] == (uint32_t)(dev.ce_wmi_tx.ring.iova & 0xFFFFFFFFu));
     // Verify 16 RX buffers were posted to CE1 and CE2 DST rings.
     assert(dev.ce_htc_rx.hp == QCA6390_CE_RX_BUF_COUNT);
