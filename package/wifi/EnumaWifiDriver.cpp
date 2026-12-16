@@ -76,6 +76,7 @@ static struct qca6390_scan_cache g_scan_cache = {};
 static struct qca6390_wpa2_ctx g_wpa2 = {};
 static uint32_t g_scan_id = 1u;
 static bool g_wmi_init_sent = false;
+static bool g_wmi_vdev_sent = false;
 static const uint8_t kFallbackMac[6] = {0x02u, 0x82u, 0x50u, 0x63u, 0x90u, 0x01u};
 
 static IOMemoryMap *map_phys_window(uint64_t phys, uint64_t size, volatile uint32_t **out_ptr)
@@ -668,11 +669,12 @@ static void wifi_update_htc_diag(const struct qca6390_wifi *dev)
                               ((dev->qmi.ind_count & 0xFFu) << 16) |
                               (static_cast<uint32_t>(dev->qmi.fail_state) << 8) |
                               ((static_cast<uint32_t>(dev->htc.stage) & 0x0Fu) << 4) |
-                              ((dev->wmi_ready ? 1u : 0u) << 1) |
+                              ((dev->wmi_ready >= 2u ? 1u : 0u) << 2) |
+                              ((dev->wmi_ready >= 1u ? 1u : 0u) << 1) |
                               (dev->htc.ready ? 1u : 0u);
 }
 
-static void wifi_send_wmi_init_and_vdev(struct qca6390_wifi *dev, const uint8_t mac[6])
+static void wifi_send_wmi_init(struct qca6390_wifi *dev)
 {
     if (!dev || !dev->htc.ready || g_wmi_init_sent) return;
     uint8_t wmi_cmd[160];
@@ -680,14 +682,25 @@ static void wifi_send_wmi_init_and_vdev(struct qca6390_wifi *dev, const uint8_t 
     if (qca6390_wmi_tlv_encode_init(wmi_cmd, sizeof(wmi_cmd), &wmi_len, 1u) == QCA6390_OK) {
         (void)wifi_send_wmi_cmd(dev, wmi_cmd, wmi_len);
     }
+    g_wmi_init_sent = true;
+}
+
+static void wifi_send_wmi_vdev_and_scan(struct qca6390_wifi *dev, const uint8_t mac[6])
+{
+    if (!dev || !dev->htc.ready || g_wmi_vdev_sent) return;
+    uint8_t wmi_cmd[160];
+    size_t wmi_len = 0u;
     if (qca6390_wmi_tlv_encode_vdev_create(wmi_cmd, sizeof(wmi_cmd), &wmi_len, 0u, mac) == QCA6390_OK) {
         (void)wifi_send_wmi_cmd(dev, wmi_cmd, wmi_len);
     }
     (void)qca6390_dp_init(dev);
-    g_wmi_init_sent = true;
+    if (qca6390_wmi_tlv_encode_start_scan(wmi_cmd, sizeof(wmi_cmd), &wmi_len, g_scan_id++, 0u, 0u) == QCA6390_OK) {
+        (void)wifi_send_wmi_cmd(dev, wmi_cmd, wmi_len);
+    }
+    g_wmi_vdev_sent = true;
 }
 
-static void wifi_post_qmi_wmi_bringup(struct qca6390_wifi *dev, const uint8_t mac[6])
+static void wifi_post_qmi_wmi_bringup(struct qca6390_wifi *dev)
 {
     if (!dev || dev->qmi.state != QMI_WLFW_STATE_READY || dev->htc.ready) return;
 
@@ -698,10 +711,9 @@ static void wifi_post_qmi_wmi_bringup(struct qca6390_wifi *dev, const uint8_t ma
     wifi_update_htc_diag(dev);
 
     // 2. Real HTC handshake on CE1/CE0 (READY -> CONNECT_SERVICE(WMI) -> RESP -> SETUP_COMPLETE_EX).
-    // Never hardcode dev->htc.ready = 1; if target replies later, wifi_worker() poll loop finishes it.
-    if (qca6390_htc_handshake(dev, 200u) == QCA6390_OK && dev->htc.ready) {
-        wifi_send_wmi_init_and_vdev(dev, mac);
-    }
+    // Never hardcode dev->htc.ready = 1; do NOT send WMI_INIT here — wifi_worker() polls CE2/CE1
+    // for WMI_SERVICE_READY_EVENTID first before sending WMI_INIT_CMDID.
+    (void)qca6390_htc_handshake(dev, 200u);
     wifi_update_htc_diag(dev);
 }
 
@@ -1081,7 +1093,7 @@ static void wifi_worker(void *, wait_result_t)
     enuma_wifi_diag[1] = static_cast<uint32_t>(rc);
     if (rc == QCA6390_OK) {
         if (g_wifi.qmi.state == QMI_WLFW_STATE_READY) {
-            wifi_post_qmi_wmi_bringup(&g_wifi, kFallbackMac);
+            wifi_post_qmi_wmi_bringup(&g_wifi);
             wifi_update_htc_diag(&g_wifi);
         }
         enuma_wifi_net_set_scan_cb(wifi_scan_cb, &g_wifi);
@@ -1114,14 +1126,16 @@ static void wifi_worker(void *, wait_result_t)
                     }
                     if (!g_wifi.htc.ready) {
                         (void)qca6390_htc_step_rx(&g_wifi, g_ce_rx_buf, rx_len);
-                        if (g_wifi.htc.ready && !g_wmi_init_sent) {
-                            wifi_send_wmi_init_and_vdev(&g_wifi, kFallbackMac);
-                        }
                     } else if (rx_len > 8u && g_ce_rx_buf[0] == g_wifi.htc.wmi_eid) {
-                        int updated = 0;
-                        (void)qca6390_wmi_handle_event(&g_wifi, g_ce_rx_buf + 8u, rx_len - 8u,
-                                                       &g_scan_cache, &updated);
-                        if (updated) any_scan_update = 1;
+                        const uint16_t payload_len =
+                            static_cast<uint16_t>(g_ce_rx_buf[2]) |
+                            (static_cast<uint16_t>(g_ce_rx_buf[3]) << 8);
+                        if (payload_len != 0u && (8u + static_cast<size_t>(payload_len)) <= rx_len) {
+                            int updated = 0;
+                            (void)qca6390_wmi_handle_event(&g_wifi, g_ce_rx_buf + 8u, payload_len,
+                                                           &g_scan_cache, &updated);
+                            if (updated) any_scan_update = 1;
+                        }
                     }
                 }
 
@@ -1135,15 +1149,25 @@ static void wifi_worker(void *, wait_result_t)
                     if (!g_wifi.htc.ready) {
                         // Belt-and-suspenders fallback in case target delivers HTC control on CE2.
                         (void)qca6390_htc_step_rx(&g_wifi, g_ce_rx_buf, rx_len);
-                        if (g_wifi.htc.ready && !g_wmi_init_sent) {
-                            wifi_send_wmi_init_and_vdev(&g_wifi, kFallbackMac);
-                        }
                     } else if (rx_len > 8u) {
-                        int updated = 0;
-                        (void)qca6390_wmi_handle_event(&g_wifi, g_ce_rx_buf + 8u, rx_len - 8u,
-                                                       &g_scan_cache, &updated);
-                        if (updated) any_scan_update = 1;
+                        const uint16_t payload_len =
+                            static_cast<uint16_t>(g_ce_rx_buf[2]) |
+                            (static_cast<uint16_t>(g_ce_rx_buf[3]) << 8);
+                        if (payload_len != 0u && (8u + static_cast<size_t>(payload_len)) <= rx_len) {
+                            int updated = 0;
+                            (void)qca6390_wmi_handle_event(&g_wifi, g_ce_rx_buf + 8u, payload_len,
+                                                           &g_scan_cache, &updated);
+                            if (updated) any_scan_update = 1;
+                        }
                     }
+                }
+
+                // Drive WMI_SERVICE_READY -> WMI_INIT_CMDID -> WMI_READY -> VDEV_CREATE + START_SCAN.
+                if (g_wifi.htc.ready && g_wifi.wmi_ready >= 1u && !g_wmi_init_sent) {
+                    wifi_send_wmi_init(&g_wifi);
+                }
+                if (g_wifi.htc.ready && g_wifi.wmi_ready >= 2u && !g_wmi_vdev_sent) {
+                    wifi_send_wmi_vdev_and_scan(&g_wifi, kFallbackMac);
                 }
 
                 if (any_scan_update && g_scan_cache.count > 0u) {

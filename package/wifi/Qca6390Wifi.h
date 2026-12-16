@@ -619,6 +619,7 @@ struct qca6390_wifi {
     uint8_t ce_hw_ready;
     uint8_t wmi_ready;
     uint32_t wmi_evt_count;
+    uint32_t last_wmi_evt_id;
     uint32_t wmi_scan_evt_count;
     struct qca6390_dp_state dp;
     uint8_t wlfw_tx_staging[QCA6390_WLFW_TX_STAGING_SIZE];

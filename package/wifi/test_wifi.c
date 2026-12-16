@@ -1888,10 +1888,10 @@ static void test_phase_b_ce_srng_htc_wmi_tlv(void) {
     uint8_t tlv_cmd[256];
     size_t tlv_len = 0u;
     assert(qca6390_wmi_tlv_encode_init(tlv_cmd, sizeof(tlv_cmd), &tlv_len, 1u) == QCA6390_OK);
-    assert(tlv_len == 92u);
-    assert(get_u32_le_test(tlv_cmd + 0u) == WMI_TLV_INIT_CMDID);
-    assert((get_u32_le_test(tlv_cmd + 4u) >> 16) == WMITLV_TAG_STRUCT_INIT_CMD);
-    assert((get_u32_le_test(tlv_cmd + 20u) >> 16) == WMITLV_TAG_STRUCT_RESOURCE_CONFIG);
+    assert(tlv_len == 88u);
+    assert(get_u32_le_test(tlv_cmd + 0u) == WMI_INIT_CMDID);
+    assert(get_u32_le_test(tlv_cmd + 4u) == (((uint32_t)WMITLV_TAG_STRUCT_INIT_CMD << 16) | 8u));
+    assert((get_u32_le_test(tlv_cmd + 16u) >> 16) == WMITLV_TAG_STRUCT_RESOURCE_CONFIG);
 
     const uint8_t mac[6] = { 0x02, 0x82, 0x50, 0x63, 0x90, 0x01 };
     assert(qca6390_wmi_tlv_encode_vdev_create(tlv_cmd, sizeof(tlv_cmd), &tlv_len, 0u, mac) == QCA6390_OK);
@@ -1916,12 +1916,19 @@ static void test_phase_b_ce_srng_htc_wmi_tlv(void) {
     assert(wmi_tx[0] == 3u);
     assert(get_u32_le_test(wmi_tx + 8u) == WMI_TLV_START_SCAN_CMDID);
 
-    // 4. CE2 RX poll for WMI_READY_EVENTID + WMI-TLV WMI_TLV_MGMT_RX_EVENTID beacon into scan cache.
+    // 4. CE2 RX poll for WMI_SERVICE_READY_EVENTID -> WMI_READY_EVENTID + WMI-TLV MGMT_RX beacon.
+    uint8_t wmi_svc_ready_pkt[16];
+    memset(wmi_svc_ready_pkt, 0, sizeof(wmi_svc_ready_pkt));
+    wmi_svc_ready_pkt[0] = 3u;
+    wmi_svc_ready_pkt[2] = 8u;
+    put_u32_le_test(wmi_svc_ready_pkt + 8u, 0x01000000u | WMI_SERVICE_READY_EVENTID);
+    mock_ce_inject_rx(&dev.ce_wmi_rx, wmi_svc_ready_pkt, sizeof(wmi_svc_ready_pkt));
+
     uint8_t wmi_ready_pkt[16];
     memset(wmi_ready_pkt, 0, sizeof(wmi_ready_pkt));
     wmi_ready_pkt[0] = 3u;
     wmi_ready_pkt[2] = 8u;
-    put_u32_le_test(wmi_ready_pkt + 8u, WMI_READY_EVENTID);
+    put_u32_le_test(wmi_ready_pkt + 8u, 0x02000000u | WMI_READY_EVENTID);
     mock_ce_inject_rx(&dev.ce_wmi_rx, wmi_ready_pkt, sizeof(wmi_ready_pkt));
 
     struct qca6390_scan_cache cache;
@@ -1930,9 +1937,14 @@ static void test_phase_b_ce_srng_htc_wmi_tlv(void) {
     size_t rx_len = 0u;
     int scan_updated = 0;
     assert(qca6390_ce_poll_rx(&dev, &dev.ce_wmi_rx, rx_buf, sizeof(rx_buf), &rx_len) == QCA6390_OK);
+    assert(rx_len == sizeof(wmi_svc_ready_pkt));
+    assert(qca6390_wmi_handle_event(&dev, rx_buf + 8u, rx_len - 8u, &cache, &scan_updated) == QCA6390_OK);
+    assert(dev.wmi_ready == 1u && dev.last_wmi_evt_id == WMI_SERVICE_READY_EVENTID && scan_updated == 0);
+
+    assert(qca6390_ce_poll_rx(&dev, &dev.ce_wmi_rx, rx_buf, sizeof(rx_buf), &rx_len) == QCA6390_OK);
     assert(rx_len == sizeof(wmi_ready_pkt));
     assert(qca6390_wmi_handle_event(&dev, rx_buf + 8u, rx_len - 8u, &cache, &scan_updated) == QCA6390_OK);
-    assert(dev.wmi_ready == 1u && scan_updated == 0);
+    assert(dev.wmi_ready == 2u && dev.last_wmi_evt_id == WMI_READY_EVENTID && scan_updated == 0);
 
     // Build real WMI-TLV WMI_TLV_MGMT_RX_EVENTID containing a WPA2 5GHz Beacon.
     uint8_t bcn[256];

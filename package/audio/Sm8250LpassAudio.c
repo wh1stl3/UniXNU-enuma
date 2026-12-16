@@ -1598,9 +1598,11 @@ int q6asm_build_mem_map_regions(uint8_t *out, size_t cap, uint32_t token,
                                 uint16_t session_id, uint64_t phys_addr,
                                 uint32_t size_bytes, size_t *out_len)
 {
+    (void)session_id;
     if (phys_addr == 0ULL || size_bytes == 0u) return LPASS_ERR_PARAM;
-    // avs_cmd_shared_mem_map_regions (8B) + avs_shared_map_region_payload (16B) = 24B
-    uint8_t payload[24];
+    // Linux q6asm.c: avs_cmd_shared_mem_map_regions (8B) + avs_shared_map_region_payload (12B) = 20B,
+    // sent to ASM service port 0 (src_port=0, dst_port=0).
+    uint8_t payload[20];
     memset(payload, 0, sizeof(payload));
     put_le16(&payload[0], ADSP_MEMORY_MAP_SHMEM8_4K_POOL); // mem_pool_id = 3
     put_le16(&payload[2], 1u);                             // num_regions = 1
@@ -1609,8 +1611,7 @@ int q6asm_build_mem_map_regions(uint8_t *out, size_t cap, uint32_t token,
     put_le32(&payload[12], (uint32_t)((phys_addr >> 32) & 0xFFFFFFFFu));
     put_le32(&payload[16], size_bytes);
 
-    uint16_t port = make_asm_port(session_id, 0u);
-    struct apr_pkt_hdr hdr = make_adsp_hdr(APR_SVC_ADSP_ASM, port, port,
+    struct apr_pkt_hdr hdr = make_adsp_hdr(APR_SVC_ADSP_ASM, 0u, 0u,
                                            token, ASM_CMD_SHARED_MEM_MAP_REGIONS);
     return apr_encode_packet(out, cap, &hdr, payload, sizeof(payload), out_len);
 }
@@ -1619,11 +1620,11 @@ int q6asm_build_mem_unmap_regions(uint8_t *out, size_t cap, uint32_t token,
                                   uint16_t session_id, uint32_t mem_map_handle,
                                   size_t *out_len)
 {
+    (void)session_id;
     if (mem_map_handle == 0u) return LPASS_ERR_PARAM;
     uint8_t payload[4];
     put_le32(&payload[0], mem_map_handle);
-    uint16_t port = make_asm_port(session_id, 0u);
-    struct apr_pkt_hdr hdr = make_adsp_hdr(APR_SVC_ADSP_ASM, port, port,
+    struct apr_pkt_hdr hdr = make_adsp_hdr(APR_SVC_ADSP_ASM, 0u, 0u,
                                            token, ASM_CMD_SHARED_MEM_UNMAP_REGIONS);
     return apr_encode_packet(out, cap, &hdr, payload, sizeof(payload), out_len);
 }

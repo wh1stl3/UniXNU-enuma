@@ -542,9 +542,9 @@ static void test_lpass_apr_q6afe_q6asm_and_tone(void)
     assert(chk_pkt[APR_HDR_SIZE + 54] == 1u); // invert_sync = 1
     assert(chk_pkt[APR_HDR_SIZE + 56] == 1u); // data_delay = 1
 
-    // Verify Q6ASM MEM_MAP pool_id=3 and WRITE_V2 flags at offset 28
+    // Verify Q6ASM MEM_MAP pool_id=3 (20B payload, service port 0) and WRITE_V2 flags at offset 28
     assert(q6asm_build_mem_map_regions(chk_pkt, sizeof(chk_pkt), 2u, 1u, 0x90000000ULL, 16384u, &chk_len) == LPASS_OK);
-    assert(chk_len == APR_HDR_SIZE + 24u);
+    assert(chk_len == APR_HDR_SIZE + 20u);
     assert(chk_pkt[APR_HDR_SIZE + 0] == ADSP_MEMORY_MAP_SHMEM8_4K_POOL);
     assert(q6asm_build_write_v2(chk_pkt, sizeof(chk_pkt), 3u, 1u, 1u, 0xCAFE0001u, 0x90000000ULL, 15360u, 0x5Au, &chk_len) == LPASS_OK);
     assert(chk_pkt[APR_HDR_SIZE + 28] == 0x5Au);

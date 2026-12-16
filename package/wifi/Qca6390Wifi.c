@@ -2040,20 +2040,20 @@ int qca6390_wmi_encode_init(uint8_t *buf, size_t cap, size_t *out_len, uint32_t 
 }
 
 int qca6390_wmi_tlv_encode_init(uint8_t *buf, size_t cap, size_t *out_len, uint32_t abi_ver) {
-    const size_t total = 4u + 16u + 68u + 4u;
+    (void)abi_ver;
+    const size_t total = 4u + 12u + 68u + 4u;
     if (!buf || !out_len || cap < total) return QCA6390_ERR_PARAM;
     memset(buf, 0, total);
     size_t pos = 0u;
-    put_le32(buf + pos, WMI_TLV_INIT_CMDID);
+    put_le32(buf + pos, WMI_INIT_CMDID);
     pos += 4u;
 
-    // WMITLV_TAG_STRUCT_INIT_CMD (12B payload)
-    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_STRUCT_INIT_CMD, 12u);
+    // WMITLV_TAG_STRUCT_INIT_CMD (8B payload: tlv_res_cfg_present, num_host_mem_chunks)
+    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_STRUCT_INIT_CMD, 8u);
     pos += 4u;
     put_le32(buf + pos + 0u, 1u);       // tlv_res_cfg_present
     put_le32(buf + pos + 4u, 0u);       // num_host_mem_chunks
-    put_le32(buf + pos + 8u, abi_ver);  // host_abi_ver
-    pos += 12u;
+    pos += 8u;
 
     // WMITLV_TAG_STRUCT_RESOURCE_CONFIG (64B payload)
     wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_STRUCT_RESOURCE_CONFIG, 64u);
@@ -2451,7 +2451,7 @@ int qca6390_wmi_parse_mgmt_rx(const uint8_t *wmi_payload, size_t len,
         return QCA6390_ERR_PARAM;
     }
 
-    uint32_t evt_id = get_le32(wmi_payload + 0u);
+    uint32_t evt_id = get_le32(wmi_payload + 0u) & 0x00FFFFFFu;
     uint32_t first_tag = get_le32(wmi_payload + 4u) >> 16;
 
     // Path A: ath11k WMI-TLV framing (WMI_TLV_MGMT_RX_EVENTID or WMITLV_TAG_STRUCT_MGMT_RX_HDR).
@@ -2544,13 +2544,19 @@ int qca6390_wmi_handle_event(struct qca6390_wifi *dev, const uint8_t *wmi_buf, s
     if (scan_updated) *scan_updated = 0;
     if (!dev || !wmi_buf || wmi_len < 4u) return QCA6390_ERR_PARAM;
 
-    uint32_t evt_id = get_le32(wmi_buf + 0u);
+    uint32_t evt_id = get_le32(wmi_buf + 0u) & 0x00FFFFFFu;
     dev->wmi_evt_count++;
+    dev->last_wmi_evt_id = evt_id;
 
-    if (evt_id == WMI_READY_EVENTID ||
-        evt_id == WMI_SERVICE_READY_EVENTID ||
-        evt_id == WMI_SERVICE_READY_EXT_EVENTID) {
-        dev->wmi_ready = 1u;
+    if (evt_id == WMI_SERVICE_READY_EVENTID || evt_id == 0x0001u ||
+        evt_id == WMI_SERVICE_READY_EXT_EVENTID || evt_id == 0x0003u) {
+        if (dev->wmi_ready < 1u) {
+            dev->wmi_ready = 1u;
+        }
+        return QCA6390_OK;
+    }
+    if (evt_id == WMI_READY_EVENTID || evt_id == 0x0002u) {
+        dev->wmi_ready = 2u;
         return QCA6390_OK;
     }
     if (evt_id == WMI_MGMT_RX_EVENTID || evt_id == WMI_TLV_MGMT_RX_EVENTID) {
