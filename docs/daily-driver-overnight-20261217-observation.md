@@ -46,3 +46,32 @@
 - `test_camera` (gcc & clang ASan+UBSan): **5/5 PASS**
 - `scripts/test_enuma_adt_gate.py`: **6/6 PASS**
 - `scripts/tests/test_enuma_arkv_package.py`: **13/13 PASS**
+
+
+---
+
+## Wave 8–17 实机收敛记录（2026-12-17，最终镜像 `37512478...`，`UniXNU-enuma@cbe2205`）
+
+### 全套主机单测与门禁（11/11 100% PASS）
+- `test_wifi`（12/12）、`test_audio`（11/11）、`test_baseband`（PASS）、`test_camera`（5/5）、`test_rtc`（4/4）、`test_autotest`（8/8）、`test_thermal`（2/2）、`test_fastchg`（5/5）、`test_nvt36523`（3/3）均通过 ASan+UBSan；
+- `scripts/test_enuma_adt_gate.py`（6/6 OK）、`scripts/enuma_autotest.py --selftest`（6/6 OK）；上游 `UniXNU` 已在 `693f5d9`（`profile.json` 已锁定）。
+
+### 各项实机验证结果（严格按真实状态标注，设备 `d0fd0840` 停在 `fastboot`）
+1. **开机提速、设置防卡死与桌面图标/小组件（Item #7 / #11）— 实机已验证**
+   - 离线符号化锁定 `Preferences 0x8badf00d` 根因为 `BootWatchdogPolicy.c` 禁用了 `com.apple.financed`（已移除）；移除 enuma 专属 `CHS_WIDGET_SYNC_TEXT_FIXUP` 后开机真进锁屏耗时从 `t=168s` 降至 **`t=107s–109s`**（缩短 ~60s），`avg=90.1fps (11.09ms) p50=8.71ms jank33=0`（`Preferences`/小组件待有值守解锁肉眼终验）。
+2. **真硬件 PM8150 SPMI RTC — 实机截屏端到端 100% 验证通过**
+   - `EnumaRtcCore.{h,c}` + `EnumaRtc.cpp` + `EnumaFirstBootPrefs.c` 预建与加载 `/private/var/db/unixnu-rtc-offset`。
+   - Wave 13 实测 `rtc-set 1797453678` → `saves=1 errs=0`，单遍抓屏肉眼确认锁屏切换为真实日期时间 `Wednesday, December 16 12:41`；Wave 14 跨重启零设置自动 `restored=1 errs=0`（`raw=19827089`, `wall=1797454607`），抓屏确认 `12:56` 持续准确走时。
+3. **COM4 全自动测试基础设施（追加高优任务）— 实机端到端 100% 验证通过**
+   - 落地 `EnumaFrameTrace.{h,c}`、`EnumaAutotestCore.{h,c}`、`test_autotest.c`、`scripts/enuma_autotest.py` 并接入 `EnumaUsbCdc`/`EnumaTouchDriver`/`EnumaButtonsDriver`/`EnumaCpuFreq`/`EnumaDpuSmmu`。
+   - 实机跑通：`tap`/`swipe`/`key` 注入、单遍静态缓冲 DPU Stage-1 页表 `snap preview` 零 CRC32 错配 PNG 抓屏、只读白名单 VFS `ls`/`cat`/`klog`（`/etc` 严格拦截 `ERR_PATH_DENIED`）、无锁 `EnumaFrameTrace` 导出 `271/271` 事件（`dropped=0`）Perfetto JSON。
+4. **Wi-Fi QCA6390（Item #8）— 实机推进至 `WMI_SERVICE_READY (0x43)` + `wifid` 104 次真实 A80211 ioctl（待连 AP 上网闭环）**
+   - 修正 `QCA6390_CE_SOC_BASE=0x00A00000`、SRNG R0 偏移、`HAL_CE_DST_RING_CTRL (+0xB0)=2048`、CE RX/TX 描述符位域 `[31:16]`、`ath11k` 332B `WMI_INIT`（`0x4C`/`0x4D`/`0x12`），以及 `IO80211InterfaceRole="Infrastructure"`、`ifm_count=1`、`device_type="wlan"`、`STATE=13`/12B `CARD_CAPABILITIES`。
+   - 实机日志：`qmi_st=12 (READY)`、`BAR0[48]=0x02030043`（真 CE0/CE1 HTC `stage=4, htc.ready=1` + 真 CE2 `WMI_SERVICE_READY_EVENTID`）、`WIFI_NET att=1 pwr=1 st=0xF0000 ioctl=104 A80211`。下一步待完成 `WMI_READY_EVENTID (0x47)` → 真实 AP 扫描与有值守连网验证。
+5. **外放与麦克风（Item #9 / #20）— 实机推进至 ADSP GLINK/APR 全通（`AUDIO_RETRY rc=0, lpass=5, sub=12, apr_tx=10`）+ `AUDIO_HAL pub=0x10001`（待 `mem_map_handle` 响声闭环）**
+   - 修正 QMP 8-word 归属（`qmp_rc=0`）、`"xo.lvl"` 投票、SMP2P `443` 预分配、SMEM `478` 改为 `32B` + 让 ADSP 自建 `480`、GLINK RX intent 补发与门铃、`q6asm_build_mem_map_regions` 20B/`port=0`、`APR_MSG_TYPE_SEQ_CMD=2` 与 `enuma-ioa2=1`。
+   - 实机证实 `AUDIO_RETRY rc=0`、`lpass=5`、`sub=12`、`AUDIO_HAL pub=0x10001`、`8/8 CS35L41`、`apr_tx=10`；`audio-tone` 仍 `rc=-16`（`mem_map_handle==0`），下一步需打印 ADSP 返回的 APR RX opcode/status 闭环真实出声并联调 `BoleroTxMacro` 4 麦。
+6. **SDX55M 5G 基带（Item #14）— 实机首次 PCIe2 枚举 `17CB:0306` 并进入 PBL（`st=7, mhi=0xdeadbeef, ee=0`）**
+   - 修正 RSC TCS 偏移、`SM8250_GCC_PCIE_MDM_CLKREF_EN=0x8C00C` 与 `SDX55_DEFAULT_MHI_BASE=0x0000u`，保持纯内存/只读 `Sdx55Rmtfs`（零 UFS `modemst1/2/fsg` 写入）。下一步需接入只读 `sbl1.mbn`/`qdsp6sw.mbn` BHI 加载以进入 MHI M0 与插卡识别。
+7. **快充（Item #4）与摄像头（Items #21/#22）**
+   - 快充保持 12.5W + Tier 3 `Bq25970Pump`/`Pm8150bPdPhy`（PC USB 零断流，待酷态科有值守实测）；摄像头 Phase 2 `EnumaCameraDriver.cpp` 已加 `GCC_CAMERA_XO_CBCR` 防护并以 `enuma-camera>=2` 门控避免无 `MMCX` 触发 `CAMCC` SError。
