@@ -53,6 +53,7 @@ extern "C" {
 #define SM8250_SMMU_S2CR_IDLE_CLEAN     0x00020000u
 #define SM8250_PCIE2_SMMU_SID_RC        0x1D00u
 #define SM8250_PCIE2_SMMU_SID_EP        0x1D01u
+#define SM8250_PCIE2_SMMU_CB_DEFAULT    7u
 
 // Kona TLMM west, south & north tiles (sm8250.dtsi: west=0x0f100000, south=0x0f500000, north=0x0f900000).
 #define SM8250_TLMM_WEST_PHYS           0x0F100000ULL
@@ -91,7 +92,10 @@ extern "C" {
 #define SM8250_APPS_RSC_DRV2_PHYS       0x18220000ULL
 #define SM8250_APPS_RSC_DRV2_SIZE       0x00010000ULL
 #define SM8250_RSC_TCS_OFFSET           0x0D00u
+#define SM8250_RSC_TCS_IRQ_EN           0x0000u
 #define SM8250_RSC_TCS_IRQ_STS          0x0004u
+#define SM8250_RSC_TCS_IRQ_CLR          0x0008u
+#define SM8250_RSC_TCS_STATUS           0x0010u
 #define SM8250_RSC_TCS_CTRL             0x0014u
 #define SM8250_RSC_TCS_CMD_EN           0x0018u
 #define SM8250_RSC_TCS_CMD0_MSGID       0x0030u
@@ -116,6 +120,7 @@ extern "C" {
 #define SM8250_GCC_PCIE2_PHY_BCR_OFF    0x0001F01Cu
 #define SM8250_GCC_APCS_CLK_ENA_VOTE_2  0x00052010u
 #define SM8250_GCC_PCIE_PHY_REFGEN_CBCR 0x0006F034u
+#define SM8250_GCC_PCIE_MDM_CLKREF_EN   0x0008C000u
 #define SM8250_GCC_DDRSS_PCIE_TBU_CBCR  0x0008D058u
 #define SM8250_GCC_AGGRE_PCIE_TBU_CBCR  0x0009000Cu
 
@@ -136,6 +141,7 @@ extern "C" {
 // PARF, PHY, ELBI & DWC RC/iATU register offsets (aligned with package/wifi/Sm8250Pcie.h).
 #define PCIE_PARF_SYS_CTRL              0x0000u
 #define PCIE_PARF_SYS_CTRL_CORE_CLK_CGC (1u << 6)
+#define PCIE_PARF_PM_CTRL               0x0020u
 #define PCIE_PARF_PHY_CTRL              0x0040u
 #define PCIE_PARF_PHY_CTRL_PWR_DWN      (1u << 0)
 #define PCIE_PARF_PHY_REFCLK            0x004Cu
@@ -143,10 +149,22 @@ extern "C" {
 #define PCIE_PARF_DBI_BASE_ADDR         0x0168u
 #define PCIE_PARF_SLV_ADDR_SPACE_SIZE   0x016Cu
 #define PCIE_PARF_SLV_ADDR_SPACE_64M    0x04000000u
+#define PCIE_PARF_MHI_CLK_RST_CTRL      0x0174u
+#define PCIE_PARF_AXI_MSTR_WR_HALT_V2   0x01A8u
+#define PCIE_PARF_LTSSM                 0x01B0u
 #define PCIE_PARF_SID_OFFSET            0x0234u
 #define PCIE_PARF_BDF_TRANSLATE_CFG     0x024Cu
+#define PCIE_PARF_DBI_BASE_ADDR_V2      0x0350u
+#define PCIE_PARF_DBI_BASE_ADDR_V2_HI   0x0354u
+#define PCIE_PARF_SLV_ADDR_SPACE_V2     0x0358u
+#define PCIE_PARF_SLV_ADDR_SPACE_V2_HI  0x035Cu
+#define PCIE_PARF_NO_SNOOP_OVERRIDE     0x03D4u
+#define PCIE_PARF_ATU_BASE_ADDR         0x0634u
+#define PCIE_PARF_ATU_BASE_ADDR_HI      0x0638u
 #define PCIE_PARF_DEVICE_TYPE           0x1000u
 #define PCIE_PARF_DEVICE_TYPE_RC        0x4u
+#define PCIE_PARF_BDF_TO_SID_TABLE      0x2000u
+#define PCIE_PARF_BDF_TO_SID_CFG        0x2C00u
 
 #define PCIE2_PHY_STATUS_OFF            0x0A14u
 #define PCIE2_PHY_STATUS_READY_BIT      (1u << 6)
@@ -229,11 +247,13 @@ struct sm8250_pcie2_modem {
     int mdm_ready;
     uint32_t smmu_rc_slot;
     uint32_t smmu_ep_slot;
+    uint8_t smmu_cb_idx;
     uint32_t last_bdf;
     uint32_t ep_vendor_device;
     uint32_t ep_bar0_size;
     uint64_t ep_bar0_phys;
     uint8_t ep_msi_cap_off;
+    uint32_t init_substep;
 };
 
 int sm8250_pcie2_cmd_db_lookup_addr(const uint8_t *db, size_t db_bytes, const char *name, uint32_t *out_addr);

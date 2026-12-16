@@ -361,9 +361,11 @@ def main() -> None:
         print(f"Packed audio/EnumaAudio.driver into {addon} ({nfiles} total files)")
 
         tmp_trust = adreno_dir / "owner-trust.bundle.tmp"
-        old_c, new_c, added = append_trust_cdhash(trust, tmp_trust, cdhash)
+        # Always rebuild owner-trust.bundle from the pristine .bak baseline so
+        # repeated rebuilds never accumulate stale/duplicate CDHash modules.
+        old_c, new_c, added = append_trust_cdhash(trust_bak, tmp_trust, cdhash)
         tmp_trust.replace(trust)
-        status = f"{old_c} -> {new_c} modules (added)" if added else f"{old_c} modules (already present)"
+        status = f"{old_c} -> {new_c} modules (from {trust_bak.name})" if added else f"{old_c} modules (already present)"
         print(f"Updated {trust}: {status}")
 
 

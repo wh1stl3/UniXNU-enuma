@@ -309,6 +309,8 @@ enum {
 enum {
     kAudioPlugInPropertyDeviceList              = FOURCC('d','e','v','#'),
     kAudioPlugInPropertyTranslateUIDToDevice    = FOURCC('u','i','d','d'),
+    kAudioPlugInPropertyBoxList                 = FOURCC('b','o','x','#'),
+    kAudioPlugInPropertyClockDeviceList         = FOURCC('c','l','k','#'),
     kAudioPlugInPropertyResourceBundle          = FOURCC('r','s','r','c'),
     kAudioObjectPlugInObject                    = 1u,
 };
@@ -320,6 +322,7 @@ enum {
     kAudioDevicePropertyTransportType              = FOURCC('t','r','a','n'),
     kAudioDevicePropertyRelatedDevices             = FOURCC('a','k','i','n'),
     kAudioDevicePropertyClockDomain                = FOURCC('c','l','k','d'),
+    kAudioDevicePropertyClockAlgorithm             = FOURCC('c','l','k','a'),
     kAudioDevicePropertyDeviceIsAlive              = FOURCC('l','i','v','n'),
     kAudioDevicePropertyDeviceIsRunning            = FOURCC('g','o','i','n'),
     kAudioDevicePropertyDeviceCanBeDefaultDevice   = FOURCC('d','f','l','t'),
@@ -334,11 +337,10 @@ enum {
     kAudioDevicePropertyClockIsStable              = FOURCC('c','s','t','b'),
     kAudioDevicePropertyPreferredChannelsForStereo = FOURCC('d','c','h','2'),
     kAudioDevicePropertyPreferredChannelLayout     = FOURCC('s','r','n','d'),
-    kAudioDevicePropertyDataSource                 = FOURCC('s','s','r','c'),
-    kAudioDevicePropertyDataSources                = FOURCC('s','s','c','#'),
-    kAudioDevicePropertyDataSourceNameForIDCFString = FOURCC('l','s','c','n'),
-    kAudioDeviceTransportTypeBuiltIn               = FOURCC('b','l','t','n'),
-    kAudioDeviceDataSourceInternalSpeaker          = FOURCC('i','s','p','k'),
+    kAudioDevicePropertyAccs                       = FOURCC('a','c','c','s'),
+    kAudioDevicePropertyAuto                       = FOURCC('a','u','t','o'),
+    kAudioDeviceTransportTypeThunderbolt           = FOURCC('t','h','u','n'),
+    kAudioDeviceClockAlgorithmRaw                  = FOURCC('r','a','w','c'),
 };
 
 // Stream properties
@@ -670,8 +672,11 @@ static Boolean has_plugin_property(const AudioObjectPropertyAddress *addr)
     case kAudioObjectPropertyOwner:
     case kAudioObjectPropertyManufacturer:
     case kAudioObjectPropertyOwnedObjects:
+    case kAudioObjectPropertyCustomPropertyInfoList:
     case kAudioPlugInPropertyDeviceList:
     case kAudioPlugInPropertyTranslateUIDToDevice:
+    case kAudioPlugInPropertyBoxList:
+    case kAudioPlugInPropertyClockDeviceList:
     case kAudioPlugInPropertyResourceBundle:
         return 1;
     default:
@@ -689,29 +694,31 @@ static Boolean has_device_property(const AudioObjectPropertyAddress *addr)
     case kAudioObjectPropertyManufacturer:
     case kAudioObjectPropertyOwnedObjects:
     case kAudioObjectPropertyControlList:
+    case kAudioObjectPropertyCustomPropertyInfoList:
     case kAudioDevicePropertyDeviceUID:
     case kAudioDevicePropertyModelUID:
     case kAudioDevicePropertyTransportType:
     case kAudioDevicePropertyRelatedDevices:
     case kAudioDevicePropertyClockDomain:
+    case kAudioDevicePropertyClockAlgorithm:
     case kAudioDevicePropertyDeviceIsAlive:
     case kAudioDevicePropertyDeviceIsRunning:
-    case kAudioDevicePropertyDeviceCanBeDefaultDevice:
-    case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice:
-    case kAudioDevicePropertyLatency:
     case kAudioDevicePropertyStreams:
-    case kAudioDevicePropertySafetyOffset:
     case kAudioDevicePropertyNominalSampleRate:
     case kAudioDevicePropertyAvailableNominalSampleRates:
     case kAudioDevicePropertyIsHidden:
     case kAudioDevicePropertyZeroTimeStampPeriod:
     case kAudioDevicePropertyClockIsStable:
+    case kAudioDevicePropertyAccs:
+    case kAudioDevicePropertyAuto:
+        return 1;
+    case kAudioDevicePropertyDeviceCanBeDefaultDevice:
+    case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice:
+    case kAudioDevicePropertyLatency:
+    case kAudioDevicePropertySafetyOffset:
     case kAudioDevicePropertyPreferredChannelsForStereo:
     case kAudioDevicePropertyPreferredChannelLayout:
-    case kAudioDevicePropertyDataSource:
-    case kAudioDevicePropertyDataSources:
-    case kAudioDevicePropertyDataSourceNameForIDCFString:
-        return 1;
+        return (addr->mScope != kAudioObjectPropertyScopeInput) ? 1 : 0;
     default:
         return 0;
     }
@@ -811,9 +818,6 @@ static OSStatus Enuma_IsPropertySettable(AudioServerPlugInDriverRef inDriver,
     } else if (inObjectID == kObjectID_Stream_Output &&
                inAddress->mSelector == kAudioStreamPropertyIsActive) {
         *outIsSettable = 1;
-    } else if (inObjectID == kObjectID_Device &&
-               inAddress->mSelector == kAudioDevicePropertyDataSource) {
-        *outIsSettable = 1;
     }
     return kAudioHardwareNoError;
 }
@@ -845,6 +849,10 @@ static OSStatus Enuma_GetPropertyDataSize(AudioServerPlugInDriverRef inDriver,
         case kAudioPlugInPropertyDeviceList:
         case kAudioPlugInPropertyTranslateUIDToDevice:
             *outDataSize = sizeof(AudioObjectID); return kAudioHardwareNoError;
+        case kAudioPlugInPropertyBoxList:
+        case kAudioPlugInPropertyClockDeviceList:
+        case kAudioObjectPropertyCustomPropertyInfoList:
+            *outDataSize = 0u; return kAudioHardwareNoError;
         case kAudioObjectPropertyManufacturer:
         case kAudioPlugInPropertyResourceBundle:
             *outDataSize = sizeof(CFStringRef); return kAudioHardwareNoError;
@@ -860,6 +868,8 @@ static OSStatus Enuma_GetPropertyDataSize(AudioServerPlugInDriverRef inDriver,
         case kAudioObjectPropertyOwner:
         case kAudioDevicePropertyRelatedDevices:
             *outDataSize = sizeof(AudioObjectID); return kAudioHardwareNoError;
+        case kAudioObjectPropertyCustomPropertyInfoList:
+            *outDataSize = 0u; return kAudioHardwareNoError;
         case kAudioObjectPropertyName:
         case kAudioObjectPropertyManufacturer:
         case kAudioDevicePropertyDeviceUID:
@@ -888,6 +898,7 @@ static OSStatus Enuma_GetPropertyDataSize(AudioServerPlugInDriverRef inDriver,
             return kAudioHardwareNoError;
         case kAudioDevicePropertyTransportType:
         case kAudioDevicePropertyClockDomain:
+        case kAudioDevicePropertyClockAlgorithm:
         case kAudioDevicePropertyDeviceIsAlive:
         case kAudioDevicePropertyDeviceIsRunning:
         case kAudioDevicePropertyDeviceCanBeDefaultDevice:
@@ -897,13 +908,9 @@ static OSStatus Enuma_GetPropertyDataSize(AudioServerPlugInDriverRef inDriver,
         case kAudioDevicePropertyIsHidden:
         case kAudioDevicePropertyZeroTimeStampPeriod:
         case kAudioDevicePropertyClockIsStable:
-        case kAudioDevicePropertyDataSource:
-        case kAudioDevicePropertyDataSources:
+        case kAudioDevicePropertyAccs:
+        case kAudioDevicePropertyAuto:
             *outDataSize = sizeof(UInt32); return kAudioHardwareNoError;
-        case kAudioDevicePropertyDataSourceNameForIDCFString:
-            *outDataSize = sizeof(void *) * 2u; // AudioValueTranslation {void*, UInt32, void*, UInt32} -> 32 bytes on arm64
-            *outDataSize = 32u;
-            return kAudioHardwareNoError;
         case kAudioDevicePropertyNominalSampleRate:
             *outDataSize = sizeof(Float64); return kAudioHardwareNoError;
         case kAudioDevicePropertyAvailableNominalSampleRates:
@@ -985,13 +992,6 @@ static OSStatus Enuma_GetPropertyDataSize(AudioServerPlugInDriverRef inDriver,
 // Property Data Get
 // ---------------------------------------------------------------------------
 
-typedef struct AudioValueTranslation {
-    void   *mInputData;
-    UInt32  mInputDataSize;
-    void   *mOutputData;
-    UInt32  mOutputDataSize;
-} AudioValueTranslation;
-
 static OSStatus Enuma_GetPropertyData(AudioServerPlugInDriverRef inDriver,
                                       AudioObjectID inObjectID,
                                       pid_t inClientProcessID,
@@ -1003,7 +1003,7 @@ static OSStatus Enuma_GetPropertyData(AudioServerPlugInDriverRef inDriver,
                                       void *outData)
 {
     (void)inDriver; (void)inClientProcessID;
-    if (!inAddress || !outDataSize || !outData) return kAudioHardwareIllegalOperationError;
+    if (!inAddress || !outDataSize || (inDataSize > 0 && !outData)) return kAudioHardwareIllegalOperationError;
 
     switch (inObjectID) {
     case kObjectID_PlugIn:
@@ -1022,6 +1022,11 @@ static OSStatus Enuma_GetPropertyData(AudioServerPlugInDriverRef inDriver,
             if (inDataSize < sizeof(AudioObjectID)) return kAudioHardwareBadPropertySizeError;
             *(AudioObjectID *)outData = 0u;
             *outDataSize = sizeof(AudioObjectID);
+            return kAudioHardwareNoError;
+        case kAudioPlugInPropertyBoxList:
+        case kAudioPlugInPropertyClockDeviceList:
+        case kAudioObjectPropertyCustomPropertyInfoList:
+            *outDataSize = 0u;
             return kAudioHardwareNoError;
         case kAudioObjectPropertyManufacturer:
             if (inDataSize < sizeof(CFStringRef)) return kAudioHardwareBadPropertySizeError;
@@ -1140,9 +1145,17 @@ static OSStatus Enuma_GetPropertyData(AudioServerPlugInDriverRef inDriver,
             *(AudioObjectID *)outData = kObjectID_Device;
             *outDataSize = sizeof(AudioObjectID);
             return kAudioHardwareNoError;
+        case kAudioObjectPropertyCustomPropertyInfoList:
+            *outDataSize = 0u;
+            return kAudioHardwareNoError;
         case kAudioDevicePropertyTransportType:
             if (inDataSize < sizeof(UInt32)) return kAudioHardwareBadPropertySizeError;
-            *(UInt32 *)outData = kAudioDeviceTransportTypeBuiltIn;
+            *(UInt32 *)outData = kAudioDeviceTransportTypeThunderbolt;
+            *outDataSize = sizeof(UInt32);
+            return kAudioHardwareNoError;
+        case kAudioDevicePropertyClockAlgorithm:
+            if (inDataSize < sizeof(UInt32)) return kAudioHardwareBadPropertySizeError;
+            *(UInt32 *)outData = kAudioDeviceClockAlgorithmRaw;
             *outDataSize = sizeof(UInt32);
             return kAudioHardwareNoError;
         case kAudioDevicePropertyClockDomain:
@@ -1154,6 +1167,8 @@ static OSStatus Enuma_GetPropertyData(AudioServerPlugInDriverRef inDriver,
             return kAudioHardwareNoError;
         case kAudioDevicePropertyDeviceIsAlive:
         case kAudioDevicePropertyClockIsStable:
+        case kAudioDevicePropertyAccs:
+        case kAudioDevicePropertyAuto:
             if (inDataSize < sizeof(UInt32)) return kAudioHardwareBadPropertySizeError;
             *(UInt32 *)outData = 1u;
             *outDataSize = sizeof(UInt32);
@@ -1209,22 +1224,6 @@ static OSStatus Enuma_GetPropertyData(AudioServerPlugInDriverRef inDriver,
             cl->mChannelBitmap = 0u;
             cl->mNumberChannelDescriptions = 0u;
             *outDataSize = sz;
-            return kAudioHardwareNoError;
-        }
-        case kAudioDevicePropertyDataSource:
-        case kAudioDevicePropertyDataSources:
-            if (inDataSize < sizeof(UInt32)) return kAudioHardwareBadPropertySizeError;
-            *(UInt32 *)outData = kAudioDeviceDataSourceInternalSpeaker;
-            *outDataSize = sizeof(UInt32);
-            return kAudioHardwareNoError;
-        case kAudioDevicePropertyDataSourceNameForIDCFString: {
-            if (inDataSize < sizeof(AudioValueTranslation)) return kAudioHardwareBadPropertySizeError;
-            AudioValueTranslation *tr = (AudioValueTranslation *)outData;
-            if (tr->mOutputData && tr->mOutputDataSize >= sizeof(CFStringRef)) {
-                *(CFStringRef *)tr->mOutputData = CFStringCreateWithCString(
-                    kCFAllocatorDefault, "Speaker", kCFStringEncodingUTF8);
-            }
-            *outDataSize = sizeof(AudioValueTranslation);
             return kAudioHardwareNoError;
         }
         default:
@@ -1471,9 +1470,6 @@ static OSStatus Enuma_SetPropertyData(AudioServerPlugInDriverRef inDriver,
             kAudioStreamPropertyIsActive, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain
         };
         numChanged = 1;
-    } else if (inObjectID == kObjectID_Device &&
-               inAddress->mSelector == kAudioDevicePropertyDataSource) {
-        return kAudioHardwareNoError;
     } else {
         return kAudioHardwareUnsupportedOperationError;
     }

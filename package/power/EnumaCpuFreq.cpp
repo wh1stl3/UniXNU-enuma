@@ -210,7 +210,7 @@ static void cpufreq_worker(void *, wait_result_t)
 {
     uint32_t mode = 0u;
     PE_parse_boot_argn("enuma-cpufreq", &mode, sizeof(mode));
-    uint32_t boost_ms = 600u;
+    uint32_t boost_ms = 1500u;
     PE_parse_boot_argn("enuma-cpufreq-boost-ms", &boost_ms, sizeof(boost_ms));
     uint32_t boot_boost_ms = 90000u;
     PE_parse_boot_argn("enuma-cpufreq-boot-ms", &boot_boost_ms, sizeof(boot_boost_ms));
@@ -272,8 +272,9 @@ static void cpufreq_worker(void *, wait_result_t)
     uint32_t gpu_win_idx = 0u;
     uint64_t frame_floor_until_ns = 0ULL;
 
-    // 8-sample (~64ms) per-CPU busy/idle ring for fast per-cluster utilization (WALT-lite).
+    // 8-sample (~64ms) + 2-sample (~16ms) per-CPU busy/idle ring for fast per-cluster ramp-up (WALT-lite).
     static constexpr uint32_t kCpuRingLen = 8u;
+    static constexpr uint32_t kCpuFastWin = 2u;
     uint32_t hist_busy[kCpuRingLen][8] = {};
     uint32_t hist_tot[kCpuRingLen][8] = {};
     uint32_t ring_idx = 0u;
@@ -326,9 +327,10 @@ static void cpufreq_worker(void *, wait_result_t)
             frame_floor_until_ns = now_ns + 350ULL * 1000000ULL;
         const bool frame_floor = (now_ns < frame_floor_until_ns);
 
-        // Sample per-CPU busy/idle ticks over ~64ms sliding window.
+        // Sample per-CPU busy/idle ticks over max(win64ms, fast16ms) sliding windows.
         uint32_t cpu_util_pm[8] = {};
         const unsigned int ncpu = (processor_count < 8u) ? processor_count : 8u;
+        const uint32_t fast_idx = (ring_idx + kCpuRingLen - kCpuFastWin) % kCpuRingLen;
         for (unsigned int c = 0u; c < ncpu; ++c) {
             processor_t pr = processor_array[c];
             uint32_t ct[4] = {};
@@ -337,13 +339,21 @@ static void cpufreq_worker(void *, wait_result_t)
             const uint32_t busy = ct[0] + ct[1] + ct[3];
             const uint32_t tot  = busy + ct[2];
             if (ring_warm) {
-                const uint32_t db = busy - hist_busy[ring_idx][c];
-                const uint32_t dt = tot  - hist_tot[ring_idx][c];
-                if (dt > 0u) {
-                    uint32_t u = (db * 1000u) / dt;
-                    if (u > 1000u) u = 1000u;
-                    cpu_util_pm[c] = u;
+                uint32_t u64 = 0u;
+                const uint32_t db64 = busy - hist_busy[ring_idx][c];
+                const uint32_t dt64 = tot  - hist_tot[ring_idx][c];
+                if (dt64 > 0u) {
+                    u64 = (db64 * 1000u) / dt64;
+                    if (u64 > 1000u) u64 = 1000u;
                 }
+                uint32_t u16 = 0u;
+                const uint32_t db16 = busy - hist_busy[fast_idx][c];
+                const uint32_t dt16 = tot  - hist_tot[fast_idx][c];
+                if (dt16 > 0u) {
+                    u16 = (db16 * 1000u) / dt16;
+                    if (u16 > 1000u) u16 = 1000u;
+                }
+                cpu_util_pm[c] = (u16 > u64) ? u16 : u64;
             }
             hist_busy[ring_idx][c] = busy;
             hist_tot[ring_idx][c]  = tot;
@@ -384,6 +394,9 @@ static void cpufreq_worker(void *, wait_result_t)
             want1 = apply_pct_floor(want1, doms[EPSS_DOM_GOLD].rows,   75u);
             want2 = apply_pct_floor(want2, doms[EPSS_DOM_PRIME].rows,  75u);
         }
+        if (touch_boost && thermal_boost_ok) {
+            want0 = apply_pct_floor(want0, doms[EPSS_DOM_SILVER].rows, 75u);
+        }
 
         // Apply closed-loop TSENS thermal ceiling per cluster (if active).
         if (__atomic_load_n(&enuma_thermal_state.active, __ATOMIC_RELAXED) != 0u) {
@@ -421,10 +434,10 @@ static void cpufreq_worker(void *, wait_result_t)
             uint32_t want_l3 = (doms[EPSS_DOM_L3].rows > 1u)
                 ? (((doms[EPSS_DOM_L3].rows - 1u) * max_norm + 500u) / 1000u)
                 : 0u;
-            if (frame_floor)
+            if (frame_floor && thermal_boost_ok)
                 want_l3 = apply_pct_floor(want_l3, doms[EPSS_DOM_L3].rows, 60u);
-            if (touch_boost)
-                want_l3 = apply_pct_floor(want_l3, doms[EPSS_DOM_L3].rows, 75u);
+            if (touch_boost && thermal_boost_ok)
+                want_l3 = apply_pct_floor(want_l3, doms[EPSS_DOM_L3].rows, 85u);
             epss_set_perf_idx(&doms[EPSS_DOM_L3], EPSS_DOM_L3, want_l3);
         }
 

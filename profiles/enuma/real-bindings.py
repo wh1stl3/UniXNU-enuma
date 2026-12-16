@@ -161,6 +161,7 @@ def build_display(prelink, output, headers, tree, record, diag_level=2):
         'extern "C" void native_legacy_pm_observed(unsigned,IOReturn,unsigned long);\n'
         'extern "C" void native_legacy_blank_display(void);\n'
         'extern "C" void enuma_backlight_set_power(bool on) __attribute__((weak_import));\n'
+        'extern "C" void enuma_gpu_dcvs_kick(void) __attribute__((weak_import));\n'
         'extern "C" { volatile uint32_t enuma_frame_dt_ring[256] = {}; volatile uint32_t enuma_frame_dt_idx = 0u; volatile uint32_t enuma_frame_dt_idle_gaps = 0u; volatile uint64_t enuma_frame_last_ns = 0ULL; volatile uint64_t enuma_last_frame_miss_ns = 0ULL; }\n',
     )
     native_disp = one(
@@ -174,7 +175,7 @@ def build_display(prelink, output, headers, tree, record, diag_level=2):
         "                        auto *s=static_cast<NativeLegacyDisplay *>(t);\n"
         "                        if(s->latchTimer)s->latchTimer->cancelTimeout();\n"
         "                        if(s->fenceTimer)s->fenceTimer->cancelTimeout();\n"
-        "                        s->latchRequest=nullptr;s->pendingSlot=-1;\n"
+        "                        s->latchRequest=nullptr;s->latchRetired=false;s->pendingSlot=-1;\n"
         "                        s->fenceFor=nullptr;s->fenceCaptured=false;s->fenceSlow=false;\n"
         "                        s->gpuRequest=nullptr;s->gpuRetired=false;s->transferred=false;\n"
         "                        for(auto &e:s->validated)e=nullptr;\n"
@@ -201,7 +202,31 @@ def build_display(prelink, output, headers, tree, record, diag_level=2):
     native_disp = one(
         native_disp,
         "    bool directOn=false,directBoot=true;\n",
-        "    bool directOn=false,directBoot=true,bootBlanked=false;\n",
+        "    bool directOn=false,directBoot=true,bootBlanked=false,latchRetired=false;\n",
+    )
+    native_disp = one(
+        native_disp,
+        "        if((mdp[kCtlFlush/4]&0x3) && ns<50000000ull){latchTimer->setTimeoutUS(500);return;}\n",
+        "        if((mdp[kCtlFlush/4]&0x3) && ns<50000000ull){latchTimer->setTimeoutUS(150);return;}\n",
+    )
+    native_disp = one(
+        native_disp,
+        "        const OriginalLegacySwapRequest *request=latchRequest;latchRequest=nullptr;\n"
+        "        finishTransfer(request,true);\n",
+        "        const OriginalLegacySwapRequest *request=latchRequest;latchRequest=nullptr;\n"
+        "        if(latchRetired){latchRetired=false;transferred=false;kickSwapQueue();return;}\n"
+        "        finishTransfer(request,true);\n",
+    )
+    native_disp = one(
+        native_disp,
+        "        directToBoot();latchRequest=nullptr;pendingSlot=-1;\n",
+        "        directToBoot();latchRequest=nullptr;latchRetired=false;pendingSlot=-1;\n",
+    )
+    native_disp = one(
+        native_disp,
+        "        gpuRequest=nullptr;gpuRetired=false;transferred=false;\n",
+        "        if(latchTimer)latchTimer->cancelTimeout();latchRequest=nullptr;latchRetired=false;pendingSlot=-1;\n"
+        "        gpuRequest=nullptr;gpuRetired=false;transferred=false;\n",
     )
     native_disp = one(
         native_disp,
@@ -278,8 +303,10 @@ def build_display(prelink, output, headers, tree, record, diag_level=2):
         "const uint64_t _prev=enuma_frame_last_ns;enuma_frame_last_ns=_fns;"
         "if(_prev && _fns>_prev){const uint64_t _du=(_fns-_prev)/1000ULL;"
         "if(_du>100000ULL){enuma_frame_dt_idle_gaps=enuma_frame_dt_idle_gaps+1u;}"
-        "else if(_du>0ULL){if(_du>9000ULL){__atomic_store_n(&enuma_last_frame_miss_ns,_fns,__ATOMIC_RELEASE);}"
+        "else if(_du>0ULL){if(_du>9000ULL){__atomic_store_n(&enuma_last_frame_miss_ns,_fns,__ATOMIC_RELEASE);if(&enuma_gpu_dcvs_kick)enuma_gpu_dcvs_kick();}"
         "const uint32_t _fi=enuma_frame_dt_idx;enuma_frame_dt_ring[_fi&255u]=uint32_t(_du);__atomic_store_n(&enuma_frame_dt_idx,_fi+1u,__ATOMIC_RELEASE);}}}\n"
+        "                {unsigned early=1;PE_parse_boot_argn(\"sheng-early-retire\",&early,sizeof(early));\n"
+        "                if(early==1 && retireSwap(request,true)){latchRetired=true;native_legacy_early_retires=native_legacy_early_retires+1;}}\n"
         "                return;\n"
         "            }\n"
         "            native_legacy_direct[7]=native_legacy_direct[7]+1;\n"
@@ -656,6 +683,60 @@ def build_gpu(output, record):
             )
             src_path = out / name
             src_path.write_text(mem_src)
+        elif name == "NativeAdrenoVm.cpp":
+            vm_src = src_path.read_text()
+            # Skip per-submit reassertWriteCombined walk when hardware IO-coherence (coh=0xf) is verified.
+            vm_src = one(
+                vm_src,
+                "IOReturn NativeAdrenoVm::reassertWriteCombined(uint32_t *reset) const\n"
+                "{\n"
+                "    if(!reset)return kIOReturnBadArgument;\n"
+                "    if(!attached_ || poisoned_)return kIOReturnNotReady;\n",
+                "IOReturn NativeAdrenoVm::reassertWriteCombined(uint32_t *reset) const\n"
+                "{\n"
+                "    if(!reset)return kIOReturnBadArgument;\n"
+                "    if(!attached_ || poisoned_)return kIOReturnNotReady;\n"
+                "    if(native_adreno_io_coherent)return kIOReturnSuccess;\n",
+            )
+            src_path = out / name
+            src_path.write_text(vm_src)
+        elif name == "NativeAdrenoPublish.cpp":
+            pub_src = src_path.read_text()
+            # Lock-free fast path for native_adreno_fences_detail() on single-ring ring0 to eliminate
+            # g.lock contention between NativeLegacyDisplay::gpuWrote() and GPU submissions.
+            pub_src = one(
+                pub_src,
+                'extern "C" bool native_adreno_fences_detail(uint32_t *submitted,uint32_t *retired,uint32_t *detail)\n'
+                '{\n'
+                '    if(detail){detail[0]=detail[1]=detail[2]=0;}\n'
+                '    if(!g.published || !g.submit || !submitted || !retired) {\n'
+                '        return false;\n'
+                '    }\n'
+                '    if(!IOLockTryLock(g.lock)){\n',
+                'extern "C" volatile uint32_t enuma_adreno_ring0_submitted;\n'
+                'extern "C" volatile uint32_t *enuma_adreno_ring0_fence_ptr;\n'
+                'extern "C" bool native_adreno_fences_detail(uint32_t *submitted,uint32_t *retired,uint32_t *detail)\n'
+                '{\n'
+                '    if(detail){detail[0]=detail[1]=detail[2]=0;}\n'
+                '    if(!g.published || !g.submit || !submitted || !retired) {\n'
+                '        return false;\n'
+                '    }\n'
+                '    if(!g.submit->preemption() && !g.submit->poisoned()) {\n'
+                '        volatile uint32_t *fptr=__atomic_load_n(&enuma_adreno_ring0_fence_ptr,__ATOMIC_ACQUIRE);\n'
+                '        if(fptr) {\n'
+                '            const uint32_t sub=__atomic_load_n(&enuma_adreno_ring0_submitted,__ATOMIC_ACQUIRE);\n'
+                '            __asm__ volatile("dmb ld":::"memory");\n'
+                '            const uint32_t ret=fptr[1];\n'
+                '            *submitted=((int32_t)(ret-sub)>0)?ret:sub;\n'
+                '            *retired=ret;\n'
+                '            if(detail){detail[0]=ret;detail[1]=0;detail[2]=2;}\n'
+                '            return true;\n'
+                '        }\n'
+                '    }\n'
+                '    if(!IOLockTryLock(g.lock)){\n',
+            )
+            src_path = out / name
+            src_path.write_text(pub_src)
         hid["compile_cxx"](adreno_record, src_path, cxx_obj, out, call)
         gpu_cxx_objs.append(cxx_obj)
     accel_obj = out / "NativeAdrenoAccelerator.o"

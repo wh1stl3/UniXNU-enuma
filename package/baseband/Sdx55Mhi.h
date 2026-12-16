@@ -94,10 +94,12 @@ enum sdx55_mhi_ee {
 #define SDX55_MHI_CHAN_IPCR_IN          21u
 #define SDX55_MHI_CHAN_IP_HW0_OUT       100u
 #define SDX55_MHI_CHAN_IP_HW0_IN        101u
+#define SDX55_MHI_DEV_WAKE_DB_INDEX     127u
 #define SDX55_MHI_MAX_CHANNELS          112u
 #define SDX55_MHI_NUM_EVENT_RINGS       9u
 #define SDX55_MHI_CTRL_RING_ELEMENTS    32u
 #define SDX55_MHI_DATA_RING_ELEMENTS    64u
+#define SDX55_MHI_EV_CC_SUCCESS         1u
 
 // MHI ring types & commands.
 #define SDX55_MHI_TRE_TYPE_SHIFT        16u
@@ -164,12 +166,14 @@ enum sdx55_mhi_ee {
 #define SDX55_QRTR_HDR_SIZE             32u
 #define SDX55_QRTR_CTRL_PKT_SIZE        20u
 
-// QMI services required for SDX55M data + SIM.
+// QMI services required for SDX55M data + SIM + SMS (WMS) + RAM-backed RMTFS.
 #define SDX55_QMI_SVC_WDS               0x01u
 #define SDX55_QMI_SVC_DMS               0x02u
 #define SDX55_QMI_SVC_NAS               0x03u
 #define SDX55_QMI_SVC_QOS               0x04u
+#define SDX55_QMI_SVC_WMS               0x05u
 #define SDX55_QMI_SVC_UIM               0x0Bu
+#define SDX55_QMI_SVC_RMTFS             0x0Eu
 #define SDX55_QMI_SVC_WDA               0x1Au
 #define SDX55_QMI_SVC_DPM               0x2Fu
 
@@ -179,7 +183,10 @@ enum sdx55_mhi_ee {
 #define SDX55_SVC_BIT_UIM               (1u << 3)
 #define SDX55_SVC_BIT_WDA               (1u << 4)
 #define SDX55_SVC_BIT_DPM               (1u << 5)
+#define SDX55_SVC_BIT_WMS               (1u << 6)
+#define SDX55_SVC_BIT_RMTFS             (1u << 7)
 #define SDX55_SVC_CORE_MASK             (SDX55_SVC_BIT_WDS | SDX55_SVC_BIT_DMS | SDX55_SVC_BIT_NAS | SDX55_SVC_BIT_UIM)
+#define SDX55_SVC_SMS_READY_MASK        (SDX55_SVC_CORE_MASK | SDX55_SVC_BIT_WMS)
 
 // QMAP / QMAPv4 framing constants.
 #define SDX55_QMAP_HDR_SIZE             4u
@@ -213,6 +220,7 @@ struct sdx55_bus_ops {
     int (*dma_alloc)(void *ctx, size_t size, struct sdx55_dma_buf *out);
     void (*dma_free)(void *ctx, struct sdx55_dma_buf *buf);
     void (*delay_ms)(void *ctx, unsigned ms);
+    void (*dma_sync)(void *ctx, void *addr, size_t len);
 };
 
 // MHI specification data structures (16-byte TREs, 48-byte contexts).
@@ -318,6 +326,11 @@ struct sdx55_mhi_modem {
     struct sdx55_sahara_state sahara;
     struct sdx55_qrtr_server servers[SDX55_QRTR_MAX_SERVERS];
     uint32_t discovered_svc_mask;
+    uint32_t pre_cmd_mhi_st;
+    uint32_t last_er0_dw0;
+    uint32_t last_er0_dw1;
+    uint32_t last_cmd_chan;
+    uint32_t last_cmd_cc;
     uint32_t rx_packets;
     uint32_t tx_packets;
     uint32_t qmap_rx_packets;

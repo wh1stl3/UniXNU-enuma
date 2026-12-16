@@ -16,6 +16,7 @@
 #include <libkern/c++/OSString.h>
 #include <libkern/c++/OSSymbol.h>
 #include <mach/kmod.h>
+#include <pexpert/pexpert.h>
 #include <sys/fcntl.h>
 #include <sys/proc.h>
 #include <sys/uio.h>
@@ -1122,7 +1123,11 @@ static void audio_start_worker(void *, wait_result_t)
             OSSafeReleaseNULL(drv);
         }
     }
-    enuma_audio_hal_publish();
+    uint32_t enable_ioa2 = 0u;
+    if (PE_parse_boot_argn("enuma-ioa2", &enable_ioa2, sizeof(enable_ioa2)) &&
+        enable_ioa2 == 1u) {
+        enuma_audio_hal_publish();
+    }
 
     // If ADSP firmware was not yet reachable at t=5s (before Data volume /private/var mounts),
     // retry boundedly up to 65s so VFS-staged adsp.mbn boots automatically once mounted.

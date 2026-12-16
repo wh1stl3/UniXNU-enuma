@@ -30,9 +30,19 @@ extern "C" {
 #define ENUMA_SPI_SIZE           0x00004000ULL
 #define ENUMA_QUP_WRAPPER_PHYS   0x009C0000ULL
 #define ENUMA_QUP_WRAPPER_SIZE   0x00002000ULL
-#define ENUMA_SPI_SPEED_HZ       19200000u
-#define ENUMA_SPI_SCLK_HZ        19200000u
-#define ENUMA_TOUCH_POLL_MS      8u
+#define ENUMA_SPI_SPEED_HZ          19200000u
+#define ENUMA_SPI_SCLK_HZ           19200000u
+#define ENUMA_TOUCH_POLL_ACTIVE_MS  4u    // 250Hz while finger down or within release tail
+#define ENUMA_TOUCH_POLL_IDLE_MS    8u    // 125Hz while screen on & idle
+#define ENUMA_TOUCH_POLL_OFF_MS     25u   // 40Hz while screen off
+#define ENUMA_TOUCH_ACTIVE_TAIL_NS  (250ULL * 1000000ULL)
+
+static constexpr int kHidMaxX = NVT36523_HID_X_MAX - 1;
+static constexpr int kHidMaxY = NVT36523_HID_Y_MAX - 1;
+// Bottom ~1.2% (~30px on 2560px portrait panel, inside home-indicator strip):
+// snap initial touch-down to the exact bottom edge so lockscreen swipe-up
+// never misses iPadOS's edge-gesture hot zone due to bezel/digitizer margin.
+static constexpr int kEdgeY = 240;
 
 extern "C" {
 volatile uint32_t native_touch_seq = 0;
@@ -89,6 +99,38 @@ static void spi_bus_delay_ms(void *, unsigned ms)
     IOSleep(ms);
 }
 
+static inline uint64_t touch_now_ns(void)
+{
+    uint64_t ticks = 0ULL, ns = 0ULL;
+    clock_get_uptime(&ticks);
+    absolutetime_to_nanoseconds(ticks, &ns);
+    return ns;
+}
+
+static bool contact_id_present(const struct nvt36523_contact *list, unsigned n, int id)
+{
+    for (unsigned i = 0; i < n; ++i) {
+        if (list[i].id == id)
+            return true;
+    }
+    return false;
+}
+
+static void normalize_contacts(struct nvt36523_contact *cur, unsigned count,
+                               const struct nvt36523_contact *prev, unsigned prev_count)
+{
+    for (unsigned i = 0; i < count; ++i) {
+        if (cur[i].x < 0) cur[i].x = 0;
+        else if (cur[i].x > kHidMaxX) cur[i].x = kHidMaxX;
+        if (cur[i].y < 0) cur[i].y = 0;
+        else if (cur[i].y > kHidMaxY) cur[i].y = kHidMaxY;
+        if (!contact_id_present(prev, prev_count, cur[i].id) &&
+            cur[i].y >= (kHidMaxY - kEdgeY)) {
+            cur[i].y = kHidMaxY;
+        }
+    }
+}
+
 static void publish_contacts(const struct nvt36523_contact *contacts, unsigned count)
 {
     if (count > NVT36523_MAX_FINGERS) count = NVT36523_MAX_FINGERS;
@@ -103,12 +145,7 @@ static void publish_contacts(const struct nvt36523_contact *contacts, unsigned c
     native_touch_count = count;
     __asm__ volatile("dmb ish" ::: "memory");
     native_touch_seq = seq + 2;
-    {
-        uint64_t ticks = 0ULL, ns = 0ULL;
-        clock_get_uptime(&ticks);
-        absolutetime_to_nanoseconds(ticks, &ns);
-        __atomic_store_n(&enuma_last_touch_ns, ns, __ATOMIC_RELEASE);
-    }
+    __atomic_store_n(&enuma_last_touch_ns, touch_now_ns(), __ATOMIC_RELEASE);
     enuma_touch_diag[4] = enuma_touch_diag[4] + 1u;
     enuma_touch_diag[5] = count > 0
         ? ((static_cast<uint32_t>(contacts[0].x) << 16) |
@@ -325,13 +362,20 @@ static void touch_worker(void *, wait_result_t)
     bool logged_first = false;
     uint32_t irq_latches = 0;
     unsigned wdt_run = 0;
+    uint64_t last_active_ns = 0ULL;
 
     for (;;) {
+        // Gate touch only when BOTH hwLevel (diag[3]) and goal (diag[5]) are 0 (truly screen-off).
+        // During wake fade-in, goal > 0 before hwLevel ramps up so touch works immediately on wake.
+        const bool display_off = (&enuma_bl_diag != nullptr) &&
+            (__atomic_load_n(&enuma_bl_diag[3], __ATOMIC_RELAXED) == 0u) &&
+            (__atomic_load_n(&enuma_bl_diag[5], __ATOMIC_RELAXED) == 0u);
         if (irqReg && (mmio_rd(irqReg, 0xcu) & 1u)) {
             mmio_wr(irqReg, 0xcu, 0u);
             ++irq_latches;
             enuma_touch_diag[3] = (static_cast<uint32_t>(info.fw_ver) << 8) | (irq_latches & 0xFFu);
         }
+        unsigned cur_count = prev_count;
         int prc = nvt36523_read_point_data(&chip, pt);
         if (prc == 0) {
             enuma_touch_diag[2] = (static_cast<uint32_t>(pt[0]) << 16) |
@@ -348,21 +392,24 @@ static void touch_worker(void *, wait_result_t)
             } else {
                 wdt_run = 0;
                 struct nvt36523_contact cur[NVT36523_MAX_FINGERS];
-                unsigned count = nvt36523_decode_points(pt, panel_w, panel_h, cur);
-                const bool display_off = (&enuma_bl_diag != nullptr) &&
-                    (__atomic_load_n(&enuma_bl_diag[3], __ATOMIC_RELAXED) == 0u);
-                if (display_off) {
-                    count = 0u;
-                }
-                if (count > 0 && !logged_first) {
+                unsigned count = display_off
+                    ? 0u
+                    : nvt36523_decode_points(pt, panel_w, panel_h, cur);
+                if (count > 0u)
+                    normalize_contacts(cur, count, prev, prev_count);
+                cur_count = count;
+                if (count > 0u && !logged_first) {
                     logged_first = true;
                     printf("enuma touch: first_touch count=%u id=%d x=%d y=%d\n",
                            count, cur[0].id, cur[0].x, cur[0].y);
                 }
-                if (count > 0 || prev_count > 0) {
-                    if (!contacts_equal(cur, count, prev, prev_count) || count > 0) {
+                if (count > 0u || prev_count > 0u) {
+                    last_active_ns = touch_now_ns();
+                    // Zero-movement deduplication: skip identical reports, always send down/up/move.
+                    if (!contacts_equal(cur, count, prev, prev_count)) {
                         publish_contacts(cur, count);
-                        memcpy(prev, cur, count * sizeof(cur[0]));
+                        if (count > 0u)
+                            memcpy(prev, cur, count * sizeof(cur[0]));
                         prev_count = count;
                     }
                 }
@@ -370,7 +417,20 @@ static void touch_worker(void *, wait_result_t)
         } else {
             enuma_touch_diag[1] = static_cast<uint32_t>(prc);
         }
-        IOSleep(ENUMA_TOUCH_POLL_MS);
+
+        unsigned sleep_ms = ENUMA_TOUCH_POLL_IDLE_MS;
+        if (display_off) {
+            sleep_ms = ENUMA_TOUCH_POLL_OFF_MS;
+        } else if (cur_count > 0u) {
+            sleep_ms = ENUMA_TOUCH_POLL_ACTIVE_MS;
+        } else if (last_active_ns != 0ULL) {
+            const uint64_t now_ns = touch_now_ns();
+            if (now_ns >= last_active_ns &&
+                (now_ns - last_active_ns) < ENUMA_TOUCH_ACTIVE_TAIL_NS) {
+                sleep_ms = ENUMA_TOUCH_POLL_ACTIVE_MS;
+            }
+        }
+        IOSleep(sleep_ms);
     }
 }
 

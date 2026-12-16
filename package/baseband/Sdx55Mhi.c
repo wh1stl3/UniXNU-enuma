@@ -118,10 +118,23 @@ static int alloc_ring(struct sdx55_mhi_modem *dev, struct sdx55_mhi_ring *ring,
     return SDX55_OK;
 }
 
+// Targeted cache maintenance for host-written descriptors/contexts only; never blanket-clobber device-owned ER/rp lines.
+static void dma_sync_range(const struct sdx55_mhi_modem *dev, void *addr, size_t len) {
+    if (dev && dev->ops && dev->ops->dma_sync && addr && len > 0u) {
+        dev->ops->dma_sync(dev->ops->ctx, addr, len);
+    }
+}
+
 // MHI doorbell write order: high 32-bit first, then low 32-bit triggers the device.
 static void ring_doorbell(const struct sdx55_mhi_modem *dev, uint32_t db_off, uint64_t val) {
     bar0_wr32(dev, db_off + 4u, (uint32_t)(val >> 32));
     bar0_wr32(dev, db_off, (uint32_t)(val & 0xFFFFFFFFu));
+}
+
+static void mhi_assert_dev_wake(const struct sdx55_mhi_modem *dev) {
+    uint32_t wake_db = dev->chdb_base + SDX55_MHI_DEV_WAKE_DB_INDEX * 8u;
+    bar0_wr32(dev, wake_db + 4u, 0u);
+    bar0_wr32(dev, wake_db, 1u);
 }
 
 // Per MHI v1.0, the device owns ev_c[er].rp after initialization; host only advances
@@ -303,6 +316,19 @@ int sdx55_mhi_reset_and_ready(struct sdx55_mhi_modem *dev) {
     }
     if (!ready_ok) return SDX55_ERR_TIMEOUT;
 
+    // Re-read CHDBOFF/ERDBOFF after MHI_STATUS_READY so doorbell bases reflect post-AMSS BAR0 offsets.
+    uint32_t chdboff = bar0_rd32(dev, dev->mhi_base + SDX55_MHI_CHDBOFF_OFF);
+    if (chdboff != 0u && chdboff != 0xFFFFFFFFu && chdboff != 0xDEADBEEFu && chdboff < 0x100000u) {
+        dev->chdb_base = chdboff;
+    }
+    uint32_t erdboff = bar0_rd32(dev, dev->mhi_base + SDX55_MHI_ERDBOFF_OFF);
+    if (erdboff != 0u && erdboff != 0xFFFFFFFFu && erdboff != 0xDEADBEEFu && erdboff < 0x100000u) {
+        dev->erdb_base = erdboff;
+        for (uint32_t i = 0u; i < SDX55_MHI_NUM_EVENT_RINGS; ++i) {
+            dev->ev_rings[i].db_off = dev->erdb_base + i * 8u;
+        }
+    }
+
     uint64_t ctrl_base = dev->chan_ctxt_buf.iova;
     uint64_t ctrl_limit = dev->chan_ctxt_buf.iova + (uint64_t)dev->chan_ctxt_buf.size - 1u;
     extend_iova_range(&ctrl_base, &ctrl_limit, &dev->ev_ctxt_buf);
@@ -346,12 +372,16 @@ int sdx55_mhi_reset_and_ready(struct sdx55_mhi_modem *dev) {
     bar0_wr32(dev, dev->mhi_base + SDX55_MHI_DATALIMIT_LOWER_OFF, (uint32_t)data_limit);
     bar0_wr32(dev, dev->mhi_base + SDX55_MHI_DATALIMIT_HIGHER_OFF, (uint32_t)(data_limit >> 32));
 
-    // RMW MHICFG (0x10): preserve hardware NHWER [31:24] and NHWCH [15:8], set NER and NCH.
+    // RMW MHICFG (0x10): clear NHWER [31:24] to 0 (all SW event rings, matching Linux mhi_init_mmio()),
+    // set NER [23:16] and NCH [7:0], and preserve device-reported NHWCH [15:8].
     uint32_t cfg = bar0_rd32(dev, dev->mhi_base + SDX55_MHI_CFG_OFF);
-    cfg = (cfg & 0xFF00FF00u) |
+    cfg = (cfg & 0x0000FF00u) |
           (((uint32_t)SDX55_MHI_NUM_EVENT_RINGS & 0xFFu) << 16) |
           ((uint32_t)SDX55_MHI_MAX_CHANNELS & 0xFFu);
     bar0_wr32(dev, dev->mhi_base + SDX55_MHI_CFG_OFF, cfg);
+    dma_sync_range(dev, dev->chan_ctxt_buf.cpu, dev->chan_ctxt_buf.size);
+    dma_sync_range(dev, dev->ev_ctxt_buf.cpu, dev->ev_ctxt_buf.size);
+    dma_sync_range(dev, dev->cmd_ctxt_buf.cpu, dev->cmd_ctxt_buf.size);
     bar0_wr32(dev, dev->mhi_base + SDX55_MHI_CTRL_OFF,
               (SDX55_MHI_STATE_M0 << SDX55_MHI_CTRL_STATE_SHIFT));
 
@@ -364,6 +394,7 @@ int sdx55_mhi_reset_and_ready(struct sdx55_mhi_modem *dev) {
             for (uint32_t er = 0u; er < SDX55_MHI_NUM_EVENT_RINGS; ++er) {
                 ring_doorbell(dev, dev->ev_rings[er].db_off, ev_c[er].wp);
             }
+            mhi_assert_dev_wake(dev);
             return SDX55_OK;
         }
         if (st & SDX55_MHI_STATUS_SYSERR_MASK) {
@@ -603,17 +634,23 @@ int sdx55_mhi_start_channel(struct sdx55_mhi_modem *dev, uint32_t chan) {
     if (rc != SDX55_OK || !dev->initialized || chan >= SDX55_MHI_MAX_CHANNELS) return SDX55_ERR_PARAM;
     if (!dev->chan_rings[chan].configured) return SDX55_ERR_STATE;
 
+    dev->pre_cmd_mhi_st = bar0_rd32(dev, dev->mhi_base + SDX55_MHI_STATUS_OFF);
+    dev->last_cmd_chan = chan;
+    dev->last_cmd_cc = 0xFFu;
+
     struct sdx55_mhi_ring *cmd = &dev->cmd_ring;
     struct sdx55_mhi_tre *tres = (struct sdx55_mhi_tre *)cmd->ring_buf.cpu;
     size_t idx = cmd->wp_idx;
     tres[idx].ptr = 0u;
     tres[idx].dword0 = 0u;
     tres[idx].dword1 = (chan << 24) | (SDX55_MHI_TRE_TYPE_START_CHAN << SDX55_MHI_TRE_TYPE_SHIFT);
+    dma_sync_range(dev, &tres[idx], sizeof(tres[idx]));
 
     cmd->wp_idx = (idx + 1u) % cmd->nelem;
     uint64_t next_wp = cmd->ring_buf.iova + cmd->wp_idx * sizeof(struct sdx55_mhi_tre);
     struct sdx55_mhi_cmd_ctxt *cmd_c = (struct sdx55_mhi_cmd_ctxt *)dev->cmd_ctxt_buf.cpu;
     cmd_c->wp = next_wp;
+    dma_sync_range(dev, &cmd_c->wp, sizeof(cmd_c->wp));
     ring_doorbell(dev, cmd->db_off, next_wp);
 
     struct sdx55_mhi_ring *er0 = &dev->ev_rings[0];
@@ -621,12 +658,34 @@ int sdx55_mhi_start_channel(struct sdx55_mhi_modem *dev, uint32_t chan) {
     for (unsigned poll = 0u; poll < SDX55_MHI_POLL_LIMIT; ++poll) {
         for (size_t e = 0u; e < er0->nelem; ++e) {
             size_t slot = er0->rp_idx;
+            uint32_t d0 = ev_tres[slot].dword0;
             uint32_t d1 = ev_tres[slot].dword1;
             uint32_t type = (d1 >> SDX55_MHI_TRE_TYPE_SHIFT) & 0xFFu;
             if (type == 0u) break;
+            dev->last_er0_dw0 = d0;
+            dev->last_er0_dw1 = d1;
             ev_tres[slot].dword1 = 0u;
             advance_er_rp(dev, 0u, slot + 1u);
+            if (type == SDX55_MHI_TRE_TYPE_STATE_CHG) {
+                uint32_t st = (d0 >> 24) & 0xFFu;
+                dev->mhi_state = (enum sdx55_mhi_state)st;
+                if (st == SDX55_MHI_STATE_M1) {
+                    mhi_assert_dev_wake(dev);
+                } else if (st == SDX55_MHI_STATE_SYS_ERR) {
+                    return SDX55_ERR_IO;
+                }
+                continue;
+            }
+            if (type == SDX55_MHI_TRE_TYPE_EE_CHG) {
+                dev->exec_env = (enum sdx55_mhi_ee)((d0 >> 24) & 0xFFu);
+                continue;
+            }
             if (type == SDX55_MHI_TRE_TYPE_CMD_COMP) {
+                uint32_t cc = (d0 >> 24) & 0xFFu;
+                dev->last_cmd_cc = cc;
+                if (cc != 0u && cc != SDX55_MHI_EV_CC_SUCCESS) {
+                    return SDX55_ERR_IO;
+                }
                 struct sdx55_mhi_chan_ctxt *ch_c = (struct sdx55_mhi_chan_ctxt *)dev->chan_ctxt_buf.cpu;
                 ch_c[chan].chcfg = SDX55_MHI_CH_STATE_RUNNING;
                 dev->chan_rings[chan].started = 1;
@@ -842,12 +901,14 @@ int sdx55_qrtr_decode(const uint8_t *pkt, size_t len, struct sdx55_qrtr_pkt *out
 
 static uint32_t svc_bit_for(uint32_t service) {
     switch (service) {
-    case SDX55_QMI_SVC_WDS: return SDX55_SVC_BIT_WDS;
-    case SDX55_QMI_SVC_DMS: return SDX55_SVC_BIT_DMS;
-    case SDX55_QMI_SVC_NAS: return SDX55_SVC_BIT_NAS;
-    case SDX55_QMI_SVC_UIM: return SDX55_SVC_BIT_UIM;
-    case SDX55_QMI_SVC_WDA: return SDX55_SVC_BIT_WDA;
-    case SDX55_QMI_SVC_DPM: return SDX55_SVC_BIT_DPM;
+    case SDX55_QMI_SVC_WDS:   return SDX55_SVC_BIT_WDS;
+    case SDX55_QMI_SVC_DMS:   return SDX55_SVC_BIT_DMS;
+    case SDX55_QMI_SVC_NAS:   return SDX55_SVC_BIT_NAS;
+    case SDX55_QMI_SVC_WMS:   return SDX55_SVC_BIT_WMS;
+    case SDX55_QMI_SVC_UIM:   return SDX55_SVC_BIT_UIM;
+    case SDX55_QMI_SVC_RMTFS: return SDX55_SVC_BIT_RMTFS;
+    case SDX55_QMI_SVC_WDA:   return SDX55_SVC_BIT_WDA;
+    case SDX55_QMI_SVC_DPM:   return SDX55_SVC_BIT_DPM;
     default: return 0u;
     }
 }

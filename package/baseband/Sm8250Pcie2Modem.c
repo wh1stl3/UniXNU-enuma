@@ -132,29 +132,59 @@ int sm8250_pcie2_rsc_vrm_vote(struct sm8250_pcie2_modem *pcie, uint32_t vrm_addr
     const uint32_t tcs = SM8250_RSC_TCS_OFFSET;
     uint32_t ncmds = (millivolts > 0u && enable) ? 2u : 1u;
 
-    wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_IRQ_STS, 1u);
-    wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD0_MSGID, 0x00010108u);
-    wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD0_ADDR, vrm_addr + SM8250_VRM_ENABLE_OFF);
-    wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD0_DATA, enable ? 1u : 0u);
-
-    if (ncmds == 2u) {
-        wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD0_MSGID + SM8250_RSC_TCS_CMD_STRIDE, 0x00010108u);
-        wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD0_ADDR + SM8250_RSC_TCS_CMD_STRIDE,
-             vrm_addr + SM8250_VRM_VOLTAGE_OFF);
-        wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD0_DATA + SM8250_RSC_TCS_CMD_STRIDE, millivolts);
-    }
-
-    wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD_EN, (1u << ncmds) - 1u);
-    wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_CTRL, (1u << 16) | 1u);
-
+    int idle = 0;
     for (unsigned i = 0; i < RSC_POLL_LIMIT; ++i) {
-        if (rd32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_IRQ_STS) & 1u) {
-            wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_IRQ_STS, 1u);
-            return SM8250_PCIE2_OK;
+        if ((rd32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_STATUS) & 1u) != 0u) {
+            idle = 1;
+            break;
         }
         delay_us(pcie, 10u);
     }
-    return SM8250_PCIE2_ERR_TIMEOUT;
+    if (!idle) return SM8250_PCIE2_ERR_TIMEOUT;
+
+    // Match verified SM8250 AMC sequence (package/wifi/Sm8250Pcie.c): disable CMD_EN,
+    // enable TCS0 IRQ, clear IRQ_CLR, program VRM_VOLTAGE before VRM_ENABLE, toggle AMC_EN + AMC_TRIG (BIT(24)).
+    wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD_EN, 0u);
+    uint32_t irq_en = rd32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_IRQ_EN);
+    wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_IRQ_EN, irq_en | 1u);
+    wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_IRQ_CLR, 1u);
+
+    if (ncmds == 2u) {
+        wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD0_MSGID, 0x00010108u);
+        wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD0_ADDR, vrm_addr + SM8250_VRM_VOLTAGE_OFF);
+        wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD0_DATA, millivolts);
+        wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD0_MSGID + SM8250_RSC_TCS_CMD_STRIDE, 0x00010108u);
+        wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD0_ADDR + SM8250_RSC_TCS_CMD_STRIDE,
+             vrm_addr + SM8250_VRM_ENABLE_OFF);
+        wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD0_DATA + SM8250_RSC_TCS_CMD_STRIDE, 1u);
+    } else {
+        wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD0_MSGID, 0x00010108u);
+        wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD0_ADDR, vrm_addr + SM8250_VRM_ENABLE_OFF);
+        wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD0_DATA, enable ? 1u : 0u);
+    }
+
+    wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD_EN, (1u << ncmds) - 1u);
+    uint32_t ctrl = rd32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_CTRL);
+    ctrl &= ~(1u << 24);
+    wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_CTRL, ctrl);
+    ctrl &= ~(1u << 16);
+    wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_CTRL, ctrl);
+    wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_CTRL, (1u << 16));
+    wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_CTRL, (1u << 16) | (1u << 24));
+
+    int done = 0;
+    for (unsigned i = 0; i < RSC_POLL_LIMIT; ++i) {
+        if (rd32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_IRQ_STS) & 1u) {
+            done = 1;
+            break;
+        }
+        delay_us(pcie, 10u);
+    }
+    wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_IRQ_CLR, 1u);
+    wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD_EN, 0u);
+    wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_IRQ_EN,
+         rd32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_IRQ_EN) & ~1u);
+    return done ? SM8250_PCIE2_OK : SM8250_PCIE2_ERR_TIMEOUT;
 }
 
 int sm8250_pcie2_rsc_arc_vote(struct sm8250_pcie2_modem *pcie, uint32_t arc_addr, uint32_t corner_level) {
@@ -162,21 +192,46 @@ int sm8250_pcie2_rsc_arc_vote(struct sm8250_pcie2_modem *pcie, uint32_t arc_addr
     if (rc != SM8250_PCIE2_OK || arc_addr == 0u) return SM8250_PCIE2_ERR_PARAM;
 
     const uint32_t tcs = SM8250_RSC_TCS_OFFSET;
-    wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_IRQ_STS, 1u);
+    int idle = 0;
+    for (unsigned i = 0; i < RSC_POLL_LIMIT; ++i) {
+        if ((rd32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_STATUS) & 1u) != 0u) {
+            idle = 1;
+            break;
+        }
+        delay_us(pcie, 10u);
+    }
+    if (!idle) return SM8250_PCIE2_ERR_TIMEOUT;
+
+    wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD_EN, 0u);
+    uint32_t irq_en = rd32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_IRQ_EN);
+    wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_IRQ_EN, irq_en | 1u);
+    wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_IRQ_CLR, 1u);
     wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD0_MSGID, 0x00010108u);
     wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD0_ADDR, arc_addr);
     wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD0_DATA, corner_level);
     wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD_EN, 1u);
-    wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_CTRL, (1u << 16) | 1u);
 
+    uint32_t ctrl = rd32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_CTRL);
+    ctrl &= ~(1u << 24);
+    wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_CTRL, ctrl);
+    ctrl &= ~(1u << 16);
+    wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_CTRL, ctrl);
+    wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_CTRL, (1u << 16));
+    wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_CTRL, (1u << 16) | (1u << 24));
+
+    int done = 0;
     for (unsigned i = 0; i < RSC_POLL_LIMIT; ++i) {
         if (rd32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_IRQ_STS) & 1u) {
-            wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_IRQ_STS, 1u);
-            return SM8250_PCIE2_OK;
+            done = 1;
+            break;
         }
         delay_us(pcie, 10u);
     }
-    return SM8250_PCIE2_ERR_TIMEOUT;
+    wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_IRQ_CLR, 1u);
+    wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_CMD_EN, 0u);
+    wr32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_IRQ_EN,
+         rd32(pcie, SM8250_PCIE2_SPACE_RSC, tcs + SM8250_RSC_TCS_IRQ_EN) & ~1u);
+    return done ? SM8250_PCIE2_OK : SM8250_PCIE2_ERR_TIMEOUT;
 }
 
 int sm8250_pcie2_power_rails_enable(struct sm8250_pcie2_modem *pcie, const uint8_t *cmd_db, size_t cmd_db_bytes, int enable) {
@@ -278,12 +333,16 @@ int sm8250_pcie2_gcc_power_and_clocks(struct sm8250_pcie2_modem *pcie, int enabl
     wr32(pcie, SM8250_PCIE2_SPACE_GCC, SM8250_GCC_PCIE2_PHY_BCR_OFF, 0u);
     wr32(pcie, SM8250_PCIE2_SPACE_GCC, SM8250_GCC_PCIE2_BCR_OFF, 0u);
 
+    // Enable QMP PCIe2 modem reference clock (gcc_pcie_mdm_clkref_en @ 0x8C000 BIT(0)).
+    (void)enable_cbcr(pcie, SM8250_GCC_PCIE_MDM_CLKREF_EN, 0);
+
     static const uint32_t shared_cbcrs[] = {
         SM8250_GCC_AGGRE_PCIE_TBU_CBCR,
         SM8250_GCC_DDRSS_PCIE_TBU_CBCR,
         SM8250_GCC_PCIE_PHY_REFGEN_CBCR,
     };
     for (size_t i = 0; i < sizeof(shared_cbcrs) / sizeof(shared_cbcrs[0]); ++i) {
+        pcie->init_substep = 0x21000000u | ((uint32_t)i << 16) | (shared_cbcrs[i] & 0xFFFFu);
         rc = enable_cbcr(pcie, shared_cbcrs[i], 1);
         if (rc != SM8250_PCIE2_OK) return rc;
     }
@@ -398,6 +457,33 @@ int sm8250_pcie2_smmu_attach_rc_and_ep(struct sm8250_pcie2_modem *pcie, uint16_t
     if (nsmr == 0u || nsmr > SM8250_SMMU_MAX_SMR) nsmr = SM8250_SMMU_MAX_SMR;
     int exids = (int)((id0 >> 8) & 1u);
 
+    // If UEFI ArmSmmuDetachLib already bound rc_sid & ep_sid (e.g. to CB7 in TRANS mode),
+    // reuse those SMR/S2CR slots directly without touching GR0 (QCOM SM8250 forbids S2CR BYPASS).
+    int rc_existing = -1;
+    int ep_existing = -1;
+    uint8_t existing_cb = cb_idx;
+    for (unsigned n = 0u; n < nsmr; ++n) {
+        uint32_t smr = rd32(pcie, SM8250_PCIE2_SPACE_SMMU, SM8250_SMMU_SMR(n));
+        uint32_t s2cr = rd32(pcie, SM8250_PCIE2_SPACE_SMMU, SM8250_SMMU_S2CR(n));
+        if (smmu_slot_is_valid(id0, smr, s2cr) && (((s2cr >> 16) & 3u) == 0u || ((s2cr >> 16) & 3u) == 1u)) {
+            uint16_t sid = (uint16_t)(smr & 0x7FFFu);
+            if (sid == rc_sid && rc_existing < 0) {
+                rc_existing = (int)n;
+                if (((s2cr >> 16) & 3u) == 0u) existing_cb = (uint8_t)(s2cr & 0xFFu);
+            } else if (sid == ep_sid && ep_existing < 0) {
+                ep_existing = (int)n;
+                if (((s2cr >> 16) & 3u) == 0u) existing_cb = (uint8_t)(s2cr & 0xFFu);
+            }
+        }
+    }
+    if (rc_existing >= 0 && ep_existing >= 0) {
+        pcie->smmu_rc_slot = (uint32_t)rc_existing;
+        pcie->smmu_ep_slot = (uint32_t)ep_existing;
+        pcie->smmu_cb_idx = existing_cb;
+        pcie->smmu_configured = 1;
+        return SM8250_PCIE2_OK;
+    }
+
     for (unsigned n = 0u; n < nsmr; ++n) {
         uint32_t s2cr = rd32(pcie, SM8250_PCIE2_SPACE_SMMU, SM8250_SMMU_S2CR(n));
         if (((s2cr >> 16) & 3u) == 2u && s2cr != SM8250_SMMU_S2CR_IDLE_CLEAN) {
@@ -428,6 +514,7 @@ int sm8250_pcie2_smmu_attach_rc_and_ep(struct sm8250_pcie2_modem *pcie, uint16_t
 
     pcie->smmu_rc_slot = slots[0];
     pcie->smmu_ep_slot = slots[1];
+    pcie->smmu_cb_idx = cb_idx;
     pcie->smmu_configured = 1;
     return SM8250_PCIE2_OK;
 }
@@ -498,6 +585,7 @@ int sm8250_pcie2_init(struct sm8250_pcie2_modem *pcie, const struct sm8250_pcie2
     int saved_mdm_ready = pcie->mdm_ready;
     uint32_t saved_rc_slot = pcie->smmu_rc_slot;
     uint32_t saved_ep_slot = pcie->smmu_ep_slot;
+    uint8_t saved_cb_idx = pcie->smmu_cb_idx;
 
     memset(pcie, 0, sizeof(*pcie));
     pcie->ops = ops;
@@ -505,6 +593,7 @@ int sm8250_pcie2_init(struct sm8250_pcie2_modem *pcie, const struct sm8250_pcie2
     pcie->mdm_ready = saved_mdm_ready;
     pcie->smmu_rc_slot = saved_rc_slot;
     pcie->smmu_ep_slot = saved_ep_slot;
+    pcie->smmu_cb_idx = saved_cb_idx;
     pcie->last_bdf = 0xFFFFFFFFu;
 
     // Assert PERST# low before power rails & clocks.
@@ -524,13 +613,53 @@ int sm8250_pcie2_init(struct sm8250_pcie2_modem *pcie, const struct sm8250_pcie2
     delay_us(pcie, 1000u);
 
     uint32_t val = rd32(pcie, SM8250_PCIE2_SPACE_PARF, PCIE_PARF_SYS_CTRL);
+    val &= ~(1u << 29); // clear MAC_PHY_POWERDOWN_IN_P2_D_MUX_EN (qcom_pcie_init_2_7_0)
     val |= PCIE_PARF_SYS_CTRL_CORE_CLK_CGC;
     wr32(pcie, SM8250_PCIE2_SPACE_PARF, PCIE_PARF_SYS_CTRL, val);
+
+    // PARF_MHI_CLOCK_RESET_CTRL (0x174) |= BYPASS (BIT(4)), matching qcom_pcie_init_2_7_0.
+    val = rd32(pcie, SM8250_PCIE2_SPACE_PARF, PCIE_PARF_MHI_CLK_RST_CTRL);
+    wr32(pcie, SM8250_PCIE2_SPACE_PARF, PCIE_PARF_MHI_CLK_RST_CTRL, val | (1u << 4));
 
     wr32(pcie, SM8250_PCIE2_SPACE_PARF, PCIE_PARF_DEVICE_TYPE, PCIE_PARF_DEVICE_TYPE_RC);
     wr32(pcie, SM8250_PCIE2_SPACE_PARF, PCIE_PARF_DBI_BASE_ADDR, (uint32_t)SM8250_PCIE2_DM_CORE_PHYS);
     wr32(pcie, SM8250_PCIE2_SPACE_PARF, PCIE_PARF_SLV_ADDR_SPACE_SIZE, PCIE_PARF_SLV_ADDR_SPACE_64M);
-    wr32(pcie, SM8250_PCIE2_SPACE_PARF, PCIE_PARF_SID_OFFSET, SM8250_PCIE2_SMMU_SID_RC);
+    // SM8250 (qcom_pcie 2.7.0) requires V2 64-bit DBI, ATU & SLV_ADDR_SPACE_SIZE registers.
+    wr32(pcie, SM8250_PCIE2_SPACE_PARF, PCIE_PARF_DBI_BASE_ADDR_V2, (uint32_t)SM8250_PCIE2_DM_CORE_PHYS);
+    wr32(pcie, SM8250_PCIE2_SPACE_PARF, PCIE_PARF_DBI_BASE_ADDR_V2_HI, 0u);
+    wr32(pcie, SM8250_PCIE2_SPACE_PARF, PCIE_PARF_ATU_BASE_ADDR, (uint32_t)SM8250_PCIE2_IATU_PHYS);
+    wr32(pcie, SM8250_PCIE2_SPACE_PARF, PCIE_PARF_ATU_BASE_ADDR_HI, 0u);
+    wr32(pcie, SM8250_PCIE2_SPACE_PARF, PCIE_PARF_SLV_ADDR_SPACE_V2, 0u);
+    wr32(pcie, SM8250_PCIE2_SPACE_PARF, PCIE_PARF_SLV_ADDR_SPACE_V2_HI, 0x80000000u);
+    // PARF_PM_CTRL (0x20) &= ~BIT(5) (REQ_EXIT_L1_EN) & PARF_AXI_MSTR_WR_ADDR_HALT_V2 (0x1A8) |= BIT(31).
+    val = rd32(pcie, SM8250_PCIE2_SPACE_PARF, PCIE_PARF_PM_CTRL);
+    wr32(pcie, SM8250_PCIE2_SPACE_PARF, PCIE_PARF_PM_CTRL, val & ~(1u << 5));
+    val = rd32(pcie, SM8250_PCIE2_SPACE_PARF, PCIE_PARF_AXI_MSTR_WR_HALT_V2);
+    wr32(pcie, SM8250_PCIE2_SPACE_PARF, PCIE_PARF_AXI_MSTR_WR_HALT_V2, val | (1u << 31));
+    // PARF_NO_SNOOP_OVERRIDE (0x3D4): force coherent snoop matching SMMU CB7 MAIR0[0]=0xFF.
+    wr32(pcie, SM8250_PCIE2_SPACE_PARF, PCIE_PARF_NO_SNOOP_OVERRIDE, (1u << 1) | (1u << 3));
+    // PARF_SID_OFFSET (0x234) is an additive offset on top of hardwired PCIe2 base SID (0x1D00).
+    // Must be 0 (writing 0x1D00 shifts DMA SIDs to 0x3A01 -> SMMU fault).
+    wr32(pcie, SM8250_PCIE2_SPACE_PARF, PCIE_PARF_SID_OFFSET, 0u);
+    // SM8250 (qcom_pcie_config_sid_1_9_0): zero 256-entry CRC8 table at PARF+0x2000,
+    // clear BDF_TO_SID_BYPASS (0x2C00 BIT(0)), and map EP BDF 0x0100 -> SID offset 1 (0x1D01).
+    {
+        for (unsigned i = 0u; i < 256u; ++i) {
+            wr32(pcie, SM8250_PCIE2_SPACE_PARF, PCIE_PARF_BDF_TO_SID_TABLE + i * 4u, 0u);
+        }
+        uint32_t bdf_cfg = rd32(pcie, SM8250_PCIE2_SPACE_PARF, PCIE_PARF_BDF_TO_SID_CFG);
+        wr32(pcie, SM8250_PCIE2_SPACE_PARF, PCIE_PARF_BDF_TO_SID_CFG, bdf_cfg & ~1u);
+        uint8_t crc = 0u;
+        const uint8_t bdf_bytes[2] = { 0x01u, 0x00u };
+        for (unsigned bi = 0u; bi < 2u; ++bi) {
+            crc ^= bdf_bytes[bi];
+            for (unsigned bit = 0u; bit < 8u; ++bit) {
+                crc = (crc & 0x80u) ? (uint8_t)((crc << 1) ^ 0x07u) : (uint8_t)(crc << 1);
+            }
+        }
+        wr32(pcie, SM8250_PCIE2_SPACE_PARF, PCIE_PARF_BDF_TO_SID_TABLE + (uint32_t)crc * 4u,
+             (0x0100u << 16) | (1u << 8));
+    }
     wr32(pcie, SM8250_PCIE2_SPACE_PARF, PCIE_PARF_BDF_TRANSLATE_CFG,
          ((uint32_t)SM8250_PCIE2_SMMU_SID_EP << 16) | 0x0100u);
 
@@ -542,6 +671,12 @@ int sm8250_pcie2_init(struct sm8250_pcie2_modem *pcie, const struct sm8250_pcie2
     val |= PCIE_PARF_PHY_REFCLK_SSP_EN;
     wr32(pcie, SM8250_PCIE2_SPACE_PARF, PCIE_PARF_PHY_REFCLK, val);
 
+    // Enable PCIE2 PIPE clock (BRANCH_HALT_SKIP) before polling QMP PHY PCS_READY, matching phy-qcom-qmp-pcie.c.
+    uint32_t pipe_vote = rd32(pcie, SM8250_PCIE2_SPACE_GCC, SM8250_GCC_APCS_CLK_ENA_VOTE_2);
+    wr32(pcie, SM8250_PCIE2_SPACE_GCC, SM8250_GCC_APCS_CLK_ENA_VOTE_2,
+         pipe_vote | SM8250_GCC_PCIE2_PIPE_VOTE);
+    (void)enable_cbcr(pcie, SM8250_GCC_PCIE2_PIPE_CBCR, 0);
+
     for (size_t i = 0; i < PCIE2_PHY_SEQ_LEN; ++i) {
         wr32(pcie, SM8250_PCIE2_SPACE_PHY, k_sm8250_pcie2_phy_seq[i].off,
              k_sm8250_pcie2_phy_seq[i].val);
@@ -551,24 +686,26 @@ int sm8250_pcie2_init(struct sm8250_pcie2_modem *pcie, const struct sm8250_pcie2
     }
 
     int phy_ready = 0;
+    uint32_t last_phy_st = 0u;
     for (unsigned i = 0; i < PCIE2_PHY_POLL_LIMIT; ++i) {
-        uint32_t st = rd32(pcie, SM8250_PCIE2_SPACE_PHY, PCIE2_PHY_STATUS_OFF);
-        if ((st & PCIE2_PHY_STATUS_READY_BIT) == 0u) {
+        last_phy_st = rd32(pcie, SM8250_PCIE2_SPACE_PHY, PCIE2_PHY_STATUS_OFF);
+        if ((last_phy_st & PCIE2_PHY_STATUS_READY_BIT) == 0u) {
             phy_ready = 1;
             break;
         }
         delay_us(pcie, 100u);
     }
-    if (!phy_ready) return SM8250_PCIE2_ERR_TIMEOUT;
-
-    // Enable PCIE2 PIPE clock only after QMP PHY has locked.
-    uint32_t pipe_vote = rd32(pcie, SM8250_PCIE2_SPACE_GCC, SM8250_GCC_APCS_CLK_ENA_VOTE_2);
-    wr32(pcie, SM8250_PCIE2_SPACE_GCC, SM8250_GCC_APCS_CLK_ENA_VOTE_2,
-         pipe_vote | SM8250_GCC_PCIE2_PIPE_VOTE);
-    (void)enable_cbcr(pcie, SM8250_GCC_PCIE2_PIPE_CBCR, 0);
+    if (!phy_ready) {
+        pcie->init_substep = 0x40000000u | (last_phy_st & 0x0FFFFFFFu);
+        return SM8250_PCIE2_ERR_TIMEOUT;
+    }
 
     uint32_t misc = rd32(pcie, SM8250_PCIE2_SPACE_DM_CORE, PCIE_MISC_CONTROL_1_OFF);
     wr32(pcie, SM8250_PCIE2_SPACE_DM_CORE, PCIE_MISC_CONTROL_1_OFF, misc | PCIE_DBI_RO_WR_EN);
+    // Clear RC BAR0/BAR1 and set PCI-to-PCI bridge class (matching dw_pcie_setup_rc) so inbound DMA never hits RC BARs.
+    wr32(pcie, SM8250_PCIE2_SPACE_DM_CORE, 0x0008u, 0x06040000u);
+    wr32(pcie, SM8250_PCIE2_SPACE_DM_CORE, 0x0010u, 0x00000004u);
+    wr32(pcie, SM8250_PCIE2_SPACE_DM_CORE, 0x0014u, 0x00000000u);
     wr32(pcie, SM8250_PCIE2_SPACE_DM_CORE, PCI_PRIMARY_BUS_OFF, 0x00010100u);
     uint32_t mem_base_lim = ((uint32_t)((SM8250_PCIE2_MEM_PHYS + SM8250_PCIE2_MEM_SIZE - 1u) >> 16) << 16) |
                             ((uint32_t)(SM8250_PCIE2_MEM_PHYS >> 16) & 0xFFF0u);
@@ -577,7 +714,7 @@ int sm8250_pcie2_init(struct sm8250_pcie2_modem *pcie, const struct sm8250_pcie2
          PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER | PCI_COMMAND_IO);
     wr32(pcie, SM8250_PCIE2_SPACE_DM_CORE, PCIE_MISC_CONTROL_1_OFF, misc & ~PCIE_DBI_RO_WR_EN);
 
-    // Release PERST# and train link.
+    // Release PERST# and train link (SM8250 qcom_pcie 2.7.0 uses PARF_LTSSM BIT(8) + ELBI_SYS_CTRL BIT(0)).
     if (ops->gpio_set) {
         (void)ops->gpio_set(ops->ctx, SM8250_PCIE2_GPIO_PERST, 1);
     }
@@ -585,17 +722,26 @@ int sm8250_pcie2_init(struct sm8250_pcie2_modem *pcie, const struct sm8250_pcie2
 
     uint32_t elbi_ctrl = rd32(pcie, SM8250_PCIE2_SPACE_ELBI, PCIE_ELBI_SYS_CTRL);
     wr32(pcie, SM8250_PCIE2_SPACE_ELBI, PCIE_ELBI_SYS_CTRL, elbi_ctrl | PCIE_ELBI_SYS_CTRL_LTSSM_EN);
+    uint32_t parf_ltssm = rd32(pcie, SM8250_PCIE2_SPACE_PARF, PCIE_PARF_LTSSM);
+    wr32(pcie, SM8250_PCIE2_SPACE_PARF, PCIE_PARF_LTSSM, parf_ltssm | (1u << 8));
 
+    uint32_t last_ltssm = 0u;
     for (unsigned i = 0; i < PCIE2_LINK_POLL_LIMIT; ++i) {
         uint32_t stts = rd32(pcie, SM8250_PCIE2_SPACE_ELBI, PCIE_ELBI_SYS_STTS);
-        if ((stts & (PCIE_ELBI_XMLH_LINK_UP | PCIE_ELBI_RDLH_LINK_UP)) ==
-            (PCIE_ELBI_XMLH_LINK_UP | PCIE_ELBI_RDLH_LINK_UP)) {
+        last_ltssm = rd32(pcie, SM8250_PCIE2_SPACE_PARF, PCIE_PARF_LTSSM);
+        if (((stts & (PCIE_ELBI_XMLH_LINK_UP | PCIE_ELBI_RDLH_LINK_UP)) ==
+             (PCIE_ELBI_XMLH_LINK_UP | PCIE_ELBI_RDLH_LINK_UP)) ||
+            ((last_ltssm & 0x3Fu) == 0x11u)) {
             pcie->link_up = 1;
             break;
         }
         delay_us(pcie, 100u);
     }
-    if (!pcie->link_up) return SM8250_PCIE2_ERR_TIMEOUT;
+    if (!pcie->link_up) {
+        pcie->init_substep = 0x50000000u | (last_ltssm & 0x0FFFFFFFu);
+        return SM8250_PCIE2_ERR_TIMEOUT;
+    }
+    pcie->init_substep = 0x70000000u;
 
     int rc = sm8250_pcie2_program_iatu_outbound(pcie, 0u, PCIE_IATU_TYPE_MEM,
                                                 SM8250_PCIE2_MEM_PHYS,

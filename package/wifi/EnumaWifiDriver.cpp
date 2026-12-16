@@ -409,9 +409,11 @@ static void qca_delay_ms(void *, unsigned ms)
 static struct qca6390_dma_buf g_fbc_segs[16];
 static struct qca6390_dma_buf g_fbc_vec;
 static size_t g_fbc_nseg = 0u;
+static size_t g_fbc_vec_bytes = 0u;
 
-static int qca_load_amss_fbc(struct qca6390_wifi *dev, const uint8_t *fw, size_t fw_size)
+static int qca_prepare_fbc_buffers(const uint8_t *fw, size_t fw_size)
 {
+    if (g_fbc_vec.cpu && g_fbc_nseg > 0u && g_fbc_vec_bytes > 0u) return QCA6390_OK;
     static constexpr size_t kSegLen = 0x80000u; // 512 KiB
     const size_t nseg = (fw_size + kSegLen - 1u) / kSegLen;
     if (nseg == 0u || nseg > 16u) return QCA6390_ERR_PARAM;
@@ -450,8 +452,19 @@ static int qca_load_amss_fbc(struct qca6390_wifi *dev, const uint8_t *fw, size_t
         vecs[i].size = static_cast<uint64_t>(chunk);
     }
     dma_cache_clean_inval(g_fbc_vec.cpu, 4096u);
+    g_fbc_vec_bytes = vec_bytes;
+    return QCA6390_OK;
+}
 
-    // Step 1: Pre-BHI QCA6390 cleanup (matching T970WifiProbe.cpp / ath11k):
+// Step A (Linux ath11k FBC order): BHI load amss20.bin SBL segment (512 KiB) until ee == MHI_EE_SBL (1),
+// then refresh MHI_VER / CHDBOFF / ERDBOFF before host enters MHI M0.
+static int qca_load_sbl_bhi(struct qca6390_wifi *dev, const uint8_t *fw, size_t fw_size)
+{
+    static constexpr size_t kSegLen = 0x80000u; // 512 KiB
+    int rc = qca_prepare_fbc_buffers(fw, fw_size);
+    if (rc != QCA6390_OK) return rc;
+
+    // Pre-BHI QCA6390 cleanup (matching T970WifiProbe.cpp / ath11k):
     // clear QFPROM shutdown/blow bits, WARM_SW_ENTRY, stale BHIe vectors, then SOC_GLOBAL_RESET + MHICTRL_RESET.
     {
         auto soc_rd = [](uint32_t off) -> uint32_t {
@@ -523,7 +536,7 @@ static int qca_load_amss_fbc(struct qca6390_wifi *dev, const uint8_t *fw, size_t
         return QCA6390_ERR_TIMEOUT;
     }
 
-    // Step 2: Wait for MHI READY (after SBL fetch), then power up MHI into M0 BEFORE BHIe!
+    // Wait for MHI READY after SBL fetch.
     uint32_t mhi_st = 0u;
     for (unsigned i = 0u; i < 600u; ++i) {
         mhi_st = qca_bar0_rd32(nullptr, dev->mhi_base + MHI_STATUS_OFF);
@@ -534,13 +547,6 @@ static int qca_load_amss_fbc(struct qca6390_wifi *dev, const uint8_t *fw, size_t
         IOSleep(5u);
     }
     enuma_wifi_bar0_dump[1] = mhi_st;
-    // Refresh MHI_VER & doorbell offsets once READY.
-    dev->mhi_ver = qca_bar0_rd32(nullptr, dev->mhi_base + MHI_VER_OFF);
-    enuma_wifi_diag[4] = dev->mhi_ver;
-    const uint32_t chdboff0 = qca_bar0_rd32(nullptr, dev->mhi_base + MHI_CHDBOFF_OFF);
-    if (chdboff0 != 0u && chdboff0 != 0xFFFFFFFFu && chdboff0 != 0xDEADBEEFu) dev->chdb_base = dev->mhi_base + chdboff0;
-    const uint32_t erdboff0 = qca_bar0_rd32(nullptr, dev->mhi_base + MHI_ERDBOFF_OFF);
-    if (erdboff0 != 0u && erdboff0 != 0xFFFFFFFFu && erdboff0 != 0xDEADBEEFu) dev->erdb_base = dev->mhi_base + erdboff0;
 
     // Wait for QCA6390 to transition PBL (0) -> SBL (1) or AMSS (2).
     uint32_t ee = 0u;
@@ -551,61 +557,51 @@ static int qca_load_amss_fbc(struct qca6390_wifi *dev, const uint8_t *fw, size_t
     }
     dev->exec_env = static_cast<enum mhi_ee>(ee);
     enuma_wifi_diag[5] = ee;
-    if (ee != MHI_EE_SBL && ee != MHI_EE_AMSS) return QCA6390_ERR_TIMEOUT;
 
-    // Step 3: BHIe FBC upload full amss20.bin via vector table if in SBL.
-    if (ee == MHI_EE_SBL) {
-        const uint32_t bhie_off = qca_bar0_rd32(nullptr, dev->mhi_base + MHI_BHIE_OFFSET_REG);
-        if (bhie_off != 0u && bhie_off != 0xFFFFFFFFu && bhie_off != 0xDEADBEEFu) {
-            dev->bhie_base = dev->mhi_base + bhie_off;
-        }
-        qca_bar0_wr32(nullptr, dev->bhie_base + BHIE_TXVECADDR_HIGH_OFF, static_cast<uint32_t>(g_fbc_vec.iova >> 32));
-        qca_bar0_wr32(nullptr, dev->bhie_base + BHIE_TXVECADDR_LOW_OFF, static_cast<uint32_t>(g_fbc_vec.iova & 0xFFFFFFFFu));
-        qca_bar0_wr32(nullptr, dev->bhie_base + BHIE_TXVECSIZE_OFF, static_cast<uint32_t>(vec_bytes));
-        __asm__ volatile("dsb sy" ::: "memory");
-        qca_bar0_wr32(nullptr, dev->bhie_base + BHIE_TXVECDB_OFF, 2u);
-
-        uint32_t bhie_st = 0u;
-        for (unsigned i = 0u; i < 600u; ++i) {
-            bhie_st = qca_bar0_rd32(nullptr, dev->bhie_base + BHIE_TXVECSTATUS_OFF);
-            if (bhie_st == 0xFFFFFFFFu || (bhie_st & 0x3FFFFFFFu) != 2u) {
-                IOSleep(5u);
-                continue;
-            }
-            const uint32_t code = bhie_st >> BHIE_TXVECSTATUS_STATUS_SHIFT;
-            if (code == 2u) break; // BHIE_TXVECSTATUS_STATUS_XFER_COMPL = 0x02
-            if (code == 3u) {      // BHIE_TXVECSTATUS_STATUS_ERROR = 0x03
-                enuma_wifi_bar0_dump[7] = bhie_st;
-                return QCA6390_ERR_IO;
-            }
-            IOSleep(5u);
-        }
-        enuma_wifi_bar0_dump[7] = bhie_st;
-        if ((bhie_st >> BHIE_TXVECSTATUS_STATUS_SHIFT) != 2u) return QCA6390_ERR_TIMEOUT;
-
-        // Wait for AMSS Mission Mode (ee=2).
-        for (unsigned i = 0u; i < 600u; ++i) {
-            ee = qca_bar0_rd32(nullptr, dev->bhi_base + BHI_EXECENV_OFF);
-            if (ee == MHI_EE_AMSS) break;
-            IOSleep(5u);
-        }
-        dev->exec_env = static_cast<enum mhi_ee>(ee);
-        enuma_wifi_diag[5] = ee;
-    }
-
-    // Refresh MHI_VER & doorbell offsets after SBL/AMSS boot.
+    // Refresh MHI_VER & doorbell offsets once in SBL.
     dev->mhi_ver = qca_bar0_rd32(nullptr, dev->mhi_base + MHI_VER_OFF);
     enuma_wifi_diag[4] = dev->mhi_ver;
     const uint32_t chdboff = qca_bar0_rd32(nullptr, dev->mhi_base + MHI_CHDBOFF_OFF);
     if (chdboff != 0u && chdboff != 0xFFFFFFFFu && chdboff != 0xDEADBEEFu) dev->chdb_base = dev->mhi_base + chdboff;
     const uint32_t erdboff = qca_bar0_rd32(nullptr, dev->mhi_base + MHI_ERDBOFF_OFF);
     if (erdboff != 0u && erdboff != 0xFFFFFFFFu && erdboff != 0xDEADBEEFu) dev->erdb_base = dev->mhi_base + erdboff;
-    enuma_wifi_bar0_dump[0] = dev->mhi_ver;
-    enuma_wifi_bar0_dump[1] = qca_bar0_rd32(nullptr, dev->mhi_base + MHI_STATUS_OFF);
-    enuma_wifi_bar0_dump[2] = qca_bar0_rd32(nullptr, dev->mhi_base + MHI_BHI_OFFSET_REG);
-    enuma_wifi_bar0_dump[3] = qca_bar0_rd32(nullptr, dev->mhi_base + MHI_BHIE_OFFSET_REG);
-    enuma_wifi_bar0_dump[4] = chdboff;
-    enuma_wifi_bar0_dump[5] = erdboff;
+    if (ee != MHI_EE_SBL && ee != MHI_EE_AMSS) return QCA6390_ERR_TIMEOUT;
+    return QCA6390_OK;
+}
+
+// Step B (Linux ath11k FBC order): BHIe upload full amss20.bin while MHI is already in M0 (SBL).
+static int qca_load_amss_bhie(struct qca6390_wifi *dev, const uint8_t *fw, size_t fw_size)
+{
+    int rc = qca_prepare_fbc_buffers(fw, fw_size);
+    if (rc != QCA6390_OK) return rc;
+
+    const uint32_t bhie_off = qca_bar0_rd32(nullptr, dev->mhi_base + MHI_BHIE_OFFSET_REG);
+    if (bhie_off != 0u && bhie_off != 0xFFFFFFFFu && bhie_off != 0xDEADBEEFu) {
+        dev->bhie_base = dev->mhi_base + bhie_off;
+    }
+    qca_bar0_wr32(nullptr, dev->bhie_base + BHIE_TXVECADDR_HIGH_OFF, static_cast<uint32_t>(g_fbc_vec.iova >> 32));
+    qca_bar0_wr32(nullptr, dev->bhie_base + BHIE_TXVECADDR_LOW_OFF, static_cast<uint32_t>(g_fbc_vec.iova & 0xFFFFFFFFu));
+    qca_bar0_wr32(nullptr, dev->bhie_base + BHIE_TXVECSIZE_OFF, static_cast<uint32_t>(g_fbc_vec_bytes));
+    __asm__ volatile("dsb sy" ::: "memory");
+    qca_bar0_wr32(nullptr, dev->bhie_base + BHIE_TXVECDB_OFF, 2u);
+
+    uint32_t bhie_st = 0u;
+    for (unsigned i = 0u; i < 600u; ++i) {
+        bhie_st = qca_bar0_rd32(nullptr, dev->bhie_base + BHIE_TXVECSTATUS_OFF);
+        if (bhie_st == 0xFFFFFFFFu || (bhie_st & 0x3FFFFFFFu) != 2u) {
+            IOSleep(5u);
+            continue;
+        }
+        const uint32_t code = bhie_st >> BHIE_TXVECSTATUS_STATUS_SHIFT;
+        if (code == 2u) break; // BHIE_TXVECSTATUS_STATUS_XFER_COMPL = 0x02
+        if (code == 3u) {      // BHIE_TXVECSTATUS_STATUS_ERROR = 0x03
+            enuma_wifi_bar0_dump[7] = bhie_st;
+            return QCA6390_ERR_IO;
+        }
+        IOSleep(5u);
+    }
+    enuma_wifi_bar0_dump[7] = bhie_st;
+    if ((bhie_st >> BHIE_TXVECSTATUS_STATUS_SHIFT) != 2u) return QCA6390_ERR_TIMEOUT;
     return QCA6390_OK;
 }
 
@@ -926,17 +922,23 @@ static void wifi_worker(void *, wait_result_t)
         return;
     }
 
-    if (g_wifi.exec_env == MHI_EE_PBL || g_wifi.exec_env == MHI_EE_SBL) {
-        const size_t amss_size = static_cast<size_t>(g_qca6390_amss_fw_end - g_qca6390_amss_fw);
-        rc = qca_load_amss_fbc(&g_wifi, g_qca6390_amss_fw, amss_size);
+    // Linux ath11k FBC boot order:
+    // - PBL (0): Step A (BHI SBL -> ee=1) -> MHI M0 power_up (in SBL) -> Step B (BHIe amss20.bin) -> wait EE=AMSS (600)
+    // - SBL (1): MHI M0 power_up -> Step B (BHIe amss20.bin) -> wait EE=AMSS (600)
+    // - AMSS (2): MHI M0 power_up -> wait EE=AMSS (200)
+    const size_t amss_size = static_cast<size_t>(g_qca6390_amss_fw_end - g_qca6390_amss_fw);
+    if (g_wifi.exec_env == MHI_EE_PBL) {
+        rc = qca_load_sbl_bhi(&g_wifi, g_qca6390_amss_fw, amss_size);
         enuma_wifi_diag[1] = static_cast<uint32_t>(rc);
         if (rc != QCA6390_OK) {
-            IOLog("enuma wifi: FBC amss20.bin load failed rc=%d ee=%u\n", rc, static_cast<unsigned>(g_wifi.exec_env));
+            IOLog("enuma wifi: BHI SBL load failed rc=%d ee=%u\n", rc, static_cast<unsigned>(g_wifi.exec_env));
             qca6390_wifi_deinit(&g_wifi);
             unmap_all_windows();
             return;
         }
     }
+
+    const bool need_bhie = (g_wifi.exec_env == MHI_EE_SBL);
 
     enuma_wifi_diag[0] = 7u;
     rc = qca6390_mhi_power_up(&g_wifi);
@@ -951,55 +953,44 @@ static void wifi_worker(void *, wait_result_t)
         return;
     }
 
+    if (need_bhie) {
+        rc = qca_load_amss_bhie(&g_wifi, g_qca6390_amss_fw, amss_size);
+        enuma_wifi_diag[1] = static_cast<uint32_t>(rc);
+        if (rc != QCA6390_OK) {
+            IOLog("enuma wifi: BHIe AMSS load failed rc=%d ee=%u\n", rc, static_cast<unsigned>(g_wifi.exec_env));
+            qca6390_wifi_deinit(&g_wifi);
+            unmap_all_windows();
+            return;
+        }
+    }
+
     enuma_wifi_diag[0] = 8u;
     enuma_wifi_bar0_dump[4] = 0u;
     enuma_wifi_bar0_dump[5] = 0u;
     // Wait for QCA6390 AMSS MHI_EV_TYPE_EE (0x40, MHI_EE_AMSS) on ER0 before starting IPCR channels
     // (matches Linux mhi_process_ctrl_ev_ring -> DEV_ST_TRANSITION_MISSION_MODE -> mhi_prepare_channel).
-    (void)qca6390_mhi_wait_ee(&g_wifi, MHI_EE_AMSS, 200u);
+    (void)qca6390_mhi_wait_ee(&g_wifi, MHI_EE_AMSS, need_bhie ? 600u : 200u);
+    enuma_wifi_diag[5] = static_cast<uint32_t>(g_wifi.exec_env);
     wifi_update_er_diag(&g_wifi);
     rc = qca6390_mhi_setup_ipcr_rings(&g_wifi);
     if (rc == QCA6390_OK) {
-        for (unsigned attempt = 0u; attempt < 4u; ++attempt) {
-            rc = qca6390_mhi_start_channel(&g_wifi, MHI_CHAN_IPCR_OUT);
-            wifi_update_er_diag(&g_wifi);
-            if (rc == QCA6390_OK || g_wifi.last_cmd_cc != MHI_EV_CC_UNDEFINED_ERR) break;
-            (void)qca6390_mhi_reset_channel(&g_wifi, MHI_CHAN_IPCR_OUT);
-            IOSleep(100u);
-            (void)qca6390_mhi_wait_ee(&g_wifi, MHI_EE_AMSS, 10u);
-            (void)qca6390_mhi_setup_ipcr_rings(&g_wifi);
-        }
+        rc = qca6390_mhi_start_channel(&g_wifi, MHI_CHAN_IPCR_OUT);
+        wifi_update_er_diag(&g_wifi);
     }
     if (rc == QCA6390_OK) {
-        for (unsigned attempt = 0u; attempt < 4u; ++attempt) {
-            rc = qca6390_mhi_start_channel(&g_wifi, MHI_CHAN_IPCR_IN);
-            wifi_update_er_diag(&g_wifi);
-            if (rc == QCA6390_OK || g_wifi.last_cmd_cc != MHI_EV_CC_UNDEFINED_ERR) break;
-            (void)qca6390_mhi_reset_channel(&g_wifi, MHI_CHAN_IPCR_IN);
-            IOSleep(100u);
-            if (g_wifi.ctrl_seg.cpu) {
-                volatile struct mhi_chan_ctxt *chans =
-                    reinterpret_cast<volatile struct mhi_chan_ctxt *>(
-                        static_cast<uint8_t *>(g_wifi.ctrl_seg.cpu) + QCA6390_CTRL_SEG_CHAN_OFF);
-                chans[MHI_CHAN_IPCR_IN].chcfg = MHI_CHCFG_ENABLED_NO_BRST;
-                chans[MHI_CHAN_IPCR_IN].rp = g_wifi.ipcr_rx_ring.iova;
-                chans[MHI_CHAN_IPCR_IN].wp = g_wifi.ipcr_rx_ring.iova;
-                dma_cache_clean_inval(const_cast<struct mhi_chan_ctxt *>(
-                    reinterpret_cast<const volatile struct mhi_chan_ctxt *>(&chans[MHI_CHAN_IPCR_IN])),
-                    sizeof(struct mhi_chan_ctxt));
-            }
-        }
+        rc = qca6390_mhi_start_channel(&g_wifi, MHI_CHAN_IPCR_IN);
+        wifi_update_er_diag(&g_wifi);
     }
     if (rc != QCA6390_OK) {
         const uint32_t live_mhi_st = qca_bar0_rd32(nullptr, g_wifi.mhi_base + MHI_STATUS_OFF);
         enuma_wifi_diag[6] = (live_mhi_st & MHI_STATUS_STATE_MASK) >> MHI_STATUS_STATE_SHIFT;
-        // Preserve pre-command MHISTATUS and last ER0 event dwords in bar0_dump[1..3] for COM4 wifi triage.
+        // Preserve exact first-attempt pre-command MHISTATUS, last ER0 event dwords, and live MHISTATUS.
         enuma_wifi_bar0_dump[1] = g_wifi.pre_cmd_mhi_st;
         enuma_wifi_bar0_dump[2] = g_wifi.last_er0_dw0;
         enuma_wifi_bar0_dump[3] = g_wifi.last_er0_dw1;
         // Encode failed START_CHAN channel ID [23:16] & exact MHI completion code [7:0] (0xFF = no CMD event).
         enuma_wifi_bar0_dump[4] = ((g_wifi.last_cmd_chan & 0xFFu) << 16) | (g_wifi.last_cmd_cc & 0xFFu);
-        enuma_wifi_bar0_dump[5] = (g_wifi.last_cmd_cc == 0xFFu) ? live_mhi_st : g_wifi.last_cmd_ev_dw1;
+        enuma_wifi_bar0_dump[5] = live_mhi_st;
         wifi_update_er_diag(&g_wifi);
     }
     if (rc == QCA6390_OK) rc = qca6390_mhi_post_ipcr_rx_bufs(&g_wifi);

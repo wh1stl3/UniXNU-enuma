@@ -114,6 +114,8 @@ static uint32_t batt_uptime_ms()
 #define PMIC_USBIN_ICL_OPTIONS      0x66u
 #define PMIC_USBIN_MODE_CHG_BIT     (1u << 0)
 #define PMIC_USBIN_ICL_CFG          0x70u  // 50 mA/LSB
+#define PMIC_USBIN_AICL_OPTIONS_CFG 0x80u
+#define PMIC_USBIN_SUSP_ON_COLLAPSE (1u << 7)
 #define PMIC_MISC_WDOG_PET_CMD        0x43u
 #define PMIC_MISC_WD_CFG              0x51u
 #define PMIC_MISC_WDOG_TIMER_EN_BIT   (1u << 0)
@@ -642,14 +644,19 @@ void EnumaBattery::updateFastCharging(bool ext, const struct usbin_spmi_sample &
         return;
     }
 
-    // One-time HVDCP 5V-9V (NEVER 12V) & ICL override setup.
+    // One-time HVDCP 5V-9V (NEVER 12V, disabled on PC USB host), disable suspend-on-collapse, & ICL override setup.
     if (m_usbinChnl.va && !m_hvdcpConfigured) {
         bool ok = true;
         ok = ok && spmiRmwByte(m_usbinApid, m_usbinChnl.va, PMIC_USBIN_ADAPTER_ALLOW,
                                0x0Fu, PMIC_USBIN_ALLOW_5V_TO_9V);
+        const uint8_t hvdcp_val = pc_usb_host
+            ? PMIC_USBIN_AUTO_SRC_DET_BIT
+            : static_cast<uint8_t>(PMIC_USBIN_HVDCP_EN_BIT | PMIC_USBIN_AUTO_SRC_DET_BIT | PMIC_USBIN_HVDCP_AUTO_BIT);
         ok = ok && spmiRmwByte(m_usbinApid, m_usbinChnl.va, PMIC_USBIN_OPTIONS_1_CFG,
                                PMIC_USBIN_HVDCP_EN_BIT | PMIC_USBIN_AUTO_SRC_DET_BIT | PMIC_USBIN_HVDCP_AUTO_BIT,
-                               PMIC_USBIN_HVDCP_EN_BIT | PMIC_USBIN_AUTO_SRC_DET_BIT | PMIC_USBIN_HVDCP_AUTO_BIT);
+                               hvdcp_val);
+        ok = ok && spmiRmwByte(m_usbinApid, m_usbinChnl.va, PMIC_USBIN_AICL_OPTIONS_CFG,
+                               PMIC_USBIN_SUSP_ON_COLLAPSE, 0u);
         ok = ok && spmiRmwByte(m_usbinApid, m_usbinChnl.va, PMIC_USBIN_LOAD_CFG,
                                PMIC_USBIN_ICL_OVRD_APSD, PMIC_USBIN_ICL_OVRD_APSD);
         ok = ok && spmiRmwByte(m_usbinApid, m_usbinChnl.va, PMIC_USBIN_ICL_OPTIONS,
@@ -745,6 +752,9 @@ void EnumaBattery::updateFastCharging(bool ext, const struct usbin_spmi_sample &
             m_appliedFccMa = target_fcc_ma;
         else
             all_ok = false;
+    }
+    if (!need_icl && m_usbinChnl.va && spmi.usbin_ok && (spmi.usbin_rt & PMIC_USBIN_COLLAPSE_BIT)) {
+        (void)spmiRmwByte(m_usbinApid, m_usbinChnl.va, PMIC_USBIN_CMD_IL, PMIC_USBIN_SUSPEND_BIT, 0u);
     }
     if (need_icl) {
         // Clear USBIN_SUSPEND, enable HC mode + ICL override after APSD, write ICL, then latch CMD_ICL_OVERRIDE.
@@ -956,7 +966,7 @@ void EnumaBattery::pollBattery()
     if (usb_in) {
         m_extDropStreak = 0u;
         m_debouncedExt = true;
-    } else if (m_debouncedExt) {
+    } else if (m_debouncedExt && (spmi.usbin_ok || spmi.misc_ok)) {
         if (++m_extDropStreak >= 2u) {
             m_debouncedExt = false;
         }

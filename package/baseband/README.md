@@ -1,25 +1,26 @@
 # enuma SDX55M 5G Baseband Package (Data-Only)
 
-Pure-data 5G baseband driver module for **Xiaomi Pad 5 Pro 5G (`enuma`, SM8250-AC + SDX55M)**.
-Implements data networking (`IP_HW0` QMAP/QMAPv4/raw-IP) and SIM/modem control (`IPCR`/QRTR: `DMS`, `NAS`, `WDS`, `UIM`).
+Pure-data + SMS 5G baseband driver module for **Xiaomi Pad 5 Pro 5G (`enuma`, SM8250-AC + SDX55M)**.
+Implements data networking (`IP_HW0` QMAP/QMAPv4/raw-IP), SIM/modem/SMS control (`IPCR`/QRTR: `DMS`, `NAS`, `WDS`, `UIM`, `WMS`), and read-only/RAM-backed `RMTFS` (`0x0E`, never writes to real UFS `modemst1/2/fsg`).
 Voice (`AUDIO_VOICE_0`, MHI channel 80) is intentionally omitted.
 
 ## Files
 
 | File | Purpose |
 | --- | --- |
-| `Sm8250Pcie2Modem.h` / `Sm8250Pcie2Modem.c` | SM8250 PCIe2 RC (`0x1c10000`, PHY `0x1c16000`, `dm_core 0x64000000`, `conf 0x64100000`, `mem 0x64300000`), `cmd-db`/`apps_rsc` VRM (`ldoa5`, `ldoa9`, `cx.lvl`), `pcie_2_gdsc` (`0x6004`), GCC voted clocks (`0x52010`), 136-entry QMP PHY init, `apps-smmu@15000000` dynamic free-slot SID `0x1D00`/`0x1D01` binding, `PARF_SID_OFFSET` (`0x234`), `PARF_BDF_TRANSLATE_CFG` (`0x24C`), `ELBI_SYS_CTRL` (`0x04`), `PERST#`/`CLKREQ`/`WAKE` & `mdm0` sideband GPIOs (`1, 3, 56, 57`, `>=3s` status poll) |
-| `Sdx55Mhi.h` / `Sdx55Mhi.c` | SDX55M MHI v1.0 host state machine (`PBL`/`SBL`/`AMSS`, 48B contexts, `BHIOFF=0x28`/`BHIEOFF=0x2C`, `READY=bit0`/`SYSERR=bit2`, high-then-low doorbells, ER rp/wp & ring-full reclaim), BHI + Sahara (`HELLO`/`READ_DATA`/`READ_DATA_64`/`END_IMAGE_TX`/`DONE`/`CMD_READY`/`RESET`/`MEMORY_DEBUG`), `IPCR` QRTR (chan `20`/`21`, `HELLO`/`DEL_CLIENT(9)`/`NEW_LOOKUP(7)`/`DMS`/`NAS`/`WDS`/`UIM`), software `IP_HW0` (chan `100`/`101`) & QMAP/QMAPv4/raw-IP framing |
-| `EnumaBasebandDriver.cpp` | XNU IOKit driver (`enuma_baseband_start()`, `enuma_baseband_set_firmware_provider()`, `enuma_baseband_diag[8]`, `kIOMapInhibitCache`, `dc civac`, `SYS_ERR` recovery) + `QcomBaseband.h` bridge (`coachz_modem_data_send`, `coachz_modem_data_receiver`, `coachz_baseband_*`) |
-| `test_baseband.c` | Host unit tests + `_Static_assert` ABI/register checks for `Sm8250Pcie2Modem` & `Sdx55Mhi` |
+| `Sm8250Pcie2Modem.h` / `Sm8250Pcie2Modem.c` | SM8250 PCIe2 RC (`0x1c10000`, PHY `0x1c16000`, `dm_core 0x64000000`, `conf 0x64100000`, `mem 0x64300000`), `cmd-db`/`apps_rsc` VRM/ARC (`ldoa5`, `ldoa9`, `cx.lvl`, verified AMC trigger), `pcie_2_gdsc` (`0x6004`), GCC voted clocks (`0x52010`) + `gcc_pcie_mdm_clkref_en` (`0x8C000`), 136-entry QMP PHY init (PIPE enabled before PHY poll), `apps-smmu@15000000` UEFI CB7 reuse / dynamic free-slot SID `0x1D00`/`0x1D01` binding, `qcom_pcie 2.7.0` PARF V2 (`PARF_SID_OFFSET=0`, CRC8 BDF→SID table, `PARF_LTSSM`), `PERST#`/`CLKREQ`/`WAKE` & `mdm0` sideband GPIOs (`1, 3, 56, 57`, `>=3s` status poll) |
+| `Sdx55Mhi.h` / `Sdx55Mhi.c` | SDX55M MHI v1.0 host state machine (`PBL`/`SBL`/`AMSS`, 48B contexts, `BHIOFF=0x28`/`BHIEOFF=0x2C`, `READY=bit0`/`SYSERR=bit2`, `MHICFG` NHWER=0, `DEV_WAKE` db 127, targeted cache sync, high-then-low doorbells, ER0 `MHI_STATE_M1`/`SYS_ERR` handling, ER rp/wp & ring-full reclaim), BHI + Sahara, `IPCR` QRTR (chan `20`/`21`, `DMS`/`NAS`/`WDS`/`UIM`/`WMS`/`RMTFS`), software `IP_HW0` (chan `100`/`101`) & QMAP/QMAPv4/raw-IP framing |
+| `Sdx55Rmtfs.h` / `Sdx55Rmtfs.c` | Read-only / RAM-backed QMI `RMTFS` (`0x0E`) server (`OPEN`, `CLOSE`, `ALLOC_BUFF`, `RW_IOVEC`, `GET_DEV_ERROR`, `FORCE_SYNC`); `FSG` forced strictly read-only, all writes stay in volatile RAM (never touches real UFS `modemst1/2/fsg`) |
+| `EnumaBasebandDriver.cpp` | XNU IOKit driver (`enuma_baseband_start()`, `enuma_baseband_set_firmware_provider()`, `enuma_baseband_seed_rmtfs()`, `enuma_baseband_diag[8]`, CB7 Stage-1 8 MiB IOVA arena `0xA1000000..0xA17FFFFF` with WB coherent mapping, RAM-backed `RMTFS` QRTR server, `SYS_ERR` recovery) + `QcomBaseband.h` `21H461` bridge (`AppleBasebandPCIInterface` / `pdp_ip0..3` / `WDS`/`NAS`/`UIM`/`WMS`) |
+| `test_baseband.c` | Host unit tests + `_Static_assert` ABI/register checks for `Sm8250Pcie2Modem`, `Sdx55Mhi`, & `Sdx55Rmtfs` |
 
 ## Host Unit Tests (WSL2)
 
 ```bash
-clang -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined Sm8250Pcie2Modem.c Sdx55Mhi.c test_baseband.c -o /tmp/test_bb_clang
+clang -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined Sm8250Pcie2Modem.c Sdx55Mhi.c Sdx55Rmtfs.c test_baseband.c -o /tmp/test_bb_clang
 setarch x86_64 -R /tmp/test_bb_clang
 
-gcc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined Sm8250Pcie2Modem.c Sdx55Mhi.c test_baseband.c -o /tmp/test_bb_gcc
+gcc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined Sm8250Pcie2Modem.c Sdx55Mhi.c Sdx55Rmtfs.c test_baseband.c -o /tmp/test_bb_gcc
 /tmp/test_bb_gcc
 ```
 

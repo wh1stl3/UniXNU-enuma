@@ -94,6 +94,9 @@ extern "C" {volatile uint32_t native_adreno_ring_log[4][4+112];volatile uint32_t
 /* GPU page table switches: [0] by the CP (CP_SMMU_TABLE_UPDATE in a framed prologue), [1] by the CPU while the GPU was idle, [2] process
  * tables made, [3] process tables freed, [4] live process tables, [5] their peak, [6] the last failure (IOReturn), [7] its step. */
 extern "C" {volatile uint32_t native_adreno_table_switches[8];}
+extern "C" volatile uint32_t enuma_adreno_ring0_submitted = 0u;
+extern "C" volatile uint32_t *enuma_adreno_ring0_fence_ptr = nullptr;
+extern "C" void enuma_gpu_dcvs_kick(void) __attribute__((weak_import));
 IOReturn NativeAdrenoRing::poison()
 {
     poisoned_=true;return kIOReturnIOError;
@@ -293,7 +296,10 @@ IOReturn NativeAdrenoRing::attach(const NativeAdrenoRingIo *io,const NativeAdren
     IOReturn status=program();
     if(status)return status;
     seqno_=0;completed_=0;submissions_=0;
-    attached_=true;return kIOReturnSuccess;
+    attached_=true;
+    __atomic_store_n(&enuma_adreno_ring0_submitted,seqno_,__ATOMIC_RELEASE);
+    __atomic_store_n(&enuma_adreno_ring0_fence_ptr,fence_,__ATOMIC_RELEASE);
+    return kIOReturnSuccess;
 }
 /* A second ring of the same GPU: the CP has one ring register set, so this one programs none of it. Its base, read-pointer shadow
  * and control word reach the CP through its preemption record on each switch (a6xx_preempt_trigger writes the record before the
@@ -403,6 +409,7 @@ IOReturn NativeAdrenoRing::restart(uint32_t completed)
     IOReturn status=program();
     if(status)return status;
     seqno_=completed;completed_=completed;
+    if(!secondary_)__atomic_store_n(&enuma_adreno_ring0_submitted,seqno_,__ATOMIC_RELEASE);
     context_=0;reset_pending_=true;table_=0;table_pending_=false;
     return kIOReturnSuccess;
 }
@@ -510,6 +517,7 @@ IOReturn NativeAdrenoRing::detach()
     if(poisoned_)return kIOReturnBusy;
     if(!attached_)return kIOReturnNotReady;
     if(outstanding())return kIOReturnBusy;
+    if(!secondary_)__atomic_store_n(&enuma_adreno_ring0_fence_ptr,nullptr,__ATOMIC_RELEASE);
     attached_=false;ring_=nullptr;fence_=nullptr;ring_bytes_=fence_bytes_=0;
     ring_iova_=fence_iova_=0;next_=rptr_shadow_=seqno_=completed_=submissions_=0;
     return kIOReturnSuccess;
@@ -574,6 +582,8 @@ IOReturn NativeAdrenoRing::submitWords(const uint32_t *words,size_t word_count,u
     if(give_wptr) {if(writeWptr(end))return kIOReturnIOError;}
     else restore_wptr_=true;
     next_=end;seqno_=number;*fence=number;++submissions_;
+    if(!secondary_)__atomic_store_n(&enuma_adreno_ring0_submitted,seqno_,__ATOMIC_RELEASE);
+    if(framed && &enuma_gpu_dcvs_kick)enuma_gpu_dcvs_kick();
     if(reset)reset_pending_=false;
     if(table) {table_pending_=false;native_adreno_table_switches[0]=native_adreno_table_switches[0]+1;}
     return kIOReturnSuccess;

@@ -678,11 +678,9 @@ static int qca6390_mhi_send_chan_cmd(struct qca6390_wifi *dev, uint32_t chan_id,
     dev->cmd_ring_wp = (idx + 1u) % QCA6390_MHI_RING_ELEMENTS;
     uint64_t wp_iova = dev->ctrl_seg.iova + CTRL_SEG_CMD_RING_OFF +
                        (uint64_t)dev->cmd_ring_wp * sizeof(struct mhi_ring_elem);
-    volatile struct mhi_cmd_ctxt *cmd_c =
-        (volatile struct mhi_cmd_ctxt *)((uint8_t *)dev->ctrl_seg.cpu + CTRL_SEG_CMD_CTXT_OFF);
-    cmd_c->wp = wp_iova;
+    // Do NOT write cmd_c->wp or clean/inval cmd_c after M0 (shares 64B cache line with device-owned cmd_c->rp);
+    // CRDB doorbell delivers wp directly to the device.
     dma_clean_inval((const void *)&cmd_ring[idx], sizeof(struct mhi_ring_elem));
-    dma_clean_inval((const void *)cmd_c, sizeof(struct mhi_cmd_ctxt));
     ring_doorbell(dev, dev->mhi_base + MHI_CRDB_LOWER_OFF, wp_iova);
 
     // Wait specifically for MHI_EV_TYPE_CMD (0x21) completion on ER0, handling
@@ -741,11 +739,8 @@ int qca6390_mhi_send_ipcr(struct qca6390_wifi *dev, const void *data, size_t len
 
     dev->ipcr_tx_wp = (idx + 1u) % QCA6390_MHI_RING_ELEMENTS;
     uint64_t wp_iova = dev->ipcr_tx_ring.iova + (uint64_t)dev->ipcr_tx_wp * sizeof(struct mhi_ring_elem);
-    volatile struct mhi_chan_ctxt *chans =
-        (volatile struct mhi_chan_ctxt *)((uint8_t *)dev->ctrl_seg.cpu + CTRL_SEG_CHAN_OFF);
-    chans[MHI_CHAN_IPCR_OUT].wp = wp_iova;
+    // BRST_DISABLE channel delivers wp via CHDB doorbell; do NOT dirty chans[MHI_CHAN_IPCR_OUT] after M0.
     dma_clean_inval((const void *)&ring[idx], sizeof(struct mhi_ring_elem));
-    dma_clean_inval((const void *)&chans[MHI_CHAN_IPCR_OUT], sizeof(struct mhi_chan_ctxt));
 
     ring_doorbell(dev, dev->chdb_base + MHI_CHAN_IPCR_OUT * 8u, wp_iova);
     return QCA6390_OK;
@@ -793,11 +788,8 @@ int qca6390_mhi_post_ipcr_rx_bufs(struct qca6390_wifi *dev) {
     }
 
     uint64_t wp_iova = dev->ipcr_rx_ring.iova + (uint64_t)dev->ipcr_rx_wp * sizeof(struct mhi_ring_elem);
-    volatile struct mhi_chan_ctxt *chans =
-        (volatile struct mhi_chan_ctxt *)((uint8_t *)dev->ctrl_seg.cpu + CTRL_SEG_CHAN_OFF);
-    chans[MHI_CHAN_IPCR_IN].wp = wp_iova;
+    // BRST_DISABLE channel delivers wp via CHDB doorbell; do NOT dirty chans[MHI_CHAN_IPCR_IN] after M0.
     dma_clean_inval(dev->ipcr_rx_ring.cpu, dev->ipcr_rx_ring.size);
-    dma_clean_inval((const void *)&chans[MHI_CHAN_IPCR_IN], sizeof(struct mhi_chan_ctxt));
     ring_doorbell(dev, dev->chdb_base + MHI_CHAN_IPCR_IN * 8u, wp_iova);
     dev->ipcr_rx_posted = 1u;
     return QCA6390_OK;
@@ -875,9 +867,8 @@ int qca6390_mhi_poll_ipcr_rx(struct qca6390_wifi *dev, uint8_t *out_buf, size_t 
         dev->ipcr_rx_wp = (wp_idx + 1u) % QCA6390_MHI_RING_ELEMENTS;
 
         uint64_t wp_iova = dev->ipcr_rx_ring.iova + (uint64_t)dev->ipcr_rx_wp * sizeof(struct mhi_ring_elem);
-        volatile struct mhi_chan_ctxt *chans =
-            (volatile struct mhi_chan_ctxt *)((uint8_t *)dev->ctrl_seg.cpu + CTRL_SEG_CHAN_OFF);
-        chans[MHI_CHAN_IPCR_IN].wp = wp_iova;
+        // BRST_DISABLE channel delivers wp via CHDB doorbell; only clean the reposted TRE.
+        dma_clean_inval((const void *)&rx_ring[wp_idx], sizeof(struct mhi_ring_elem));
         ring_doorbell(dev, dev->chdb_base + MHI_CHAN_IPCR_IN * 8u, wp_iova);
         return copy_rc;
     }
