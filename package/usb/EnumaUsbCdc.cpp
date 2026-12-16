@@ -7,8 +7,11 @@
 #include <IOKit/IOMemoryDescriptor.h>
 #include <kern/clock.h>
 #include <kern/thread.h>
+#include <mach/mach_time.h>
 #include <pexpert/pexpert.h>
+#include <sys/dirent.h>
 #include <sys/fcntl.h>
+#include <sys/msgbuf.h>
 #include <sys/stat.h>
 #include <sys/uio.h>
 #include <sys/vnode.h>
@@ -19,6 +22,8 @@ extern "C" {
 #include "Sm8250Dwc3.h"
 #include "EnumaThermal.h"
 #include "EnumaRtcCore.h"
+#include "EnumaFrameTrace.h"
+#include "EnumaAutotestCore.h"
 }
 
 // Live diagnostic globals from sibling drivers (weak so standalone builds never break)
@@ -57,6 +62,13 @@ extern "C" volatile uint32_t enuma_frame_dt_ring[256] __attribute__((weak_import
 extern "C" volatile uint32_t enuma_frame_dt_idx __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_frame_dt_idle_gaps __attribute__((weak_import));
 extern "C" volatile uint64_t enuma_frame_last_ns __attribute__((weak_import));
+extern "C" int enuma_touch_inject_point(int x_px, int y_px, int down) __attribute__((weak_import));
+extern "C" int enuma_buttons_inject_key(int key, int down) __attribute__((weak_import));
+extern "C" int enuma_dpu_snapshot_get_pages(uint64_t *out_pas, uint32_t max_pages,
+                                            uint32_t *out_count, uint32_t *out_w,
+                                            uint32_t *out_h, uint32_t *out_stride) __attribute__((weak_import));
+extern "C" struct msgbuf *msgbufp __attribute__((weak_import));
+extern "C" errno_t VNOP_READDIR(vnode_t, struct uio *, int, int *, int *, vfs_context_t);
 
 // Lock-free zero-allocation PM8150 PON SPMI pre-mapping handoff (defined in pe_init.c).
 extern "C" {
@@ -310,6 +322,70 @@ static void tx_flush_step(UsbCdcContext *c)
     }
     if (n > 0u)
         (void)sm8250_dwc3_bulk_tx(&c->dev, pkt, n);
+}
+
+static inline uint64_t usb_now_ns(void)
+{
+    uint64_t ticks = 0ULL, ns = 0ULL;
+    clock_get_uptime(&ticks);
+    absolutetime_to_nanoseconds(ticks, &ns);
+    return ns;
+}
+
+static int tx_wait_bulk_in_idle(UsbCdcContext *c, uint32_t timeout_ms)
+{
+    const uint64_t deadline = usb_now_ns() + static_cast<uint64_t>(timeout_ms) * 1000000ULL;
+    uint32_t spins = 0u;
+    while (c->dev.configuration && c->dev.bulk_in_active) {
+        (void)sm8250_dwc3_poll(&c->dev);
+        if (!c->dev.configuration)
+            return -1;
+        if (!c->dev.bulk_in_active)
+            return 0;
+        if (usb_now_ns() >= deadline)
+            return -1;
+        if (spins < 200u) {
+            ++spins;
+            IODelay(50u);
+        } else {
+            IOSleep(1u);
+        }
+    }
+    return c->dev.configuration ? 0 : -1;
+}
+
+// Reliable blocking bulk-IN writer: flushes tx_ring first, then streams buf in
+// SM8250_DWC3_BULK_BUF_SIZE chunks with a bounded ~3s per-chunk timeout.
+static int tx_write_all(UsbCdcContext *c, const uint8_t *buf, size_t len)
+{
+    if (!c || !c->dev.configuration)
+        return -1;
+    // Drain any buffered tx_ring bytes first.
+    while (c->tx_tail != c->tx_head) {
+        if (tx_wait_bulk_in_idle(c, 3000u) != 0)
+            return -1;
+        tx_flush_step(c);
+    }
+    if (tx_wait_bulk_in_idle(c, 3000u) != 0)
+        return -1;
+
+    size_t off = 0u;
+    while (off < len) {
+        size_t chunk = len - off;
+        if (chunk > SM8250_DWC3_BULK_BUF_SIZE)
+            chunk = SM8250_DWC3_BULK_BUF_SIZE;
+        if (sm8250_dwc3_bulk_tx(&c->dev, buf + off, chunk) != SM8250_DWC3_OK)
+            return -1;
+        if (tx_wait_bulk_in_idle(c, 3000u) != 0)
+            return -1;
+        off += chunk;
+    }
+    return 0;
+}
+
+static int tx_write_str(UsbCdcContext *c, const char *s)
+{
+    return tx_write_all(c, reinterpret_cast<const uint8_t *>(s), strlen(s));
 }
 
 static IOMemoryDescriptor *g_panic_spmi_obs_desc = nullptr;
@@ -859,6 +935,640 @@ static void handle_fw_close(UsbCdcContext *c)
 static uint32_t g_fps_reset_idx = 0u;
 static uint32_t g_fps_reset_idle = 0u;
 
+// Static BSS scratch buffers for COM4 autotest (zero kernel stack bloat).
+static uint64_t g_snap_pas[4096];
+static uint8_t  g_snap_row_bgra[10240];
+static uint16_t g_snap_row_rgb565[640];
+static uint8_t  g_vfs_buf[4096];
+
+static const char *skip_spaces(const char *p)
+{
+    while (*p == ' ' || *p == '\t')
+        ++p;
+    return p;
+}
+
+static bool parse_i64_token(const char **pp, int64_t *out)
+{
+    const char *p = skip_spaces(*pp);
+    bool neg = false;
+    if (*p == '-') {
+        neg = true;
+        ++p;
+    } else if (*p == '+') {
+        ++p;
+    }
+    if (*p < '0' || *p > '9')
+        return false;
+    uint64_t acc = 0ULL;
+    while (*p >= '0' && *p <= '9') {
+        const uint64_t d = static_cast<uint64_t>(*p - '0');
+        if (acc > (0x7FFFFFFFFFFFFFFFULL - d) / 10ULL)
+            return false;
+        acc = acc * 10ULL + d;
+        ++p;
+    }
+    if (*p != '\0' && *p != ' ' && *p != '\t')
+        return false;
+    *out = neg ? -static_cast<int64_t>(acc) : static_cast<int64_t>(acc);
+    *pp = p;
+    return true;
+}
+
+static bool parse_word_token(const char **pp, char *dst, size_t dst_cap)
+{
+    const char *p = skip_spaces(*pp);
+    if (*p == '\0')
+        return false;
+    size_t n = 0u;
+    while (*p != '\0' && *p != ' ' && *p != '\t') {
+        if (n + 1u >= dst_cap)
+            return false;
+        dst[n++] = *p++;
+    }
+    dst[n] = '\0';
+    *pp = p;
+    return n > 0u;
+}
+
+struct SnapPageReader {
+    const uint64_t *pas;
+    uint32_t page_count;
+    uint32_t run_start;
+    uint32_t run_pages;
+    IOMemoryDescriptor *desc;
+    IOMemoryMap *map;
+    const uint8_t *va;
+
+    void init(const uint64_t *p, uint32_t cnt) {
+        pas = p;
+        page_count = cnt;
+        run_start = 0u;
+        run_pages = 0u;
+        desc = nullptr;
+        map = nullptr;
+        va = nullptr;
+    }
+
+    void release() {
+        if (map) { map->release(); map = nullptr; }
+        if (desc) { desc->release(); desc = nullptr; }
+        va = nullptr;
+        run_start = 0u;
+        run_pages = 0u;
+    }
+
+    bool ensure_page(uint32_t idx) {
+        if (idx >= page_count)
+            return false;
+        if (va && idx >= run_start && idx < run_start + run_pages)
+            return true;
+        release();
+        const uint64_t base_pa = pas[idx];
+        if (base_pa == 0ULL)
+            return false;
+        uint32_t n = 1u;
+        while (idx + n < page_count && n < 256u &&
+               pas[idx + n] == base_pa + static_cast<uint64_t>(n) * 4096ULL) {
+            ++n;
+        }
+        desc = IOMemoryDescriptor::withPhysicalAddress(
+            static_cast<IOPhysicalAddress>(base_pa),
+            static_cast<IOByteCount>(n) * 4096u,
+            kIODirectionIn);
+        if (!desc)
+            return false;
+        map = desc->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapDefaultCache);
+        if (!map) {
+            desc->release();
+            desc = nullptr;
+            return false;
+        }
+        va = reinterpret_cast<const uint8_t *>(map->getVirtualAddress());
+        if (!va) {
+            release();
+            return false;
+        }
+        run_start = idx;
+        run_pages = n;
+        return true;
+    }
+
+    bool read_range(uint64_t byte_off, uint8_t *dst, size_t len) {
+        size_t done = 0u;
+        while (done < len) {
+            const uint64_t cur = byte_off + done;
+            const uint32_t pidx = static_cast<uint32_t>(cur >> 12);
+            const uint32_t poff = static_cast<uint32_t>(cur & 0xFFFULL);
+            if (!ensure_page(pidx))
+                return false;
+            size_t avail = static_cast<size_t>(run_start + run_pages - pidx) * 4096u - poff;
+            size_t take = len - done;
+            if (take > avail)
+                take = avail;
+            const size_t va_off = static_cast<size_t>(pidx - run_start) * 4096u + poff;
+            memcpy(dst + done, va + va_off, take);
+            done += take;
+        }
+        return true;
+    }
+};
+
+static void handle_tap_cmd(UsbCdcContext *c, const char *args)
+{
+    int64_t x = 0, y = 0, ms = 50;
+    const char *p = args;
+    if (!parse_i64_token(&p, &x) || !parse_i64_token(&p, &y)) {
+        tx_enqueue_str(c, "ERR_TAP_USAGE\r\n");
+        return;
+    }
+    if (*skip_spaces(p) != '\0') {
+        if (!parse_i64_token(&p, &ms)) {
+            tx_enqueue_str(c, "ERR_TAP_USAGE\r\n");
+            return;
+        }
+    }
+    struct enuma_autotest_tap tap;
+    if (!enuma_autotest_validate_tap(static_cast<int>(x), static_cast<int>(y),
+                                     ms < 0 ? 0u : static_cast<uint32_t>(ms), &tap)) {
+        tx_enqueue_str(c, "ERR_TAP_BOUNDS\r\n");
+        return;
+    }
+    if (!&enuma_touch_inject_point) {
+        tx_enqueue_str(c, "ERR_TOUCH_NOT_LINKED\r\n");
+        return;
+    }
+    (void)enuma_touch_inject_point(static_cast<int>(tap.x), static_cast<int>(tap.y), 1);
+    IOSleep(tap.duration_ms);
+    (void)enuma_touch_inject_point(static_cast<int>(tap.x), static_cast<int>(tap.y), 0);
+    char line[96];
+    snprintf(line, sizeof(line), "TAP_OK x=%u y=%u ms=%u\n", tap.x, tap.y, tap.duration_ms);
+    (void)tx_write_str(c, line);
+}
+
+static void handle_swipe_cmd(UsbCdcContext *c, const char *args)
+{
+    int64_t x1 = 0, y1 = 0, x2 = 0, y2 = 0, ms = 300;
+    const char *p = args;
+    if (!parse_i64_token(&p, &x1) || !parse_i64_token(&p, &y1) ||
+        !parse_i64_token(&p, &x2) || !parse_i64_token(&p, &y2)) {
+        tx_enqueue_str(c, "ERR_SWIPE_USAGE\r\n");
+        return;
+    }
+    if (*skip_spaces(p) != '\0') {
+        if (!parse_i64_token(&p, &ms)) {
+            tx_enqueue_str(c, "ERR_SWIPE_USAGE\r\n");
+            return;
+        }
+    }
+    struct enuma_autotest_swipe sw;
+    if (!enuma_autotest_validate_swipe(static_cast<int>(x1), static_cast<int>(y1),
+                                       static_cast<int>(x2), static_cast<int>(y2),
+                                       ms < 0 ? 0u : static_cast<uint32_t>(ms), &sw)) {
+        tx_enqueue_str(c, "ERR_SWIPE_BOUNDS\r\n");
+        return;
+    }
+    if (!&enuma_touch_inject_point) {
+        tx_enqueue_str(c, "ERR_TOUCH_NOT_LINKED\r\n");
+        return;
+    }
+    uint32_t steps = sw.duration_ms / 16u;
+    if (steps < 1u) steps = 1u;
+    uint32_t step_ms = sw.duration_ms / steps;
+    if (step_ms < 1u) step_ms = 1u;
+    for (uint32_t s = 0u; s <= steps; ++s) {
+        uint16_t cx = 0u, cy = 0u;
+        (void)enuma_autotest_swipe_step(&sw, s, steps, &cx, &cy);
+        (void)enuma_touch_inject_point(static_cast<int>(cx), static_cast<int>(cy), 1);
+        if (s < steps)
+            IOSleep(step_ms);
+    }
+    (void)enuma_touch_inject_point(static_cast<int>(sw.x2), static_cast<int>(sw.y2), 0);
+    char line[128];
+    snprintf(line, sizeof(line), "SWIPE_OK x1=%u y1=%u x2=%u y2=%u ms=%u steps=%u\n",
+             sw.x1, sw.y1, sw.x2, sw.y2, sw.duration_ms, steps);
+    (void)tx_write_str(c, line);
+}
+
+static void handle_key_cmd(UsbCdcContext *c, const char *args)
+{
+    char kname[32];
+    int64_t ms = 100;
+    const char *p = args;
+    if (!parse_word_token(&p, kname, sizeof(kname))) {
+        tx_enqueue_str(c, "ERR_KEY_USAGE\r\n");
+        return;
+    }
+    if (*skip_spaces(p) != '\0') {
+        if (!parse_i64_token(&p, &ms)) {
+            tx_enqueue_str(c, "ERR_KEY_USAGE\r\n");
+            return;
+        }
+    }
+    const int k = enuma_autotest_parse_key(kname);
+    if (k == ENUMA_KEY_NONE) {
+        tx_enqueue_str(c, "ERR_KEY_INVALID\r\n");
+        return;
+    }
+    if (!&enuma_buttons_inject_key) {
+        tx_enqueue_str(c, "ERR_KEY_NOT_LINKED\r\n");
+        return;
+    }
+    uint32_t dur = (ms < static_cast<int64_t>(ENUMA_AUTOTEST_MIN_DURATION_MS))
+        ? ENUMA_AUTOTEST_MIN_DURATION_MS
+        : (ms > static_cast<int64_t>(ENUMA_AUTOTEST_MAX_DURATION_MS)
+               ? ENUMA_AUTOTEST_MAX_DURATION_MS
+               : static_cast<uint32_t>(ms));
+    (void)enuma_buttons_inject_key(k, 1);
+    IOSleep(dur);
+    (void)enuma_buttons_inject_key(k, 0);
+    char line[96];
+    snprintf(line, sizeof(line), "KEY_OK key=%s ms=%u\n", kname, dur);
+    (void)tx_write_str(c, line);
+}
+
+static void handle_snap_cmd(UsbCdcContext *c, const char *args)
+{
+    bool full = false;
+    char mode[16] = {};
+    const char *p = args;
+    if (parse_word_token(&p, mode, sizeof(mode))) {
+        if (strcmp(mode, "full") == 0) {
+            full = true;
+        } else if (strcmp(mode, "preview") != 0) {
+            (void)tx_write_str(c, "ERR_SNAP_MODE\n");
+            return;
+        }
+    }
+    if (!&enuma_dpu_snapshot_get_pages) {
+        (void)tx_write_str(c, "ERR_SNAP_NOT_LINKED\n");
+        return;
+    }
+    uint32_t page_count = 0u, w = 0u, h = 0u, stride = 0u;
+    if (enuma_dpu_snapshot_get_pages(g_snap_pas, 4096u, &page_count, &w, &h, &stride) != 0 ||
+        page_count == 0u || w == 0u || h == 0u ||
+        stride < w * 4u || stride > sizeof(g_snap_row_bgra)) {
+        (void)tx_write_str(c, "ERR_SNAP_NO_FB\n");
+        return;
+    }
+
+    SnapPageReader rdr;
+    rdr.init(g_snap_pas, page_count);
+
+    if (!full) {
+        const uint32_t out_w = w / 4u;
+        const uint32_t out_h = h / 4u;
+        const uint32_t out_stride = out_w * 2u;
+        const uint32_t payload_bytes = out_stride * out_h;
+        if (out_w == 0u || out_h == 0u || out_w > 640u) {
+            rdr.release();
+            (void)tx_write_str(c, "ERR_SNAP_GEOM\n");
+            return;
+        }
+        // Pass 1: compute CRC32 row-by-row with zero extra allocation.
+        uint32_t crc = 0u;
+        for (uint32_t ry = 0u; ry < out_h; ++ry) {
+            const uint64_t row_off = static_cast<uint64_t>(ry * 4u) * static_cast<uint64_t>(stride);
+            if (!rdr.read_range(row_off, g_snap_row_bgra, stride)) {
+                rdr.release();
+                (void)tx_write_str(c, "ERR_SNAP_READ\n");
+                return;
+            }
+            const size_t px = enuma_autotest_downsample_bgra_to_rgb565_row(
+                g_snap_row_bgra, w, stride, g_snap_row_rgb565, 640u);
+            if (px != out_w) {
+                rdr.release();
+                (void)tx_write_str(c, "ERR_SNAP_DS\n");
+                return;
+            }
+            crc = enuma_autotest_crc32_update(
+                crc, reinterpret_cast<const uint8_t *>(g_snap_row_rgb565), out_stride);
+        }
+        struct enuma_snap_hdr hdr;
+        uint8_t wire_hdr[32];
+        enuma_autotest_snap_hdr_init(&hdr, out_w, out_h, out_stride,
+                                     ENUMA_SNAP_FMT_RGB565, payload_bytes, crc);
+        enuma_autotest_snap_hdr_encode(&hdr, wire_hdr);
+        if (tx_write_all(c, wire_hdr, sizeof(wire_hdr)) != 0) {
+            rdr.release();
+            return;
+        }
+        // Pass 2: stream downsampled rows over bulk IN.
+        for (uint32_t ry = 0u; ry < out_h; ++ry) {
+            const uint64_t row_off = static_cast<uint64_t>(ry * 4u) * static_cast<uint64_t>(stride);
+            if (!rdr.read_range(row_off, g_snap_row_bgra, stride))
+                break;
+            (void)enuma_autotest_downsample_bgra_to_rgb565_row(
+                g_snap_row_bgra, w, stride, g_snap_row_rgb565, 640u);
+            if (tx_write_all(c, reinterpret_cast<const uint8_t *>(g_snap_row_rgb565), out_stride) != 0)
+                break;
+        }
+    } else {
+        const uint32_t payload_bytes = stride * h;
+        uint32_t crc = 0u;
+        for (uint32_t y = 0u; y < h; ++y) {
+            const uint64_t row_off = static_cast<uint64_t>(y) * static_cast<uint64_t>(stride);
+            if (!rdr.read_range(row_off, g_snap_row_bgra, stride)) {
+                rdr.release();
+                (void)tx_write_str(c, "ERR_SNAP_READ\n");
+                return;
+            }
+            crc = enuma_autotest_crc32_update(crc, g_snap_row_bgra, stride);
+        }
+        struct enuma_snap_hdr hdr;
+        uint8_t wire_hdr[32];
+        enuma_autotest_snap_hdr_init(&hdr, w, h, stride,
+                                     ENUMA_SNAP_FMT_BGRA8888, payload_bytes, crc);
+        enuma_autotest_snap_hdr_encode(&hdr, wire_hdr);
+        if (tx_write_all(c, wire_hdr, sizeof(wire_hdr)) != 0) {
+            rdr.release();
+            return;
+        }
+        for (uint32_t y = 0u; y < h; ++y) {
+            const uint64_t row_off = static_cast<uint64_t>(y) * static_cast<uint64_t>(stride);
+            if (!rdr.read_range(row_off, g_snap_row_bgra, stride))
+                break;
+            if (tx_write_all(c, g_snap_row_bgra, stride) != 0)
+                break;
+        }
+    }
+    rdr.release();
+}
+
+static void handle_ls_cmd(UsbCdcContext *c, const char *args)
+{
+    char path[512];
+    const char *p = args;
+    if (!parse_word_token(&p, path, sizeof(path))) {
+        (void)tx_write_str(c, "ERR_LS_USAGE\n");
+        return;
+    }
+    if (!enuma_autotest_path_allowed(path)) {
+        (void)tx_write_str(c, "ERR_PATH_DENIED\n");
+        return;
+    }
+    vfs_context_t ctx = vfs_context_current();
+    if (!ctx) {
+        (void)tx_write_str(c, "ERR_LS_NO_CTX\n");
+        return;
+    }
+    vnode_t vp = NULLVP;
+    const errno_t err = vnode_lookup(path, 0, &vp, ctx);
+    if (err != 0 || vp == NULLVP) {
+        char line[96];
+        snprintf(line, sizeof(line), "ERR_LS_LOOKUP rc=%d\n", err);
+        (void)tx_write_str(c, line);
+        return;
+    }
+    if (vnode_vtype(vp) != VDIR) {
+        (void)vnode_put(vp);
+        (void)tx_write_str(c, "ERR_LS_NOT_DIR\n");
+        return;
+    }
+
+    uio_t uio = uio_create(1, 0, UIO_SYSSPACE, UIO_READ);
+    if (!uio) {
+        (void)vnode_put(vp);
+        (void)tx_write_str(c, "ERR_LS_UIO\n");
+        return;
+    }
+
+    off_t dir_off = 0;
+    int eofflag = 0;
+    for (unsigned iter = 0u; iter < 256u && !eofflag; ++iter) {
+        uio_reset(uio, dir_off, UIO_SYSSPACE, UIO_READ);
+        (void)uio_addiov(uio, CAST_USER_ADDR_T(g_vfs_buf), sizeof(g_vfs_buf));
+        int numdirent = 0;
+        const errno_t rerr = VNOP_READDIR(vp, uio, 0, &eofflag, &numdirent, ctx);
+        if (rerr != 0)
+            break;
+        const size_t got = sizeof(g_vfs_buf) - static_cast<size_t>(uio_resid(uio));
+        dir_off = uio_offset(uio);
+        if (got == 0u)
+            break;
+        size_t pos = 0u;
+        while (pos + 8u <= got) {
+            const struct dirent *de = reinterpret_cast<const struct dirent *>(g_vfs_buf + pos);
+            if (de->d_reclen < 8u || pos + de->d_reclen > got)
+                break;
+            if (de->d_ino != 0u && de->d_namlen > 0u) {
+                char name[260];
+                size_t nlen = de->d_namlen;
+                if (nlen > 255u) nlen = 255u;
+                memcpy(name, de->d_name, nlen);
+                name[nlen] = '\n';
+                name[nlen + 1u] = '\0';
+                if (tx_write_all(c, reinterpret_cast<const uint8_t *>(name), nlen + 1u) != 0) {
+                    eofflag = 1;
+                    break;
+                }
+            }
+            pos += de->d_reclen;
+        }
+    }
+    uio_free(uio);
+    (void)vnode_put(vp);
+    (void)tx_write_str(c, "LS_END\n");
+}
+
+static int tx_write_base64_lines(UsbCdcContext *c, const uint8_t *data, size_t len)
+{
+    static const char kB64[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    char line[80];
+    size_t col = 0u;
+    size_t i = 0u;
+    while (i < len) {
+        const uint32_t b0 = data[i++];
+        const bool has1 = (i < len);
+        const uint32_t b1 = has1 ? data[i++] : 0u;
+        const bool has2 = (i < len);
+        const uint32_t b2 = has2 ? data[i++] : 0u;
+        const uint32_t triple = (b0 << 16) | (b1 << 8) | b2;
+        line[col++] = kB64[(triple >> 18) & 0x3Fu];
+        line[col++] = kB64[(triple >> 12) & 0x3Fu];
+        line[col++] = has1 ? kB64[(triple >> 6) & 0x3Fu] : '=';
+        line[col++] = has2 ? kB64[triple & 0x3Fu] : '=';
+        if (col >= 76u) {
+            line[col++] = '\n';
+            if (tx_write_all(c, reinterpret_cast<const uint8_t *>(line), col) != 0)
+                return -1;
+            col = 0u;
+        }
+    }
+    if (col > 0u) {
+        line[col++] = '\n';
+        if (tx_write_all(c, reinterpret_cast<const uint8_t *>(line), col) != 0)
+            return -1;
+    }
+    return 0;
+}
+
+static void handle_cat_cmd(UsbCdcContext *c, const char *args)
+{
+    char path[512];
+    int64_t offset = 0;
+    int64_t req_len = 4096;
+    const char *p = args;
+    if (!parse_word_token(&p, path, sizeof(path))) {
+        (void)tx_write_str(c, "CAT_ERR usage\n");
+        return;
+    }
+    if (*skip_spaces(p) != '\0') {
+        if (!parse_i64_token(&p, &offset) || offset < 0) {
+            (void)tx_write_str(c, "CAT_ERR bad_offset\n");
+            return;
+        }
+        if (*skip_spaces(p) != '\0') {
+            if (!parse_i64_token(&p, &req_len)) {
+                (void)tx_write_str(c, "CAT_ERR bad_len\n");
+                return;
+            }
+        }
+    }
+    if (!enuma_autotest_path_allowed(path)) {
+        (void)tx_write_str(c, "ERR_PATH_DENIED\n");
+        return;
+    }
+    if (req_len < 1) req_len = 1;
+    if (req_len > 4096) req_len = 4096;
+
+    vfs_context_t ctx = vfs_context_current();
+    if (!ctx) {
+        (void)tx_write_str(c, "CAT_ERR no_ctx\n");
+        return;
+    }
+    vnode_t vp = NULLVP;
+    const errno_t err = vnode_lookup(path, 0, &vp, ctx);
+    if (err != 0 || vp == NULLVP) {
+        char line[96];
+        snprintf(line, sizeof(line), "CAT_ERR lookup=%d\n", err);
+        (void)tx_write_str(c, line);
+        return;
+    }
+    if (vnode_vtype(vp) != VREG) {
+        (void)vnode_put(vp);
+        (void)tx_write_str(c, "CAT_ERR not_reg\n");
+        return;
+    }
+    int resid = static_cast<int>(req_len);
+    const int rerr = vn_rdwr(UIO_READ, vp, reinterpret_cast<caddr_t>(g_vfs_buf),
+                             static_cast<int>(req_len), static_cast<off_t>(offset),
+                             UIO_SYSSPACE, IO_NOAUTH, vfs_context_ucred(ctx),
+                             &resid, vfs_context_proc(ctx));
+    (void)vnode_put(vp);
+    if (rerr != 0) {
+        char line[96];
+        snprintf(line, sizeof(line), "CAT_ERR read=%d\n", rerr);
+        (void)tx_write_str(c, line);
+        return;
+    }
+    const size_t got = (resid >= 0 && resid <= req_len)
+        ? static_cast<size_t>(req_len - resid) : 0u;
+    const uint32_t eof = (got < static_cast<size_t>(req_len)) ? 1u : 0u;
+    const uint32_t crc = enuma_autotest_crc32(g_vfs_buf, got);
+    char hdr[128];
+    snprintf(hdr, sizeof(hdr), "CAT_OK off=%llu len=%u eof=%u crc=%08x\n",
+             static_cast<unsigned long long>(offset), static_cast<unsigned>(got), eof, crc);
+    if (tx_write_str(c, hdr) != 0)
+        return;
+    if (got > 0u && tx_write_base64_lines(c, g_vfs_buf, got) != 0)
+        return;
+    (void)tx_write_str(c, "CAT_END\n");
+}
+
+static void handle_klog_cmd(UsbCdcContext *c, const char *args)
+{
+    int64_t want = 16384;
+    const char *p = args;
+    if (*skip_spaces(p) != '\0') {
+        if (!parse_i64_token(&p, &want)) {
+            (void)tx_write_str(c, "ERR_KLOG_USAGE\n");
+            return;
+        }
+    }
+    if (want < 256) want = 256;
+    if (want > 32768) want = 32768;
+
+    struct msgbuf *mb = (&msgbufp) ? msgbufp : nullptr;
+    if (!mb || mb->msg_magic != MSG_MAGIC || mb->msg_size <= 0 || !mb->msg_bufc) {
+        (void)tx_write_str(c, "KLOG_OK len=0\n\nKLOG_END\n");
+        return;
+    }
+    const uint32_t sz = static_cast<uint32_t>(mb->msg_size);
+    uint32_t bufx = static_cast<uint32_t>(mb->msg_bufx);
+    if (bufx >= sz) bufx %= sz;
+    uint32_t span = static_cast<uint32_t>(want);
+    if (span > sz) span = sz;
+    const uint32_t start = (bufx + sz - span) % sz;
+    const char *ring = mb->msg_bufc;
+
+    // Pass 1: count non-NUL bytes in snapshot window.
+    uint32_t out_len = 0u;
+    for (uint32_t i = 0u; i < span; ++i) {
+        if (ring[(start + i) % sz] != '\0')
+            ++out_len;
+    }
+    char hdr[64];
+    snprintf(hdr, sizeof(hdr), "KLOG_OK len=%u\n", out_len);
+    if (tx_write_str(c, hdr) != 0)
+        return;
+
+    // Pass 2: stream non-NUL bytes in 512-byte chunks without modifying msgbufp.
+    uint8_t chunk[512];
+    size_t clen = 0u;
+    for (uint32_t i = 0u; i < span; ++i) {
+        const char ch = ring[(start + i) % sz];
+        if (ch == '\0')
+            continue;
+        chunk[clen++] = static_cast<uint8_t>(ch);
+        if (clen == sizeof(chunk)) {
+            if (tx_write_all(c, chunk, clen) != 0)
+                return;
+            clen = 0u;
+        }
+    }
+    if (clen > 0u && tx_write_all(c, chunk, clen) != 0)
+        return;
+    (void)tx_write_str(c, "\nKLOG_END\n");
+}
+
+static void handle_trace_dump_cmd(UsbCdcContext *c)
+{
+    struct enuma_trace_header hdr;
+    enuma_trace_get_header(&hdr);
+    char line[160];
+    snprintf(line, sizeof(line), "TRACE_HDR numer=%llu denom=%llu count=%u dropped=%llu\n",
+             static_cast<unsigned long long>(hdr.timebase_numer),
+             static_cast<unsigned long long>(hdr.timebase_denom),
+             hdr.available,
+             static_cast<unsigned long long>(hdr.dropped));
+    if (tx_write_str(c, line) != 0)
+        return;
+    struct enuma_trace_event batch[64];
+    uint32_t off = 0u;
+    while (off < hdr.available) {
+        const uint32_t got = enuma_trace_read_chunk(off, batch, 64u, nullptr);
+        if (got == 0u)
+            break;
+        for (uint32_t i = 0u; i < got; ++i) {
+            const char ph = (batch[i].flags >= 32u && batch[i].flags < 127u)
+                ? static_cast<char>(batch[i].flags) : 'i';
+            snprintf(line, sizeof(line), "E %llu %u %u %c %u %u\n",
+                     static_cast<unsigned long long>(batch[i].ts),
+                     static_cast<unsigned>(batch[i].cat),
+                     static_cast<unsigned>(batch[i].ev),
+                     ph,
+                     batch[i].arg0,
+                     batch[i].arg1);
+            if (tx_write_str(c, line) != 0)
+                return;
+        }
+        off += got;
+    }
+    (void)tx_write_str(c, "TRACE_END\n");
+}
+
 static void handle_command(UsbCdcContext *c, const char *cmd)
 {
     if (strcmp(cmd, "ping") == 0) {
@@ -1222,6 +1932,36 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
             tx_enqueue_str(c, "ERR rtc-set failed\r\n");
         }
         tx_enqueue_str(c, "=== END RTC-SET ===\r\n");
+    } else if (strncmp(cmd, "tap ", 4u) == 0) {
+        handle_tap_cmd(c, cmd + 4);
+    } else if (strncmp(cmd, "swipe ", 6u) == 0) {
+        handle_swipe_cmd(c, cmd + 6);
+    } else if (strncmp(cmd, "key ", 4u) == 0) {
+        handle_key_cmd(c, cmd + 4);
+    } else if (strcmp(cmd, "snap") == 0) {
+        handle_snap_cmd(c, "");
+    } else if (strncmp(cmd, "snap ", 5u) == 0) {
+        handle_snap_cmd(c, cmd + 5);
+    } else if (strncmp(cmd, "ls ", 3u) == 0) {
+        handle_ls_cmd(c, cmd + 3);
+    } else if (strncmp(cmd, "cat ", 4u) == 0) {
+        handle_cat_cmd(c, cmd + 4);
+    } else if (strcmp(cmd, "klog") == 0) {
+        handle_klog_cmd(c, "");
+    } else if (strncmp(cmd, "klog ", 5u) == 0) {
+        handle_klog_cmd(c, cmd + 5);
+    } else if (strcmp(cmd, "trace-start") == 0) {
+        mach_timebase_info_data_t tb = {1u, 1u};
+        clock_timebase_info(&tb);
+        enuma_trace_start(tb.numer, tb.denom);
+        char line[96];
+        snprintf(line, sizeof(line), "TRACE_STARTED numer=%u denom=%u\n", tb.numer, tb.denom);
+        (void)tx_write_str(c, line);
+    } else if (strcmp(cmd, "trace-stop") == 0) {
+        enuma_trace_stop();
+        (void)tx_write_str(c, "TRACE_STOPPED\n");
+    } else if (strcmp(cmd, "trace-dump") == 0) {
+        handle_trace_dump_cmd(c);
     } else if (strcmp(cmd, "fastboot") == 0 || strcmp(cmd, "reboot-fastboot") == 0 ||
                strcmp(cmd, "reboot bootloader") == 0) {
         tx_enqueue_str(c, "OK reboot-fastboot\r\n");
@@ -1230,7 +1970,7 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
         tx_enqueue_str(c, "OK reboot\r\n");
         c->reboot_action = 1u;
     } else if (strcmp(cmd, "help") == 0) {
-        tx_enqueue_str(c, "commands: ping | status | dpu | fps | fps-reset | gpu | wifi | bb | audio | audio-retry | audio-tone | rtc | rtc-set <epoch> | fw-open | fw-hex | fw-close | temp | crash | fastboot | reboot-fastboot | reboot | help\r\n");
+        tx_enqueue_str(c, "commands: ping | status | dpu | fps | fps-reset | gpu | wifi | bb | audio | audio-retry | audio-tone | rtc | rtc-set <epoch> | tap | swipe | key | snap [preview|full] | ls | cat | klog | trace-start | trace-stop | trace-dump | fw-open | fw-hex | fw-close | temp | crash | fastboot | reboot-fastboot | reboot | help\r\n");
     } else if (cmd[0] != '\0') {
         tx_enqueue_str(c, "unknown command (try: ping, status, dpu, fastboot, reboot, help)\r\n");
     }
@@ -1243,9 +1983,8 @@ static void usb_vendor_cb(void *ctx, uint8_t req, uint16_t val, uint16_t)
         c->reboot_action = static_cast<uint32_t>(val);
 }
 
-static void usb_rx_cb(void *ctx, const uint8_t *data, size_t len)
+static void process_rx_bytes(UsbCdcContext *c, const uint8_t *data, size_t len)
 {
-    auto *c = static_cast<UsbCdcContext *>(ctx);
     for (size_t i = 0; i < len; ++i) {
         const char ch = static_cast<char>(data[i]);
         if (ch == '\r' || ch == '\n') {
@@ -1306,7 +2045,7 @@ static void usb_cdc_worker(void *, wait_result_t)
         .memory_barrier = usb_mb,
         .dma_alloc = usb_dma_alloc,
         .dma_free = usb_dma_free,
-        .rx_cb = usb_rx_cb,
+        .rx_cb = nullptr,
         .dma_clean = usb_dma_clean,
         .dma_inv = usb_dma_inv,
         .vendor_cb = usb_vendor_cb,
@@ -1331,6 +2070,12 @@ static void usb_cdc_worker(void *, wait_result_t)
     bool greeted = false;
     for (;;) {
         (void)sm8250_dwc3_poll(&g_ctx.dev);
+        {
+            uint8_t rx_chunk[128];
+            size_t got = 0u;
+            while ((got = sm8250_dwc3_bulk_rx_read(&g_ctx.dev, rx_chunk, sizeof(rx_chunk))) > 0u)
+                process_rx_bytes(&g_ctx, rx_chunk, got);
+        }
         if (g_ctx.dev.configuration && g_ctx.dev.dtr) {
             if (!greeted) {
                 greeted = true;

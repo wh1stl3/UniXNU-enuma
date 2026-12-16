@@ -14,9 +14,12 @@
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
+#include <mach/mach_time.h>
 #include <pexpert/pexpert.h>
 #include <stdint.h>
 #include <string.h>
+
+#include "EnumaFrameTrace.h"
 
 extern "C" volatile uint32_t native_ufs_dpu_state = 0u;
 extern "C" volatile uint32_t enuma_dpu_smmu_diag[6] = {0u, 0u, 0u, 0u, 0u, 0u};
@@ -56,6 +59,9 @@ struct DpuSmmuCtx {
 };
 
 static DpuSmmuCtx g_dpu;
+static volatile uint32_t g_last_seq = 0u;
+static volatile uint32_t g_last_slot = 0u;
+static volatile uint32_t g_last_count = 0u;
 
 static inline uint32_t rd32(uint32_t off)
 {
@@ -258,6 +264,9 @@ extern "C" uint32_t native_ufs_dpu_map(unsigned slot, const uint64_t *pages, uns
     if (!g_dpu.ready || slot >= kNumSlots || !pages || count == 0u || count > kPagesPerSlot)
         return 0u;
 
+    const uint32_t seq = __atomic_load_n(&g_last_seq, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_last_seq, seq + 1u, __ATOMIC_RELEASE);
+
     uint64_t *l3Slot = g_dpu.ptVa + (2u + slot * kL3PerSlot) * 512u;
     for (unsigned i = 0; i < count; ++i)
         l3Slot[i] = (pages[i] & kPaMask) | kDescAf | kDescShOut | kDescAttr0 | kDescPage;
@@ -266,5 +275,74 @@ extern "C" uint32_t native_ufs_dpu_map(unsigned slot, const uint64_t *pages, uns
 
     cleanRange(l3Slot, kPagesPerSlot * sizeof(uint64_t));
     tlbiSync();
+
+    __atomic_store_n(&g_last_slot, slot, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_last_count, count, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_last_seq, seq + 2u, __ATOMIC_RELEASE);
+
+    if (enuma_trace_is_enabled()) {
+        enuma_trace_record(ENUMA_TRACE_CAT_DPU, ENUMA_TRACE_EV_DPU_SWAP,
+                           ENUMA_TRACE_PHASE_INSTANT, mach_absolute_time(),
+                           slot, count);
+    }
     return kSlotIovaBase + slot * kSlotStride;
+}
+
+extern "C" int enuma_dpu_snapshot_get_pages(uint64_t *out_pas, uint32_t max_pages,
+                                            uint32_t *out_count, uint32_t *out_w,
+                                            uint32_t *out_h, uint32_t *out_stride)
+{
+    if (!out_pas || max_pages == 0u || !out_count || !out_w || !out_h || !out_stride)
+        return -1;
+
+    uint32_t w = static_cast<uint32_t>(PE_state.video.v_width);
+    uint32_t h = static_cast<uint32_t>(PE_state.video.v_height);
+    uint32_t stride = static_cast<uint32_t>(PE_state.video.v_rowBytes);
+    if (w == 0u || h == 0u || stride < w * 4u) {
+        w = 1600u;
+        h = 2560u;
+        stride = 6400u;
+    }
+    *out_w = w;
+    *out_h = h;
+    *out_stride = stride;
+
+    if (g_dpu.ready && g_dpu.ptVa && __atomic_load_n(&g_last_count, __ATOMIC_ACQUIRE) > 0u) {
+        for (unsigned attempt = 0u; attempt < 8u; ++attempt) {
+            const uint32_t s1 = __atomic_load_n(&g_last_seq, __ATOMIC_ACQUIRE);
+            if (s1 & 1u) {
+                IODelay(5u);
+                continue;
+            }
+            const uint32_t slot = __atomic_load_n(&g_last_slot, __ATOMIC_RELAXED);
+            const uint32_t cnt = __atomic_load_n(&g_last_count, __ATOMIC_RELAXED);
+            if (slot >= kNumSlots || cnt == 0u)
+                break;
+            const uint32_t n = (cnt > max_pages) ? max_pages : cnt;
+            const uint64_t *l3Slot = g_dpu.ptVa + (2u + slot * kL3PerSlot) * 512u;
+            for (uint32_t i = 0u; i < n; ++i)
+                out_pas[i] = l3Slot[i] & kPaMask;
+            __asm__ volatile("dmb ishld" ::: "memory");
+            const uint32_t s2 = __atomic_load_n(&g_last_seq, __ATOMIC_ACQUIRE);
+            if (s1 == s2) {
+                *out_count = n;
+                return 0;
+            }
+        }
+    }
+
+    // Fallback to contiguous UEFI GOP / PE_state.video framebuffer physical pages.
+    const uint64_t base_pa = static_cast<uint64_t>(PE_state.video.v_baseAddr) & ~0xFFFULL;
+    if (base_pa == 0ULL) {
+        *out_count = 0u;
+        return -1;
+    }
+    const uint64_t total_bytes = static_cast<uint64_t>(stride) * static_cast<uint64_t>(h);
+    uint32_t pages = static_cast<uint32_t>((total_bytes + 4095ULL) / 4096ULL);
+    if (pages > max_pages)
+        pages = max_pages;
+    for (uint32_t i = 0u; i < pages; ++i)
+        out_pas[i] = base_pa + static_cast<uint64_t>(i) * 4096ULL;
+    *out_count = pages;
+    return 0;
 }

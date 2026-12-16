@@ -3436,6 +3436,10 @@
           "kind": "source"
         },
         {
+          "path": "package/usb/EnumaFrameTrace.h",
+          "kind": "source"
+        },
+        {
           "path": "/mnt/d/Code/PortingiOS/UniXNU/drivers/QcomGeniSpi/GeniSpi.c",
           "kind": "source"
         },
@@ -4339,6 +4343,22 @@
         },
         {
           "path": "package/usb/Sm8250Dwc3.c",
+          "kind": "source"
+        },
+        {
+          "path": "package/usb/EnumaFrameTrace.h",
+          "kind": "source"
+        },
+        {
+          "path": "package/usb/EnumaFrameTrace.c",
+          "kind": "source"
+        },
+        {
+          "path": "package/usb/EnumaAutotestCore.h",
+          "kind": "source"
+        },
+        {
+          "path": "package/usb/EnumaAutotestCore.c",
           "kind": "source"
         },
         {

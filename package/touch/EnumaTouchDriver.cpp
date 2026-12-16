@@ -5,10 +5,12 @@
 #include <IOKit/IOMemoryDescriptor.h>
 #include <kern/clock.h>
 #include <kern/thread.h>
+#include <mach/mach_time.h>
 #include <stdint.h>
 #include <string.h>
 
 extern "C" {
+#include "EnumaFrameTrace.h"
 #include "EnumaGeniI2c.h"
 #include "GeniSpi.h"
 #include "Nvt36523.h"
@@ -164,6 +166,55 @@ static void publish_contacts(const struct nvt36523_contact *contacts, unsigned c
     void (*fn)(void *) = __atomic_load_n(&g_touch_sink, __ATOMIC_ACQUIRE);
     void *ctx = __atomic_load_n(&g_touch_sink_ctx, __ATOMIC_ACQUIRE);
     if (fn) fn(ctx);
+}
+
+extern "C" int enuma_touch_inject_point(int x_px, int y_px, int down)
+{
+    if (x_px < 0) x_px = 0;
+    else if (x_px > 2559) x_px = 2559;
+    if (y_px < 0) y_px = 0;
+    else if (y_px > 1599) y_px = 1599;
+
+    // NativeHidInput expects X in [0, NVT36523_HID_X_MAX-1] (long axis 30480)
+    // and Y in [0, NVT36523_HID_Y_MAX-1] (short axis 20320).
+    const int hid_x = static_cast<int>(
+        (static_cast<uint64_t>(x_px) * static_cast<uint64_t>(kHidMaxX)) / 2559ULL);
+    const int hid_y = static_cast<int>(
+        (static_cast<uint64_t>(y_px) * static_cast<uint64_t>(kHidMaxY)) / 1599ULL);
+
+    uint32_t seq = native_touch_seq;
+    native_touch_seq = seq + 1u;
+    __asm__ volatile("dmb ish" ::: "memory");
+    native_touch_ids[0] = 0;
+    native_touch_xs[0] = hid_x;
+    native_touch_ys[0] = hid_y;
+    native_touch_count = down ? 1u : 0u;
+    __asm__ volatile("dmb ish" ::: "memory");
+    native_touch_seq = seq + 2u;
+
+    __atomic_store_n(&enuma_last_touch_ns, touch_now_ns(), __ATOMIC_RELEASE);
+    if (down) {
+        if (&enuma_cpufreq_kick) enuma_cpufreq_kick();
+        if (&enuma_gpu_dcvs_kick) enuma_gpu_dcvs_kick();
+    }
+    enuma_touch_diag[4] = enuma_touch_diag[4] + 1u;
+    enuma_touch_diag[5] = down
+        ? ((static_cast<uint32_t>(hid_x) << 16) | (static_cast<uint32_t>(hid_y) & 0xFFFFu))
+        : 0u;
+
+    void (*fn)(void *) = __atomic_load_n(&g_touch_sink, __ATOMIC_ACQUIRE);
+    void *ctx = __atomic_load_n(&g_touch_sink_ctx, __ATOMIC_ACQUIRE);
+    if (fn) fn(ctx);
+
+    if (enuma_trace_is_enabled()) {
+        enuma_trace_record(ENUMA_TRACE_CAT_TOUCH,
+                           down ? ENUMA_TRACE_EV_TOUCH_DOWN : ENUMA_TRACE_EV_TOUCH_UP,
+                           ENUMA_TRACE_PHASE_INSTANT,
+                           mach_absolute_time(),
+                           static_cast<uint32_t>(x_px),
+                           static_cast<uint32_t>(y_px));
+    }
+    return 0;
 }
 
 static bool contacts_equal(const struct nvt36523_contact *a, unsigned na,
@@ -416,6 +467,19 @@ static void touch_worker(void *, wait_result_t)
                     last_active_ns = touch_now_ns();
                     // Zero-movement deduplication: skip identical reports, always send down/up/move.
                     if (!contacts_equal(cur, count, prev, prev_count)) {
+                        if (enuma_trace_is_enabled()) {
+                            const uint8_t ev = (count > 0u && prev_count == 0u)
+                                ? ENUMA_TRACE_EV_TOUCH_DOWN
+                                : (count == 0u && prev_count > 0u)
+                                    ? ENUMA_TRACE_EV_TOUCH_UP
+                                    : ENUMA_TRACE_EV_TOUCH_MOVE;
+                            enuma_trace_record(ENUMA_TRACE_CAT_TOUCH,
+                                               ev,
+                                               ENUMA_TRACE_PHASE_INSTANT,
+                                               mach_absolute_time(),
+                                               count > 0u ? static_cast<uint32_t>(cur[0].x) : 0u,
+                                               count > 0u ? static_cast<uint32_t>(cur[0].y) : 0u);
+                        }
                         publish_contacts(cur, count);
                         if (count > 0u)
                             memcpy(prev, cur, count * sizeof(cur[0]));

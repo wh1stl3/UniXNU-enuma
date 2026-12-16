@@ -15,8 +15,10 @@
 #include <kern/clock.h>
 #include <kern/sched_prim.h>
 #include <kern/thread.h>
+#include <mach/mach_time.h>
 #include <pexpert/pexpert.h>
 #include <stdint.h>
+#include "EnumaFrameTrace.h"
 #include "EnumaThermal.h"
 
 static int g_cpufreq_wait_evt = 0;
@@ -167,8 +169,14 @@ static void epss_set_perf_idx(struct epss_domain *dom, uint32_t idx, uint32_t ta
         return;
     epss_wr32(dom->base, EPSS_REG_PERF_STATE, target);
     dom->cur_idx = target;
-    if (idx < EPSS_NUM_DOMAINS)
+    if (idx < EPSS_NUM_DOMAINS) {
         enuma_cpufreq_mhz[idx] = dom->freq_khz[dom->cur_idx] / 1000u;
+        if (enuma_trace_is_enabled()) {
+            const uint8_t ev = static_cast<uint8_t>(ENUMA_TRACE_EV_CPU_FREQ_C0 + idx);
+            enuma_trace_record(ENUMA_TRACE_CAT_CPU, ev, ENUMA_TRACE_PHASE_COUNTER,
+                               mach_absolute_time(), dom->freq_khz[dom->cur_idx], dom->cur_idx);
+        }
+    }
 }
 
 static uint32_t compute_cluster_target(uint32_t rows, uint32_t floor_pct,

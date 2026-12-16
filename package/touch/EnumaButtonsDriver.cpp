@@ -51,11 +51,37 @@ static uint32_t btn_uptime_ms()
 
 static void (*g_btn_sink)(void *, uint32_t) = nullptr;
 static void *g_btn_sink_ctx = nullptr;
+static volatile uint32_t g_injected_btn_mask = 0u;
+static volatile uint32_t g_hw_btn_mask = 0u;
 
 extern "C" void native_buttons_set_sink(void (*fn)(void *, uint32_t), void *ctx)
 {
     __atomic_store_n(&g_btn_sink_ctx, ctx, __ATOMIC_RELEASE);
     __atomic_store_n(&g_btn_sink, fn, __ATOMIC_RELEASE);
+}
+
+extern "C" int enuma_buttons_inject_key(int key, int down)
+{
+    uint32_t bit = 0u;
+    if (key == 1) bit = HID_BTN_POWER;
+    else if (key == 2) bit = HID_BTN_VOL_UP;
+    else if (key == 3) bit = HID_BTN_VOL_DOWN;
+    else return -1;
+
+    if (down)
+        __atomic_fetch_or(&g_injected_btn_mask, bit, __ATOMIC_RELEASE);
+    else
+        __atomic_fetch_and(&g_injected_btn_mask, ~bit, __ATOMIC_RELEASE);
+
+    const uint32_t mask = __atomic_load_n(&g_hw_btn_mask, __ATOMIC_ACQUIRE) |
+                          __atomic_load_n(&g_injected_btn_mask, __ATOMIC_ACQUIRE);
+    __atomic_fetch_add(&enuma_btn_diag[0], 1u, __ATOMIC_RELAXED);
+    __atomic_store_n(&enuma_btn_diag[1], mask, __ATOMIC_RELAXED);
+    __atomic_store_n(&enuma_btn_diag[2], btn_uptime_ms(), __ATOMIC_RELAXED);
+    void (*fn)(void *, uint32_t) = __atomic_load_n(&g_btn_sink, __ATOMIC_ACQUIRE);
+    void *ctx = __atomic_load_n(&g_btn_sink_ctx, __ATOMIC_ACQUIRE);
+    if (fn) fn(ctx, mask);
+    return 0;
 }
 
 static inline uint32_t spmi_rd32(void *base, uint32_t off)
@@ -213,16 +239,19 @@ static void buttons_worker(void *, wait_result_t)
         }
         if (next_mask != reported_mask) {
             reported_mask = next_mask;
+            __atomic_store_n(&g_hw_btn_mask, reported_mask, __ATOMIC_RELEASE);
+            const uint32_t out_mask = reported_mask |
+                                      __atomic_load_n(&g_injected_btn_mask, __ATOMIC_ACQUIRE);
             __atomic_fetch_add(&enuma_btn_diag[0], 1u, __ATOMIC_RELAXED);
-            __atomic_store_n(&enuma_btn_diag[1], reported_mask, __ATOMIC_RELAXED);
+            __atomic_store_n(&enuma_btn_diag[1], out_mask, __ATOMIC_RELAXED);
             __atomic_store_n(&enuma_btn_diag[2], btn_uptime_ms(), __ATOMIC_RELAXED);
             void (*fn)(void *, uint32_t) = __atomic_load_n(&g_btn_sink, __ATOMIC_ACQUIRE);
             void *ctx = __atomic_load_n(&g_btn_sink_ctx, __ATOMIC_ACQUIRE);
 #if !defined(ENUMA_DIAG_LEVEL) || ENUMA_DIAG_LEVEL >= 2
             printf("enuma buttons: mask=0x%x raw=0x%x pon=0x%02x volup=0x%02x sink=%d\n",
-                   reported_mask, raw_mask, pon_val, volup_val, fn != nullptr ? 1 : 0);
+                   out_mask, raw_mask, pon_val, volup_val, fn != nullptr ? 1 : 0);
 #endif
-            if (fn) fn(ctx, reported_mask);
+            if (fn) fn(ctx, out_mask);
         }
         IOSleep(ENUMA_BTN_POLL_MS);
     }

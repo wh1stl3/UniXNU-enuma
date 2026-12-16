@@ -560,6 +560,7 @@ def build_hid(prelink, output, record):
     shutil.copyfile(geni_dir / "GeniSpi.h", out / "GeniSpi.h")
     shutil.copyfile(touch_dir / "Nvt36523.h", out / "Nvt36523.h")
     shutil.copyfile(DEVICE / "package/power/EnumaGeniI2c.h", out / "EnumaGeniI2c.h")
+    shutil.copyfile(DEVICE / "package/usb/EnumaFrameTrace.h", out / "EnumaFrameTrace.h")
     def call(tag, argv, cwd):
         return run("hid-" + tag, argv, cwd, output)
     obj = out / "NativeHidInput.o"
@@ -829,6 +830,8 @@ def build_board(output, record):
     shutil.copyfile(power_dir / "Pm8150bPdPhy.h", out / "Pm8150bPdPhy.h")
     shutil.copyfile(power_dir / "EnumaRtcCore.h", out / "EnumaRtcCore.h")
     shutil.copyfile(usb_dir / "Sm8250Dwc3.h", out / "Sm8250Dwc3.h")
+    shutil.copyfile(usb_dir / "EnumaFrameTrace.h", out / "EnumaFrameTrace.h")
+    shutil.copyfile(usb_dir / "EnumaAutotestCore.h", out / "EnumaAutotestCore.h")
     shutil.copyfile(wifi_dir / "Sm8250Pcie.h", out / "Sm8250Pcie.h")
     shutil.copyfile(wifi_dir / "Qca6390Wifi.h", out / "Qca6390Wifi.h")
     shutil.copyfile(wifi_dir / "EnumaWifiNet.h", out / "EnumaWifiNet.h")
@@ -900,6 +903,8 @@ def build_board(output, record):
     compile_c(record, power_dir / "Pm8150bPdPhy.c", out / "Pm8150bPdPhy.o", (out,), call)
     compile_c(record, power_dir / "EnumaRtcCore.c", out / "EnumaRtcCore.o", (out,), call)
     compile_c(record, usb_dir / "Sm8250Dwc3.c", out / "Sm8250Dwc3.o", (out,), call)
+    compile_c(record, usb_dir / "EnumaFrameTrace.c", out / "EnumaFrameTrace.o", (out,), call)
+    compile_c(record, usb_dir / "EnumaAutotestCore.c", out / "EnumaAutotestCore.o", (out,), call)
     compile_c(record, wifi_dir / "Sm8250Pcie.c", out / "Sm8250Pcie.o", (out,), call)
     compile_c(record, wifi_dir / "Qca6390Wifi.c", out / "Qca6390Wifi.o", (out,), call)
     compile_c(record, audio_dir / "Cs35l41Amp.c", out / "Cs35l41Amp.o", (out,), call)
@@ -954,6 +959,7 @@ def build_board(output, record):
                           out / "EnumaCameraDriver.o", out / "Pm8008Regulator.o",
                           out / "Sm8250Camss.o", out / "EnumaCameraSensor.o",
                           out / "EnumaGeniI2c.o", out / "Sm8250Dwc3.o",
+                          out / "EnumaFrameTrace.o", out / "EnumaAutotestCore.o",
                           out / "Sm8250Pcie.o", out / "Qca6390Wifi.o", amss_obj], output, output)
     return ()
 
