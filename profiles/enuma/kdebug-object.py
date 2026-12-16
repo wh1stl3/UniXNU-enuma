@@ -20,12 +20,26 @@ def load(name, path):
     return module
 
 
-def stage(text):
+def stage(text, diag_level=2):
     anchor = "// Support kdebug_trace(2).  64-bit arguments on K32 will get truncated\n"
     entry = ("kdebug_trace64(__unused struct proc *p, struct kdebug_trace64_args *uap,\n"
              "    __unused int32_t *retval)\n{\n")
     if text.count(anchor) != 1 or text.count(entry) != 1:
         raise ValueError("kdebug SYS 179 source anchors differ")
+    if diag_level == 0:
+        stub = (
+            '#include "bb-trace.h"\n'
+            'void\n'
+            'enuma_bb_read(struct enuma_bb_view *out)\n'
+            '{\n'
+            '\tfor (unsigned int i = 0; i < ENUMA_BB_CODES; ++i) {\n'
+            '\t\tout->first[i] = UINT64_MAX;\n'
+            '\t\tout->count[i] = 0;\n'
+            '\t}\n'
+            '\tout->n = 0;\n'
+            '}\n\n'
+        )
+        return text.replace(anchor, stub + anchor, 1)
     text = text.replace(anchor, '#include "bb-trace.inc"\n\n' + anchor, 1)
     return text.replace(entry, entry + "\tenuma_bb_observe(uap->code);\n", 1)
 
@@ -63,16 +77,18 @@ def command(headers, source, output):
     return objroot / "DEVELOPMENT_ARM64_BCM2837/bsd/DEVELOPMENT", argv
 
 
-def build(headers, output):
+def build(headers, output, diag_level=2):
     core = load("enuma_core_node", DEVICE / "scripts/enuma-core-node-20261202.py")
     output.mkdir()
     header_dir = output / "headers"
     core.unpack_headers(headers, header_dir)
     source = output / "kdebug.c"
-    source.write_text(stage(SOURCE.read_text()))
+    source.write_text(stage(SOURCE.read_text(), diag_level=diag_level))
     for name in ("bb-trace.inc", "bb-trace.h"):
         shutil.copyfile(TRACE / name, output / name)
     cwd, argv = command(header_dir, source, output / "kdebug.o")
+    if diag_level == 0:
+        argv.append("-DENUMA_DIAG_LEVEL=0")
     env = dict(os.environ)
     for name in ("CCC_OVERRIDE_OPTIONS", "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH",
                  "OBJC_INCLUDE_PATH", "SDKROOT", "IPHONEOS_DEPLOYMENT_TARGET",
@@ -86,8 +102,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--headers", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--diag-level", type=int, choices=(0, 1, 2), default=2)
     args = parser.parse_args()
-    build(args.headers.resolve(), args.output.resolve())
+    build(args.headers.resolve(), args.output.resolve(), diag_level=args.diag_level)
 
 
 if __name__ == "__main__":

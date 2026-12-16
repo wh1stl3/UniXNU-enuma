@@ -3,6 +3,7 @@
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -25,8 +26,6 @@ SEED = DEVICE / "out/apple-inputs/data.ls-dirs-20261201.dbr"
 FD = UEFI / "Build/enumaPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd"
 DTB = DEVICE / ".cache/firmware/dtb/sm8250-xiaomi-enuma.dtb"
 BOOT_BUDGET = 201326592
-# Source: UniXNU/docs/zh/devices/sirius-huajifruit.md#L69,L388-L389
-COREUI_TEXT_FIXUP = "dyld_shared_cache_arm64.11,34f3b84,979701944914d794,e0031faa4914d794"
 # Temporary diagnostic bypass: CoreServices F7 (0x187d8a9a4, Loading handler preferences)
 # bl 0x187d8d610 -> nop so lsd takes the NULL fallback ("Handler prefs NOT found, will use empty array")
 # instead of blocking on com.apple.launchservices.prefs-%p workqueue.
@@ -35,25 +34,30 @@ LS_PREFS_TEXT_FIXUP = "dyld_shared_cache_arm64.03,fde9a4,1b0b0094,1f2003d5"
 # bl dispatch_semaphore_wait(DISPATCH_TIME_FOREVER) -> nop after triggerRegistrationForContainerizedContentWithOptions:completion:
 # (return value is ignored; containerized user content is empty on seed).
 LS_CONTAINER_WAIT_TEXT_FIXUP = "dyld_shared_cache_arm64.03,f5ea30,0a470394,1f2003d5"
-# Temporary diagnostic bypass: ManagedConfiguration (0x1a32f12ec, -[MCProfileConnection(CloudConfiguration) shouldShowCloudConfigurationUI])
-# mov w0, #0; ret so SpringBoard SBSetupManager skips synchronous XPC wait on profiled migration.
-MC_CLOUD_UI_TEXT_FIXUP = "dyld_shared_cache_arm64.11,360d2ec,ffc301d1f85f03a9,00008052c0035fd6"
 # Temporary diagnostic bypass: ChronoServices (0x19477b74c, -[CHSWidgetExtensionProvider _lock_loadContentInitiallySynchronouslyIfNecessary])
-# ret (void) so SBHIconManager skips synchronous XPC wait on chronod (disabled under sheng-lite=2).
+# ret (void) so SBHIconManager skips synchronous XPC wait on chronod.
 CHS_WIDGET_SYNC_TEXT_FIXUP = "dyld_shared_cache_arm64.05,6ce374c,ff8301d1,c0035fd6"
+# Temporary diagnostic bypass: backboardd _CoreAccessoriesInitForHID & BKBootUIPresenter dispatch_sync.
+BB_COREACC_TEXT_FIXUP = "backboardd,23bcc,03cd0114,c0035fd6"
+BB_PRESENTER_TEXT_FIXUP = "backboardd,8ba08,452f0094,1f2003d5"
 KERNEL_ARGS = (
     "-v", "serial=3", "pmgr=2", "native-ufs-root=1", "sheng-pmgr=2",
     "offline-mobile-graphics-load=1", "offline-legacy-register=1", "offline-legacy-phase=4",
     "offline-legacy-gop=1", "offline-legacy-pm=1", "offline-legacy-validate=1",
     "offline-legacy-transfer=1", "offline-legacy-cpu-present=1", "sheng-vsync=120",
-    "sheng-vsync-fixed=1", "sheng-fb-gpu=1",
+    "sheng-vsync-fixed=1", "sheng-fb-gpu=1", "sheng-dpu-scanout=2", "sheng-gpu-bo-contig=64",
     "sheng-aks=1", "amfi_get_out_of_my_way=1", "sheng-disable-watchdogd=1", "sheng-lite=2", "-no_corpses",
     "sheng-no-lc=1", "enuma-cpufreq=2",
     "sheng-staged-apps=1", "sheng-touch-hid=1", "dk=0", "sheng-smp=1", "armcpu-diagnostics=1",
-    "armcpu-self-ipi=1", "boot-progress=2", "enuma-live-banner=1", "enuma-gpu=1", "trace=1", "trace_wrap=1",
-    "trace_typefilter=S0x2b8a", "text-fixup0=backboardd,23bcc,03cd0114,c0035fd6",
-    "text-fixup1=backboardd,8ba08,452f0094,1f2003d5", "sheng-data-persist=2",
+    "armcpu-self-ipi=1", "boot-progress=2", "enuma-live-banner=1", "enuma-gpu=1", "enuma-usb-cdc=1", "enuma-wifi=1",
+    "sheng-data-persist=2", "sheng-data-auto-init=1",
 )
+PERF_OMIT_KERNEL_ARGS = frozenset({
+    "enuma-live-banner=1",
+    "-v",
+    "serial=3",
+    "armcpu-diagnostics=1",
+})
 
 
 def sha(path):
@@ -118,16 +122,49 @@ def build_seeded_payload(ctx, kernel, seed):
         return seed
 
     original = devicetree.os
+    orig_write_volume = payload.write_volume
+    captured_adt = {"bytes": None}
+
+    def write_volume_with_ui_scale(stage, *args, **kwargs):
+        stage_path = Path(stage)
+        adt_file = stage_path / "EFI/UniXNU/Payloads/kernel.macho.adt"
+        if adt_file.is_file():
+            captured_adt["bytes"] = adt_file.read_bytes()
+        toml_path = stage_path / "EFI/UniXNU/unixnu.toml"
+        if toml_path.is_file():
+            text = toml_path.read_text()
+            if "\n[ui]\n" not in text and not text.startswith("[ui]\n"):
+                toml_path.write_text(text + "[ui]\nscale = 2\n")
+        return orig_write_volume(stage, *args, **kwargs)
+
     devicetree.os = SimpleNamespace(urandom=urandom)
+    payload.write_volume = write_volume_with_ui_scale
     try:
         payload.build(ctx, kernel)
     finally:
         devicetree.os = original
+        payload.write_volume = orig_write_volume
     if calls != [256]:
         raise ValueError("ADT generator did not consume the declared random seed")
+    return captured_adt["bytes"]
 
 
-def payload_step(out, kernel, audit, random_file, random_sha256):
+def run_adt_gate(adt_bytes):
+    if adt_bytes is None:
+        raise ValueError("ADT gate failure: kernel.macho.adt was not produced in payload stage")
+    gate_path = DEVICE / "scripts/validate_enuma_adt_gate.py"
+    spec = importlib.util.spec_from_file_location("validate_enuma_adt_gate", gate_path)
+    gate = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = gate
+    spec.loader.exec_module(gate)
+    gate.validate_adt_gate(
+        adt_bytes=adt_bytes,
+        dts_path=DEVICE / "dts/enuma.dts",
+        board_toml_path=BOARD,
+    )
+
+
+def payload_step(out, kernel, audit, random_file, random_sha256, diag_level=2):
     seed = random_file.read_bytes()
     if len(seed) != 256 or hashlib.sha256(seed).hexdigest() != random_sha256:
         raise ValueError("ADT random seed does not match the declared input")
@@ -136,17 +173,21 @@ def payload_step(out, kernel, audit, random_file, random_sha256):
     out.mkdir()
     ctx = context(out, "payload", kernel)
     kernel_args = list(KERNEL_ARGS)
+    if diag_level == 0:
+        kernel_args = [arg for arg in kernel_args if arg not in PERF_OMIT_KERNEL_ARGS]
     if GPU_ADDON.exists() and "sheng-gpu-addon=1" not in kernel_args:
         kernel_args.append("sheng-gpu-addon=1")
     ctx.board["payload"]["kernel_args"] = kernel_args
     text_fixups = list(ctx.board["payload"].get("text_fixups", ()))
     for fixup in (LS_PREFS_TEXT_FIXUP, LS_CONTAINER_WAIT_TEXT_FIXUP,
-                  MC_CLOUD_UI_TEXT_FIXUP, CHS_WIDGET_SYNC_TEXT_FIXUP):
+                  CHS_WIDGET_SYNC_TEXT_FIXUP, BB_COREACC_TEXT_FIXUP,
+                  BB_PRESENTER_TEXT_FIXUP):
         if fixup not in text_fixups:
             text_fixups.append(fixup)
     ctx.board["payload"]["text_fixups"] = text_fixups
     from unixnu import payload
-    build_seeded_payload(ctx, kernel, seed)
+    adt_bytes = build_seeded_payload(ctx, kernel, seed)
+    run_adt_gate(adt_bytes)
     _, image, report = payload.paths(ctx)
     shutil.copyfile(image, out / "payload.img")
     shutil.copyfile(report, out / "payload.json")
@@ -183,6 +224,7 @@ def main():
     parser.add_argument("--input", type=Path, nargs=2)
     parser.add_argument("--adt-random-file", type=Path)
     parser.add_argument("--adt-random-sha256")
+    parser.add_argument("--diag-level", type=int, choices=(0, 1, 2), default=2)
     args = parser.parse_args()
     try:
         if args.step == "payload":
@@ -190,7 +232,8 @@ def main():
                     or args.adt_random_file is None or args.adt_random_sha256 is None):
                 parser.error("payload requires --prelink and a declared ADT random seed")
             payload_step(args.output, args.prelink[0], args.audit,
-                         args.adt_random_file, args.adt_random_sha256)
+                         args.adt_random_file, args.adt_random_sha256,
+                         diag_level=args.diag_level)
         elif (args.input is None or args.prelink is not None or args.audit is not None
               or args.adt_random_file is not None or args.adt_random_sha256 is not None):
             parser.error(f"{args.step} requires --input")

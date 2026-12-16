@@ -15,11 +15,19 @@
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSSymbol.h>
+#include <pexpert/pexpert.h>
 #include <stdint.h>
 
 extern "C" {
 #include "EnumaGeniI2c.h"
+#include "EnumaThermal.h"
 }
+
+extern "C" struct enuma_thermal_state enuma_thermal_state __attribute__((weak));
+extern "C" volatile uint32_t enuma_usb_diag[6] __attribute__((weak_import));
+
+// Exported battery / fast-charging telemetry for USB CDC-ACM `status` (zero hot-path overhead)
+extern "C" volatile uint32_t enuma_batt_diag[6] = {0u, 0u, 0u, 0u, 0u, 0u};
 
 #define ENUMA_BAT_MASTER_I2C_PHYS   0x00A94000ULL  // qup13: wrap1 SE5
 #define ENUMA_BAT_MASTER_WRAP       1u
@@ -50,11 +58,15 @@ extern "C" {
 #define ENUMA_SPMI_CNFG_SIZE        0x00001000ULL
 #define ENUMA_SPMI_OBSRVR_PHYS      0x0E600000ULL
 #define ENUMA_SPMI_OBSRVR_SIZE      0x00010000ULL
+#define ENUMA_SPMI_CHNLS_PHYS       0x0C600000ULL
+#define SPMI_CHNL_STRIDE            0x10000ULL
+#define SPMI_CHNL_MAP_SIZE          0x1000ULL
 #define SPMI_CORE_FEATURES_OFF      0x004u
 #define SPMI_CNFG_OWNER_OFF         0x700u
 #define SPMI_APID_MAP_OFF           0x900u
 #define SPMI_APID_MAX               512u
 #define SPMI_OBSRVR_STRIDE          0x80u
+#define SPMI_OP_EXT_WRITEL          0u
 #define SPMI_OP_EXT_READL           1u
 #define ENUMA_PPID_CHGR             0x210u
 #define ENUMA_PPID_MISC             0x216u
@@ -62,7 +74,42 @@ extern "C" {
 #define ENUMA_PPID_TYPEC            0x215u
 #define ENUMA_PPID_RTC_RW           0x060u
 #define PMIC_CHGR_STATUS            0x06u
+#define PMIC_CHGR_ENABLE_CMD        0x42u
+#define PMIC_CHGR_FCC_CFG           0x61u  // 50 mA/LSB on PM8150B (max 3000 mA)
+#define PMIC_CHGR_FV_CFG            0x70u  // 3600 mV + 10 mV/LSB
+#define PMIC_USBIN_APSD_STATUS      0x07u
+#define PMIC_APSD_DONE_BIT          0x01u
+#define PMIC_USBIN_APSD_RESULT_STS  0x08u
+#define PMIC_APSD_SDP_BIT           (1u << 0)
+#define PMIC_APSD_CDP_BIT           (1u << 2)
+#define PMIC_APSD_DCP_BIT           (1u << 3)
+#define PMIC_APSD_QC2_BIT           (1u << 5)
+#define PMIC_APSD_QC3_BIT           (1u << 6)
+#define PMIC_USBIN_CMD_IL           0x40u
+#define PMIC_USBIN_SUSPEND_BIT      (1u << 0)
+#define PMIC_USBIN_CMD_APSD         0x41u
+#define PMIC_USBIN_CMD_ICL_OVERRIDE 0x42u  // smb5-reg.h: CMD_ICL_OVERRIDE_REG
+#define PMIC_USBIN_ICL_OVERRIDE_BIT (1u << 0)
+#define PMIC_USBIN_ADAPTER_ALLOW    0x60u
+#define PMIC_USBIN_ALLOW_5V_TO_9V   0x03u
+#define PMIC_USBIN_OPTIONS_1_CFG    0x62u
+#define PMIC_USBIN_HVDCP_EN_BIT     (1u << 2)
+#define PMIC_USBIN_AUTO_SRC_DET_BIT (1u << 3)
+#define PMIC_USBIN_HVDCP_AUTO_BIT   (1u << 5)
+#define PMIC_USBIN_LOAD_CFG         0x65u
+#define PMIC_USBIN_ICL_OVRD_APSD    (1u << 4)
+#define PMIC_USBIN_ICL_OPTIONS      0x66u
+#define PMIC_USBIN_MODE_CHG_BIT     (1u << 0)
+#define PMIC_USBIN_ICL_CFG          0x70u  // 50 mA/LSB
+#define PMIC_MISC_WDOG_PET_CMD        0x43u
+#define PMIC_MISC_WD_CFG              0x51u
+#define PMIC_MISC_WDOG_TIMER_EN_BIT   (1u << 0)
+#define PMIC_MISC_SNARL_BARK_BITE_CFG 0x53u
+#define PMIC_MISC_BITE_DIS_CHG_BIT    (1u << 7)
 #define PMIC_TYPEC_SNK_STATUS       0x06u
+#define PMIC_TYPEC_SNK_RP_3P0A_BIT  (1u << 1)  // PM8150B smb5-reg.h: BIT(1)=3.0A
+#define PMIC_TYPEC_SNK_RP_1P5A_BIT  (1u << 2)  // BIT(2)=1.5A
+#define PMIC_TYPEC_SNK_RP_STD_BIT   (1u << 3)  // BIT(3)=Default 500mA
 #define PMIC_TYPEC_SNK_RP_MASK      0x0Eu
 #define PMIC_TYPEC_MISC_STATUS      0x0Bu
 #define PMIC_TYPEC_CC_ATTACHED_BIT  0x01u
@@ -107,6 +154,12 @@ struct bq_pack_sample {
     uint16_t rsoc_pct;
 };
 
+struct spmi_write_chnl {
+    IOMemoryDescriptor *desc = nullptr;
+    IOMemoryMap *map = nullptr;
+    void *va = nullptr;
+};
+
 struct usbin_spmi_sample {
     uint8_t usbin_rt = 0u;
     uint8_t snk = 0u;
@@ -126,6 +179,9 @@ private:
     struct bq_pack_bus m_slave = {};
     IOMemoryDescriptor *m_spmiObsDesc = nullptr;
     IOMemoryMap *m_spmiObsMap = nullptr;
+    struct spmi_write_chnl m_chgrChnl = {};
+    struct spmi_write_chnl m_usbinChnl = {};
+    struct spmi_write_chnl m_miscChnl = {};
     int m_chgrApid = -1;
     int m_miscApid = -1;
     int m_usbinApid = -1;
@@ -143,6 +199,16 @@ private:
     bool m_lastLoggedExt = false;
     bool m_lastLoggedChg = false;
     uint32_t m_pollCount = 0u;
+    uint32_t m_fastchgEnabled = 1u;
+    uint32_t m_fgFailStreak = 0u;
+    bool m_hvdcpConfigured = false;
+    bool m_wdogEnabled = false;
+    bool m_hasAppliedFastchg = false;
+    uint32_t m_appliedIclMa = 0u;
+    uint32_t m_appliedFccMa = 0u;
+    uint32_t m_appliedFvMv = 0u;
+    bool m_appliedChgEn = false;
+    uint8_t m_appliedApsdRes = 0u;
     struct bq_pack_sample m_lastM = {};
     struct bq_pack_sample m_lastS = {};
     bool m_hasLastM = false;
@@ -154,10 +220,18 @@ private:
     void releaseSymbols();
     void setPSNumber32(const OSSymbol *key, uint32_t value);
     void setPSNumberSigned32(const OSSymbol *key, int32_t value);
+    bool mapSpmiWriteChnl(int apid, bool ee0, struct spmi_write_chnl *out);
+    void releaseSpmiWriteChnl(struct spmi_write_chnl *ch);
     bool initSpmiUsbin();
     void releaseSpmiUsbin();
     bool spmiReadByte(int apid, uint8_t reg, uint8_t *out);
+    bool spmiWriteByte(void *chnl, uint8_t reg, uint8_t val);
+    bool spmiRmwByte(int apid, void *chnl, uint8_t reg, uint8_t mask, uint8_t val);
     bool readUsbinPresent(struct usbin_spmi_sample *out);
+    void updateFastCharging(bool ext, const struct usbin_spmi_sample &spmi,
+                            int32_t max_temp_c, int32_t min_temp_c,
+                            uint32_t max_volt_mv, uint32_t volt_diff_mv,
+                            uint32_t *out_icl_ma, uint32_t *out_volt_mv);
     void syncRtcFromPmic();
     bool readPack(struct bq_pack_bus *pack, struct bq_pack_sample *out);
     void pollBattery();
@@ -257,6 +331,31 @@ void EnumaBattery::setPSNumberSigned32(const OSSymbol *key, int32_t value)
     }
 }
 
+bool EnumaBattery::mapSpmiWriteChnl(int apid, bool ee0, struct spmi_write_chnl *out)
+{
+    if (apid < 0 || !ee0 || !out)
+        return false;
+    uint64_t phys = ENUMA_SPMI_CHNLS_PHYS + static_cast<uint64_t>(apid) * SPMI_CHNL_STRIDE;
+    out->desc = IOMemoryDescriptor::withPhysicalAddress(phys, SPMI_CHNL_MAP_SIZE, kIODirectionInOut);
+    out->map = out->desc ? out->desc->map(kIOMapInhibitCache) : nullptr;
+    if (!out->map) {
+        OSSafeReleaseNULL(out->desc);
+        out->va = nullptr;
+        return false;
+    }
+    out->va = reinterpret_cast<void *>(out->map->getVirtualAddress());
+    return true;
+}
+
+void EnumaBattery::releaseSpmiWriteChnl(struct spmi_write_chnl *ch)
+{
+    if (!ch)
+        return;
+    ch->va = nullptr;
+    OSSafeReleaseNULL(ch->map);
+    OSSafeReleaseNULL(ch->desc);
+}
+
 bool EnumaBattery::initSpmiUsbin()
 {
     IOMemoryDescriptor *coreDesc = IOMemoryDescriptor::withPhysicalAddress(
@@ -328,6 +427,10 @@ bool EnumaBattery::initSpmiUsbin()
     }
     for (const auto &slot : slots)
         *slot.target = slot.found;
+
+    mapSpmiWriteChnl(slots[0].found, slots[0].ee0, &m_chgrChnl);
+    mapSpmiWriteChnl(slots[1].found, slots[1].ee0, &m_miscChnl);
+    mapSpmiWriteChnl(slots[2].found, slots[2].ee0, &m_usbinChnl);
     return true;
 }
 
@@ -338,6 +441,9 @@ void EnumaBattery::releaseSpmiUsbin()
     m_usbinApid = -1;
     m_typecApid = -1;
     m_rtcApid = -1;
+    releaseSpmiWriteChnl(&m_chgrChnl);
+    releaseSpmiWriteChnl(&m_usbinChnl);
+    releaseSpmiWriteChnl(&m_miscChnl);
     OSSafeReleaseNULL(m_spmiObsMap);
     OSSafeReleaseNULL(m_spmiObsDesc);
 }
@@ -360,6 +466,33 @@ bool EnumaBattery::spmiReadByte(int apid, uint8_t reg, uint8_t *out)
         IODelay(5);
     }
     return false;
+}
+
+bool EnumaBattery::spmiWriteByte(void *chnl, uint8_t reg, uint8_t val)
+{
+    if (!chnl)
+        return false;
+    bat_mmio_wr(chnl, 0x10u, static_cast<uint32_t>(val));
+    uint32_t cmd = (SPMI_OP_EXT_WRITEL << 27) | (static_cast<uint32_t>(reg) << 4);
+    bat_mmio_wr(chnl, 0x00u, cmd);
+    for (unsigned i = 0; i < 200u; ++i) {
+        uint32_t st = bat_mmio_rd(chnl, 0x08u);
+        if (st & 1u)
+            return (st & 0x0Eu) == 0u;
+        IODelay(5);
+    }
+    return false;
+}
+
+bool EnumaBattery::spmiRmwByte(int apid, void *chnl, uint8_t reg, uint8_t mask, uint8_t val)
+{
+    uint8_t cur = 0u;
+    if (!spmiReadByte(apid, reg, &cur))
+        return false;
+    uint8_t next = static_cast<uint8_t>((cur & ~mask) | (val & mask));
+    if (next == cur)
+        return true;
+    return spmiWriteByte(chnl, reg, next);
 }
 
 bool EnumaBattery::readUsbinPresent(struct usbin_spmi_sample *out)
@@ -388,6 +521,252 @@ bool EnumaBattery::readUsbinPresent(struct usbin_spmi_sample *out)
     return s.misc_ok && (s.misc & PMIC_TYPEC_CC_ATTACHED_BIT) != 0u &&
            (s.misc & PMIC_TYPEC_SNK_SRC_MODE_BIT) == 0u &&
            s.snk_ok && (s.snk & PMIC_TYPEC_SNK_RP_MASK) != 0u;
+}
+
+static inline int32_t dk_to_celsius_floor(uint16_t temp_dk)
+{
+    int32_t dc = static_cast<int32_t>(temp_dk) - 2731;
+    return (dc >= 0) ? (dc / 10) : ((dc - 9) / 10);
+}
+
+void EnumaBattery::updateFastCharging(bool ext, const struct usbin_spmi_sample &spmi,
+                                      int32_t max_temp_c, int32_t min_temp_c,
+                                      uint32_t max_volt_mv, uint32_t volt_diff_mv,
+                                      uint32_t *out_icl_ma, uint32_t *out_volt_mv)
+{
+    uint32_t adapter_icl_ma = 500u;
+    uint32_t adapter_volt_mv = 5000u;
+
+    if (!ext) {
+        m_wdogEnabled = false;
+        m_hasAppliedFastchg = false;
+        if (out_icl_ma) *out_icl_ma = 0u;
+        if (out_volt_mv) *out_volt_mv = 0u;
+        return;
+    }
+
+    uint8_t apsd_sts = 0u, apsd_res = 0u;
+    bool apsd_sts_ok = (m_usbinApid >= 0) && spmiReadByte(m_usbinApid, PMIC_USBIN_APSD_STATUS, &apsd_sts);
+    bool apsd_done = apsd_sts_ok && ((apsd_sts & PMIC_APSD_DONE_BIT) != 0u);
+    if (apsd_done) {
+        uint8_t raw_res = 0u;
+        if (spmiReadByte(m_usbinApid, PMIC_USBIN_APSD_RESULT_STS, &raw_res))
+            apsd_res = raw_res;
+    }
+
+    const bool is_hvdcp = (apsd_res & (PMIC_APSD_QC2_BIT | PMIC_APSD_QC3_BIT)) != 0u;
+    const bool is_cdp   = (apsd_res & PMIC_APSD_CDP_BIT) != 0u;
+    const bool is_dcp   = (apsd_res & PMIC_APSD_DCP_BIT) != 0u;
+    const bool rp_3p0a  = spmi.snk_ok && ((spmi.snk & PMIC_TYPEC_SNK_RP_3P0A_BIT) != 0u);
+    const bool rp_1p5a  = spmi.snk_ok && ((spmi.snk & PMIC_TYPEC_SNK_RP_1P5A_BIT) != 0u);
+    // If USB CDC-ACM is enumerated on a PC host port (enuma_usb_diag[0] >= 4), cap ICL at 500mA
+    // so we never trip PC USB VBUS overcurrent / brownout even if the host port advertises Rp 3.0A.
+    const bool pc_usb_host = (&enuma_usb_diag != nullptr) &&
+                             (__atomic_load_n(&enuma_usb_diag[0], __ATOMIC_RELAXED) >= 4u) &&
+                             ((apsd_res & PMIC_APSD_SDP_BIT) != 0u);
+
+    uint32_t target_icl_ma = 500u;
+    uint32_t target_fcc_ma = 1500u;
+    // Per USB Type-C spec & Qualcomm smb5-lib.c, Type-C CC Rp (3.0A / 1.5A) takes precedence
+    // over BC1.2 SDP for pure chargers/power banks (like Cuktech 10), unless connected to a PC USB host.
+    if (pc_usb_host) {
+        target_icl_ma = 500u;
+        target_fcc_ma = 1500u;
+    } else if (apsd_done && is_hvdcp) {
+        target_icl_ma = 1800u;
+        target_fcc_ma = 3000u;
+        adapter_volt_mv = 9000u;
+    } else if (rp_3p0a) {
+        target_icl_ma = 2800u;
+        target_fcc_ma = 3000u;
+    } else if (apsd_done && is_dcp) {
+        target_icl_ma = 1800u;
+        target_fcc_ma = 2800u;
+    } else if (rp_1p5a || (apsd_done && is_cdp)) {
+        target_icl_ma = 1500u;
+        target_fcc_ma = 2000u;
+    } else {
+        target_icl_ma = 500u;
+        target_fcc_ma = 1500u;
+    }
+
+    if (m_fastchgEnabled == 0u) {
+        uint8_t icl_reg = 0u;
+        if (m_usbinApid >= 0 && spmiReadByte(m_usbinApid, PMIC_USBIN_ICL_CFG, &icl_reg) && icl_reg > 0u)
+            adapter_icl_ma = static_cast<uint32_t>(icl_reg) * 50u;
+        else
+            adapter_icl_ma = 1500u;
+        if (out_icl_ma) *out_icl_ma = adapter_icl_ma;
+        if (out_volt_mv) *out_volt_mv = adapter_volt_mv;
+        return;
+    }
+
+    // One-time HVDCP 5V-9V (NEVER 12V) & ICL override setup.
+    if (m_usbinChnl.va && !m_hvdcpConfigured) {
+        bool ok = true;
+        ok = ok && spmiRmwByte(m_usbinApid, m_usbinChnl.va, PMIC_USBIN_ADAPTER_ALLOW,
+                               0x0Fu, PMIC_USBIN_ALLOW_5V_TO_9V);
+        ok = ok && spmiRmwByte(m_usbinApid, m_usbinChnl.va, PMIC_USBIN_OPTIONS_1_CFG,
+                               PMIC_USBIN_HVDCP_EN_BIT | PMIC_USBIN_AUTO_SRC_DET_BIT | PMIC_USBIN_HVDCP_AUTO_BIT,
+                               PMIC_USBIN_HVDCP_EN_BIT | PMIC_USBIN_AUTO_SRC_DET_BIT | PMIC_USBIN_HVDCP_AUTO_BIT);
+        ok = ok && spmiRmwByte(m_usbinApid, m_usbinChnl.va, PMIC_USBIN_LOAD_CFG,
+                               PMIC_USBIN_ICL_OVRD_APSD, PMIC_USBIN_ICL_OVRD_APSD);
+        ok = ok && spmiRmwByte(m_usbinApid, m_usbinChnl.va, PMIC_USBIN_ICL_OPTIONS,
+                               PMIC_USBIN_MODE_CHG_BIT, PMIC_USBIN_MODE_CHG_BIT);
+        if (ok)
+            m_hvdcpConfigured = true;
+    }
+
+    // Mandatory Dual-Pack JEITA & Voltage Safety Guards.
+    uint32_t target_fv_mv = 4400u;
+    bool target_chg_en = true;
+
+    if (m_fgFailStreak > 3u) {
+        if (target_icl_ma > 500u) target_icl_ma = 500u;
+        if (target_fcc_ma > 1500u) target_fcc_ma = 1500u;
+    }
+
+    if (max_temp_c >= 50 || min_temp_c < 0) {
+        target_chg_en = false;
+        target_fcc_ma = 0u;
+    } else {
+        target_chg_en = true;
+        if (max_temp_c >= 45) {
+            if (target_fcc_ma > 1000u) target_fcc_ma = 1000u;
+            target_fv_mv = 4100u;
+        } else if (max_temp_c >= 42) {
+            if (target_fcc_ma > 2000u) target_fcc_ma = 2000u;
+            target_fv_mv = 4400u;
+        }
+        if (min_temp_c < 10) {
+            if (target_fcc_ma > 1500u) target_fcc_ma = 1500u;
+        }
+        if (max_volt_mv >= 4450u || volt_diff_mv > 150u) {
+            if (target_fcc_ma > 1000u) target_fcc_ma = 1000u;
+        }
+        if (&enuma_thermal_state != nullptr && enuma_thermal_state.active != 0u) {
+            const uint32_t soc_fcc_cap = enuma_thermal_state.chg_max_fcc_ma;
+            if (soc_fcc_cap > 0u && target_fcc_ma > soc_fcc_cap)
+                target_fcc_ma = soc_fcc_cap;
+        }
+    }
+
+    if (target_fv_mv > 4400u)
+        target_fv_mv = 4400u;
+
+    // Hardware bark/bite watchdog on MISC (0x216): enable once per attach and pet every 3s tick.
+    if (m_miscChnl.va) {
+        if (!m_wdogEnabled) {
+            bool bite_ok = spmiRmwByte(m_miscApid, m_miscChnl.va,
+                                       PMIC_MISC_SNARL_BARK_BITE_CFG,
+                                       PMIC_MISC_BITE_DIS_CHG_BIT,
+                                       PMIC_MISC_BITE_DIS_CHG_BIT);
+            bool en_ok = spmiRmwByte(m_miscApid, m_miscChnl.va,
+                                     PMIC_MISC_WD_CFG,
+                                     PMIC_MISC_WDOG_TIMER_EN_BIT,
+                                     PMIC_MISC_WDOG_TIMER_EN_BIT);
+            if (bite_ok && en_ok)
+                m_wdogEnabled = true;
+        }
+        spmiWriteByte(m_miscChnl.va, PMIC_MISC_WDOG_PET_CMD, 0x01u);
+    }
+
+    // Only write SMB5 registers when target values change.
+    const bool need_icl = m_usbinChnl.va && (!m_hasAppliedFastchg || target_icl_ma != m_appliedIclMa);
+    const bool need_fv  = m_chgrChnl.va  && (!m_hasAppliedFastchg || target_fv_mv != m_appliedFvMv);
+    const bool need_fcc = m_chgrChnl.va  && (!m_hasAppliedFastchg || target_fcc_ma != m_appliedFccMa);
+    const bool need_en  = m_chgrChnl.va  && (!m_hasAppliedFastchg || target_chg_en != m_appliedChgEn);
+    const bool changed  = !m_hasAppliedFastchg ||
+                          target_icl_ma != m_appliedIclMa ||
+                          target_fcc_ma != m_appliedFccMa ||
+                          target_fv_mv  != m_appliedFvMv  ||
+                          target_chg_en != m_appliedChgEn ||
+                          apsd_res      != m_appliedApsdRes;
+
+    bool all_ok = true;
+    if (need_en && !target_chg_en) {
+        if (spmiWriteByte(m_chgrChnl.va, PMIC_CHGR_ENABLE_CMD, 0x00u))
+            m_appliedChgEn = false;
+        else
+            all_ok = false;
+    }
+    if (need_fv) {
+        uint8_t fv_reg = static_cast<uint8_t>((target_fv_mv - 3600u) / 10u);
+        if (spmiWriteByte(m_chgrChnl.va, PMIC_CHGR_FV_CFG, fv_reg))
+            m_appliedFvMv = target_fv_mv;
+        else
+            all_ok = false;
+    }
+    if (need_fcc) {
+        const uint32_t clamped_fcc = (target_fcc_ma > 3000u) ? 3000u : target_fcc_ma;
+        uint8_t fcc_reg = static_cast<uint8_t>(clamped_fcc / 50u);
+        if (spmiWriteByte(m_chgrChnl.va, PMIC_CHGR_FCC_CFG, fcc_reg))
+            m_appliedFccMa = target_fcc_ma;
+        else
+            all_ok = false;
+    }
+    if (need_icl) {
+        // Clear USBIN_SUSPEND, enable HC mode + ICL override after APSD, write ICL, then latch CMD_APSD.ICL_OVERRIDE.
+        (void)spmiRmwByte(m_usbinApid, m_usbinChnl.va, PMIC_USBIN_CMD_IL, PMIC_USBIN_SUSPEND_BIT, 0u);
+        if (target_icl_ma > 500u) {
+            (void)spmiRmwByte(m_usbinApid, m_usbinChnl.va, PMIC_USBIN_LOAD_CFG,
+                              PMIC_USBIN_ICL_OVRD_APSD, PMIC_USBIN_ICL_OVRD_APSD);
+            (void)spmiRmwByte(m_usbinApid, m_usbinChnl.va, PMIC_USBIN_ICL_OPTIONS,
+                              PMIC_USBIN_MODE_CHG_BIT, PMIC_USBIN_MODE_CHG_BIT);
+        }
+        uint8_t icl_reg = static_cast<uint8_t>(target_icl_ma / 50u);
+        if (spmiWriteByte(m_usbinChnl.va, PMIC_USBIN_ICL_CFG, icl_reg)) {
+            const uint8_t ovrd = (target_icl_ma > 500u) ? PMIC_USBIN_ICL_OVERRIDE_BIT : 0u;
+            (void)spmiRmwByte(m_usbinApid, m_usbinChnl.va, PMIC_USBIN_CMD_ICL_OVERRIDE,
+                              PMIC_USBIN_ICL_OVERRIDE_BIT, ovrd);
+            m_appliedIclMa = target_icl_ma;
+        } else {
+            all_ok = false;
+        }
+    }
+    if (need_en && target_chg_en) {
+        if (spmiWriteByte(m_chgrChnl.va, PMIC_CHGR_ENABLE_CMD, 0x01u))
+            m_appliedChgEn = true;
+        else
+            all_ok = false;
+    }
+
+    if (changed) {
+        printf("enuma battery: fastchg apsd=0x%02x icl=%u fcc=%u fv=%u chg_en=%d tmax=%d vmax=%u\n",
+               apsd_res, target_icl_ma, target_fcc_ma, target_fv_mv,
+               target_chg_en ? 1 : 0, max_temp_c, max_volt_mv);
+        m_appliedApsdRes = apsd_res;
+    }
+    if (all_ok && (m_usbinChnl.va || m_chgrChnl.va)) {
+        m_appliedIclMa = target_icl_ma;
+        m_appliedFccMa = target_fcc_ma;
+        m_appliedFvMv  = target_fv_mv;
+        m_appliedChgEn = target_chg_en;
+        m_hasAppliedFastchg = true;
+    }
+
+    adapter_icl_ma = target_icl_ma;
+    {
+        uint8_t icl_rb = 0u;
+        if (m_usbinApid >= 0)
+            (void)spmiReadByte(m_usbinApid, PMIC_USBIN_ICL_CFG, &icl_rb);
+        enuma_batt_diag[0] = (static_cast<uint32_t>(max_temp_c & 0xFFFF) << 16) | (max_volt_mv & 0xFFFFu);
+        enuma_batt_diag[1] = target_icl_ma;
+        enuma_batt_diag[2] = target_fcc_ma;
+        enuma_batt_diag[3] = (static_cast<uint32_t>(spmi.snk) << 24) |
+                             (static_cast<uint32_t>(apsd_sts) << 16) |
+                             (static_cast<uint32_t>(apsd_res) << 8) |
+                             (all_ok ? 1u : 0u);
+        enuma_batt_diag[4] = (m_usbinChnl.va ? 1u : 0u) |
+                             (m_chgrChnl.va ? 2u : 0u) |
+                             (m_miscChnl.va ? 4u : 0u) |
+                             (m_hasAppliedFastchg ? 8u : 0u) |
+                             (m_hasLastM ? 16u : 0u) |
+                             (m_hasLastS ? 32u : 0u);
+        enuma_batt_diag[5] = static_cast<uint32_t>(icl_rb) * 50u;
+    }
+    if (out_icl_ma) *out_icl_ma = adapter_icl_ma;
+    if (out_volt_mv) *out_volt_mv = adapter_volt_mv;
 }
 
 void EnumaBattery::syncRtcFromPmic()
@@ -445,8 +824,17 @@ bool EnumaBattery::readPack(struct bq_pack_bus *pack, struct bq_pack_sample *out
 void EnumaBattery::pollBattery()
 {
     struct bq_pack_sample m = {}, s = {};
-    bool okM = readPack(&m_master, &m);
-    bool okS = readPack(&m_slave, &s);
+    bool rawOkM = readPack(&m_master, &m);
+    bool rawOkS = readPack(&m_slave, &s);
+
+    if (rawOkM || rawOkS) {
+        m_fgFailStreak = 0u;
+    } else if (m_fgFailStreak < 0xFFFFFFFFu) {
+        ++m_fgFailStreak;
+    }
+
+    bool okM = rawOkM;
+    bool okS = rawOkS;
 
     if (okM) {
         m_lastM = m;
@@ -473,6 +861,10 @@ void EnumaBattery::pollBattery()
     uint32_t full_mah = 0u;
     uint32_t soc_pct = 0u;
     uint32_t temp_dk = 2981u;  // 25.0 C
+    int32_t max_temp_c = 25;
+    int32_t min_temp_c = 25;
+    uint32_t max_volt_mv = 0u;
+    uint32_t volt_diff_mv = 0u;
 
     if (okM && okS) {
         volt_mv = (static_cast<uint32_t>(m.volt_mv) + static_cast<uint32_t>(s.volt_mv)) / 2u;
@@ -481,6 +873,14 @@ void EnumaBattery::pollBattery()
         full_mah = static_cast<uint32_t>(m.full_mah) + static_cast<uint32_t>(s.full_mah);
         soc_pct = (static_cast<uint32_t>(m.rsoc_pct) + static_cast<uint32_t>(s.rsoc_pct)) / 2u;
         temp_dk = (static_cast<uint32_t>(m.temp_dk) + static_cast<uint32_t>(s.temp_dk)) / 2u;
+        int32_t tm = dk_to_celsius_floor(m.temp_dk);
+        int32_t ts = dk_to_celsius_floor(s.temp_dk);
+        max_temp_c = (tm > ts) ? tm : ts;
+        min_temp_c = (tm < ts) ? tm : ts;
+        max_volt_mv = (m.volt_mv > s.volt_mv) ? m.volt_mv : s.volt_mv;
+        volt_diff_mv = (m.volt_mv > s.volt_mv)
+            ? static_cast<uint32_t>(m.volt_mv - s.volt_mv)
+            : static_cast<uint32_t>(s.volt_mv - m.volt_mv);
     } else if (okM) {
         volt_mv = m.volt_mv;
         curr_ma = m.curr_ma;
@@ -488,6 +888,9 @@ void EnumaBattery::pollBattery()
         full_mah = m.full_mah ? m.full_mah : ENUMA_BAT_DESIGN_EACH_MAH;
         soc_pct = m.rsoc_pct;
         temp_dk = m.temp_dk;
+        max_temp_c = min_temp_c = dk_to_celsius_floor(m.temp_dk);
+        max_volt_mv = m.volt_mv;
+        volt_diff_mv = 0u;
     } else {
         volt_mv = s.volt_mv;
         curr_ma = s.curr_ma;
@@ -495,6 +898,9 @@ void EnumaBattery::pollBattery()
         full_mah = s.full_mah ? s.full_mah : ENUMA_BAT_DESIGN_EACH_MAH;
         soc_pct = s.rsoc_pct;
         temp_dk = s.temp_dk;
+        max_temp_c = min_temp_c = dk_to_celsius_floor(s.temp_dk);
+        max_volt_mv = s.volt_mv;
+        volt_diff_mv = 0u;
     }
 
     if (soc_pct > 100u) soc_pct = 100u;
@@ -503,6 +909,10 @@ void EnumaBattery::pollBattery()
     struct usbin_spmi_sample spmi = {};
     bool usb_in = readUsbinPresent(&spmi);
     bool ext = usb_in;
+    uint32_t adapter_icl_ma = 500u;
+    uint32_t adapter_volt_mv = 5000u;
+    updateFastCharging(ext, spmi, max_temp_c, min_temp_c, max_volt_mv, volt_diff_mv,
+                       &adapter_icl_ma, &adapter_volt_mv);
     bool full = (soc_pct >= 100u);
     uint8_t chgr_sts = 0u;
     bool chgr_ok = (m_chgrApid >= 0) && spmiReadByte(m_chgrApid, PMIC_CHGR_STATUS, &chgr_sts);
@@ -518,6 +928,7 @@ void EnumaBattery::pollBattery()
 
     const bool state_changed = !m_hasLogged || m_lastLoggedExt != ext || m_lastLoggedChg != charging;
     if (state_changed || (m_pollCount % 10u) == 0u) {
+#if !defined(ENUMA_DIAG_LEVEL) || ENUMA_DIAG_LEVEL >= 2
         printf("enuma battery: poll ext=%d chg=%d usbin=0x%02x(%d) snk=0x%02x(%d) misc=0x%02x(%d) chgr=0x%02x(%d) curr=%d soc=%u\n",
                ext ? 1 : 0, charging ? 1 : 0,
                spmi.usbin_rt, spmi.usbin_ok ? 1 : 0,
@@ -525,6 +936,7 @@ void EnumaBattery::pollBattery()
                spmi.misc, spmi.misc_ok ? 1 : 0,
                chgr_sts, chgr_ok ? 1 : 0,
                curr_ma, soc_pct);
+#endif
         m_hasLogged = true;
         m_lastLoggedExt = ext;
         m_lastLoggedChg = charging;
@@ -549,11 +961,14 @@ void EnumaBattery::pollBattery()
     setAtCriticalLevel(soc_pct <= 5u);
     setTimeRemaining(time_rem);
     if (ext) {
+        uint32_t adapter_watts = (adapter_volt_mv * adapter_icl_ma + 500000u) / 1000000u;
+        if (adapter_watts == 0u && adapter_icl_ma > 0u)
+            adapter_watts = 1u;
         OSDictionary *adapter = OSDictionary::withCapacity(5);
         if (adapter) {
-            OSNumber *nWatts = OSNumber::withNumber(18u, 32);
-            OSNumber *nCurr = OSNumber::withNumber(2000u, 32);
-            OSNumber *nVolt = OSNumber::withNumber(9000u, 32);
+            OSNumber *nWatts = OSNumber::withNumber(adapter_watts, 32);
+            OSNumber *nCurr = OSNumber::withNumber(adapter_icl_ma, 32);
+            OSNumber *nVolt = OSNumber::withNumber(adapter_volt_mv, 32);
             OSNumber *nFam = OSNumber::withNumber(0xE000400Au, 32);
             if (nWatts) { adapter->setObject("Watts", nWatts); nWatts->release(); }
             if (nCurr) { adapter->setObject("Current", nCurr); nCurr->release(); }
@@ -604,6 +1019,9 @@ bool EnumaBattery::start(IOService *provider)
     if (!IOPMPowerSource::start(provider))
         return false;
 
+    m_fastchgEnabled = 1u;
+    PE_parse_boot_argn("enuma-fastchg", &m_fastchgEnabled, sizeof(m_fastchgEnabled));
+
     initSymbols();
     bool mOk = initPackBus(&m_master, ENUMA_BAT_MASTER_I2C_PHYS,
                            ENUMA_BAT_MASTER_WRAP, ENUMA_BAT_MASTER_SE);
@@ -633,8 +1051,9 @@ bool EnumaBattery::start(IOService *provider)
         }
     }
 
-    printf("enuma battery: EnumaBattery started master=%d slave=%d chgr=%d misc=%d usbin=%d typec=%d\n",
-           mOk ? 1 : 0, sOk ? 1 : 0, m_chgrApid, m_miscApid, m_usbinApid, m_typecApid);
+    printf("enuma battery: EnumaBattery started master=%d slave=%d chgr=%d misc=%d usbin=%d typec=%d fastchg=%u chnl=%d/%d/%d\n",
+           mOk ? 1 : 0, sOk ? 1 : 0, m_chgrApid, m_miscApid, m_usbinApid, m_typecApid,
+           m_fastchgEnabled, m_chgrChnl.va ? 1 : 0, m_usbinChnl.va ? 1 : 0, m_miscChnl.va ? 1 : 0);
     return true;
 }
 

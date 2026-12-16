@@ -59,8 +59,9 @@ def run(tag, argv, cwd, output):
 
 
 def setup(headers_archive, xnu, prelink, output):
-    require(json.loads(prelink[1].read_text())["candidate_sha256"] == sha(prelink[0]),
-            "bootstrap prelink report mismatch")
+    if prelink is not None:
+        require(json.loads(prelink[1].read_text())["candidate_sha256"] == sha(prelink[0]),
+                "bootstrap prelink report mismatch")
     output.mkdir()
     core = load("enuma_core", DEVICE / "scripts/enuma-core-node-20261202.py")
     direct = load("enuma_direct", DEVICE / "profiles/enuma/direct-board.py")
@@ -120,7 +121,7 @@ def late_globalize(path, name, macho):
     path.write_bytes(raw)
 
 
-def build_display(prelink, output, headers, tree, record):
+def build_display(prelink, output, headers, tree, record, diag_level=2):
     wrapper = load("enuma_display_wrapper",
                    DEVICE / "candidates/bootprogress-20261125/build-enuma-gop-legacy.py")
     builder = wrapper.load_builder(DISPLAY_SOURCE, tree, prelink[1], True, output)
@@ -153,6 +154,119 @@ def build_display(prelink, output, headers, tree, record):
     namespace["apply_live"](event, live, one, require)
     for name in ("live-copy.h", "live-provider.h", "live-gate.h"):
         shutil.copyfile(path.parent / name, live / name)
+    native_disp = (live / "NativeLegacyDisplay.cpp").read_text()
+    native_disp = one(
+        native_disp,
+        'extern "C" void native_legacy_pm_observed(unsigned,IOReturn,unsigned long);\n',
+        'extern "C" void native_legacy_pm_observed(unsigned,IOReturn,unsigned long);\n'
+        'extern "C" void enuma_backlight_set_power(bool on) __attribute__((weak_import));\n'
+        'extern "C" { volatile uint32_t enuma_frame_dt_ring[256] = {}; volatile uint32_t enuma_frame_dt_idx = 0u; volatile uint32_t enuma_frame_dt_idle_gaps = 0u; volatile uint64_t enuma_frame_last_ns = 0ULL; volatile uint64_t enuma_last_frame_miss_ns = 0ULL; }\n',
+    )
+    native_disp = one(
+        native_disp,
+        "        native_legacy_pm_observed(4,status,ordinal);return status;\n",
+        "        native_legacy_pm_observed(4,status,ordinal);\n"
+        "        if(status==kIOReturnSuccess){\n"
+        "            if(IOWorkLoop *loop=getWorkLoop()){\n"
+        "                if(ordinal==0){\n"
+        "                    loop->runAction([](OSObject *t,void *,void *,void *,void *)->IOReturn{\n"
+        "                        auto *s=static_cast<NativeLegacyDisplay *>(t);\n"
+        "                        if(s->latchTimer)s->latchTimer->cancelTimeout();\n"
+        "                        if(s->fenceTimer)s->fenceTimer->cancelTimeout();\n"
+        "                        s->latchRequest=nullptr;s->pendingSlot=-1;\n"
+        "                        s->fenceFor=nullptr;s->fenceCaptured=false;s->fenceSlow=false;\n"
+        "                        s->gpuRequest=nullptr;s->gpuRetired=false;s->transferred=false;\n"
+        "                        for(auto &e:s->validated)e=nullptr;\n"
+        "                        if(s->directOn)s->directToBoot();\n"
+        "                        return kIOReturnSuccess;\n"
+        "                    },this);\n"
+        "                }else{\n"
+        "                    loop->runAction([](OSObject *t,void *,void *,void *,void *)->IOReturn{\n"
+        "                        auto *s=static_cast<NativeLegacyDisplay *>(t);\n"
+        "                        s->transferred=false;s->armVsync();s->kickSwapQueue();\n"
+        "                        return kIOReturnSuccess;\n"
+        "                    },this);\n"
+        "                }\n"
+        "            }\n"
+        "            if(&enuma_backlight_set_power)enuma_backlight_set_power(ordinal!=0);\n"
+        "        }\n"
+        "        return status;\n",
+    )
+    native_disp = one(
+        native_disp,
+        "        if(!retireSwap(request,force))return;\n",
+        "        if(!retireSwap(request,force)){if(force){transferred=false;kickSwapQueue();}return;}\n",
+    )
+    native_disp = one(
+        native_disp,
+        "static constexpr uint32_t kVig[2]={0x4000,0x6000},kCtlFlush=0x15018,kBootIova=0xb8000000U,kBootStride=0x2fa0;",
+        "static constexpr uint32_t kVig[2]={0x4000,0x6000},kCtlFlush=0x1018,kBootIova=0x9c000000U,kBootStride=0x1900;",
+    )
+    native_disp = one(
+        native_disp,
+        "    void startDirect() {\n"
+        "        // Enuma CPU-only: never enter DPU MMIO or SMMU mapping.\n\n"
+        "    }\n",
+        "    void startDirect() {\n"
+        "        unsigned mode=0;PE_parse_boot_argn(\"sheng-dpu-scanout\",&mode,sizeof(mode));\n"
+        "        if(mode<2){native_legacy_direct[13]=1;return;}\n"
+        "        if(!&native_ufs_dpu_map || !&native_ufs_dpu_state || !(native_ufs_dpu_state>>31)){native_legacy_direct[13]=2;return;}\n"
+        "        if(!primary){native_legacy_direct[13]=3;return;}\n"
+        "        IODeviceMemory *memory=IODeviceMemory::withRange(0xae00000,0x90000);\n"
+        "        mdpMap=memory?memory->map(kIOMapAnywhere|kIOMapInhibitCache):nullptr;\n"
+        "        if(memory)memory->release();\n"
+        "        directPages=static_cast<uint64_t *>(IOMallocData(8192*sizeof(uint64_t)));\n"
+        "        IOWorkLoop *loop=getWorkLoop();\n"
+        "        latchTimer=loop?IOTimerEventSource::timerEventSource(this,&NativeLegacyDisplay::latchFired):nullptr;\n"
+        "        fenceTimer=loop?IOTimerEventSource::timerEventSource(this,&NativeLegacyDisplay::fenceFired):nullptr;\n"
+        "        if(!mdpMap || !directPages || !latchTimer || !fenceTimer || loop->addEventSource(fenceTimer)!=kIOReturnSuccess || loop->addEventSource(latchTimer)!=kIOReturnSuccess) {\n"
+        "            native_legacy_direct[13]=0x10u|(mdpMap?1u:0u)|(directPages?2u:0u)|(loop?4u:0u)|(latchTimer?8u:0u);\n"
+        "            OSSafeReleaseNULL(mdpMap);OSSafeReleaseNULL(latchTimer);OSSafeReleaseNULL(fenceTimer);\n"
+        "            if(directPages){IOFreeData(directPages,8192*sizeof(uint64_t));directPages=nullptr;}\n"
+        "            return;\n"
+        "        }\n"
+        "        mdp=reinterpret_cast<volatile uint32_t *>(mdpMap->getVirtualAddress()+0x1000u);\n"
+        "        native_legacy_direct[13]=0x80000000u;\n"
+        "        directOn=true;gDirectDisplay=this;\n"
+        "    }\n",
+    )
+    native_disp = one(
+        native_disp,
+        "        stat(7);note(7,-1,request);\n        if(!gpuBypass) {\n",
+        "        stat(7);note(7,-1,request);\n"
+        "        if(directOn && !half && !gpuBypass && latchRequest) stat(5);\n"
+        "        if(directOn && !half && !gpuBypass && !latchRequest && sourceStride<=0xffff && !(sourceStride&3)) {\n"
+        "            if(!native_legacy_prepare_scanout(&video)) {native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}\n"
+        "            if(!gpuWrote(request)) {transferred=true;return;}\n"
+        "            const int slot=directSlot(surface,memory);\n"
+        "            if(slot>=0) {\n"
+        "                if(liveCopy.begin(&video)) liveCopy.complete();\n"
+        "                native_legacy_swap_stage(1);\n"
+        "                flip(directSlots[slot].iova,uint32_t(sourceStride));directBoot=false;\n"
+        "                native_legacy_direct[0]=native_legacy_direct[0]+1;\n"
+        "                stat(9);note(4,slot,request);noteFlipDelay(request);\n"
+        "                shadowValid=false;pendingSlot=slot;latchRequest=request;transferred=true;\n"
+        "                latchStart=mach_absolute_time();latchTimer->setTimeoutUS(150);\n"
+        "                {uint64_t _fns=0ULL;absolutetime_to_nanoseconds(latchStart,&_fns);"
+        "const uint64_t _prev=enuma_frame_last_ns;enuma_frame_last_ns=_fns;"
+        "if(_prev && _fns>_prev){const uint64_t _du=(_fns-_prev)/1000ULL;"
+        "if(_du>100000ULL){enuma_frame_dt_idle_gaps=enuma_frame_dt_idle_gaps+1u;}"
+        "else if(_du>0ULL){if(_du>9000ULL){__atomic_store_n(&enuma_last_frame_miss_ns,_fns,__ATOMIC_RELEASE);}"
+        "const uint32_t _fi=enuma_frame_dt_idx;enuma_frame_dt_ring[_fi&255u]=uint32_t(_du);__atomic_store_n(&enuma_frame_dt_idx,_fi+1u,__ATOMIC_RELEASE);}}}\n"
+        "                return;\n"
+        "            }\n"
+        "            native_legacy_direct[7]=native_legacy_direct[7]+1;\n"
+        "        }\n"
+        "        directToBoot();\n"
+        "        if(!gpuBypass) {\n",
+    )
+    native_disp = one(
+        native_disp,
+        "            if(native_legacy_gpu_offer(this,memory,sourceStride,width,height,half?halfOfferFormat():NGP_BGRX8888)) {\n",
+        "            if(native_legacy_gpu_offer(this,memory,sourceStride,width,height,half?halfOfferFormat():NGP_BGRX8888)) {\n"
+        "                if(liveCopy.begin(&video)) liveCopy.complete();\n",
+    )
+    (live / "NativeLegacyDisplay.cpp").write_text(native_disp)
     enuma_disp = (live / "EnumaLegacyDisplay.cpp").read_text()
     enuma_disp = one(
         enuma_disp,
@@ -161,7 +275,8 @@ def build_display(prelink, output, headers, tree, record):
         'void native_gop_presenter_static_init(void) __asm__("__GLOBAL__sub_I_NativeGOPPresenter.cpp");\n'
         'IOService *native_gop_presenter_create(void);\n'
         'void native_gop_presenter_set_source(IOService *, IOService *);\n'
-        'bool native_gop_gpu_offer(IOService *, void *, IOMemoryDescriptor *, uint64_t, uint32_t, uint32_t, uint32_t);',
+        'bool native_gop_gpu_offer(IOService *, void *, IOMemoryDescriptor *, uint64_t, uint32_t, uint32_t, uint32_t);\n'
+        'void enuma_dpu_smmu_init(void) __attribute__((weak_import));',
     )
     enuma_disp = one(
         enuma_disp,
@@ -171,7 +286,7 @@ def build_display(prelink, output, headers, tree, record):
     enuma_disp = one(
         enuma_disp,
         "    enuma_legacy_static_init();\n",
-        "    enuma_legacy_static_init();\n    native_gop_presenter_static_init();\n",
+        "    enuma_legacy_static_init();\n    native_gop_presenter_static_init();\n    if (&enuma_dpu_smmu_init) enuma_dpu_smmu_init();\n",
     )
     enuma_disp = one(
         enuma_disp,
@@ -221,7 +336,8 @@ def build_display(prelink, output, headers, tree, record):
             elif arg not in ("-MD", "-MMD", "-MP"):
                 argv.append(arg)
         argv.extend(("-I", live, "-I", base, "-I", base / "source",
-                     "-I", BASE / "drivers/GopFramebuffer", "-I", headers / "source/osfmk"))
+                     "-I", BASE / "drivers/GopFramebuffer", "-I", headers / "source/osfmk",
+                     f"-DENUMA_DIAG_LEVEL={diag_level}"))
         run("compile-" + unit, argv, record["directory"], output)
     raw = (live / "NativeLegacyDisplay.o").read_bytes()
     image, symbols = builder["symbols"](raw)
@@ -309,7 +425,16 @@ def build_hid(prelink, output, record):
     out = output / "hid"
     out.mkdir()
     source = out / "NativeHidInput.cpp"
-    shutil.copyfile(HID_SOURCE / "NativeHidInput.cpp", source)
+    hid_src = (HID_SOURCE / "NativeHidInput.cpp").read_text()
+    hid_src = one(
+        hid_src,
+        "    0x75,0x08,0x95,0x06,0x81,0x00,\n"
+        "    0x85,0x02,0x05,0x0c,0x09,0x40,0x09,0x30,0x09,0xe9,0x09,0xea,0x15,0x00,0x25,0x01,",
+        "    0x75,0x08,0x95,0x06,0x81,0x00,0xc0,\n"
+        "    0x05,0x0c,0x09,0x01,0xa1,0x01,0x85,0x02,\n"
+        "    0x05,0x0c,0x09,0x40,0x09,0x30,0x09,0xe9,0x09,0xea,0x15,0x00,0x25,0x01,",
+    )
+    source.write_text(hid_src)
     (out / "OriginalHidDeviceABI.h").write_text(hid["abi_header"]())
     publisher = (DEVICE / "candidates/bootprogress-hid-event-20261126/EnumaHidStandin.cpp").read_text()
     a = "#include <pexpert/pexpert.h>\n"
@@ -324,8 +449,43 @@ def build_hid(prelink, output, record):
     write_fw_blob_header(fw_path, out / "nvt36523_fw_blob.h")
     shutil.copyfile(geni_dir / "GeniSpi.h", out / "GeniSpi.h")
     shutil.copyfile(touch_dir / "Nvt36523.h", out / "Nvt36523.h")
-    power_dir = DEVICE / "package/power"
-    shutil.copyfile(power_dir / "EnumaGeniI2c.h", out / "EnumaGeniI2c.h")
+    shutil.copyfile(DEVICE / "package/power/EnumaGeniI2c.h", out / "EnumaGeniI2c.h")
+    def call(tag, argv, cwd):
+        return run("hid-" + tag, argv, cwd, output)
+    obj = out / "NativeHidInput.o"
+    hid["compile_cxx"](record, source, obj, out, call)
+    hid["compile_cxx"](record, out / "EnumaHidStandin.cpp", out / "EnumaHidStandin.o", out, call)
+    hid["compile_cxx"](record, touch_dir / "EnumaTouchDriver.cpp", out / "EnumaTouchDriver.o", out, call)
+    hid["compile_cxx"](record, touch_dir / "EnumaButtonsDriver.cpp", out / "EnumaButtonsDriver.o", out, call)
+    compile_c(record, touch_dir / "Nvt36523.c", out / "Nvt36523.o", (out,), call)
+    compile_c(record, geni_dir / "GeniSpi.c", out / "GeniSpi.o", (out,), call)
+    bindings, table, owned = hid["check_object"](obj.read_bytes(), donor)
+    asm = out / "original-bindings.S"
+    asm.write_text("".join(f".globl {name}\n.set {name}, {value:#x}\n"
+                           for name, value in sorted(bindings.items())))
+    binding = out / "original-bindings.o"
+    call("bindings", [record["arguments"][0], "--target=arm64-apple-ios17.0", "-c", asm, "-o", binding], output)
+    late = out / "NativeHidInput.late.o"
+    call("late", ["llvm-objcopy", "--remove-section=__DATA,__mod_init_func", obj, late], output)
+    hid["late_init"](late)
+    require(hid["check_object"](late.read_bytes(), donor) == (bindings, table, owned),
+            "late HID ABI changed")
+    run("hid-archive", ["llvm-ar", "rcsD", output / "libShengHidInputStandin.a",
+                        late, binding, out / "EnumaHidStandin.o",
+                        out / "EnumaTouchDriver.o", out / "EnumaButtonsDriver.o",
+                        out / "Nvt36523.o", out / "GeniSpi.o"], output, output)
+    shutil.copyfile(binding, output / "hid-bindings.o")
+    report = {"source_revision": HID_REVISION, "bindings": {name: hex(value) for name, value in bindings.items()},
+              "slots": table, "owned": owned, "first_prelink_sha256": sha(prelink[0]),
+              "touch_fw_sha256": sha(fw_path)}
+    (out / "result.json").write_text(json.dumps(report, indent=2) + "\n")
+    return ("hid/result.json", "hid/NativeHidInput.o", "hid/NativeHidInput.late.o")
+
+
+def build_gpu(output, record):
+    hid = runpy.run_path(str(DEVICE / "scripts/build-enuma-r23-hid-standin.py"))
+    out = output / "gpu"
+    out.mkdir()
     gpu_dir = DEVICE / "package/gpu"
     sm8250_gpu_dir = DEVICE.parent / "UniXNU-sm8250-common/kits/Sm8250Platform"
     adreno_fw_dir = BASE / "kits/AdrenoFirmware"
@@ -345,18 +505,9 @@ def build_hid(prelink, output, record):
     adreno_drv_dir = BASE / "drivers/Adreno740"
     for hdr in list(adreno_drv_dir.glob("*.h")) + list(adreno_drv_dir.glob("*.inc")):
         shutil.copyfile(hdr, out / hdr.name)
-    # Board-override headers must be copied AFTER upstream Adreno740 headers.
     shutil.copyfile(gpu_dir / "NativeAdrenoGpuContext.h", out / "NativeAdrenoGpuContext.h")
     def call(tag, argv, cwd):
-        return run("hid-" + tag, argv, cwd, output)
-    obj = out / "NativeHidInput.o"
-    hid["compile_cxx"](record, source, obj, out, call)
-    hid["compile_cxx"](record, out / "EnumaHidStandin.cpp", out / "EnumaHidStandin.o", out, call)
-    hid["compile_cxx"](record, touch_dir / "EnumaTouchDriver.cpp", out / "EnumaTouchDriver.o", out, call)
-    hid["compile_cxx"](record, touch_dir / "EnumaButtonsDriver.cpp", out / "EnumaButtonsDriver.o", out, call)
-    hid["compile_cxx"](record, power_dir / "EnumaBacklight.cpp", out / "EnumaBacklight.o", out, call)
-    hid["compile_cxx"](record, power_dir / "EnumaBattery.cpp", out / "EnumaBattery.o", out, call)
-    hid["compile_cxx"](record, power_dir / "EnumaCpuFreq.cpp", out / "EnumaCpuFreq.o", out, call)
+        return run("gpu-" + tag, argv, cwd, output)
     hid["compile_cxx"](record, gpu_dir / "EnumaGpuStage1.cpp", out / "EnumaGpuStage1.o", out, call)
     hid["compile_cxx"](record, gpu_dir / "EnumaGpuAccelerator.cpp", out / "EnumaGpuAccelerator.o", out, call)
     gpu_cxx_objs = []
@@ -393,7 +544,61 @@ def build_hid(prelink, output, record):
     ]
     for name in adreno_common:
         cxx_obj = out / (Path(name).stem + ".o")
-        hid["compile_cxx"](adreno_record, adreno_drv_dir / name, cxx_obj, out, call)
+        src_path = adreno_drv_dir / name
+        if name == "NativeAdrenoMemory.cpp":
+            mem_src = src_path.read_text()
+            # 1. Pass kernel_task so physically contiguous BOs (sheng-gpu-bo-contig=64) succeed on xnu-10063.
+            mem_src = one(
+                mem_src,
+                "IOBufferMemoryDescriptor *run=IOBufferMemoryDescriptor::inTaskWithPhysicalMask(nullptr,\n",
+                "IOBufferMemoryDescriptor *run=IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,\n",
+            )
+            # 2. Clean+invalidate newly allocated WC BOs once at allocation time: xnu-10063 batch WIMG_WCOMB
+            #    does not flush dirty CPU zero-fill lines, which otherwise evict over Turnip IBs and hang A650.
+            mem_src = one(
+                mem_src,
+                "    if(!write_combined) {\n"
+                "        cleaned=true;\n"
+                "        for(size_t offset=0;offset<bytes && cleaned;) {\n"
+                "            IOByteCount length=0;\n"
+                "            const addr64_t physical=descriptor->getPhysicalSegment(offset,&length,kIOMemoryMapperNone);\n"
+                "            if(!physical || (physical&4095) || length<4096) {cleaned=false;break;}\n"
+                "            if(length>bytes-offset)length=bytes-offset;\n"
+                "            length&=~IOByteCount(4095);\n"
+                "            if(NativeAdrenoMaintainPhysicalPages(physical,length,NativeAdrenoClean)!=kIOReturnSuccess)cleaned=false;\n"
+                "            offset+=length;\n"
+                "        }\n"
+                "        if(cleaned)NativeAdrenoNotePhase(NativeAdrenoPhaseAllocate,bytes);\n"
+                "    }\n",
+                "    {\n"
+                "        const NativeAdrenoCacheOperation op=write_combined?NativeAdrenoCleanInvalidate:NativeAdrenoClean;\n"
+                "        cleaned=true;\n"
+                "        for(size_t offset=0;offset<bytes && cleaned;) {\n"
+                "            IOByteCount length=0;\n"
+                "            const addr64_t physical=descriptor->getPhysicalSegment(offset,&length,kIOMemoryMapperNone);\n"
+                "            if(!physical || (physical&4095) || length<4096) {cleaned=false;break;}\n"
+                "            if(length>bytes-offset)length=bytes-offset;\n"
+                "            length&=~IOByteCount(4095);\n"
+                "            if(NativeAdrenoMaintainPhysicalPages(physical,length,op)!=kIOReturnSuccess)cleaned=false;\n"
+                "            offset+=length;\n"
+                "        }\n"
+                "        if(cleaned)NativeAdrenoNotePhase(NativeAdrenoPhaseAllocate,bytes);\n"
+                "    }\n",
+            )
+            mem_src = one(
+                mem_src,
+                "        if(status==kIOReturnSuccess && !write_combined && !cleaned) {\n"
+                "            status=maintainImported(0,bytes,NativeAdrenoClean);\n"
+                "            NativeAdrenoNotePhase(NativeAdrenoPhaseAllocate,bytes);\n"
+                "        }\n",
+                "        if(status==kIOReturnSuccess && !cleaned) {\n"
+                "            status=maintainImported(0,bytes,write_combined?NativeAdrenoCleanInvalidate:NativeAdrenoClean);\n"
+                "            NativeAdrenoNotePhase(NativeAdrenoPhaseAllocate,bytes);\n"
+                "        }\n",
+            )
+            src_path = out / name
+            src_path.write_text(mem_src)
+        hid["compile_cxx"](adreno_record, src_path, cxx_obj, out, call)
         gpu_cxx_objs.append(cxx_obj)
     accel_obj = out / "NativeAdrenoAccelerator.o"
     hid["compile_cxx"](record, BASE / "drivers/Adreno740/NativeAdrenoAccelerator.cpp", accel_obj,
@@ -412,9 +617,6 @@ def build_hid(prelink, output, record):
     adreno_binding = out / "adreno-bindings.o"
     call("adreno-bindings", [record["arguments"][0], "--target=arm64-apple-ios17.0", "-c",
                              adreno_asm, "-o", adreno_binding], output)
-    compile_c(record, touch_dir / "Nvt36523.c", out / "Nvt36523.o", (out,), call)
-    compile_c(record, geni_dir / "GeniSpi.c", out / "GeniSpi.o", (out,), call)
-    compile_c(record, power_dir / "EnumaGeniI2c.c", out / "EnumaGeniI2c.o", (out,), call)
     gpu_c_objs = []
     for name in ("EnumaA650HwInit", "EnumaA650Zap"):
         c_obj = out / (name + ".o")
@@ -437,30 +639,122 @@ def build_hid(prelink, output, record):
         c_obj = out / (name + ".o")
         compile_c(record, arm_smmu_dir / (name + ".c"), c_obj, (out,), call)
         gpu_c_objs.append(c_obj)
-    bindings, table, owned = hid["check_object"](obj.read_bytes(), donor)
-    asm = out / "original-bindings.S"
-    asm.write_text("".join(f".globl {name}\n.set {name}, {value:#x}\n"
-                           for name, value in sorted(bindings.items())))
-    binding = out / "original-bindings.o"
-    call("bindings", [record["arguments"][0], "--target=arm64-apple-ios17.0", "-c", asm, "-o", binding], output)
-    late = out / "NativeHidInput.late.o"
-    call("late", ["llvm-objcopy", "--remove-section=__DATA,__mod_init_func", obj, late], output)
-    hid["late_init"](late)
-    require(hid["check_object"](late.read_bytes(), donor) == (bindings, table, owned),
-            "late HID ABI changed")
-    run("hid-archive", ["llvm-ar", "rcsD", output / "libShengHidInputStandin.a",
-                        late, binding, out / "EnumaHidStandin.o",
-                        out / "EnumaTouchDriver.o", out / "EnumaButtonsDriver.o",
-                        out / "EnumaBacklight.o", out / "EnumaBattery.o", out / "EnumaCpuFreq.o",
+    run("gpu-archive", ["llvm-ar", "rcsD", output / "libEnumaGpu.a",
                         out / "EnumaGpuStage1.o", out / "EnumaGpuAccelerator.o",
-                        *gpu_cxx_objs, accel_late, adreno_binding,
-                        out / "Nvt36523.o", out / "GeniSpi.o", out / "EnumaGeniI2c.o", *gpu_c_objs], output, output)
-    shutil.copyfile(binding, output / "hid-bindings.o")
-    report = {"source_revision": HID_REVISION, "bindings": {name: hex(value) for name, value in bindings.items()},
-              "slots": table, "owned": owned, "first_prelink_sha256": sha(prelink[0]),
-              "touch_fw_sha256": sha(fw_path), "gpu_fw_sha256": gpu_fw_hashes}
-    (out / "result.json").write_text(json.dumps(report, indent=2) + "\n")
-    return ("hid/result.json", "hid/NativeHidInput.o", "hid/NativeHidInput.late.o")
+                        *gpu_cxx_objs, accel_late, adreno_binding, *gpu_c_objs], output, output)
+    (output / "gpu-report.json").write_text(json.dumps({"gpu_fw_sha256": gpu_fw_hashes}, indent=2) + "\n")
+    return ()
+
+
+def build_board(output, record):
+    hid = runpy.run_path(str(DEVICE / "scripts/build-enuma-r23-hid-standin.py"))
+    out = output / "board"
+    out.mkdir()
+    power_dir = DEVICE / "package/power"
+    usb_dir = DEVICE / "package/usb"
+    disp_dir = DEVICE / "package/display"
+    wifi_dir = DEVICE / "package/wifi"
+    audio_dir = DEVICE / "package/audio"
+    shutil.copyfile(power_dir / "EnumaGeniI2c.h", out / "EnumaGeniI2c.h")
+    shutil.copyfile(power_dir / "EnumaThermal.h", out / "EnumaThermal.h")
+    shutil.copyfile(power_dir / "Bq25970Pump.h", out / "Bq25970Pump.h")
+    shutil.copyfile(power_dir / "Pm8150bPdPhy.h", out / "Pm8150bPdPhy.h")
+    shutil.copyfile(usb_dir / "Sm8250Dwc3.h", out / "Sm8250Dwc3.h")
+    shutil.copyfile(wifi_dir / "Sm8250Pcie.h", out / "Sm8250Pcie.h")
+    shutil.copyfile(wifi_dir / "Qca6390Wifi.h", out / "Qca6390Wifi.h")
+    shutil.copyfile(wifi_dir / "EnumaWifiNet.h", out / "EnumaWifiNet.h")
+    shutil.copyfile(audio_dir / "Cs35l41Amp.h", out / "Cs35l41Amp.h")
+    shutil.copyfile(audio_dir / "Sm8250LpassAudio.h", out / "Sm8250LpassAudio.h")
+    shutil.copyfile(audio_dir / "OriginalAudio2DeviceABI.h", out / "OriginalAudio2DeviceABI.h")
+    shutil.copyfile(audio_dir / "EnumaAudioHal.h", out / "EnumaAudioHal.h")
+    def call(tag, argv, cwd):
+        return run("board-" + tag, argv, cwd, output)
+    hid["compile_cxx"](record, power_dir / "EnumaBacklight.cpp", out / "EnumaBacklight.o", out, call)
+    hid["compile_cxx"](record, power_dir / "EnumaBattery.cpp", out / "EnumaBattery.o", out, call)
+    hid["compile_cxx"](record, power_dir / "EnumaCpuFreq.cpp", out / "EnumaCpuFreq.o", out, call)
+    hid["compile_cxx"](record, power_dir / "EnumaThermal.cpp", out / "EnumaThermal.o", out, call)
+    hid["compile_cxx"](record, usb_dir / "EnumaUsbCdc.cpp", out / "EnumaUsbCdc.o", out, call)
+    hid["compile_cxx"](record, disp_dir / "EnumaDpuSmmu.cpp", out / "EnumaDpuSmmu.o", out, call)
+    hid["compile_cxx"](record, wifi_dir / "EnumaWifiDriver.cpp", out / "EnumaWifiDriver.o", out, call)
+    hid["compile_cxx"](record, wifi_dir / "EnumaWifiNet.cpp", out / "EnumaWifiNet.o", out, call)
+    hid["compile_cxx"](record, audio_dir / "EnumaAudioDriver.cpp", out / "EnumaAudioDriver.o", out, call)
+    audio_hal_obj = out / "EnumaAudioHal.o"
+    hid["compile_cxx"](record, audio_dir / "EnumaAudioHal.cpp", audio_hal_obj, out, call)
+    audio_hal_late = out / "EnumaAudioHal.late.o"
+    call("audio-hal-late", ["llvm-objcopy", "--remove-section=__DATA,__mod_init_func",
+                            audio_hal_obj, audio_hal_late], output)
+    late_globalize(audio_hal_late, "__GLOBAL__sub_I_EnumaAudioHal.cpp", hid["macho"])
+    donor_raw = DONOR.read_bytes()
+    a2_needle = struct.pack("<QQ", 0xFFFFFFF005F7C8D0, 0xFFFFFFF005F7C8D4)
+    a2_off = donor_raw.find(a2_needle)
+    require(a2_off >= 0 and donor_raw.count(a2_needle) == 1, "IOAudio2Device vtable not found in donor")
+    a2_slots = [struct.unpack_from("<Q", donor_raw, a2_off + i * 8)[0] - 0x1000000 for i in range(197)]
+    require(a2_slots[21] == 0xFFFFFFF004F7CA44 and a2_slots[168] == 0xFFFFFFF004F7CE14 and a2_slots[196] == 0xFFFFFFF004F7D724,
+            "IOAudio2Device vtable sentinel mismatch")
+    audio_bindings = {
+        "__ZN14IOAudio2Device10gMetaClassE": 0xFFFFFFF006AFE358,
+        "__ZN14IOAudio2DeviceC2EPK11OSMetaClass": 0xFFFFFFF004F7C88C,
+        "__ZN14IOAudio2DeviceD2Ev": 0xFFFFFFF004F7C8CC,
+        "__ZTV14IOAudio2Device": 0xFFFFFFF005DFC458,
+        "__ZN14IOAudio2Device4initEP12OSDictionary": a2_slots[21],
+        "__ZN14IOAudio2Device13setPropertiesEP8OSObject": a2_slots[44],
+        "__ZN14IOAudio2Device15configureReportEP19IOReportChannelListjPvS2_": a2_slots[81],
+        "__ZN14IOAudio2Device12updateReportEP19IOReportChannelListjPvS2_": a2_slots[82],
+        "__ZN14IOAudio2Device13newUserClientEP4taskPvjP12OSDictionaryPP12IOUserClient": a2_slots[140],
+        "__ZN14IOAudio2Device9isRunningEv": a2_slots[168],
+        "__ZN14IOAudio2Device15getStatusBufferEv": a2_slots[174],
+        "__ZN14IOAudio2Device16sendNotificationEjjjjyy": a2_slots[180],
+    }
+    for s in (*range(171, 174), *range(175, 180), *range(181, 183), *range(184, 194), 195, 196):
+        audio_bindings[f"__ZN14IOAudio2Device9opaque{s}Ev"] = a2_slots[s]
+    audio_asm = out / "audio-bindings.S"
+    audio_asm.write_text("".join(f".globl {name}\n.set {name}, {val:#x}\n"
+                                 for name, val in sorted(audio_bindings.items())))
+    audio_bind_obj = out / "audio-bindings.o"
+    call("audio-bindings", [record["arguments"][0], "--target=arm64-apple-ios17.0",
+                            "-c", audio_asm, "-o", audio_bind_obj], output)
+    compile_c(record, power_dir / "EnumaGeniI2c.c", out / "EnumaGeniI2c.o", (out,), call)
+    compile_c(record, power_dir / "EnumaThermalCore.c", out / "EnumaThermalCore.o", (out,), call)
+    compile_c(record, power_dir / "Bq25970Pump.c", out / "Bq25970Pump.o", (out,), call)
+    compile_c(record, power_dir / "Pm8150bPdPhy.c", out / "Pm8150bPdPhy.o", (out,), call)
+    compile_c(record, usb_dir / "Sm8250Dwc3.c", out / "Sm8250Dwc3.o", (out,), call)
+    compile_c(record, wifi_dir / "Sm8250Pcie.c", out / "Sm8250Pcie.o", (out,), call)
+    compile_c(record, wifi_dir / "Qca6390Wifi.c", out / "Qca6390Wifi.o", (out,), call)
+    compile_c(record, audio_dir / "Cs35l41Amp.c", out / "Cs35l41Amp.o", (out,), call)
+    compile_c(record, audio_dir / "Sm8250LpassAudio.c", out / "Sm8250LpassAudio.o", (out,), call)
+    amss_bin = DEVICE / ".cache/firmware/ath11k/QCA6390/hw2.0/amss20.bin"
+    bdf_bin = DEVICE / ".cache/firmware/ath11k/QCA6390/hw2.0/bd_k81.elf"
+    require(amss_bin.is_file(), f"missing QCA6390 firmware: {amss_bin}")
+    require(bdf_bin.is_file(), f"missing QCA6390 BDF: {bdf_bin}")
+    amss_asm = out / "qca6390_amss_blob.S"
+    amss_asm.write_text(
+        ".section __DATA,__const\n"
+        ".globl _g_qca6390_amss_fw\n"
+        ".globl _g_qca6390_amss_fw_end\n"
+        ".globl _g_qca6390_bdf_fw\n"
+        ".globl _g_qca6390_bdf_fw_end\n"
+        ".p2align 4\n"
+        "_g_qca6390_amss_fw:\n"
+        f'.incbin "{amss_bin}"\n'
+        "_g_qca6390_amss_fw_end:\n"
+        ".p2align 4\n"
+        "_g_qca6390_bdf_fw:\n"
+        f'.incbin "{bdf_bin}"\n'
+        "_g_qca6390_bdf_fw_end:\n"
+    )
+    amss_obj = out / "qca6390_amss_blob.o"
+    call("qca-amss", [record["arguments"][0], "--target=arm64-apple-ios17.0", "-c", amss_asm, "-o", amss_obj], output)
+    run("board-archive", ["llvm-ar", "rcsD", output / "libEnumaBoardDrivers.a",
+                          out / "EnumaBacklight.o", out / "EnumaBattery.o", out / "EnumaCpuFreq.o",
+                          out / "EnumaThermal.o", out / "EnumaThermalCore.o",
+                          out / "Bq25970Pump.o", out / "Pm8150bPdPhy.o",
+                          out / "EnumaUsbCdc.o", out / "EnumaDpuSmmu.o", out / "EnumaWifiDriver.o",
+                          out / "EnumaWifiNet.o",
+                          out / "EnumaAudioDriver.o", audio_hal_late, audio_bind_obj,
+                          out / "Cs35l41Amp.o", out / "Sm8250LpassAudio.o",
+                          out / "EnumaGeniI2c.o", out / "Sm8250Dwc3.o",
+                          out / "Sm8250Pcie.o", out / "Qca6390Wifi.o", amss_obj], output, output)
+    return ()
 
 
 def build_pmgr(prelink, output, tree, record_path):
@@ -476,33 +770,45 @@ def build_pmgr(prelink, output, tree, record_path):
     return ("pmgr-report.json", "pmgr-contract.json")
 
 
-def build(group, headers_archive, xnu, prelink, output):
+def build(group, headers_archive, xnu, prelink, output, diag_level=2):
+    if group in ("display", "hid", "pmgr"):
+        require(prelink is not None, f"{group} requires --prelink")
     headers, tree, record_path, record = setup(headers_archive, xnu, prelink, output)
+    if group in ("hid", "gpu", "board"):
+        record = dict(record)
+        record["arguments"] = list(record["arguments"]) + [f"-DENUMA_DIAG_LEVEL={diag_level}"]
     if group == "display":
-        names = build_display(prelink, output, headers, tree, record)
+        names = build_display(prelink, output, headers, tree, record, diag_level=diag_level)
     elif group == "hid":
         names = build_hid(prelink, output, record)
+    elif group == "gpu":
+        names = build_gpu(output, record)
+    elif group == "board":
+        names = build_board(output, record)
     else:
         names = build_pmgr(prelink, output, tree, record_path)
-    with tarfile.open(output / (group + "-audit.tar"), "w") as archive:
-        for name in names:
-            info = archive.gettarinfo(str(output / name), arcname=name)
-            info.uid = info.gid = info.mtime = 0
-            info.uname = info.gname = ""
-            with (output / name).open("rb") as stream:
-                archive.addfile(info, stream)
+    if names:
+        with tarfile.open(output / (group + "-audit.tar"), "w") as archive:
+            for name in names:
+                info = archive.gettarinfo(str(output / name), arcname=name)
+                info.uid = info.gid = info.mtime = 0
+                info.uname = info.gname = ""
+                with (output / name).open("rb") as stream:
+                    archive.addfile(info, stream)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("group", choices=("display", "hid", "pmgr"))
+    parser.add_argument("group", choices=("display", "hid", "pmgr", "gpu", "board"))
     parser.add_argument("--headers", type=Path, required=True)
     parser.add_argument("--xnu", type=Path, nargs=3, required=True)
-    parser.add_argument("--prelink", type=Path, nargs=2, required=True)
+    parser.add_argument("--prelink", type=Path, nargs=2, required=False)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--diag-level", type=int, choices=(0, 1, 2), default=2)
     args = parser.parse_args()
     try:
-        build(args.group, args.headers, args.xnu, args.prelink, args.output)
+        build(args.group, args.headers, args.xnu, args.prelink, args.output,
+              diag_level=args.diag_level)
     except (OSError, ValueError, KeyError, AssertionError, tarfile.TarError,
             subprocess.SubprocessError) as exc:
         parser.exit(1, str(exc) + "\n")

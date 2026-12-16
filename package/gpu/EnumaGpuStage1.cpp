@@ -57,7 +57,14 @@ extern "C" struct NativeAdrenoMetalDiag {
 } native_adreno_metal_diag;
 extern "C" volatile uint32_t native_adreno_mount_fail[4];
 extern "C" volatile uint32_t native_adreno_wc_enabled;
+extern "C" volatile uint32_t native_adreno_io_coherent;
+extern "C" volatile uint32_t enuma_gpu_coherent_diag = 0u;
 extern "C" volatile uint32_t native_gpu_dcvs[15];
+extern "C" volatile uint64_t enuma_last_touch_ns;
+extern "C" volatile uint64_t enuma_last_frame_miss_ns __attribute__((weak_import));
+extern "C" volatile uint32_t native_legacy_swapstat[16] __attribute__((weak_import));
+extern "C" volatile uint32_t enuma_thermal_gpu_cap __attribute__((weak_import));
+extern "C" volatile uint32_t enuma_thermal_allow_boost __attribute__((weak_import));
 extern "C" boolean_t ml_get_interrupts_enabled(void);
 extern "C" boolean_t ml_at_interrupt_context(void);
 extern "C" int get_preemption_level(void);
@@ -1227,7 +1234,7 @@ void gpu_stage1_thread(void *, wait_result_t) {
                                 !ml_at_interrupt_context() && get_preemption_level() == 0) {
                                 assert_wait_timeout(
                                     reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_gpu_irq_count)),
-                                    THREAD_UNINT, 100u, NSEC_PER_USEC);
+                                    THREAD_UNINT, 50u, NSEC_PER_USEC);
                                 thread_block(THREAD_CONTINUE_NULL);
                             } else {
                                 IODelay(20u);
@@ -1438,7 +1445,80 @@ void gpu_stage1_thread(void *, wait_result_t) {
                             g_dev_info.macrotile_mode = 1u;
                             g_dev_info.ubwc_version = 4u;
                             g_dev_info.flags = NativeAdrenoDeviceClientIova;
-                            native_adreno_wc_enabled = 0u;
+                            uint32_t gpu_wc = 1u;
+                            PE_parse_boot_argn("enuma-gpu-wc", &gpu_wc, sizeof(gpu_wc));
+                            native_adreno_wc_enabled = gpu_wc ? 1u : 0u;
+
+                            // Boot-time bidirectional CPU<->GPU coherence probe (gates native_adreno_io_coherent).
+                            uint32_t gpu_coh_arg = 1u;
+                            PE_parse_boot_argn("enuma-gpu-coherent", &gpu_coh_arg, sizeof(gpu_coh_arg));
+                            uint32_t coh_diag = 1u; // bit0: probed
+                            if (gpu_coh_arg != 0u) {
+                                NativeAdrenoMemory probe_mem;
+                                uint64_t probe_iova = 0ULL, probe_handle = 0ULL;
+                                if (probe_mem.allocate(4096u, oas, true, 4096u) == kIOReturnSuccess &&
+                                    vm->findAddress(0u, 4096u, 4096u, &probe_iova) == kIOReturnSuccess &&
+                                    vm->map(&probe_mem, 0u, probe_iova, 3u, 1u, 3u, &probe_handle) == kIOReturnSuccess) {
+                                    volatile uint32_t *pva = static_cast<volatile uint32_t *>(probe_mem.mapping());
+                                    if (pva) {
+                                        // Initialize lines and flush so DDR starts with known sentinels.
+                                        pva[0] = 0x11111111u;
+                                        pva[16] = 0x22222222u;
+                                        pva[32] = 0x33333333u;
+                                        for (uint32_t off = 0; off < 256u; off += 64u) {
+                                            __asm__ volatile("dc civac, %0" :: "r"(reinterpret_cast<uintptr_t>(pva) + off) : "memory");
+                                        }
+                                        __asm__ volatile("dsb sy" ::: "memory");
+
+                                        // Test 1 (CPU->GPU): write 0x13572468 WITHOUT cache flush; CP_MEM_TO_MEM copies line0 -> line1.
+                                        // Test 2 (GPU->CPU): warm line2 into CPU cache; CP_MEM_WRITE writes 0x24681357; read back WITHOUT invalidate.
+                                        pva[0] = 0x13572468u;
+                                        const uint32_t warm_l2 = pva[32];
+                                        (void)warm_l2;
+                                        __asm__ volatile("dmb ish" ::: "memory");
+
+                                        const uint64_t src_iova = probe_iova;
+                                        const uint64_t dst1_iova = probe_iova + 64ULL;
+                                        const uint64_t dst2_iova = probe_iova + 128ULL;
+                                        auto pm4_t7 = [](uint32_t op, uint32_t cnt) -> uint32_t {
+                                            uint32_t h = (7u << 28) | ((op & 0x7Fu) << 16) | (cnt & 0x7FFFu);
+                                            uint32_t p_op = __builtin_parity(op & 0x7Fu) ^ 1u;
+                                            uint32_t p_cnt = __builtin_parity(cnt & 0x7FFFu) ^ 1u;
+                                            return h | (p_op << 23) | (p_cnt << 15);
+                                        };
+                                        const uint32_t probe_pkts[] = {
+                                            pm4_t7(0x73u, 5u), // CP_MEM_TO_MEM
+                                            0u,
+                                            static_cast<uint32_t>(dst1_iova & 0xFFFFFFFFu),
+                                            static_cast<uint32_t>(dst1_iova >> 32),
+                                            static_cast<uint32_t>(src_iova & 0xFFFFFFFFu),
+                                            static_cast<uint32_t>(src_iova >> 32),
+                                            pm4_t7(0x3Du, 3u), // CP_MEM_WRITE
+                                            static_cast<uint32_t>(dst2_iova & 0xFFFFFFFFu),
+                                            static_cast<uint32_t>(dst2_iova >> 32),
+                                            0x24681357u,
+                                        };
+                                        uint32_t pfence = 0u, pobs = 0u;
+                                        if (g_ring.submit(probe_pkts, static_cast<uint32_t>(sizeof(probe_pkts) / sizeof(probe_pkts[0])), &pfence) == kIOReturnSuccess &&
+                                            g_ring.wait(pfence, &g_clock, 100000u, &pobs) == NativeAdrenoRingFenceComplete) {
+                                            const uint32_t got_g2c = pva[32];
+                                            __asm__ volatile("dc civac, %0; dsb sy" :: "r"(reinterpret_cast<uintptr_t>(pva) + 64u) : "memory");
+                                            const uint32_t got_c2g = pva[16];
+                                            if (got_c2g == 0x13572468u) coh_diag |= 2u;
+                                            if (got_g2c == 0x24681357u) coh_diag |= 4u;
+                                            if ((coh_diag & 6u) == 6u) {
+                                                native_adreno_io_coherent = 1u;
+                                                coh_diag |= 8u;
+                                            }
+                                        }
+                                    }
+                                    (void)vm->unmap(probe_handle);
+                                }
+                                if (probe_mem.backed()) {
+                                    (void)probe_mem.release();
+                                }
+                            }
+                            enuma_gpu_coherent_diag = coh_diag;
                             rc = native_adreno_publish(vm, &g_submit, &g_ring, &g_clock,
                                                        &g_timer, &g_dev_info, ias, oas);
                             enuma_gpu_diag[0] = 10u;
@@ -1465,6 +1545,9 @@ void gpu_stage1_thread(void *, wait_result_t) {
                         gmu_dev.io.read32 = gmu_runtime_read32;
                         gmu_dev.io.write32 = gmu_runtime_write32;
                         gmu_dev.io.barrier = gmu_runtime_barrier;
+                        // Release GMU_OOB_GPU_SET (IFPC is disabled via 0x9c40400 so GX stays on)
+                        // so subsequent runtime HFI_H2F_MSG_GX_BW_PERF_VOTE DCVS transitions are ACKed.
+                        (void)A650GmuClearOobGpuSet(&gmu_dev);
                         (void)g_gmu_win.write32(0x930eu * 4u, 0xff000000u);
                         {
                             uint32_t sel0 = 0u;
@@ -1486,8 +1569,20 @@ void gpu_stage1_thread(void *, wait_result_t) {
                             }
                             return (static_cast<uint64_t>(hi2) << 32) | static_cast<uint64_t>(lo);
                         };
+                        unsigned gpu_boost_ms = 800u;
+                        PE_parse_boot_argn("enuma-gpu-dcvs-boost-ms", &gpu_boost_ms, sizeof(gpu_boost_ms));
+                        unsigned dcvs_min = 1u;
+                        PE_parse_boot_argn("enuma-gpu-dcvs-min", &dcvs_min, sizeof(dcvs_min));
+                        if (dcvs_min < 1u) dcvs_min = 1u;
+                        if (dcvs_min > 7u) dcvs_min = 7u;
+                        const uint64_t gpu_boost_ns = static_cast<uint64_t>(gpu_boost_ms) * 1000000ULL;
+                        const uint64_t gpu_miss_boost_ns = 250ULL * 1000000ULL;
+                        uint64_t wake_boost_until_ns = 0ULL;
+                        bool was_idle = true;
+
                         unsigned cur_perf = init_perf;
                         unsigned low_streak = 0u;
+                        unsigned err_streak = 0u;
                         uint32_t switches_ok = 0u;
                         uint32_t switches_err = 0u;
                         bool dcvs_faulted = false;
@@ -1504,7 +1599,7 @@ void gpu_stage1_thread(void *, wait_result_t) {
                         unsigned diag_tick = 0u;
 
                         for (;;) {
-                            IOSleep(100u);
+                            IOSleep(8u);
                             const uint64_t cur_busy = read_busy_xoclk();
                             uint64_t cur_ticks = 0ULL, cur_ns = 0ULL;
                             clock_get_uptime(&cur_ticks);
@@ -1522,31 +1617,93 @@ void gpu_stage1_thread(void *, wait_result_t) {
                             prev_ns = cur_ns;
 
                             if (!fixed_perf && !dcvs_faulted) {
+                                const uint64_t last_touch_ns =
+                                    __atomic_load_n(&enuma_last_touch_ns, __ATOMIC_ACQUIRE);
+                                const uint64_t last_miss_ns = (&enuma_last_frame_miss_ns)
+                                    ? __atomic_load_n(&enuma_last_frame_miss_ns, __ATOMIC_ACQUIRE) : 0ULL;
+                                const bool ui_ready =
+                                    (&native_legacy_swapstat) &&
+                                    (__atomic_load_n(&native_legacy_swapstat[9], __ATOMIC_RELAXED) > 3u);
+                                const bool gpu_thermal_boost_ok =
+                                    (!(&enuma_thermal_allow_boost)) ||
+                                    (__atomic_load_n(&enuma_thermal_allow_boost, __ATOMIC_ACQUIRE) != 0u);
+                                const bool boot_boost_active = gpu_thermal_boost_ok && (cur_ns < 45000000000ULL);
+                                const bool miss_boost_active =
+                                    gpu_thermal_boost_ok && ui_ready && (last_miss_ns != 0ULL) &&
+                                    (cur_ns <= last_miss_ns || (cur_ns - last_miss_ns) <= gpu_miss_boost_ns);
+                                const bool touch_boost_active =
+                                    gpu_thermal_boost_ok && ui_ready && (gpu_boost_ms > 0u) && (last_touch_ns != 0ULL) &&
+                                    (cur_ns <= last_touch_ns || (cur_ns - last_touch_ns) <= gpu_boost_ns);
+                                const uint32_t inflight =
+                                    __atomic_load_n(&native_adreno_metal_diag.inflight, __ATOMIC_RELAXED);
+
+                                // Idle -> active immediate wake boost (50ms @ lvl >= 5) to avoid 48ms cold-start ramp.
+                                if (was_idle && busy_permille >= 50u && gpu_thermal_boost_ok) {
+                                    wake_boost_until_ns = cur_ns + 50ULL * 1000000ULL;
+                                }
+                                was_idle = (busy_permille < 20u);
+                                const bool wake_boost_active = gpu_thermal_boost_ok && (cur_ns < wake_boost_until_ns);
+
                                 unsigned target_perf = cur_perf;
-                                if (busy_permille > 850u || native_adreno_metal_diag.inflight > 0u) {
+                                if (boot_boost_active || touch_boost_active || miss_boost_active ||
+                                    busy_permille >= 650u || inflight > 0u) {
                                     target_perf = 7u;
                                     low_streak = 0u;
-                                } else if (busy_permille > 600u && cur_perf < 7u) {
-                                    target_perf = cur_perf + 1u;
+                                } else if (busy_permille >= 400u && cur_perf < 7u) {
+                                    target_perf = (cur_perf + 2u <= 7u) ? (cur_perf + 2u) : 7u;
                                     low_streak = 0u;
-                                } else if (busy_permille < 220u && cur_perf > 1u) {
+                                } else if (wake_boost_active && cur_perf < 5u) {
+                                    target_perf = 5u;
+                                    low_streak = 0u;
+                                } else if (busy_permille < 200u && !wake_boost_active && cur_perf > dcvs_min) {
                                     ++low_streak;
-                                    if (low_streak >= 4u) {
+                                    if (low_streak >= 12u) {
                                         target_perf = cur_perf - 1u;
                                         low_streak = 0u;
                                     }
                                 } else {
                                     low_streak = 0u;
                                 }
+                                if (target_perf < dcvs_min) {
+                                    target_perf = dcvs_min;
+                                    low_streak = 0u;
+                                }
+                                if (&enuma_thermal_gpu_cap) {
+                                    const unsigned cap = __atomic_load_n(&enuma_thermal_gpu_cap, __ATOMIC_ACQUIRE);
+                                    if (cap >= 1u && cap < target_perf) {
+                                        target_perf = cap;
+                                        low_streak = 0u;
+                                    }
+                                }
                                 if (target_perf != cur_perf) {
                                     A650GmuGxResult dcvs_res;
                                     memset(&dcvs_res, 0, sizeof(dcvs_res));
-                                    if (A650GmuSetPerf(&gmu_dev, target_perf, &dcvs_res) == A650GmuSuccess) {
+                                    const A650GmuStatus dcvs_rc = A650GmuSetPerf(&gmu_dev, target_perf, &dcvs_res);
+                                    if (dcvs_rc == A650GmuSuccess) {
                                         cur_perf = target_perf;
                                         ++switches_ok;
+                                        err_streak = 0u;
                                     } else {
                                         ++switches_err;
-                                        dcvs_faulted = true;
+                                        ++err_streak;
+                                        native_gpu_dcvs[5] = static_cast<uint32_t>(dcvs_rc);
+                                        native_gpu_dcvs[6] = static_cast<uint32_t>(dcvs_res.vote_status);
+                                        native_gpu_dcvs[7] = dcvs_res.vote_error;
+                                        {
+                                            uint32_t pwr_st = 0u, intr_info = 0u;
+                                            (void)g_gmu_win.read32(0x50d0u * 4u, &pwr_st);
+                                            (void)g_gmu_win.read32(0x5192u * 4u, &intr_info);
+                                            volatile uint32_t *m = hfibuf.mem.cpu;
+                                            native_gpu_dcvs[8] = (m[6 + 10] << 16) | (m[6 + 11] & 0xFFFFu);
+                                            native_gpu_dcvs[9] = (m[18 + 10] << 16) | (m[18 + 11] & 0xFFFFu);
+                                            native_gpu_dcvs[10] = pwr_st;
+                                            native_gpu_dcvs[11] = intr_info;
+                                        }
+                                        if (err_streak >= 5u) {
+                                            dcvs_faulted = true;
+                                        } else {
+                                            IOSleep(32u);
+                                        }
                                     }
                                 }
                             }
@@ -1556,7 +1713,7 @@ void gpu_stage1_thread(void *, wait_result_t) {
                             native_gpu_dcvs[3] = switches_ok;
                             native_gpu_dcvs[4] = switches_err;
 
-                            if (++diag_tick < 10u) continue;
+                            if (++diag_tick < 128u) continue;
                             diag_tick = 0u;
                             const uint32_t mt = native_adreno_metal_diag.marks_total;
                             const uint32_t lm = mt ? native_adreno_metal_diag.marks[(mt - 1u) & 15u] : 0u;

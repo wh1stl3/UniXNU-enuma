@@ -1,0 +1,1173 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026, UniXNU contributors
+//
+// EnumaWifiNet: Exposes en0 (802.11 Wi-Fi) to XNU BSD networking, BPF, IOKit
+// (IONetworkStack, IO80211Controller, IO80211Interface), /chosen/mac-address-wifi0,
+// and Apple80211 SIOCGA80211 / SIOCSA80211 ioctls for iPadOS 17.7.11 wifid & Settings.
+// Adapted from UniXNU-orangepi5 Opi5Eth/EthNet.cpp to 802.11.
+#include <IOKit/IODeviceTreeSupport.h>
+#include <IOKit/IOLib.h>
+#include <IOKit/IOPlatformExpert.h>
+#include <IOKit/IORegistryEntry.h>
+#include <IOKit/IOService.h>
+#include <IOKit/IOUserClient.h>
+#include <kern/locks.h>
+#include <kern/thread.h>
+#include <libkern/OSAtomic.h>
+#include <libkern/c++/OSData.h>
+#include <libkern/c++/OSNumber.h>
+#include <libkern/c++/OSSerialize.h>
+#include <libkern/copyio.h>
+#include <net/ethernet.h>
+#include <net/if.h>
+#include <net/if_ether.h>
+#include <net/if_media.h>
+#include <net/if_types.h>
+#include <net/kpi_interface.h>
+extern "C" {
+#include <net/bpf.h>
+}
+#include <netinet/in.h>
+#include <pexpert/pexpert.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <string.h>
+#include <sys/errno.h>
+#include <sys/kern_event.h>
+#include <sys/mbuf.h>
+#include <sys/socket.h>
+#include <sys/sockio.h>
+#include <sys/systm.h>
+
+#include "EnumaWifiNet.h"
+#include "Qca6390Wifi.h"
+
+#ifndef KEV_IEEE80211_SUBCLASS
+#define KEV_IEEE80211_SUBCLASS 12u
+#endif
+
+extern "C" {
+int enuma_wifi_kev_post(struct kev_msg *) __asm__("_kev_post_msg");
+
+// [0]=attached, [1]=power, [2]=state, [3]=ioctl_a80211_cnt,
+// [4]=last_req_type, [5]=scan_req_cnt, [6]=rx_frames, [7]=tx_frames
+volatile uint32_t enuma_wifi_net_diag[8] = {};
+}
+
+// ---- Apple80211 ioctl ABI (iPadOS 17.7.11 / ARM64) ----
+struct apple80211req {
+    char     req_if_name[IFNAMSIZ];
+    int      req_type;
+    int      req_val;
+    uint32_t req_len;
+    void    *req_data;
+};
+
+#define SIOCSA80211 _IOW('i', 200, struct apple80211req)
+#define SIOCGA80211 _IOWR('i', 201, struct apple80211req)
+
+enum {
+    APPLE80211_IOC_SSID               = 1,
+    APPLE80211_IOC_AUTH_TYPE          = 2,
+    APPLE80211_IOC_CIPHER_KEY         = 3,
+    APPLE80211_IOC_CHANNEL            = 4,
+    APPLE80211_IOC_RATE               = 8,
+    APPLE80211_IOC_BSSID              = 9,
+    APPLE80211_IOC_SCAN_REQ           = 10,
+    APPLE80211_IOC_SCAN_RESULT        = 11,
+    APPLE80211_IOC_CARD_CAPABILITIES  = 12,
+    APPLE80211_IOC_PHY_MODE           = 14,
+    APPLE80211_IOC_OP_MODE            = 15,
+    APPLE80211_IOC_STATE              = 16,
+    APPLE80211_IOC_RSSI               = 17,
+    APPLE80211_IOC_NOISE              = 18,
+    APPLE80211_IOC_POWER              = 19,
+    APPLE80211_IOC_ASSOC              = 20,
+    APPLE80211_IOC_DISASSOCIATE       = 22,
+    APPLE80211_IOC_SUPPORTED_CHANNELS = 27,
+    APPLE80211_IOC_COUNTRY_CODE       = 51,
+    APPLE80211_IOC_SCAN_REQ_MULTIPLE  = 86,
+};
+
+enum {
+    APPLE80211_S_INIT  = 0,
+    APPLE80211_S_SCAN  = 1,
+    APPLE80211_S_AUTH  = 2,
+    APPLE80211_S_ASSOC = 3,
+    APPLE80211_S_RUN   = 4,
+};
+
+enum {
+    APPLE80211_M_STA       = 1,
+    APPLE80211_M_SCAN_DONE = 10,
+};
+
+enum {
+    APPLE80211_MODE_11A  = 0x01,
+    APPLE80211_MODE_11B  = 0x02,
+    APPLE80211_MODE_11G  = 0x04,
+    APPLE80211_MODE_11N  = 0x08,
+    APPLE80211_MODE_11AC = 0x80,
+};
+
+struct apple80211_authtype_data {
+    uint32_t version;
+    uint32_t authtype_lower;
+    uint32_t authtype_upper;
+};
+
+struct apple80211_channel {
+    uint32_t version;
+    uint32_t channel;
+    uint32_t flags;
+};
+
+struct apple80211_channel_data {
+    uint32_t version;
+    struct apple80211_channel channel;
+};
+
+struct apple80211_rate_data {
+    uint32_t version;
+    uint32_t num_radios;
+    uint32_t rate[4];
+};
+
+struct apple80211_capability_data {
+    uint32_t version;
+    uint8_t  capabilities[12];
+};
+
+struct apple80211_phymode_data {
+    uint32_t version;
+    uint32_t phy_mode;
+    uint32_t active_phy_mode;
+};
+
+struct apple80211_rssi_data {
+    uint32_t version;
+    uint32_t num_radios;
+    uint32_t rssi_unit;
+    int32_t  rssi[4];
+    int32_t  aggregate_rssi;
+    int32_t  rssi_ext[4];
+    int32_t  aggregate_rssi_ext;
+};
+
+struct apple80211_noise_data {
+    uint32_t version;
+    uint32_t num_radios;
+    uint32_t noise_unit;
+    int32_t  noise[4];
+    int32_t  aggregate_noise;
+    int32_t  noise_ext[4];
+    int32_t  aggregate_noise_ext;
+};
+
+struct apple80211_power_data {
+    uint32_t version;
+    uint32_t num_radios;
+    uint32_t power_state[4];
+};
+
+struct apple80211_key {
+    uint32_t version;
+    uint32_t key_len;
+    uint32_t key_cipher_type;
+    uint16_t key_flags;
+    uint16_t key_index;
+    uint8_t  key[32];
+    uint32_t key_rsc_len;
+    uint8_t  key_rsc[8];
+    uint8_t  key_ea[6];
+};
+
+struct apple80211_assoc_data {
+    uint32_t version;
+    uint16_t ad_mode;
+    uint16_t ad_auth_lower;
+    uint16_t ad_auth_upper;
+    uint32_t ad_ssid_len;
+    uint8_t  ad_ssid[32];
+    uint8_t  ad_bssid[6];
+    struct apple80211_key ad_key;
+    uint16_t ad_rsn_ie_len;
+    uint8_t  ad_rsn_ie[257];
+    uint32_t ad_flags;
+};
+
+struct apple80211_sup_channel_data {
+    uint32_t version;
+    uint32_t count;
+    struct apple80211_channel supported_channels[32];
+};
+
+struct apple80211_scan_result {
+    uint32_t version;
+    struct apple80211_channel asr_channel;
+    int32_t  asr_noise;
+    int32_t  asr_rssi;
+    uint16_t asr_beacon_int;
+    uint16_t asr_cap;
+    uint8_t  asr_bssid[6];
+    uint8_t  asr_nrates;
+    uint8_t  asr_rates[15];
+    uint8_t  asr_ssid_len;
+    uint8_t  asr_ssid[32];
+    uint8_t  _pad[3];
+    uint32_t asr_age;
+    uint32_t asr_ie_len;
+    uint8_t  asr_ie_data[QCA6390_BSS_RAW_IES_MAX];
+};
+
+namespace {
+
+ifnet_t gIf = nullptr;
+uint8_t gMac[6] = {};
+uint8_t gBssid[6] = {};
+uint8_t gSsid[32] = {};
+uint32_t gSsidLen = 0u;
+char gCountry[4] = {'U', 'S', '\0', '\0'};
+uint32_t gAuthLower = 1u;
+uint32_t gAuthUpper = 0u;
+uint32_t gChannel = 1u;
+uint32_t gChannelFlags = 0x000Au; // 2GHz | 20MHz
+volatile bool gPower = true;
+volatile bool gLink = false;
+volatile uint32_t gState = APPLE80211_S_INIT;
+volatile int32_t gRssi = -60;
+volatile uint32_t gRateMbps = 0u;
+volatile uint32_t gBpfMode = 0u;
+bpf_packet_func volatile gBpfTap = nullptr;
+typedef void (*enuma_wifi_scan_cb_t)(void *ctx);
+enuma_wifi_scan_cb_t gScanCb = nullptr;
+void *gScanCbCtx = nullptr;
+typedef void (*enuma_wifi_assoc_cb_t)(void *ctx, const struct enuma_wifi_assoc_req *req);
+typedef void (*enuma_wifi_disassoc_cb_t)(void *ctx);
+typedef int  (*enuma_wifi_tx_cb_t)(void *ctx, const uint8_t *frame, size_t len);
+enuma_wifi_assoc_cb_t gAssocCb = nullptr;
+enuma_wifi_disassoc_cb_t gDisassocCb = nullptr;
+void *gAssocCbCtx = nullptr;
+enuma_wifi_tx_cb_t gTxCb = nullptr;
+void *gTxCbCtx = nullptr;
+IOLock *gStateLock = nullptr;
+IOLock *gTxLock = nullptr;
+uint8_t gTxLinear[1536] = {};
+struct qca6390_bss_entry gScanResults[QCA6390_SCAN_CACHE_MAX] = {};
+uint32_t gScanResultCount = 0u;
+uint32_t gScanResultCursor = 0u;
+
+static inline void state_lock()
+{
+    if (gStateLock) IOLockLock(gStateLock);
+}
+
+static inline void state_unlock()
+{
+    if (gStateLock) IOLockUnlock(gStateLock);
+}
+
+void wifi_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void wifi_log(const char *fmt, ...)
+{
+    char line[160];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    IOLog("enuma wifi-net: %s\n", line);
+}
+
+errno_t if_set_bpf_tap(ifnet_t, bpf_tap_mode mode, bpf_packet_func callback)
+{
+    gBpfTap = mode ? callback : nullptr;
+    gBpfMode = mode;
+    return 0;
+}
+
+void post_link(bool up)
+{
+    if (!gIf) return;
+    ifnet_set_flags(gIf, up ? IFF_RUNNING : 0, IFF_RUNNING);
+    struct {
+        struct net_event_data data;
+    } payload;
+    memset(&payload, 0, sizeof(payload));
+    payload.data.if_family = IFNET_FAMILY_ETHERNET;
+    payload.data.if_unit = 0;
+    snprintf(payload.data.if_name, sizeof(payload.data.if_name), "en");
+    struct kev_msg msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.vendor_code = KEV_VENDOR_APPLE;
+    msg.kev_class = KEV_NETWORK_CLASS;
+    msg.kev_subclass = KEV_DL_SUBCLASS;
+    msg.event_code = up ? KEV_DL_LINK_ON : KEV_DL_LINK_OFF;
+    msg.dv[0].data_length = sizeof(payload);
+    msg.dv[0].data_ptr = &payload;
+    enuma_wifi_kev_post(&msg);
+}
+
+void post_scan_done()
+{
+    if (!gIf) return;
+    struct {
+        struct net_event_data data;
+    } payload;
+    memset(&payload, 0, sizeof(payload));
+    payload.data.if_family = IFNET_FAMILY_ETHERNET;
+    payload.data.if_unit = 0;
+    snprintf(payload.data.if_name, sizeof(payload.data.if_name), "en");
+    struct kev_msg msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.vendor_code = KEV_VENDOR_APPLE;
+    msg.kev_class = KEV_NETWORK_CLASS;
+    msg.kev_subclass = KEV_IEEE80211_SUBCLASS;
+    msg.event_code = APPLE80211_M_SCAN_DONE;
+    msg.dv[0].data_length = sizeof(payload);
+    msg.dv[0].data_ptr = &payload;
+    enuma_wifi_kev_post(&msg);
+}
+
+errno_t if_output(ifnet_t, mbuf_t m)
+{
+    if (!m) return 0;
+    const size_t length = mbuf_pkthdr_len(m);
+    if (length >= 14u && length <= 1518u && gPower) {
+        if (gTxLock) IOLockLock(gTxLock);
+        const errno_t copy_err = mbuf_copydata(m, 0, length, gTxLinear);
+        const bool is_eapol = (copy_err == 0 && gTxLinear[12] == 0x88u && gTxLinear[13] == 0x8Eu);
+        if (copy_err == 0 && (gLink || is_eapol)) {
+            bpf_packet_func tap = gBpfTap;
+            if (tap && (gBpfMode & BPF_MODE_OUTPUT)) {
+                tap(gIf, m);
+            }
+            enuma_wifi_tx_cb_t tx_cb = gTxCb;
+            void *tx_ctx = gTxCbCtx;
+            int tx_rc = 0;
+            if (tx_cb) {
+                tx_rc = tx_cb(tx_ctx, gTxLinear, length);
+            }
+            if (gTxLock) IOLockUnlock(gTxLock);
+            if (tx_rc == 0) {
+                enuma_wifi_net_diag[7] = enuma_wifi_net_diag[7] + 1u;
+                ifnet_stat_increment_out(gIf, 1, static_cast<uint32_t>(length), 0);
+            } else {
+                ifnet_stat_increment_out(gIf, 0, 0, 1);
+            }
+        } else {
+            if (gTxLock) IOLockUnlock(gTxLock);
+            ifnet_stat_increment_out(gIf, 0, 0, 1);
+        }
+    } else {
+        ifnet_stat_increment_out(gIf, 0, 0, 1);
+    }
+    mbuf_freem(m);
+    return 0;
+}
+
+void if_event_stub(ifnet_t, const struct kev_msg *) {}
+
+errno_t copyout_bounded(const void *ksrc, size_t ksize, struct apple80211req *req)
+{
+    if (!req->req_data || req->req_len == 0u) return EINVAL;
+    const size_t n = (req->req_len < ksize) ? static_cast<size_t>(req->req_len) : ksize;
+    return copyout(ksrc, reinterpret_cast<user_addr_t>(req->req_data), n);
+}
+
+errno_t handle_a80211_get(struct apple80211req *req)
+{
+    switch (req->req_type) {
+    case APPLE80211_IOC_SSID: {
+        uint8_t ssid_copy[32] = {};
+        uint32_t ssid_len = 0u;
+        state_lock();
+        ssid_len = (gSsidLen <= sizeof(ssid_copy)) ? gSsidLen : sizeof(ssid_copy);
+        if (ssid_len > 0u) memcpy(ssid_copy, gSsid, ssid_len);
+        state_unlock();
+        if (ssid_len == 0u) {
+            req->req_len = 0u;
+            return 0;
+        }
+        if (!req->req_data || req->req_len < ssid_len) return EINVAL;
+        req->req_len = ssid_len;
+        return copyout(ssid_copy, reinterpret_cast<user_addr_t>(req->req_data), ssid_len);
+    }
+    case APPLE80211_IOC_AUTH_TYPE: {
+        struct apple80211_authtype_data d = {};
+        d.version = 1u;
+        state_lock();
+        d.authtype_lower = gAuthLower;
+        d.authtype_upper = gAuthUpper;
+        state_unlock();
+        return copyout_bounded(&d, sizeof(d), req);
+    }
+    case APPLE80211_IOC_CIPHER_KEY:
+        return 0;
+    case APPLE80211_IOC_CHANNEL: {
+        struct apple80211_channel_data d = {};
+        d.version = 1u;
+        d.channel.version = 1u;
+        state_lock();
+        d.channel.channel = gChannel;
+        d.channel.flags = gChannelFlags;
+        state_unlock();
+        return copyout_bounded(&d, sizeof(d), req);
+    }
+    case APPLE80211_IOC_RATE: {
+        struct apple80211_rate_data d = {};
+        d.version = 1u;
+        d.num_radios = 1u;
+        d.rate[0] = gLink ? gRateMbps : 0u;
+        return copyout_bounded(&d, sizeof(d), req);
+    }
+    case APPLE80211_IOC_BSSID: {
+        if (!req->req_data || req->req_len < 6u) return EINVAL;
+        uint8_t bssid_copy[6] = {};
+        state_lock();
+        memcpy(bssid_copy, gBssid, 6u);
+        state_unlock();
+        req->req_len = 6u;
+        return copyout(bssid_copy, reinterpret_cast<user_addr_t>(req->req_data), 6u);
+    }
+    case APPLE80211_IOC_SCAN_RESULT: {
+        struct qca6390_bss_entry bss = {};
+        state_lock();
+        if (gScanResultCursor >= gScanResultCount) {
+            state_unlock();
+            // End of scan result list sentinel expected by wifid.
+            return EAGAIN;
+        }
+        bss = gScanResults[gScanResultCursor];
+        uint32_t cur = gScanResultCursor;
+        state_unlock();
+        struct apple80211_scan_result sr = {};
+        sr.version = 1u;
+        sr.asr_channel.version = 1u;
+        sr.asr_channel.channel = bss.channel;
+        sr.asr_channel.flags = (bss.freq_mhz >= 5000u || bss.channel >= 36u)
+                                   ? 0x0012u  // 5GHz | 20MHz
+                                   : 0x000Au; // 2GHz | 20MHz
+        sr.asr_noise = -95;
+        sr.asr_rssi = bss.rssi_dbm;
+        sr.asr_beacon_int = bss.beacon_interval;
+        sr.asr_cap = bss.cap_info;
+        memcpy(sr.asr_bssid, bss.bssid, 6u);
+        sr.asr_ssid_len = (bss.ssid_len <= 32u) ? bss.ssid_len : 32u;
+        if (sr.asr_ssid_len > 0u) {
+            memcpy(sr.asr_ssid, bss.ssid, sr.asr_ssid_len);
+        }
+        sr.asr_ie_len = (bss.ie_len <= sizeof(sr.asr_ie_data))
+                            ? bss.ie_len
+                            : static_cast<uint32_t>(sizeof(sr.asr_ie_data));
+        if (sr.asr_ie_len > 0u) {
+            memcpy(sr.asr_ie_data, bss.raw_ies, sr.asr_ie_len);
+        }
+        errno_t e = copyout_bounded(&sr, sizeof(sr), req);
+        if (e == 0) {
+            state_lock();
+            if (gScanResultCursor == cur && gScanResultCursor < gScanResultCount) {
+                gScanResultCursor++;
+            }
+            state_unlock();
+        }
+        return e;
+    }
+    case APPLE80211_IOC_CARD_CAPABILITIES: {
+        struct apple80211_capability_data d = {};
+        d.version = 1u;
+        d.capabilities[0] = 0xFFu; // WEP/TKIP/AES/AES_CCM/IBSS/PMGT
+        d.capabilities[1] = 0xDFu; // SHSLOT/SHPREAMBLE/TKIPMIC/WPA1/WPA2/WPA
+        d.capabilities[2] = 0x05u; // WME/SHORT_GI_20MHZ
+        return copyout_bounded(&d, sizeof(d), req);
+    }
+    case APPLE80211_IOC_PHY_MODE: {
+        struct apple80211_phymode_data d = {};
+        d.version = 1u;
+        d.phy_mode = APPLE80211_MODE_11A | APPLE80211_MODE_11B |
+                     APPLE80211_MODE_11G | APPLE80211_MODE_11N | APPLE80211_MODE_11AC;
+        d.active_phy_mode = gLink ? APPLE80211_MODE_11AC : APPLE80211_MODE_11N;
+        return copyout_bounded(&d, sizeof(d), req);
+    }
+    case APPLE80211_IOC_OP_MODE:
+        req->req_val = APPLE80211_M_STA;
+        return 0;
+    case APPLE80211_IOC_STATE:
+        req->req_val = static_cast<int>(gState);
+        return 0;
+    case APPLE80211_IOC_RSSI: {
+        struct apple80211_rssi_data d = {};
+        d.version = 1u;
+        d.num_radios = 1u;
+        d.rssi_unit = 1u; // dBm
+        d.rssi[0] = gRssi;
+        d.aggregate_rssi = gRssi;
+        return copyout_bounded(&d, sizeof(d), req);
+    }
+    case APPLE80211_IOC_NOISE: {
+        struct apple80211_noise_data d = {};
+        d.version = 1u;
+        d.num_radios = 1u;
+        d.noise_unit = 1u; // dBm
+        d.noise[0] = -95;
+        d.aggregate_noise = -95;
+        return copyout_bounded(&d, sizeof(d), req);
+    }
+    case APPLE80211_IOC_POWER: {
+        const uint32_t pwr = gPower ? 1u : 0u;
+        req->req_val = static_cast<int>(pwr);
+        if (req->req_data && req->req_len > 0u) {
+            struct apple80211_power_data d = {};
+            d.version = 1u;
+            d.num_radios = 1u;
+            d.power_state[0] = pwr;
+            return copyout_bounded(&d, sizeof(d), req);
+        }
+        return 0;
+    }
+    case APPLE80211_IOC_SUPPORTED_CHANNELS: {
+        static const uint8_t kCh2G[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
+        static const uint8_t kCh5G[] = {36, 40, 44, 48, 149, 153, 157, 161, 165};
+        struct apple80211_sup_channel_data d = {};
+        d.version = 1u;
+        uint32_t idx = 0u;
+        for (size_t i = 0u; i < sizeof(kCh2G); ++i) {
+            d.supported_channels[idx].version = 1u;
+            d.supported_channels[idx].channel = kCh2G[i];
+            d.supported_channels[idx].flags = 0x000Au; // 2GHz | 20MHz
+            idx++;
+        }
+        for (size_t i = 0u; i < sizeof(kCh5G); ++i) {
+            d.supported_channels[idx].version = 1u;
+            d.supported_channels[idx].channel = kCh5G[i];
+            d.supported_channels[idx].flags = 0x0012u; // 5GHz | 20MHz
+            idx++;
+        }
+        d.count = idx;
+        return copyout_bounded(&d, sizeof(d), req);
+    }
+    case APPLE80211_IOC_COUNTRY_CODE: {
+        if (!req->req_data || req->req_len == 0u) return EINVAL;
+        char cc[4] = {};
+        state_lock();
+        memcpy(cc, gCountry, sizeof(cc));
+        state_unlock();
+        const size_t n = (req->req_len < 3u) ? static_cast<size_t>(req->req_len) : 3u;
+        req->req_len = static_cast<uint32_t>(n);
+        return copyout(cc, reinterpret_cast<user_addr_t>(req->req_data), n);
+    }
+    case 383:
+    case 470:
+    case 471:
+        // Benign stub-accept for iPadOS 17.7.11 (21H461) wifid housekeeping types.
+        return 0;
+    default:
+        return EOPNOTSUPP;
+    }
+}
+
+errno_t handle_a80211_set(struct apple80211req *req)
+{
+    switch (req->req_type) {
+    case APPLE80211_IOC_SSID: {
+        if (req->req_len > sizeof(gSsid)) return EINVAL;
+        uint8_t tmp[32] = {};
+        if (req->req_len > 0u) {
+            if (!req->req_data) return EINVAL;
+            errno_t e = copyin(reinterpret_cast<user_addr_t>(req->req_data), tmp, req->req_len);
+            if (e) return e;
+        }
+        state_lock();
+        memset(gSsid, 0, sizeof(gSsid));
+        if (req->req_len > 0u) memcpy(gSsid, tmp, req->req_len);
+        gSsidLen = req->req_len;
+        state_unlock();
+        return 0;
+    }
+    case APPLE80211_IOC_AUTH_TYPE: {
+        if (req->req_data && req->req_len >= sizeof(struct apple80211_authtype_data)) {
+            struct apple80211_authtype_data d = {};
+            errno_t e = copyin(reinterpret_cast<user_addr_t>(req->req_data), &d, sizeof(d));
+            if (e) return e;
+            state_lock();
+            gAuthLower = d.authtype_lower;
+            gAuthUpper = d.authtype_upper;
+            state_unlock();
+        }
+        return 0;
+    }
+    case APPLE80211_IOC_CIPHER_KEY:
+        return 0;
+    case APPLE80211_IOC_CHANNEL: {
+        if (req->req_data && req->req_len >= sizeof(struct apple80211_channel_data)) {
+            struct apple80211_channel_data d = {};
+            errno_t e = copyin(reinterpret_cast<user_addr_t>(req->req_data), &d, sizeof(d));
+            if (e) return e;
+            if (d.channel.channel != 0u) {
+                state_lock();
+                gChannel = d.channel.channel;
+                gChannelFlags = d.channel.flags;
+                state_unlock();
+            }
+        }
+        return 0;
+    }
+    case APPLE80211_IOC_BSSID: {
+        if (!req->req_data || req->req_len < 6u) return EINVAL;
+        uint8_t tmp[6] = {};
+        errno_t e = copyin(reinterpret_cast<user_addr_t>(req->req_data), tmp, 6u);
+        if (e) return e;
+        state_lock();
+        memcpy(gBssid, tmp, 6u);
+        state_unlock();
+        return 0;
+    }
+    case APPLE80211_IOC_SCAN_REQ:
+    case APPLE80211_IOC_SCAN_REQ_MULTIPLE: {
+        enuma_wifi_net_diag[5] = enuma_wifi_net_diag[5] + 1u;
+        state_lock();
+        gScanResultCursor = 0u;
+        if (!gLink) {
+            gState = APPLE80211_S_SCAN;
+            enuma_wifi_net_diag[2] = gState;
+        }
+        state_unlock();
+        enuma_wifi_scan_cb_t cb = gScanCb;
+        void *ctx = gScanCbCtx;
+        if (cb) {
+            cb(ctx);
+        }
+        return 0;
+    }
+    case APPLE80211_IOC_POWER: {
+        int on = req->req_val ? 1 : 0;
+        if (req->req_data && req->req_len >= sizeof(struct apple80211_power_data)) {
+            struct apple80211_power_data d = {};
+            errno_t e = copyin(reinterpret_cast<user_addr_t>(req->req_data), &d, sizeof(d));
+            if (e) return e;
+            on = (d.power_state[0] != 0u) ? 1 : 0;
+        }
+        enuma_wifi_net_set_power(on);
+        return 0;
+    }
+    case APPLE80211_IOC_ASSOC: {
+        struct enuma_wifi_assoc_req areq = {};
+        struct apple80211_assoc_data ad = {};
+        size_t n = 0u;
+        if (req->req_data && req->req_len > 0u) {
+            n = (req->req_len < sizeof(ad))
+                    ? static_cast<size_t>(req->req_len)
+                    : sizeof(ad);
+            errno_t e = copyin(reinterpret_cast<user_addr_t>(req->req_data), &ad, n);
+            if (e) return e;
+        }
+
+        state_lock();
+        if (n > 0u) {
+            if (n >= offsetof(struct apple80211_assoc_data, ad_bssid)) {
+                uint32_t slen = ad.ad_ssid_len;
+                if (slen > sizeof(gSsid)) slen = sizeof(gSsid);
+                if (slen > 0u) {
+                    memcpy(gSsid, ad.ad_ssid, slen);
+                    gSsidLen = slen;
+                }
+                if (ad.ad_auth_lower != 0u) gAuthLower = ad.ad_auth_lower;
+                if (ad.ad_auth_upper != 0u) gAuthUpper = ad.ad_auth_upper;
+            }
+            if (n >= offsetof(struct apple80211_assoc_data, ad_bssid) + 6u) {
+                uint8_t bssid_or = 0u;
+                for (unsigned i = 0u; i < 6u; ++i) bssid_or |= ad.ad_bssid[i];
+                if (bssid_or != 0u) {
+                    memcpy(gBssid, ad.ad_bssid, 6u);
+                }
+            }
+            if (n >= offsetof(struct apple80211_assoc_data, ad_key) + sizeof(ad.ad_key)) {
+                uint32_t klen = ad.ad_key.key_len;
+                if (klen > sizeof(ad.ad_key.key)) klen = sizeof(ad.ad_key.key);
+                if (klen > sizeof(areq.key)) klen = sizeof(areq.key);
+                if (klen > 0u) {
+                    memcpy(areq.key, ad.ad_key.key, klen);
+                    areq.key_len = static_cast<uint8_t>(klen);
+                }
+            }
+            areq.is_wpa2 = (ad.ad_auth_upper >= 4u || ad.ad_rsn_ie_len > 0u ||
+                            areq.key_len > 0u || gAuthUpper >= 4u) ? 1u : 0u;
+        } else {
+            areq.is_wpa2 = (gAuthUpper >= 4u) ? 1u : 0u;
+        }
+
+        areq.ssid_len = static_cast<uint8_t>((gSsidLen <= sizeof(areq.ssid)) ? gSsidLen : sizeof(areq.ssid));
+        if (areq.ssid_len > 0u) {
+            memcpy(areq.ssid, gSsid, areq.ssid_len);
+        }
+        memcpy(areq.bssid, gBssid, 6u);
+
+        gState = APPLE80211_S_ASSOC;
+        enuma_wifi_net_diag[2] = gState;
+        state_unlock();
+
+        enuma_wifi_assoc_cb_t cb = gAssocCb;
+        void *ctx = gAssocCbCtx;
+        if (cb) {
+            cb(ctx, &areq);
+        }
+        return 0;
+    }
+    case APPLE80211_IOC_DISASSOCIATE: {
+        state_lock();
+        gSsidLen = 0u;
+        memset(gSsid, 0, sizeof(gSsid));
+        memset(gBssid, 0, sizeof(gBssid));
+        state_unlock();
+        if (gLink) {
+            enuma_wifi_net_link(0, -100, 0u);
+        } else {
+            gState = APPLE80211_S_INIT;
+            enuma_wifi_net_diag[2] = gState;
+        }
+        enuma_wifi_disassoc_cb_t cb = gDisassocCb;
+        void *ctx = gAssocCbCtx;
+        if (cb) {
+            cb(ctx);
+        }
+        return 0;
+    }
+    case APPLE80211_IOC_COUNTRY_CODE: {
+        if (req->req_data && req->req_len >= 2u) {
+            char cc[4] = {};
+            const size_t n = (req->req_len < 3u) ? static_cast<size_t>(req->req_len) : 3u;
+            errno_t e = copyin(reinterpret_cast<user_addr_t>(req->req_data), cc, n);
+            if (e) return e;
+            state_lock();
+            gCountry[0] = cc[0];
+            gCountry[1] = cc[1];
+            gCountry[2] = '\0';
+            state_unlock();
+        }
+        return 0;
+    }
+    case 383:
+    case 470:
+    case 471:
+        // Benign stub-accept for iPadOS 17.7.11 (21H461) wifid housekeeping types.
+        return 0;
+    default:
+        return EOPNOTSUPP;
+    }
+}
+
+errno_t if_ioctl(ifnet_t, unsigned long cmd, void *data)
+{
+    switch (cmd) {
+    case SIOCGIFMEDIA: {
+        if (!data) return EINVAL;
+        struct ifmediareq *m = static_cast<struct ifmediareq *>(data);
+        m->ifm_current = IFM_IEEE80211 | IFM_AUTO;
+        m->ifm_mask = 0;
+        m->ifm_status = IFM_AVALID | (gLink ? IFM_ACTIVE : 0);
+        m->ifm_active = IFM_IEEE80211 | (gLink ? IFM_AUTO : IFM_NONE);
+        m->ifm_count = 0;
+        return 0;
+    }
+    case SIOCSIFFLAGS:
+    case SIOCSIFMTU:
+    case SIOCADDMULTI:
+    case SIOCDELMULTI:
+    case SIOCSIFADDR:
+    case SIOCSIFMEDIA:
+        return 0;
+    case SIOCGA80211: {
+        if (!data) return EINVAL;
+        auto *req = static_cast<struct apple80211req *>(data);
+        enuma_wifi_net_diag[3] = enuma_wifi_net_diag[3] + 1u;
+        enuma_wifi_net_diag[4] = static_cast<uint32_t>(req->req_type);
+        return handle_a80211_get(req);
+    }
+    case SIOCSA80211: {
+        if (!data) return EINVAL;
+        auto *req = static_cast<struct apple80211req *>(data);
+        enuma_wifi_net_diag[3] = enuma_wifi_net_diag[3] + 1u;
+        enuma_wifi_net_diag[4] = static_cast<uint32_t>(req->req_type);
+        return handle_a80211_set(req);
+    }
+    default:
+        return EOPNOTSUPP;
+    }
+}
+
+}  // namespace
+
+// ---- IOKit Network / 802.11 class hierarchy ----
+class IONetworkController : public IOService {
+    OSDeclareDefaultStructors(IONetworkController);
+};
+OSDefineMetaClassAndStructors(IONetworkController, IOService);
+
+class IOEthernetController : public IONetworkController {
+    OSDeclareDefaultStructors(IOEthernetController);
+};
+OSDefineMetaClassAndStructors(IOEthernetController, IONetworkController);
+
+class IO80211Controller : public IOEthernetController {
+    OSDeclareDefaultStructors(IO80211Controller);
+};
+OSDefineMetaClassAndStructors(IO80211Controller, IOEthernetController);
+
+class IONetworkInterface : public IOService {
+    OSDeclareDefaultStructors(IONetworkInterface);
+};
+OSDefineMetaClassAndStructors(IONetworkInterface, IOService);
+
+class IOEthernetInterface : public IONetworkInterface {
+    OSDeclareDefaultStructors(IOEthernetInterface);
+public:
+    IOReturn newUserClient(task_t, void *, UInt32, OSDictionary *, IOUserClient **) APPLE_KEXT_OVERRIDE
+    {
+        return kIOReturnUnsupported;
+    }
+};
+OSDefineMetaClassAndStructors(IOEthernetInterface, IONetworkInterface);
+
+class IO80211Interface : public IOEthernetInterface {
+    OSDeclareDefaultStructors(IO80211Interface);
+};
+OSDefineMetaClassAndStructors(IO80211Interface, IOEthernetInterface);
+
+class IONetworkStackUserClient : public IOUserClient {
+    OSDeclareDefaultStructors(IONetworkStackUserClient);
+public:
+    IOReturn setProperties(OSObject *) APPLE_KEXT_OVERRIDE
+    {
+        return kIOReturnSuccess;
+    }
+    IOReturn clientClose() APPLE_KEXT_OVERRIDE
+    {
+        terminate();
+        return kIOReturnSuccess;
+    }
+};
+OSDefineMetaClassAndStructors(IONetworkStackUserClient, IOUserClient);
+
+class IONetworkStack : public IOService {
+    OSDeclareDefaultStructors(IONetworkStack);
+public:
+    IOReturn newUserClient(task_t task, void *security, UInt32 type,
+                           OSDictionary *, IOUserClient **handler) APPLE_KEXT_OVERRIDE
+    {
+        IONetworkStackUserClient *client = OSTypeAlloc(IONetworkStackUserClient);
+        if (!client || !client->initWithTask(task, security, type)) {
+            OSSafeReleaseNULL(client);
+            return kIOReturnNoMemory;
+        }
+        if (!client->attach(this)) {
+            client->release();
+            return kIOReturnError;
+        }
+        if (!client->start(this)) {
+            client->detach(this);
+            client->release();
+            return kIOReturnError;
+        }
+        *handler = client;
+        return kIOReturnSuccess;
+    }
+};
+OSDefineMetaClassAndStructors(IONetworkStack, IOService);
+
+namespace {
+
+IOService *gController = nullptr;
+IOService *gInterface = nullptr;
+
+IOService *publish_service(IOService *service, IOService *provider, const char *name)
+{
+    if (!service || !provider || !service->attach(provider)) {
+        OSSafeReleaseNULL(service);
+        return nullptr;
+    }
+    service->setName(name);
+    if (!service->start(provider)) {
+        service->detach(provider);
+        service->release();
+        return nullptr;
+    }
+    service->registerService();
+    return service;
+}
+
+void set_number(IORegistryEntry *e, const char *key, unsigned long long value, unsigned bits)
+{
+    if (OSNumber *n = OSNumber::withNumber(value, bits)) {
+        e->setProperty(key, n);
+        n->release();
+    }
+}
+
+void set_mac(IORegistryEntry *e, const char *key)
+{
+    if (OSData *mac = OSData::withBytes(gMac, 6)) {
+        e->setProperty(key, mac);
+        mac->release();
+    }
+}
+
+void publish_link_properties()
+{
+    if (!gController) return;
+    set_number(gController, "IOLinkStatus", gLink ? 3ULL : 1ULL, 32);
+    set_number(gController, "IOLinkSpeed", gLink ? static_cast<unsigned long long>(gRateMbps) * 1000000ULL : 0ULL, 64);
+}
+
+void publish_registry(const char *ifname)
+{
+    if (IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane)) {
+        set_mac(chosen, "mac-address-wifi0");
+        chosen->release();
+    }
+
+    IOService *platform = IOService::getPlatform();
+    if (!platform) {
+        wifi_log("platform service unavailable");
+        return;
+    }
+
+    if (IONetworkStack *stack = OSTypeAlloc(IONetworkStack)) {
+        if (!stack->init()) {
+            stack->release();
+            wifi_log("IONetworkStack init failed");
+        } else if (!publish_service(stack, platform, "IONetworkStack")) {
+            wifi_log("IONetworkStack did not start");
+        } else {
+            stack->release();
+        }
+    }
+
+    IORegistryEntry *wlanEntry = IORegistryEntry::fromPath("/arm-io/wlan", gIODTPlane);
+    IOService *ctrlProvider = OSDynamicCast(IOService, wlanEntry);
+    if (!ctrlProvider) ctrlProvider = platform;
+
+    IO80211Controller *controller = OSTypeAlloc(IO80211Controller);
+    IO80211Interface *iface = OSTypeAlloc(IO80211Interface);
+    if (!controller || !iface || !controller->init() || !iface->init()) {
+        OSSafeReleaseNULL(controller);
+        OSSafeReleaseNULL(iface);
+        if (wlanEntry) wlanEntry->release();
+        wifi_log("registry objects allocation failed");
+        return;
+    }
+
+    set_mac(controller, "IOMACAddress");
+    controller->setProperty("IOBuiltin", true);
+    controller = static_cast<IO80211Controller *>(publish_service(controller, ctrlProvider, "EnumaQca6390Controller"));
+    if (wlanEntry) wlanEntry->release();
+    if (!controller) {
+        iface->release();
+        wifi_log("IO80211Controller did not start");
+        return;
+    }
+    gController = controller;
+
+    iface->setProperty("IOInterfaceName", ifname);
+    iface->setProperty("BSD Name", ifname);
+    iface->setProperty("IOInterfaceNamePrefix", "en");
+    set_number(iface, "IOInterfaceType", IFT_ETHER, 32);
+    set_number(iface, "IOInterfaceUnit", 0, 32);
+    set_number(iface, "IOMaxTransferUnit", 1500, 32);
+    set_number(iface, "IOMediaAddressLength", 6, 32);
+    set_number(iface, "IOMediaHeaderLength", 14, 32);
+    set_mac(iface, "IOMACAddress");
+    iface->setProperty("IOBuiltin", true);
+    iface->setProperty("IOPrimaryInterface", true);
+    iface->setProperty("IO80211CountryCode", gCountry);
+    iface->setProperty("IO80211HardwareVersion", "QCA6390");
+    iface->setProperty("IO80211DriverVersion", "enuma-1.0");
+    publish_link_properties();
+
+    if (!publish_service(iface, controller, ifname)) {
+        wifi_log("IO80211Interface did not start");
+    } else {
+        gInterface = iface;
+        iface->release();
+    }
+    controller->release();
+}
+
+}  // namespace
+
+extern "C" void enuma_wifi_net_start(const uint8_t mac[6])
+{
+    if (gIf || !mac) return;
+    if (!gStateLock) gStateLock = IOLockAlloc();
+    if (!gTxLock) gTxLock = IOLockAlloc();
+    memcpy(gMac, mac, 6);
+
+    struct ifnet_init_eparams p;
+    memset(&p, 0, sizeof(p));
+    p.ver = IFNET_INIT_CURRENT_VERSION;
+    p.len = sizeof(p);
+    p.flags = IFNET_INIT_LEGACY | IFNET_INIT_NX_NOAUTO;
+    p.name = "en";
+    p.unit = 0;
+    p.family = IFNET_FAMILY_ETHERNET;
+    p.subfamily = IFNET_SUBFAMILY_WIFI;
+    p.type = IFT_ETHER;
+    p.output = if_output;
+    p.demux = ether_demux;
+    p.add_proto = ether_add_proto;
+    p.del_proto = ether_del_proto;
+    p.check_multi = ether_check_multi;
+    p.framer = ether_frameout;
+    p.ioctl = if_ioctl;
+    p.event = if_event_stub;
+    p.set_bpf_tap = if_set_bpf_tap;
+    static const uint8_t bcast[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+    p.broadcast_addr = bcast;
+    p.broadcast_len = 6;
+
+    ifnet_t ifp = nullptr;
+    errno_t e = ifnet_allocate_extended(&p, &ifp);
+    if (e || !ifp) {
+        wifi_log("ifnet_allocate_extended failed: %d", e);
+        return;
+    }
+    ifnet_set_mtu(ifp, 1500);
+    ifnet_set_flags(ifp, IFF_BROADCAST | IFF_SIMPLEX | IFF_MULTICAST, 0xffff);
+    ifnet_set_baudrate(ifp, 866000000ULL);
+    ifnet_set_hdrlen(ifp, 14);
+    ifnet_set_addrlen(ifp, 6);
+    ifnet_set_eflags(ifp, IFEF_ENQUEUE_MULTI, IFEF_ENQUEUE_MULTI);
+
+    publish_registry("en0");
+
+    e = ifnet_attach(ifp, nullptr);
+    if (e) {
+        wifi_log("ifnet_attach failed: %d", e);
+        ifnet_release(ifp);
+        return;
+    }
+    ifnet_set_lladdr(ifp, mac, 6);
+    e = bpf_attach(ifp, DLT_EN10MB, 14, nullptr, nullptr);
+    if (e) {
+        wifi_log("bpf_attach failed: %d", e);
+    }
+
+    gIf = ifp;
+    gPower = true;
+    gLink = false;
+    gState = APPLE80211_S_INIT;
+    ifnet_set_flags(ifp, IFF_UP, IFF_UP);
+
+    enuma_wifi_net_diag[0] = 1u;
+    enuma_wifi_net_diag[1] = 1u;
+    enuma_wifi_net_diag[2] = gState;
+    wifi_log("en0 attached mac=%02x:%02x:%02x:%02x:%02x:%02x",
+             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+}
+
+extern "C" void enuma_wifi_net_set_power(int on)
+{
+    gPower = (on != 0);
+    enuma_wifi_net_diag[1] = gPower ? 1u : 0u;
+    if (!gPower && gLink) {
+        enuma_wifi_net_link(0, -100, 0u);
+    }
+}
+
+extern "C" void enuma_wifi_net_link(int up, int32_t rssi, uint32_t rate_mbps)
+{
+    gLink = (up != 0) && gPower;
+    gRssi = rssi;
+    gRateMbps = gLink ? rate_mbps : 0u;
+    gState = gLink ? APPLE80211_S_RUN : APPLE80211_S_INIT;
+    enuma_wifi_net_diag[2] = gState;
+    if (!gIf) return;
+    if (gLink && rate_mbps > 0u) {
+        ifnet_set_baudrate(gIf, static_cast<uint64_t>(rate_mbps) * 1000000ULL);
+    }
+    publish_link_properties();
+    post_link(gLink);
+}
+
+extern "C" void enuma_wifi_net_rx(const uint8_t *eth_frame, size_t len)
+{
+    if (!gIf || !eth_frame || len < 14u || len > 1518u || !gPower) return;
+    enum : size_t { kAlign = 2u };
+    mbuf_t m = nullptr;
+    if (mbuf_allocpacket(MBUF_DONTWAIT, len + kAlign, nullptr, &m) || !m) return;
+
+    size_t done = 0u;
+    bool first = true;
+    for (mbuf_t n = m; n; n = mbuf_next(n)) {
+        size_t room = mbuf_maxlen(n) - mbuf_leadingspace(n);
+        if (first) {
+            if (room < kAlign + 14u) break;
+            mbuf_setdata(n, static_cast<uint8_t *>(mbuf_datastart(n)) + mbuf_leadingspace(n) + kAlign, 0);
+            room -= kAlign;
+        }
+        const size_t take = (len - done < room) ? (len - done) : room;
+        if (take > 0u) {
+            memcpy(mbuf_data(n), eth_frame + done, take);
+        }
+        mbuf_setlen(n, take);
+        done += take;
+        first = false;
+    }
+    if (done != len) {
+        mbuf_freem(m);
+        return;
+    }
+    mbuf_pkthdr_setlen(m, len);
+    mbuf_pkthdr_setrcvif(m, gIf);
+    {
+        bpf_packet_func tap = gBpfTap;
+        if (tap && (gBpfMode & BPF_MODE_INPUT)) tap(gIf, m);
+    }
+    mbuf_pkthdr_setheader(m, mbuf_data(m));
+    mbuf_adj(m, 14);
+    struct ifnet_stat_increment_param inc;
+    memset(&inc, 0, sizeof(inc));
+    inc.packets_in = 1;
+    inc.bytes_in = static_cast<uint32_t>(len);
+    if (ifnet_input(gIf, m, &inc) == 0) {
+        enuma_wifi_net_diag[6] = enuma_wifi_net_diag[6] + 1u;
+    }
+}
+
+extern "C" void enuma_wifi_net_set_scan_cb(void (*cb)(void *ctx), void *ctx)
+{
+    gScanCb = cb;
+    gScanCbCtx = ctx;
+}
+
+extern "C" void enuma_wifi_net_set_assoc_cb(
+    void (*assoc_cb)(void *ctx, const struct enuma_wifi_assoc_req *req),
+    void (*disassoc_cb)(void *ctx), void *ctx)
+{
+    gAssocCb = assoc_cb;
+    gDisassocCb = disassoc_cb;
+    gAssocCbCtx = ctx;
+}
+
+extern "C" void enuma_wifi_net_set_tx_cb(
+    int (*tx_cb)(void *ctx, const uint8_t *frame, size_t len), void *ctx)
+{
+    gTxCb = tx_cb;
+    gTxCbCtx = ctx;
+}
+
+extern "C" void enuma_wifi_net_update_scan_results(const struct qca6390_bss_entry *entries, uint32_t count)
+{
+    state_lock();
+    uint32_t n = 0u;
+    if (entries && count > 0u) {
+        n = (count > QCA6390_SCAN_CACHE_MAX) ? QCA6390_SCAN_CACHE_MAX : count;
+        memcpy(gScanResults, entries, static_cast<size_t>(n) * sizeof(gScanResults[0]));
+    }
+    gScanResultCount = n;
+    gScanResultCursor = 0u;
+    if (gState == APPLE80211_S_SCAN) {
+        gState = gLink ? APPLE80211_S_RUN : APPLE80211_S_INIT;
+        enuma_wifi_net_diag[2] = gState;
+    }
+    state_unlock();
+    post_scan_done();
+}

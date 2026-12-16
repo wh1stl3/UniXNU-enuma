@@ -33,8 +33,17 @@ def stage(text):
     anchor = "#include <kern/enuma_pid1.h>\n"
     text = replace_once(text, anchor, anchor + '#include "proc-events.h"\n')
     anchor = "void\nproc_prepareexit(proc_t p, int rv, boolean_t perf_notify)\n{\n"
-    prefix = '#include "once-report.inc"\n#include "ustack.inc"\n\n'
-    observation = """	if (!proc_is_shadow(p)) {
+    prefix = (
+        "#ifndef ENUMA_DIAG_LEVEL\n"
+        "#define ENUMA_DIAG_LEVEL 2\n"
+        "#endif\n"
+        '#include "once-report.inc"\n'
+        "#if ENUMA_DIAG_LEVEL >= 2\n"
+        '#include "ustack.inc"\n'
+        "#endif\n\n"
+    )
+    observation = """#if ENUMA_DIAG_LEVEL >= 2
+	if (!proc_is_shadow(p)) {
 		int status = rv;
 		int sig = WIFSIGNALED(status) ? WTERMSIG(status) : 0;
 		struct enuma_bp_exit_event event;
@@ -47,11 +56,14 @@ def stage(text):
 		enuma_ustack_observe(p, rv, event.name,
 		    event.pc, event.pc_valid);
 	}
+#else
+	(void)enuma_once_ustack_publish;
+#endif
 """
     return replace_once(text, anchor, prefix + anchor + observation)
 
 
-def build(headers, output):
+def build(headers, output, diag_level=2):
     core = load("enuma_core_node", DEVICE / "scripts/enuma-core-node-20261202.py")
     kdebug = load("enuma_kdebug_object", DEVICE / "profiles/enuma/kdebug-object.py")
     output.mkdir()
@@ -71,7 +83,8 @@ def build(headers, output):
     for name in ("once-report.inc", "once-report.h", "ustack.inc"):
         shutil.copyfile(USTACK / name, source.parent / name)
     cwd, argv = kdebug.command(header_dir, source, output / "kern_exit.o")
-    argv.extend(("-iquote", str(header_dir / "source/bsd/kern")))
+    argv.extend(("-iquote", str(header_dir / "source/bsd/kern"),
+                 f"-DENUMA_DIAG_LEVEL={diag_level}"))
     env = dict(os.environ)
     for name in ("CCC_OVERRIDE_OPTIONS", "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH",
                  "OBJC_INCLUDE_PATH", "SDKROOT", "IPHONEOS_DEPLOYMENT_TARGET",
@@ -85,8 +98,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--headers", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--diag-level", type=int, choices=(0, 1, 2), default=2)
     args = parser.parse_args()
-    build(args.headers.resolve(), args.output.resolve())
+    build(args.headers.resolve(), args.output.resolve(), diag_level=args.diag_level)
 
 
 if __name__ == "__main__":

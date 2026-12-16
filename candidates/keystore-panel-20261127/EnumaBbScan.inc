@@ -144,33 +144,8 @@ enuma_fb_dump(thread_call_param_t match_snapshot, thread_call_param_t self)
 	}
 	uint64_t deadline;
 	clock_interval_to_deadline(ENUMA_FB_INTERVAL, NSEC_PER_SEC, &deadline);
-	printf("enuma-fb: begin\n");
-	enuma_fb_dump_line(&enuma_fb_starts, "enuma-fb: start=%llu comm=%s\n");
-	enuma_fb_dump_line(&enuma_fb_clients, "enuma-fb: open=%llu comm=%s\n");
-	enuma_fb_dump_line(&enuma_fb_refreshes, "enuma-fb: refresh=%llu comm=%s\n");
-	enuma_fb_dump_line(&enuma_fb_kicks, "enuma-fb: kick=%llu comm=%s\n");
-	enuma_fb_dump_line(&enuma_fb_scanouts, "enuma-fb: scanout=%llu comm=%s\n");
-	enuma_fb_dump_line(&enuma_fb_swaps, "enuma-fb: swap=%llu comm=%s\n");
-	for (unsigned int i = 0; i < 8; i++) {
-		struct enuma_fb_open *entry = &enuma_fb_opens[i];
-		if (__c11_atomic_load(&entry->complete, __ATOMIC_ACQUIRE))
-			printf("enuma-fb: open[%u]=%s pid=%d type=%u ret=%d\n", i,
-			    entry->comm[0] ? entry->comm : "-", entry->pid,
-			    entry->type, entry->ret);
-		else
-			printf("enuma-fb: open[%u]=-\n", i);
-	}
-	printf("enuma-fb: end\n");
-	printf("enuma-bb: begin calls=%llu overflow=%llu\n",
-	    (unsigned long long)__c11_atomic_load(&enuma_bb_calls, __ATOMIC_RELAXED),
-	    (unsigned long long)__c11_atomic_load(&enuma_bb_overflow, __ATOMIC_RELAXED));
-	for (unsigned int i = 0; i < 12; i++) {
-		struct enuma_bb_entry *entry = &enuma_bb_entries[i];
-		if (__c11_atomic_load(&entry->complete, __ATOMIC_ACQUIRE))
-			printf("enuma-bb: [%u]=%s type=%u ret=%d\n",
-			    i, entry->name, entry->type, entry->ret);
-	}
-	printf("enuma-bb: end\n");
+	(void)enuma_fb_dump_line;
+	/* Early bring-up enuma-fb / enuma-bb console dumps permanently removed. */
 	/* Probe v4: the periodic enuma-ctl/enuma-att/enuma-ipc print groups are
 	 * deliberately not produced here. Their record functions keep updating
 	 * the same counters; only this reporter's console output stops. */

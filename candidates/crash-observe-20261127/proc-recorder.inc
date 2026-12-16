@@ -1,21 +1,11 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
+#ifndef ENUMA_DIAG_LEVEL
+#define ENUMA_DIAG_LEVEL 2
+#endif
 #ifndef ENUMA_BP_HOST_TEST
 #include <mach/arm/thread_status.h>
 extern struct arm_saved_state *find_user_regs(thread_t);
 #endif
-/* Static recorder for the crash observation probe.
- *
- * One leaf spin lock protects the legacy display/run-state slots and the
- * fixed-size crash table. Writers copy already-captured scalars and names;
- * the renderer only takes a try-lock snapshot. No allocation, printf, process
- * walk or additional lock is used here. */
-static LCK_GRP_DECLARE(enuma_bp_proc_group, "enuma-bp-proc");
-static LCK_SPIN_DECLARE(enuma_bp_proc_lock, &enuma_bp_proc_group);
-static struct enuma_bp_proc_events enuma_bp_events;
-/* Sidecar used by the pre-existing display/run-state readers. */
-static uint64_t enuma_bp_initial_tid[ENUMA_BP_PROC_SLOTS];
-static bool enuma_bp_matching_exit[ENUMA_BP_PROC_SLOTS];
-
 /* Small snapshot for run-state.inc; do not put the crash table on its stack. */
 struct enuma_bp_run_slots {
 	struct {
@@ -35,6 +25,20 @@ enuma_bp_same_identity(struct enuma_bp_identity a, struct enuma_bp_identity b)
 {
 	return a.pid == b.pid && a.uniqueid == b.uniqueid && a.idversion == b.idversion;
 }
+
+#if ENUMA_DIAG_LEVEL >= 2
+/* Static recorder for the crash observation probe.
+ *
+ * One leaf spin lock protects the legacy display/run-state slots and the
+ * fixed-size crash table. Writers copy already-captured scalars and names;
+ * the renderer only takes a try-lock snapshot. No allocation, printf, process
+ * walk or additional lock is used here. */
+static LCK_GRP_DECLARE(enuma_bp_proc_group, "enuma-bp-proc");
+static LCK_SPIN_DECLARE(enuma_bp_proc_lock, &enuma_bp_proc_group);
+static struct enuma_bp_proc_events enuma_bp_events;
+/* Sidecar used by the pre-existing display/run-state readers. */
+static uint64_t enuma_bp_initial_tid[ENUMA_BP_PROC_SLOTS];
+static bool enuma_bp_matching_exit[ENUMA_BP_PROC_SLOTS];
 
 static bool
 enuma_bp_same_name(const char *a, const char *b)
@@ -296,3 +300,43 @@ enuma_bp_run_snapshot(struct enuma_bp_run_events *snapshot)
 	lck_spin_unlock(&enuma_bp_proc_lock);
 	return true;
 }
+#else /* ENUMA_DIAG_LEVEL < 2 */
+__attribute__((noinline)) void
+enuma_bp_capture_exec(proc_t p __unused, struct enuma_bp_exec_event *event)
+{
+	event->valid = false;
+	event->name[0] = 0;
+}
+
+__attribute__((noinline)) bool
+enuma_bp_capture_exit(proc_t p __unused, int rv __unused, struct enuma_bp_exit_event *event)
+{
+	event->valid = false;
+	event->name[0] = 0;
+	return false;
+}
+
+__attribute__((noinline)) void
+enuma_bp_record_exec(const struct enuma_bp_exec_event *event __unused,
+    enum enuma_bp_proc_slot slot __unused, uint64_t tid __unused)
+{
+}
+
+__attribute__((noinline)) void
+enuma_bp_record_exit(const struct enuma_bp_exit_event *event __unused,
+    enum enuma_bp_proc_slot slot __unused)
+{
+}
+
+__attribute__((noinline)) bool
+enuma_bp_proc_snapshot(struct enuma_bp_proc_events *snapshot __unused)
+{
+	return false;
+}
+
+__attribute__((noinline)) bool
+enuma_bp_run_snapshot(struct enuma_bp_run_events *snapshot __unused)
+{
+	return false;
+}
+#endif /* ENUMA_DIAG_LEVEL >= 2 */

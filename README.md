@@ -1,5 +1,9 @@
 # UniXNU-enuma
 
+**2026-12-16 DPU 6.0 零拷贝 + 120Hz、GPU DCVS 670MHz 与无 banner 性能模式实机通过（`self-checked`）**：默认切至 `ENUMA_DIAG_LEVEL=0`（关闭 banner 与热路径埋点 Hook），`8ee6c36c…` 免值守实机验证 `EnumaDpuSmmu.cpp` 零故障开启 MDSS `CB4` Stage-1（`state=0x80000004 sctlr=0x167 fsr=0x400`）、`VIG0`+`VIG1` 双管线 100% 零拷贝直扫 `0xC4000000`（`flips=3 mfail=0 slow=0 maxus=7378 (<8.33ms 120Hz) gop=0/0`），同步实机通过 GPU 45s 开机 670MHz Boost + 动态调频零错误（`ok=38 err=0 rc=0`）及 PM8150B 3 路 SPMI 写回读一致（`ch=0xf`），阶段不提升；见[日用化进度清单](docs/enuma-daily-driver-roadmap-20261215.md)。
+
+**2026-12-16 USB 全自动调试（阶段 1A）与 8 核热重启修复实机通过（`self-checked`）**：`768bd4c9…` 刷入 `boot_a` 后 8 核全在（`LOAD cpu=8/8`），`COM4 (VID_1209&PID_316D)` 自动枚举，`ping`/`status`/`dpu`/`reboot-fastboot` 双向全通并秒级切回 `d0fd0840 fastboot`；同步完成 `ENUMA_DIAG_LEVEL=0/1/2`（`--perf` `0a4e88f9…`）双模式构建、Standin 三分拆分与 `[payload.install]` + `[ui] scale = 2`，阶段不提升；见[日用化进度清单](docs/enuma-daily-driver-roadmap-20261215.md)。
+
 **2026-12-13 `dev` 首进锁屏（`self-checked`）**：扩展 `SB/chain` 至 24 帧定位 `SpringBoard` 同步 XPC 卡点并依次加入 `MC_CLOUD_UI_TEXT_FIXUP`（`360d2ec`）与 `CHS_WIDGET_SYNC_TEXT_FIXUP`（`6ce374c`）后，刷入 `bootimg-0.bin`（`1c0c7af0…`）重启在真实 UFS 持久根卷上**首次进入 iPadOS 17.7.11 锁屏**；当前 `hid-binding` 仍为 stand-in 不可触控，阶段不提升；见[实机记录](docs/dev-lockscreen-20261213-observation.md)。
 
 **2026-12-13 `dev` CoreServices `f5ea30` `LS_CONTAINER_WAIT_TEXT_FIXUP` 上机（`self-checked`）**：新增 4 字节 `f5ea30` 绕过（`bc0c6e2b…`）刷入重启后，经 `vision` 转录确认 `lsd` 彻底完成全量扫描与建库并回到正常待机态（`reg=0 total=2 ild=yes ildw=mach`）、`com.apple.datamigrator` 正常退出（`st=0`）、UFS `DS` 再写 `+4,809` 页（`pg=53843/58652`），`SpringBoard` 处于 `MACH-RECV`、画面仍停初始帧（`PREPARE enter=1`），阶段不提升；见[实机记录](docs/dev-ls-container-wait-fixup-20261213-observation.md)。

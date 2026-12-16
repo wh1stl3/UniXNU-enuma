@@ -18,7 +18,9 @@ def load(name, path):
     return module
 
 
-def stage(text):
+def stage(text, diag_level=2):
+    if diag_level == 0:
+        return text
     anchor = "static mach_msg_return_t\nmach_msg_trap_send("
     if text.count(anchor) != 1:
         raise ValueError("Mach message send source anchor differs")
@@ -33,14 +35,14 @@ def stage(text):
     return text
 
 
-def build(headers, output):
+def build(headers, output, diag_level=2):
     core = load("enuma_core_node", DEVICE / "scripts/enuma-core-node-20261202.py")
     ipc = load("enuma_ipc_object", DEVICE / "profiles/enuma/ipc-object.py")
     output.mkdir()
     header_dir = output / "headers"
     core.unpack_headers(headers, header_dir)
     source = output / "mach_msg.c"
-    source.write_text(stage(SOURCE.read_text()))
+    source.write_text(stage(SOURCE.read_text(), diag_level=diag_level))
     cwd, argv = ipc.command(header_dir, source, output / "mach_msg.o")
     env = dict(os.environ)
     for name in ("CCC_OVERRIDE_OPTIONS", "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH",
@@ -55,8 +57,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--headers", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--diag-level", type=int, choices=(0, 1, 2), default=2)
     args = parser.parse_args()
-    build(args.headers.resolve(), args.output.resolve())
+    build(args.headers.resolve(), args.output.resolve(), diag_level=args.diag_level)
 
 
 if __name__ == "__main__":

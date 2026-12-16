@@ -1,5 +1,10 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
+#ifndef ENUMA_DIAG_LEVEL
+#define ENUMA_DIAG_LEVEL 2
+#endif
 #include "open.h"
+
+#if ENUMA_DIAG_LEVEL >= 2
 
 /* Single open writer. Published fields never change; read only published parts. */
 static struct enuma_open_snapshot enuma_open_slot;
@@ -171,3 +176,48 @@ enuma_legacy_open_read(struct enuma_open_snapshot *out)
 			out->selector = enuma_open_slot.selector;
 	}
 }
+#else
+__attribute__((noinline)) void
+enuma_chain_note(unsigned edge, uint32_t value, bool positive, uint64_t key)
+{
+	(void)edge; (void)value; (void)positive; (void)key;
+}
+
+__attribute__((noinline)) bool
+enuma_legacy_open_claim(uint32_t type, uint64_t service_key)
+{
+	(void)type; (void)service_key;
+	return false;
+}
+
+__attribute__((noinline)) void
+enuma_legacy_open_raw(int result, const char *name)
+{
+	(void)result; (void)name;
+}
+
+__attribute__((noinline)) void
+enuma_legacy_open_final(int err, int result, bool client, uint64_t registry)
+{
+	(void)err; (void)result; (void)client; (void)registry;
+}
+
+__attribute__((noinline)) uint64_t
+enuma_legacy_method_key(void)
+{
+	return 0;
+}
+
+__attribute__((noinline)) void
+enuma_legacy_method_note(uint32_t selector, unsigned kind)
+{
+	(void)selector; (void)kind;
+}
+
+__attribute__((noinline)) void
+enuma_legacy_open_read(struct enuma_open_snapshot *out)
+{
+	if (out)
+		*out = (struct enuma_open_snapshot){0};
+}
+#endif

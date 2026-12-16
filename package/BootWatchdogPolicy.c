@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // From HuajiFruit/UniXNU-sirius@ac0c900485f3c0cd18de9707579a1cdcd3365503,
-// package/BootWatchdogPolicy.c. Watchdogd and lite>=1 paths are used.
-// Called once, after scratch Data mounts and before PID 1 execs launchd.
+// package/BootWatchdogPolicy.c. Pure launchd disabled.plist policy (watchdogd & lite>=1).
+// Pre-launchd directory & skip-setup preference plist preparation lives in EnumaFirstBootPrefs.c.
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/proc.h>
@@ -46,86 +46,6 @@ append_job(const char **cursor)
     return strlcat(policy, "</key><true/>", sizeof(policy)) >= sizeof(policy) ? EINVAL : 0;
 }
 
-static void
-enuma_ensure_ls_dirs(proc_t p, uint64_t scratch)
-{
-    static const struct {
-        const char *path;
-        uid_t uid;
-        gid_t gid;
-    } ls_dirs[] = {
-        {"/private/var/containers", 0, 0},
-        {"/private/var/containers/Bundle", 0, 0},
-        {"/private/var/containers/Bundle/Application", 0, 0},
-        {"/private/var/containers/Data", 0, 0},
-        {"/private/var/containers/Data/Application", 0, 0},
-        {"/private/var/containers/Data/PluginKitPlugin", 0, 0},
-        {"/private/var/containers/Data/InternalDaemon", 0, 0},
-        {"/private/var/containers/Data/Temp", 0, 0},
-        {"/private/var/containers/Shared", 0, 0},
-        {"/private/var/containers/Shared/SystemGroup", 0, 0},
-        {"/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache", 0, 0},
-        {"/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache/Library", 0, 0},
-        {"/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache/Library/Caches", 0, 0},
-        {"/private/var/mobile/Containers", 501, 501},
-        {"/private/var/mobile/Containers/Data", 501, 501},
-        {"/private/var/mobile/Containers/Data/Application", 501, 501},
-        {"/private/var/mobile/Containers/Data/PluginKitPlugin", 501, 501},
-        {"/private/var/mobile/Containers/Data/InternalDaemon", 501, 501},
-        {"/private/var/mobile/Containers/Shared", 501, 501},
-        {"/private/var/mobile/Containers/Shared/AppGroup", 501, 501},
-        {"/private/var/mobile/Library/Caches", 501, 501},
-        {"/private/var/mobile/Library/Caches/com.apple.LaunchServices", 501, 501},
-        {"/private/var/mobile/Library/Caches/com.apple.IconsCache", 501, 501},
-    };
-    unsigned created = 0, existed = 0, failed = 0;
-
-    for (size_t i = 0; i < sizeof(ls_dirs) / sizeof(ls_dirs[0]); ++i) {
-        const char *dir = ls_dirs[i].path;
-        size_t len = strlen(dir) + 1;
-        int32_t result = 0;
-        int error = copyout(dir, scratch, len);
-        if (error) {
-            printf("enuma ls dirs: copyout %s errno=%d\n", dir, error);
-            ++failed;
-            continue;
-        }
-        struct mkdir_args md = {.path = scratch, .mode = 0755};
-        error = mkdir(p, &md, &result);
-        if (error == EEXIST) {
-            ++existed;
-            continue;
-        }
-        if (error) {
-            printf("enuma ls dirs: mkdir %s errno=%d\n", dir, error);
-            ++failed;
-            continue;
-        }
-        struct open_args op = {.path = scratch, .flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW, .mode = 0};
-        error = open(p, &op, &result);
-        if (error) {
-            printf("enuma ls dirs: open %s errno=%d\n", dir, error);
-            ++failed;
-            continue;
-        }
-        int fd = result;
-        struct fchown_args owner = {.fd = fd, .uid = ls_dirs[i].uid, .gid = ls_dirs[i].gid};
-        struct fchmod_args mode = {.fd = fd, .mode = 0755};
-        int chown_err = fchown(p, &owner, &result);
-        int chmod_err = fchmod(p, &mode, &result);
-        struct close_args cl = {.fd = fd};
-        int close_err = sys_close(p, &cl, &result);
-        if (chown_err || chmod_err || close_err) {
-            printf("enuma ls dirs: %s chown=%d chmod=%d close=%d\n",
-                   dir, chown_err, chmod_err, close_err);
-            ++failed;
-            continue;
-        }
-        ++created;
-    }
-    printf("enuma ls dirs: created=%u existed=%u failed=%u\n", created, existed, failed);
-}
-
 int sheng_boot_watchdog_policy(void *, uint64_t);
 
 int
@@ -134,7 +54,6 @@ sheng_boot_watchdog_policy(void *process, uint64_t scratch)
     proc_t p = process;
     int watchdog = 0, lite = 0, error, fd = -1;
     int32_t result = 0;
-    enuma_ensure_ls_dirs(p, scratch);
     PE_parse_boot_argn("sheng-disable-watchdogd", &watchdog, sizeof(watchdog));
     PE_parse_boot_argn("sheng-lite", &lite, sizeof(lite));
     if (watchdog != 1 && lite < 1) {

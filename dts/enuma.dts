@@ -14,6 +14,12 @@
 	chosen {
 	};
 
+	wlan {
+		compatible = "qcom,qca6390";
+		unixnu,adt-name = "wlan";
+		status = "okay";
+	};
+
 	/*
 	 * DRAM：实机 RamManagerDxe 映射 0x80000000-0x280000000（8 GiB 连续 span）。
 	 * ADT 生成器要求「一个启用的 memory 节点提供连续 DRAM range」（device-tree.md），

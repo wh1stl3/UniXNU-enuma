@@ -15,6 +15,7 @@ DEVICE = Path(__file__).resolve().parents[2]
 CORE = DEVICE / "scripts/enuma-core-node-20261202.py"
 QUERY = DEVICE / "package/EnumaUfsOwnerQuery.cpp"
 POLICY = DEVICE / "package/BootWatchdogPolicy.c"
+PREFS = DEVICE / "package/EnumaFirstBootPrefs.c"
 ARCHIVER = "/usr/bin/llvm-ar"
 NM = "/usr/bin/llvm-nm"
 OWNER_FLAGS = (
@@ -105,9 +106,11 @@ def build(headers_archive, xnu_archive, output):
         policy_record = compile_record(archive, "bsd/DEVELOPMENT/kern_exec.o")
     query = output / "EnumaUfsOwnerQuery.o"
     policy = output / "BootWatchdogPolicy.o"
+    prefs = output / "EnumaFirstBootPrefs.o"
     library = output / "libEnumaBootWatchdogPolicy.a"
     query_cwd, query_args = retarget(query_record, headers, "iokit", QUERY, query)
     policy_cwd, policy_args = watchdog_command(policy_record, headers, POLICY, policy, owner)
+    prefs_cwd, prefs_args = watchdog_command(policy_record, headers, PREFS, prefs, owner)
     env = dict(os.environ)
     for name in ("CCC_OVERRIDE_OPTIONS", "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH",
                  "OBJC_INCLUDE_PATH", "SDKROOT", "IPHONEOS_DEPLOYMENT_TARGET",
@@ -115,8 +118,10 @@ def build(headers_archive, xnu_archive, output):
         env.pop(name, None)
     env["LC_ALL"] = "C"
     commands = []
-    for tag, cwd, argv in (("query", query_cwd, query_args), ("policy", policy_cwd, policy_args),
-                           ("archive", output, [ARCHIVER, "rcsD", str(library), str(policy)])):
+    for tag, cwd, argv in (("query", query_cwd, query_args),
+                           ("policy", policy_cwd, policy_args),
+                           ("prefs", prefs_cwd, prefs_args),
+                           ("archive", output, [ARCHIVER, "rcsD", str(library), str(policy), str(prefs)])):
         result = subprocess.run(argv, cwd=cwd, env=env, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True)
         log = work / (tag + ".log")
@@ -131,14 +136,14 @@ def build(headers_archive, xnu_archive, output):
             or any(name in symbols for name in ("NativeVirtio", "native_virtio_", "probe", "IOMemory"))):
         raise ValueError("unexpected UFS owner query symbols")
     members = subprocess.check_output([ARCHIVER, "t", str(library)], env=env, text=True).splitlines()
-    if members != [policy.name]:
+    if members != [policy.name, prefs.name]:
         raise ValueError("unexpected watchdog policy archive members")
     symbols = subprocess.check_output([NM, "-g", str(library)], env=env, text=True)
-    if "_sheng_boot_watchdog_policy" not in symbols.split():
-        raise ValueError("watchdog policy symbol is missing")
+    if "_sheng_boot_watchdog_policy" not in symbols.split() or "_enuma_first_boot_prefs_prepare" not in symbols.split():
+        raise ValueError("watchdog policy or first-boot prefs symbol is missing")
     manifest = {"scope": "direct-board-objects", "link_closure_complete": False,
                 "files": [{"name": path.name, "sha256": sha256(path)}
-                          for path in (query, policy, library)],
+                          for path in (query, policy, prefs, library)],
                 "commands": commands}
     (output / "direct-board.json").write_text(logical_manifest(manifest, work, output))
 

@@ -1,8 +1,12 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* Separate post-GUI observer. The boot page's permanent BP_STOP is unchanged.
  * Reuse the already-linked enuma observers and boot-page painter. */
-#include <sys/msgbuf.h>
+#ifndef ENUMA_DIAG_LEVEL
+#define ENUMA_DIAG_LEVEL 2
+#endif
 #include "boot-panel.h"
+#if ENUMA_DIAG_LEVEL >= 2
+#include <sys/msgbuf.h>
 #include "proc-events.h"
 #include "proc-page.inc"
 #include "display-page.inc"
@@ -342,6 +346,7 @@ panel_sample(struct panel_page *page)
 	{
 		extern volatile uint32_t enuma_cpufreq_mhz[4];
 		extern volatile uint32_t native_gpu_dcvs[15];
+		extern volatile uint32_t enuma_usb_diag[6];
 		extern volatile uint64_t native_gop_gpu_offers;
 		extern volatile uint64_t native_gop_gpu_completions;
 		static const unsigned gpu_mhz_lut[8] = {0u, 305u, 400u, 442u, 490u, 525u, 587u, 670u};
@@ -427,6 +432,7 @@ enuma_live_sample(void)
 		extern uint32_t mach_factor[3];
 		extern volatile uint32_t enuma_cpufreq_mhz[4];
 		extern volatile uint32_t native_gpu_dcvs[15];
+		extern volatile uint32_t enuma_usb_diag[6];
 		extern volatile uint64_t native_gop_gpu_offers;
 		extern volatile uint64_t native_gop_gpu_completions;
 		static const unsigned gpu_mhz_lut[8] = {0u, 305u, 400u, 442u, 490u, 525u, 587u, 670u};
@@ -435,7 +441,7 @@ enuma_live_sample(void)
 		const unsigned gpu_lvl = native_gpu_dcvs[1];
 		const unsigned gpu_mhz = gpu_lvl < 8u ? gpu_mhz_lut[gpu_lvl] : 0u;
 		snprintf(enuma_live_rows[5], LIVE_COLS,
-		    "LOAD cpu=%u/%u avg=%u.%02u %u.%02u %u.%02u mf=%u.%02u | FREQ gpu=%uM(%u) cpu=%u/%u/%uM gop=%u/%u",
+		    "LOAD cpu=%u/%u avg=%u.%02u %u.%02u %u.%02u mf=%u.%02u | FREQ gpu=%uM(%u) cpu=%u/%u/%uM gop=%u/%u usb=%x/%x",
 		    (unsigned)processor_avail_count, real_ncpus,
 		    a0 / 1000u, (a0 % 1000u) / 10u,
 		    a1 / 1000u, (a1 % 1000u) / 10u,
@@ -444,17 +450,10 @@ enuma_live_sample(void)
 		    gpu_mhz, gpu_lvl,
 		    (unsigned)enuma_cpufreq_mhz[0], (unsigned)enuma_cpufreq_mhz[1],
 		    (unsigned)enuma_cpufreq_mhz[2],
-		    (unsigned)native_gop_gpu_offers, (unsigned)native_gop_gpu_completions);
+		    (unsigned)native_gop_gpu_offers, (unsigned)native_gop_gpu_completions,
+		    (unsigned)enuma_usb_diag[0], (unsigned)enuma_usb_diag[2]);
 	}
 }
-
-__attribute__((weak)) volatile uint32_t enuma_gpu_diag[6];
-__attribute__((weak)) volatile uint32_t enuma_gpu_diag2[6];
-__attribute__((weak)) volatile uint32_t enuma_gpu_diag3[6];
-__attribute__((weak)) volatile uint32_t enuma_cpufreq_mhz[4];
-__attribute__((weak)) volatile uint32_t native_gpu_dcvs[15];
-__attribute__((weak)) volatile uint64_t native_gop_gpu_offers;
-__attribute__((weak)) volatile uint64_t native_gop_gpu_completions;
 
 static void
 enuma_live_sample_trace(uint64_t generation[ENUMA_WAIT_ROOTS])
@@ -665,3 +664,113 @@ enuma_live_setup(void)
 	    THREAD_CALL_PRIORITY_HIGH, THREAD_CALL_OPTIONS_ONCE);
 	__atomic_store_n(&enuma_live_initialized, 1, __ATOMIC_RELEASE);
 }
+#else /* ENUMA_DIAG_LEVEL < 2 */
+static void
+enuma_live_panic(void)
+{
+}
+
+void enuma_live_close(void);
+void
+enuma_live_close(void)
+{
+}
+
+void enuma_live_drain(void);
+void
+enuma_live_drain(void)
+{
+}
+
+int enuma_live_operation_begin(void);
+int
+enuma_live_operation_begin(void)
+{
+	return 1;
+}
+
+void enuma_live_operation_end(void);
+void
+enuma_live_operation_end(void)
+{
+}
+
+int enuma_live_update_begin(void);
+int
+enuma_live_update_begin(void)
+{
+	return 1;
+}
+
+int enuma_live_update_can_commit(void);
+int
+enuma_live_update_can_commit(void)
+{
+	return 1;
+}
+
+void enuma_live_update_replaced(void);
+void
+enuma_live_update_replaced(void)
+{
+}
+
+void enuma_live_update_end(void);
+void
+enuma_live_update_end(void)
+{
+}
+
+int enuma_live_pin_begin(void);
+int
+enuma_live_pin_begin(void)
+{
+	return 1;
+}
+
+void enuma_live_pin_end(void);
+void
+enuma_live_pin_end(void)
+{
+}
+
+int enuma_live_copy_begin(const PE_Video *);
+int
+enuma_live_copy_begin(const PE_Video *video __unused)
+{
+	return 1;
+}
+
+void enuma_live_copy_done(int);
+void
+enuma_live_copy_done(int completed __unused)
+{
+}
+
+static void
+panel_sample(struct panel_page *page)
+{
+	memset(page, 0, sizeof(*page));
+}
+
+int enuma_ulock_waiter_matches(thread_t, uint64_t, unsigned);
+int
+enuma_ulock_waiter_matches(thread_t waiter __unused, uint64_t event __unused, unsigned switches __unused)
+{
+	return 0;
+}
+
+static void
+enuma_live_setup(void)
+{
+}
+#endif /* ENUMA_DIAG_LEVEL >= 2 */
+
+__attribute__((weak)) volatile uint32_t enuma_gpu_diag[6];
+__attribute__((weak)) volatile uint32_t enuma_gpu_diag2[6];
+__attribute__((weak)) volatile uint32_t enuma_gpu_diag3[6];
+__attribute__((weak)) volatile uint32_t enuma_cpufreq_mhz[4];
+__attribute__((weak)) volatile uint32_t native_gpu_dcvs[15];
+__attribute__((weak)) volatile uint32_t enuma_usb_diag[6];
+__attribute__((weak)) volatile uint64_t native_gop_gpu_offers;
+__attribute__((weak)) volatile uint64_t native_gop_gpu_completions;

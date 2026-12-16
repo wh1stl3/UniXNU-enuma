@@ -32,9 +32,36 @@ extern "C" {
 
 #define SM8250_IPCC_PHYS                0x00408000ULL
 #define SM8250_IPCC_SIZE                0x00001000ULL
+#define SM8250_IPCC_CLIENT_AOP          0u
+#define SM8250_IPCC_SIGNAL_QMP          0u
 #define SM8250_IPCC_CLIENT_LPASS        3u
 #define SM8250_IPCC_SIGNAL_GLINK        0u
+#define SM8250_IPCC_SIGNAL_SMP2P        2u
 #define SM8250_IPCC_REG_SEND_ID         0x000Cu
+
+// AOSS QMP mailbox (from fdt-live.dts aoss_qmp@c300000, Linux qcom_aoss.c)
+#define SM8250_AOSS_QMP_PHYS            0x0C300000ULL
+#define SM8250_AOSS_QMP_SIZE            0x00001000ULL
+#define QMP_DESC_MAGIC                  0x4D41494Cu  // "MAIL"
+#define QMP_DESC_VERSION                1u
+#define QMP_DESC_MAGIC_OFF              0x00u
+#define QMP_DESC_VERSION_OFF            0x04u
+#define QMP_DESC_FEATURES_OFF           0x08u
+#define QMP_DESC_UCORE_LINK_STATE_OFF   0x0Cu
+#define QMP_DESC_UCORE_LINK_ACK_OFF     0x10u
+#define QMP_DESC_UCORE_CH_STATE_OFF     0x14u
+#define QMP_DESC_UCORE_CH_ACK_OFF       0x18u
+#define QMP_DESC_UCORE_MBOX_SIZE_OFF    0x1Cu
+#define QMP_DESC_UCORE_MBOX_OFF         0x20u
+#define QMP_DESC_MCORE_LINK_STATE_OFF   0x24u
+#define QMP_DESC_MCORE_LINK_ACK_OFF     0x28u
+#define QMP_DESC_MCORE_CH_STATE_OFF     0x2Cu
+#define QMP_DESC_MCORE_CH_ACK_OFF       0x30u
+#define QMP_DESC_MCORE_MBOX_SIZE_OFF    0x34u
+#define QMP_DESC_MCORE_MBOX_OFF         0x38u
+#define QMP_STATE_UP                    0x0000FFFFu
+#define QMP_STATE_DOWN                  0xFFFF0000u
+#define QMP_MSG_MAX_LEN                 96u
 
 // SM8250 TLMM tile physical addresses (from pinctrl@f000000 & pinctrl-sm8250)
 #define SM8250_TLMM_WEST_PHYS           0x0F100000ULL
@@ -71,9 +98,18 @@ extern "C" {
 #define SMEM_ENTRY_CANARY               0xA5A5u
 #define SMEM_HOST_APPS                  0u
 #define SMEM_HOST_ADSP                  2u
+#define SMEM_ITEM_SMP2P_ADSP_OUT        429u
+#define SMEM_ITEM_SMP2P_ADSP_IN         443u
 #define SMEM_ITEM_GLINK_XPRT_DESC       478u
 #define SMEM_ITEM_GLINK_TX_FIFO         479u
 #define SMEM_ITEM_GLINK_RX_FIFO         480u
+
+// SMP2P SMEM item header & ADSP status bits
+#define SM8250_SMP2P_MAGIC              0x504D5324u  // "$SMP"
+#define SM8250_SMP2P_BIT_FATAL          (1u << 0)
+#define SM8250_SMP2P_BIT_READY          (1u << 1)
+#define SM8250_SMP2P_BIT_HANDOVER       (1u << 2)
+#define SM8250_SMP2P_BIT_STOP_ACK       (1u << 3)
 
 // GLINK native SMEM transport protocol (8-byte struct glink_msg wire header)
 #define SM8250_GLINK_LABEL_LPASS        "lpass"
@@ -120,8 +156,16 @@ extern "C" {
 #define AFE_PORT_CMD_DEVICE_STOP        0x000100E6u
 #define AFE_PORT_CMD_SET_PARAM_V2       0x000100EFu
 #define AFE_MODULE_AUDIO_DEV_INTERFACE  0x00010200u
+#define AFE_MODULE_CLOCK_SET            0x0001028Fu
+#define AFE_PARAM_ID_CLOCK_SET          0x00010290u
 #define AFE_PARAM_ID_TDM_CONFIG         0x0001029Du
 #define AFE_API_VERSION_TDM_CONFIG      0x1u
+#define Q6AFE_LPASS_CLK_ID_TER_TDM_IBIT 0x00000204u
+#define Q6AFE_LPASS_CLK_ATTR_COUPLE_NO  0x1u
+
+// TCSR hardware spinlock 3 for SMEM allocation (from fdt-live.dts: syscon 0x1f40000, stride 0x1000)
+#define SM8250_TCSR_HWLOCK_SMEM_PHYS    0x01F43000ULL
+#define SM8250_TCSR_HWLOCK_SIZE         0x00001000ULL
 
 // Q6ASM / Q6ADM opcodes & memory map commands
 #define ADSP_MEMORY_MAP_SHMEM8_4K_POOL  3u
@@ -273,6 +317,10 @@ struct sm8250_lpass_audio {
     uint32_t last_rsp_status;
     uint32_t apr_tx_count;
     uint32_t apr_rx_count;
+    uint8_t *pcm_dma_va;
+    uint64_t pcm_dma_phys;
+    uint32_t pcm_dma_size;
+    uint32_t pcm_periods_sent;
 };
 
 // IPCC doorbell & TLMM pinmux helpers
@@ -301,6 +349,19 @@ int sm8250_pas_mem_setup(const struct sm8250_pas_ops *pas, uint32_t pas_id,
                          uint64_t region_phys, uint64_t region_size);
 int sm8250_pas_auth_and_reset(const struct sm8250_pas_ops *pas, uint32_t pas_id);
 int sm8250_pas_shutdown(const struct sm8250_pas_ops *pas, uint32_t pas_id);
+
+// TCSR hardware spinlock, AOSS QMP mailbox & SMP2P helpers
+int sm8250_tcsr_hwlock_try_lock(volatile uint32_t *lock_reg, unsigned tries);
+void sm8250_tcsr_hwlock_unlock(volatile uint32_t *lock_reg);
+int sm8250_qmp_send(volatile uint32_t *qmp_msgram, volatile uint32_t *ipcc_base,
+                    const char *msg, void (*delay_us)(void *, unsigned),
+                    void *delay_ctx, unsigned max_polls);
+int sm8250_qmp_send_adsp_load_state(volatile uint32_t *qmp_msgram,
+                                    volatile uint32_t *ipcc_base,
+                                    int on, void (*delay_us)(void *, unsigned),
+                                    void *delay_ctx, unsigned max_polls);
+int sm8250_smp2p_read_bits(const uint8_t *part_base, uint32_t part_size,
+                           uint16_t item_id, uint32_t *out_bits);
 
 // SMEM TOC, partition lookup & allocation
 int sm8250_smem_find_partition(const uint8_t *smem_base, size_t smem_size,
@@ -347,6 +408,9 @@ int apr_encode_packet(uint8_t *out, size_t cap, const struct apr_pkt_hdr *hdr,
 int apr_decode_header(const uint8_t *pkt, size_t len, struct apr_pkt_hdr *out_hdr);
 
 // Q6AFE / Q6ADM / Q6ASM payload builders
+int q6afe_build_clock_set(uint8_t *out, size_t cap, uint32_t token,
+                          uint16_t port_id, uint32_t clk_id,
+                          uint32_t freq_hz, uint32_t enable, size_t *out_len);
 int q6afe_build_tdm_set_param(uint8_t *out, size_t cap, uint32_t token,
                               const struct q6afe_tdm_cfg *cfg, size_t *out_len);
 int q6afe_build_port_cmd(uint8_t *out, size_t cap, uint32_t token,
@@ -404,6 +468,15 @@ int sm8250_lpass_audio_stop(struct sm8250_lpass_audio *ctx);
 int enuma_audio_generate_test_tone_s16(int16_t *pcm_out, size_t frames,
                                        uint16_t channels, uint32_t sample_rate,
                                        uint32_t freq_hz, int16_t amplitude);
+
+// Stereo S16LE [L, R] -> 8-channel CS35L41 TDM S16LE [L, L, L, L, R, R, R, R] expansion
+// and ping-pong DMA + Q6ASM WRITE_V2 streaming helper.
+void sm8250_audio_stereo_to_tdm8(const int16_t *stereo_in, int16_t *tdm8_out,
+                                 uint32_t frames, int muted);
+int sm8250_lpass_stream_write_tdm8(struct sm8250_lpass_audio *lpass,
+                                   const int16_t *tdm8_pcm,
+                                   uint32_t frames,
+                                   uint32_t period_idx);
 
 #ifdef __cplusplus
 }

@@ -28,11 +28,16 @@ def replace_once(text, old, new):
     return text.replace(old, new, 1)
 
 
-def stage(text):
+def stage(text, diag_level=2):
+    macro = (
+        "#define ENUMA_FXD_INC(c) do { (void)0; } while (0)\n"
+        if diag_level == 0 else
+        "#define ENUMA_FXD_INC(c) do { if (enuma_fxd_enabled) os_atomic_inc(&(c), relaxed); } while (0)\n"
+    )
     text = replace_once(text, "void\nvm_page_validate_cs_mapped_slow(\n",
         "extern int enuma_fxd_enabled;\n"
         "extern unsigned int enuma_fxd_sv, enuma_fxd_taint, enuma_fxd_novalid, enuma_fxd_nx;\n"
-        "#define ENUMA_FXD_INC(c) do { if (enuma_fxd_enabled) os_atomic_inc(&(c), relaxed); } while (0)\n"
+        + macro +
         "void\nvm_page_validate_cs_mapped_slow(\n")
     fields = ("\tvm_object_t             object;\n\tmemory_object_offset_t  mo_offset;\n"
               "\tmemory_object_t         pager;\n\tstruct vnode            *vnode;\n"
@@ -45,7 +50,7 @@ def stage(text):
         "\tif (nx != VMP_CS_ALL_FALSE) ENUMA_FXD_INC(enuma_fxd_nx);\n" + anchor)
 
 
-def build(headers, output):
+def build(headers, output, diag_level=2):
     core = load("enuma_core_node", DEVICE / "scripts/enuma-core-node-20261202.py")
     ipc = load("enuma_ipc_object", DEVICE / "profiles/enuma/ipc-object.py")
     output.mkdir()
@@ -60,7 +65,7 @@ def build(headers, output):
     end = patch.index("diff --git ", begin + 1)
     subprocess.run(["/usr/bin/patch", "--batch", "--forward", "--fuzz=0", "-p1"],
                    input=patch[begin:end], text=True, cwd=source_tree, check=True)
-    source.write_text(stage(source.read_text()))
+    source.write_text(stage(source.read_text(), diag_level=diag_level))
     cwd, argv = ipc.command(header_dir, source, output / "vm_fault.o")
     argv.extend(("-iquote", str(header_dir / "source/osfmk/vm")))
     env = dict(os.environ)
@@ -76,8 +81,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--headers", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--diag-level", type=int, choices=(0, 1, 2), default=2)
     args = parser.parse_args()
-    build(args.headers.resolve(), args.output.resolve())
+    build(args.headers.resolve(), args.output.resolve(), diag_level=args.diag_level)
 
 
 if __name__ == "__main__":

@@ -54,6 +54,12 @@ kernel_args = ["-v", "serial=3", "pmgr=2", "native-ufs-root=1", "sheng-pmgr=2", 
 trust_cache_sha256 = ["7416ca4f8377146626bb284e2133c76bee6cb4e3ee0af5d648b186235a7323a7", "8900d6a93d7a59ce1a872a5c081e559f4240a218f97e12d44d22dda46644d68f", "750b5d8ac5f5b52b8fd02d261caf96dd318db0904b3651ca05d9ae4939de488a"]
 dram_size = "0x200000000"
 
+[payload.install]
+title = "Install and boot"
+confirm = "Initialize or reset the persistent Data volume?"
+confirm_titles = ["Initialize Data (keep defaults)", "Initialize Data and run Setup"]
+confirm_args = ["sheng-data-reset=1", "sheng-data-reset=2"]
+
 [payload.adt]
 chip_id = "958bdc0f"
 owned_memory_size = "0xaa000000"

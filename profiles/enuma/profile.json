@@ -14,7 +14,7 @@
     },
     {
       "path": "candidates/shengufs-r64-source-20261129/Source/native/NativeUfs.cpp",
-      "sha256": "7ec57752896a57621ba02a14449a8b81fd15a79a8e0b5a92576c8b2548dfab6b",
+      "sha256": "186a2cceac49fe30af1e6d6fcecf0357ad185d902147348803584a8adc8e88c5",
       "bytes": 141789
     },
     {
@@ -381,7 +381,7 @@
         },
         {
           "path": "candidates/enuma-data-store-20261201/live.py",
-          "sha256": "854451817ee9fc0cb8b1072161669b63a9b92d7f4bbe2203c802d23e7573c967",
+          "sha256": "a3c0993aad42d64438be3ae66b178b6819b3ff50a47f1c109a386c11be332426",
           "kind": "source"
         },
         {
@@ -489,7 +489,7 @@
         },
         {
           "path": "candidates/enuma-data-store-20261201/live.py",
-          "sha256": "854451817ee9fc0cb8b1072161669b63a9b92d7f4bbe2203c802d23e7573c967",
+          "sha256": "a3c0993aad42d64438be3ae66b178b6819b3ff50a47f1c109a386c11be332426",
           "kind": "source"
         },
         {
@@ -718,7 +718,9 @@
         "--headers",
         "{node:headers}",
         "--output",
-        "{out}/result"
+        "{out}/result",
+        "--diag-level",
+        "0"
       ],
       "inputs": [
         {
@@ -727,7 +729,7 @@
         },
         {
           "path": "profiles/enuma/arkv-objects.py",
-          "sha256": "537de6b97a96c521a66810447540de39559d9962f99e515a0de06b37adebf2e7",
+          "sha256": "c4a5c8f609c56bff92cf4bdace24222f327f061c280bac266f73050d8cc63708",
           "kind": "source"
         },
         {
@@ -752,7 +754,7 @@
         },
         {
           "path": "candidates/enuma-data-store-20261201/live.py",
-          "sha256": "854451817ee9fc0cb8b1072161669b63a9b92d7f4bbe2203c802d23e7573c967",
+          "sha256": "a3c0993aad42d64438be3ae66b178b6819b3ff50a47f1c109a386c11be332426",
           "kind": "source"
         },
         {
@@ -857,12 +859,12 @@
         },
         {
           "path": "candidates/crash-observe-20261127/proc-recorder.inc",
-          "sha256": "b5158184464827603d08726f11d772ae91bc5426471aaba643b3d82ee96e0a04",
+          "sha256": "233a160bb68d192a8bfe89418552e182ee1fac5e8bf2575964431755527d6d9f",
           "kind": "source"
         },
         {
           "path": "candidates/bootprogress-legacy-open-20261126/record.inc",
-          "sha256": "1bf3397a961d81627d0d4496a2e2707a42b0c0390c16fccaaa2b925a72474d3d",
+          "sha256": "df17695bc4bf471126d69d6e779799982c7e9082394ad6e5ed312c9f704a4f98",
           "kind": "source"
         },
         {
@@ -892,7 +894,7 @@
         },
         {
           "path": "candidates/bootprogress-live-banner-20261128/live-banner.inc",
-          "sha256": "69901282dd4f47bcae5b24bce29cbd36edbb52be3f8794fd09b4ad6867722055",
+          "sha256": "2f5b96b55817318c95b66451b4c4491b5373882f5d4340025d440f829e5a083c",
           "kind": "source"
         },
         {
@@ -917,7 +919,7 @@
         },
         {
           "path": "candidates/bootprogress-display-events-20261126/display-events.h",
-          "sha256": "e8d01c28a9860d27143451cdac8597aad676d33b8c9f32ecc25639670a41851f",
+          "sha256": "a007e2fa040d858dcd221307823e1f5e0e9371036ba6585541f99095c9ae668d",
           "kind": "source"
         },
         {
@@ -1072,7 +1074,9 @@
         "--headers",
         "{node:headers}",
         "--output",
-        "{out}/result"
+        "{out}/result",
+        "--diag-level",
+        "0"
       ],
       "inputs": [
         {
@@ -1122,7 +1126,9 @@
         "--headers",
         "{node:headers}",
         "--output",
-        "{out}/result"
+        "{out}/result",
+        "--diag-level",
+        "0"
       ],
       "inputs": [
         {
@@ -1171,7 +1177,9 @@
         "--headers",
         "{node:headers}",
         "--output",
-        "{out}/result"
+        "{out}/result",
+        "--diag-level",
+        "0"
       ],
       "inputs": [
         {
@@ -1400,7 +1408,9 @@
         "--headers",
         "{node:headers}",
         "--output",
-        "{out}/result"
+        "{out}/result",
+        "--diag-level",
+        "0"
       ],
       "inputs": [
         {
@@ -1520,7 +1530,9 @@
         "--headers",
         "{node:headers}",
         "--output",
-        "{out}/result"
+        "{out}/result",
+        "--diag-level",
+        "0"
       ],
       "inputs": [
         {
@@ -2265,7 +2277,12 @@
         },
         {
           "path": "package/BootWatchdogPolicy.c",
-          "sha256": "49efd659c2b5280c7362167aa6918d8acf118dbad77a0c24045ea3c2e04afe72",
+          "sha256": "be1bf1bdc43bce76f6ab0db73a0a370655f3f92f418a5382f1a77f3b59993e16",
+          "kind": "source"
+        },
+        {
+          "path": "package/EnumaFirstBootPrefs.c",
+          "sha256": "044e10b78b66070dc61644c16f16f31c705b6204d596a095f0b549de705e1817",
           "kind": "source"
         }
       ],
@@ -3205,7 +3222,9 @@
         "--prelink",
         "{node:bootstrap-prelink}",
         "--output",
-        "{out}/result"
+        "{out}/result",
+        "--diag-level",
+        "0"
       ],
       "inputs": [
         {
@@ -3223,7 +3242,7 @@
         {
           "path": "profiles/enuma/real-bindings.py",
           "kind": "source",
-          "sha256": "e7ad00e28b65e86c358c531171525813fa62f5eeadd259c73a283a0c999d33ab"
+          "sha256": "275f3b91b3f1aaac3c08b17ce8c70078bf87307973340dfa7e4bc07646e63352"
         },
         {
           "path": "profiles/enuma/direct-board.py",
@@ -3362,7 +3381,7 @@
         {
           "path": "profiles/enuma/real-bindings.py",
           "kind": "source",
-          "sha256": "e7ad00e28b65e86c358c531171525813fa62f5eeadd259c73a283a0c999d33ab"
+          "sha256": "275f3b91b3f1aaac3c08b17ce8c70078bf87307973340dfa7e4bc07646e63352"
         },
         {
           "path": "profiles/enuma/direct-board.py",
@@ -3402,22 +3421,7 @@
           "kind": "source"
         },
         {
-          "path": "package/touch/EnumaButtonsDriver.cpp"
-        },
-        {
-          "path": "package/power/EnumaGeniI2c.h",
-          "kind": "source"
-        },
-        {
-          "path": "package/power/EnumaGeniI2c.c",
-          "kind": "source"
-        },
-        {
-          "path": "package/power/EnumaBacklight.cpp",
-          "kind": "source"
-        },
-        {
-          "path": "package/power/EnumaBattery.cpp",
+          "path": "package/touch/EnumaButtonsDriver.cpp",
           "kind": "source"
         },
         {
@@ -3440,6 +3444,592 @@
           "path": ".cache/firmware/novatek/novatek_nt36523_k81_fw01.bin",
           "sha256": "d2edec0ae3cc70483d6bcd026cdd18c0d4bb96c780971f6868e58f8e4f936b9b",
           "kind": "external"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/enuma/external/enuma-full-ext/hid-71a40e76/NativeHidInput.cpp",
+          "sha256": "ea357ccfe634b078cc47a7c0180cd10f01fef099701654eb64dc87afd9f76ac2",
+          "kind": "external"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/enuma/external/enuma-full-ext/hid-71a40e76/LICENSE",
+          "sha256": "fc56b096347b83da4a300f97ad6182484941bbeff8becf91914b7fdc203d5a9f",
+          "kind": "external"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/scripts",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/XnuPrelink",
+          "kind": "source"
+        },
+        {
+          "path": "package/power/EnumaGeniI2c.h",
+          "kind": "source"
+        }
+      ],
+      "outputs": [
+        "{out}/result/hid-bindings.o",
+        "{out}/result/libShengHidInputStandin.a",
+        "{out}/result/hid-audit.tar"
+      ],
+      "relocatable": true,
+      "object_cache": true
+    },
+    "pmgr-binding": {
+      "_comment": "UniXNU/UniXNU-sheng@6bc0ce1e8c3a3733110a80dd80ddfb2a1ca46555 PMGR source, MIT; builder BSD-2-Clause-Patent.",
+      "command": [
+        "/home/wh1stl3/.local/bin/python3",
+        "-B",
+        "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/profiles/enuma/real-bindings.py",
+        "pmgr",
+        "--headers",
+        "{node:headers}",
+        "--xnu",
+        "{node:xnu-objects}",
+        "--prelink",
+        "{node:bootstrap-prelink}",
+        "--output",
+        "{out}/result"
+      ],
+      "inputs": [
+        {
+          "node": "headers",
+          "kind": "generated"
+        },
+        {
+          "node": "xnu-objects",
+          "kind": "generated"
+        },
+        {
+          "node": "bootstrap-prelink",
+          "kind": "generated"
+        },
+        {
+          "path": "profiles/enuma/real-bindings.py",
+          "kind": "source",
+          "sha256": "275f3b91b3f1aaac3c08b17ce8c70078bf87307973340dfa7e4bc07646e63352"
+        },
+        {
+          "path": "profiles/enuma/direct-board.py",
+          "kind": "source"
+        },
+        {
+          "path": "profiles/enuma/arm-drivers.py",
+          "kind": "source"
+        },
+        {
+          "path": "profiles/enuma/merge-filelist.py",
+          "kind": "source"
+        },
+        {
+          "path": "scripts/enuma-core-node-20261202.py",
+          "kind": "source",
+          "sha256": "cb492b3018e6a013ba668313331ab4c500de939dfe059d19806214e7c41c4923"
+        },
+        {
+          "path": "scripts/build-enuma-platform-power.py",
+          "kind": "source"
+        },
+        {
+          "path": "scripts/audit-enuma-pmgr-contract.py",
+          "kind": "source"
+        },
+        {
+          "path": "package/ShengPlatformPower.cpp",
+          "kind": "source"
+        },
+        {
+          "path": "package/PMGR-NOTICE.md",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/scripts/audit-amfi-pmgr-contract.py",
+          "sha256": "19a0429a75341947b6908da69a26c2b9e686602e3b0f8795968009475fe5df08",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/scripts/kernel_target.py",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/XnuPrelink",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/.git/modules/kits/XnuPrelink",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/.git/HEAD",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/.git/packed-refs",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/.git/refs/heads",
+          "kind": "source"
+        },
+        {
+          "path": "out/apple-inputs/kernelcache.decompressed",
+          "sha256": "f18b4df865405f2a287b84977d7aca745e056d656d9fc9df1662970ce2969de7",
+          "kind": "external",
+          "origin": "external-input",
+          "provenance": {
+            "source": "iPad7,1 iPadOS 17.7.11 21H461 IPSW donor; see docs/live-migration-plan-20261202.md",
+            "generation": "Previously decompressed donor copied from /root/enuma-step10/UniXNU/out/ipsw/21H461/kernelcache.decompressed; staged at stable out/apple-inputs/kernelcache.decompressed",
+            "irreproducible": "The original IPSW kernelcache and decompression inputs are not declared by this profile."
+          }
+        }
+      ],
+      "outputs": [
+        "{out}/result/pmgr-bindings.o",
+        "{out}/result/libShengPlatformPower.a",
+        "{out}/result/pmgr-audit.tar"
+      ],
+      "relocatable": true,
+      "object_cache": true
+    },
+    "final-native": {
+      "command": [
+        "/home/wh1stl3/.local/bin/python3",
+        "-B",
+        "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/profiles/enuma/final-link.py",
+        "--gpu",
+        "{node:gpu-binding}",
+        "--board-drivers",
+        "{node:board-drivers}",
+        "--output",
+        "{out}/result",
+        "--xnu",
+        "{node:xnu-objects}",
+        "--ordered",
+        "{node:ordered-xnu-filelist}",
+        "--support",
+        "{node:link-support}",
+        "--cc",
+        "{node:cc-kext}",
+        "--firehose",
+        "{node:firehose}",
+        "--corecrypto",
+        "{node:corecrypto}",
+        "--arm",
+        "{node:arm-drivers}",
+        "--pthread",
+        "{node:pthread-kernel}",
+        "--mockfs",
+        "{node:mockfs}",
+        "--verified",
+        "{node:verified-root}",
+        "--board",
+        "{node:direct-board}",
+        "--pmgr",
+        "{node:pmgr-binding}",
+        "--display",
+        "{node:display-binding}",
+        "--hid",
+        "{node:hid-binding}"
+      ],
+      "inputs": [
+        {
+          "node": "xnu-objects",
+          "kind": "generated"
+        },
+        {
+          "node": "ordered-xnu-filelist",
+          "kind": "generated"
+        },
+        {
+          "node": "link-support",
+          "kind": "generated"
+        },
+        {
+          "node": "cc-kext",
+          "kind": "generated"
+        },
+        {
+          "node": "firehose",
+          "kind": "generated"
+        },
+        {
+          "node": "corecrypto",
+          "kind": "generated"
+        },
+        {
+          "node": "arm-drivers",
+          "kind": "generated"
+        },
+        {
+          "node": "pthread-kernel",
+          "kind": "generated"
+        },
+        {
+          "node": "mockfs",
+          "kind": "generated"
+        },
+        {
+          "node": "verified-root",
+          "kind": "generated"
+        },
+        {
+          "node": "direct-board",
+          "kind": "generated"
+        },
+        {
+          "node": "pmgr-binding",
+          "kind": "generated"
+        },
+        {
+          "node": "display-binding",
+          "kind": "generated"
+        },
+        {
+          "node": "hid-binding",
+          "kind": "generated"
+        },
+        {
+          "path": "profiles/enuma/final-link.py",
+          "kind": "source"
+        },
+        {
+          "path": "profiles/enuma/bootstrap-link.py",
+          "kind": "source"
+        },
+        {
+          "path": "profiles/enuma/merge-filelist.py",
+          "kind": "source"
+        },
+        {
+          "node": "gpu-binding"
+        },
+        {
+          "node": "board-drivers"
+        }
+      ],
+      "outputs": [
+        "{out}/result/native.macho",
+        "{out}/result/native-link.map",
+        "{out}/result/final.json"
+      ]
+    },
+    "final-prelink": {
+      "command": [
+        "/home/wh1stl3/.local/bin/python3",
+        "-B",
+        "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/profiles/enuma/prelink.py",
+        "--native",
+        "{node:final-native}",
+        "--output",
+        "{out}/result"
+      ],
+      "inputs": [
+        {
+          "node": "final-native",
+          "kind": "generated"
+        },
+        {
+          "path": "profiles/enuma/prelink.py",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/profiles/os/ipados-17.7.11-21H461/profile.toml",
+          "kind": "source"
+        },
+        {
+          "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/XnuPrelink",
+          "kind": "source"
+        },
+        {
+          "path": "out/apple-inputs/kernelcache.decompressed",
+          "sha256": "f18b4df865405f2a287b84977d7aca745e056d656d9fc9df1662970ce2969de7",
+          "kind": "external",
+          "origin": "external-input",
+          "provenance": {
+            "source": "iPad7,1 iPadOS 17.7.11 21H461 IPSW donor; see docs/live-migration-plan-20261202.md",
+            "generation": "Previously decompressed donor copied from /root/enuma-step10/UniXNU/out/ipsw/21H461/kernelcache.decompressed; staged at stable out/apple-inputs/kernelcache.decompressed",
+            "irreproducible": "The original IPSW kernelcache and decompression inputs are not declared by this profile."
+          }
+        }
+      ],
+      "outputs": [
+        "{out}/result/prelink.macho",
+        "{out}/result/prelink.json"
+      ]
+    },
+    "payload": {
+      "_comment": "The separately pinned r3 Data input derives from the 2026-11-19 macOS VM seed, edited and repacked in the macOS VM on 2026-11-27; its exact bytes cannot be reconstructed from the other declared inputs. See docs/data-seed-20261119-generation.md and docs/seed-systemgroup-r3-20261127.md. No historical FAT or boot image is read.",
+      "command": [
+        "/home/wh1stl3/.local/bin/python3",
+        "-B",
+        "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/profiles/enuma/package.py",
+        "payload",
+        "--output",
+        "{out}/result",
+        "--prelink",
+        "{node:final-prelink}",
+        "--diag-level",
+        "0"
+      ],
+      "inputs": [
+        {
+          "node": "final-prelink",
+          "kind": "generated"
+        },
+        {
+          "path": "profiles/enuma/package.py",
+          "kind": "source",
+          "sha256": "4ba326a8c94638866dfa64719a429bc9b009c252c8c33aec2741145d2bc3da5c"
+        },
+        {
+          "path": "scripts/validate_enuma_adt_gate.py",
+          "kind": "source"
+        },
+        {
+          "path": "profiles/enuma/adt-arkv.toml",
+          "kind": "source"
+        },
+        {
+          "path": "configs/enuma_ufs_boot.toml",
+          "kind": "source",
+          "sha256": "d473a0505c8370a8a37046fbd3a7cfe36ec12e890ec503c8732f31eac14df254"
+        },
+        {
+          "path": "configs/enuma_ufs_boot_defconfig",
+          "kind": "source"
+        },
+        {
+          "path": "dts",
+          "kind": "source"
+        },
+        {
+          "path": "feeds.toml",
+          "kind": "source"
+        },
+        {
+          "path": "unixnu.lock",
+          "kind": "source"
+        },
+        {
+          "path": "../UniXNU-sm8250-common",
+          "kind": "source"
+        },
+        {
+          "path": "../../UniXNU/scripts/unixnu",
+          "kind": "source"
+        },
+        {
+          "path": "../../UniXNU/profiles/arch/arm64/profile.toml",
+          "kind": "source"
+        },
+        {
+          "path": "../../UniXNU/profiles/os/ipados-17.7.11-21H461/profile.toml",
+          "kind": "source"
+        },
+        {
+          "path": "../../UniXNU/feeds.toml",
+          "kind": "source"
+        },
+        {
+          "path": "../../UniXNU/unixnu.local.toml",
+          "kind": "source"
+        },
+        {
+          "path": "out/apple-inputs/original-static-system.bundle",
+          "sha256": "7416ca4f8377146626bb284e2133c76bee6cb4e3ee0af5d648b186235a7323a7",
+          "kind": "external",
+          "origin": "external-input",
+          "provenance": {
+            "source": "iPad7,1 iPadOS 17.7.11 21H461 Erase identity StaticTrustCache and Cryptex1,SystemTrustCache; see out/production-os-trust-20261113/provenance.json",
+            "generation": "Production OS bundle generated on 2026-11-13 from the two trustcache modules; staged at stable out/apple-inputs/original-static-system.bundle",
+            "irreproducible": "The original IPSW trustcache components and the bundle generation inputs are not declared by this profile."
+          }
+        },
+        {
+          "path": "out/apple-inputs/data.ls-dirs-20261201.dbr",
+          "sha256": "3e3778d52cc05355dc72a4f8ea1be8f979e74975eb7dc292d3654bf686caeab5",
+          "kind": "external",
+          "origin": "external-input",
+          "provenance": {
+            "source": "iPadOS 17.7.11 21H461 OS image via data.systemgroup-r3.dbr (docs/seed-ls-directories-20261201.md)",
+            "generation": "Added mobile/Library/MobileInstallation and mobile/Library/FrontBoard (501:501 0755) in macOS 15.8.3 VM on 2026-12-01; staged at out/apple-inputs/data.ls-dirs-20261201.dbr (2,302,096 B packed; logical 2,146,996,224 B SHA-256 396522b82a961c06ae5abc1cf7b9563475c2f3955bf323ce8188b06b0769dd67)",
+            "irreproducible": "Other declared inputs omit the original OS image and VM APFS state; a fresh seed has different APFS UUIDs and transaction metadata."
+          }
+        }
+      ],
+      "outputs": [
+        "{out}/result/payload.img",
+        "{out}/result/payload.json"
+      ]
+    },
+    "ramdisk": {
+      "command": [
+        "/home/wh1stl3/.local/bin/python3",
+        "-B",
+        "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/profiles/enuma/package.py",
+        "ramdisk",
+        "--output",
+        "{out}/result",
+        "--input",
+        "{node:payload}"
+      ],
+      "inputs": [
+        {
+          "node": "payload",
+          "kind": "generated"
+        },
+        {
+          "path": "profiles/enuma/package.py",
+          "kind": "source",
+          "sha256": "4ba326a8c94638866dfa64719a429bc9b009c252c8c33aec2741145d2bc3da5c"
+        }
+      ],
+      "outputs": [
+        "{out}/result/ramdisk.img",
+        "{out}/result/ramdisk.json"
+      ]
+    },
+    "bootimg": {
+      "command": [
+        "/home/wh1stl3/.local/bin/python3",
+        "-B",
+        "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/profiles/enuma/package.py",
+        "bootimg",
+        "--output",
+        "{out}/result",
+        "--input",
+        "{node:ramdisk}"
+      ],
+      "inputs": [
+        {
+          "node": "ramdisk",
+          "kind": "generated"
+        },
+        {
+          "path": "profiles/enuma/package.py",
+          "kind": "source",
+          "sha256": "4ba326a8c94638866dfa64719a429bc9b009c252c8c33aec2741145d2bc3da5c"
+        },
+        {
+          "path": "configs/enuma_ufs_boot.toml",
+          "kind": "source",
+          "sha256": "d473a0505c8370a8a37046fbd3a7cfe36ec12e890ec503c8732f31eac14df254"
+        },
+        {
+          "path": "configs/enuma_ufs_boot_defconfig",
+          "kind": "source"
+        },
+        {
+          "path": "dts",
+          "kind": "source"
+        },
+        {
+          "path": "feeds.toml",
+          "kind": "source"
+        },
+        {
+          "path": "unixnu.lock",
+          "kind": "source"
+        },
+        {
+          "path": "../UniXNU-sm8250-common",
+          "kind": "source"
+        },
+        {
+          "path": "../../UniXNU/scripts/unixnu",
+          "kind": "source"
+        },
+        {
+          "path": "../../UniXNU/profiles/arch/arm64/profile.toml",
+          "kind": "source"
+        },
+        {
+          "path": "../../UniXNU/profiles/os/ipados-17.7.11-21H461/profile.toml",
+          "kind": "source"
+        },
+        {
+          "path": "../../UniXNU/feeds.toml",
+          "kind": "source"
+        },
+        {
+          "path": "../../UniXNU/unixnu.local.toml",
+          "kind": "source"
+        },
+        {
+          "path": "../uefi-enuma/BootShim/BootShim.S",
+          "kind": "source"
+        },
+        {
+          "path": "../uefi-enuma/Resources/Configs/enuma.toml",
+          "kind": "source"
+        },
+        {
+          "path": "../uefi-enuma/Resources/Scripts/mkbootimg.py",
+          "kind": "source"
+        },
+        {
+          "path": "../uefi-enuma/Build/enumaPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd",
+          "sha256": "45db72cd2eef4ba391cf84c7dcf8ee3df2dfc88497eae25f98373d748b0d4409",
+          "kind": "external"
+        },
+        {
+          "path": ".cache/firmware/dtb/sm8250-xiaomi-enuma.dtb",
+          "sha256": "42d36a005024e1a7c55cb5da077a13bb17e9fb9a79dc9dfac8a61cf1e182f698",
+          "kind": "external"
+        }
+      ],
+      "outputs": [
+        "{out}/result/boot.img",
+        "{out}/result/boot.json"
+      ]
+    },
+    "gpu-binding": {
+      "command": [
+        "python3",
+        "profiles/enuma/real-bindings.py",
+        "gpu",
+        "--headers",
+        "{node:headers}",
+        "--xnu",
+        "{node:xnu-objects}",
+        "--output",
+        "{out}/result"
+      ],
+      "inputs": [
+        {
+          "node": "headers",
+          "kind": "generated"
+        },
+        {
+          "node": "xnu-objects",
+          "kind": "generated"
+        },
+        {
+          "path": "profiles/enuma/real-bindings.py",
+          "kind": "source",
+          "sha256": "275f3b91b3f1aaac3c08b17ce8c70078bf87307973340dfa7e4bc07646e63352"
+        },
+        {
+          "path": "profiles/enuma/direct-board.py",
+          "kind": "source"
+        },
+        {
+          "path": "profiles/enuma/arm-drivers.py",
+          "kind": "source"
+        },
+        {
+          "path": "profiles/enuma/merge-filelist.py",
+          "kind": "source"
+        },
+        {
+          "path": "scripts/enuma-core-node-20261202.py",
+          "kind": "source",
+          "sha256": "cb492b3018e6a013ba668313331ab4c500de939dfe059d19806214e7c41c4923"
+        },
+        {
+          "path": "scripts/build-enuma-r23-hid-standin.py",
+          "kind": "source"
         },
         {
           "path": "package/gpu/EnumaGpuStage1.cpp",
@@ -3545,24 +4135,6 @@
           "kind": "external"
         },
         {
-          "path": "/mnt/d/Code/PortingiOS/enuma/external/enuma-full-ext/hid-71a40e76/NativeHidInput.cpp",
-          "sha256": "ea357ccfe634b078cc47a7c0180cd10f01fef099701654eb64dc87afd9f76ac2",
-          "kind": "external"
-        },
-        {
-          "path": "/mnt/d/Code/PortingiOS/enuma/external/enuma-full-ext/hid-71a40e76/LICENSE",
-          "sha256": "fc56b096347b83da4a300f97ad6182484941bbeff8becf91914b7fdc203d5a9f",
-          "kind": "external"
-        },
-        {
-          "path": "/mnt/d/Code/PortingiOS/UniXNU/scripts",
-          "kind": "source"
-        },
-        {
-          "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/XnuPrelink",
-          "kind": "source"
-        },
-        {
           "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/AdrenoPM4/AdrenoPM4.h",
           "sha256": "357857993349392cbca3007b911129f80c89d9593e385125ed7f6815c0c2063c",
           "kind": "source"
@@ -3657,32 +4229,36 @@
           "sha256": "935eee2b69fa71ef723df08bed443a85362db9e1a92b633e920c62194163b557"
         },
         {
-          "path": "package/power/EnumaCpuFreq.cpp",
-          "kind": "source",
-          "sha256": "2576c81a25245ba2d5416c6bcdab19e703f9a60e23abb953af9fd255bbf4a598"
+          "path": "package/gpu/EnumaA650HwInit.c",
+          "kind": "source"
+        },
+        {
+          "path": "package/gpu/EnumaA650HwInit.h",
+          "kind": "source"
+        },
+        {
+          "path": "package/gpu/EnumaA650Zap.c",
+          "kind": "source"
+        },
+        {
+          "path": "package/gpu/EnumaA650Zap.h",
+          "kind": "source"
         }
       ],
       "outputs": [
-        "{out}/result/hid-bindings.o",
-        "{out}/result/libShengHidInputStandin.a",
-        "{out}/result/hid-audit.tar"
-      ],
-      "relocatable": true,
-      "object_cache": true
+        "{out}/result/libEnumaGpu.a",
+        "{out}/result/gpu-report.json"
+      ]
     },
-    "pmgr-binding": {
-      "_comment": "UniXNU/UniXNU-sheng@6bc0ce1e8c3a3733110a80dd80ddfb2a1ca46555 PMGR source, MIT; builder BSD-2-Clause-Patent.",
+    "board-drivers": {
       "command": [
-        "/home/wh1stl3/.local/bin/python3",
-        "-B",
-        "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/profiles/enuma/real-bindings.py",
-        "pmgr",
+        "python3",
+        "profiles/enuma/real-bindings.py",
+        "board",
         "--headers",
         "{node:headers}",
         "--xnu",
         "{node:xnu-objects}",
-        "--prelink",
-        "{node:bootstrap-prelink}",
         "--output",
         "{out}/result"
       ],
@@ -3696,13 +4272,9 @@
           "kind": "generated"
         },
         {
-          "node": "bootstrap-prelink",
-          "kind": "generated"
-        },
-        {
           "path": "profiles/enuma/real-bindings.py",
           "kind": "source",
-          "sha256": "e7ad00e28b65e86c358c531171525813fa62f5eeadd259c73a283a0c999d33ab"
+          "sha256": "275f3b91b3f1aaac3c08b17ce8c70078bf87307973340dfa7e4bc07646e63352"
         },
         {
           "path": "profiles/enuma/direct-board.py",
@@ -3722,444 +4294,75 @@
           "sha256": "cb492b3018e6a013ba668313331ab4c500de939dfe059d19806214e7c41c4923"
         },
         {
-          "path": "scripts/build-enuma-platform-power.py",
+          "path": "scripts/build-enuma-r23-hid-standin.py",
           "kind": "source"
         },
         {
-          "path": "scripts/audit-enuma-pmgr-contract.py",
+          "path": "package/power/EnumaGeniI2c.h",
           "kind": "source"
         },
         {
-          "path": "package/ShengPlatformPower.cpp",
+          "path": "package/power/EnumaGeniI2c.c",
           "kind": "source"
         },
         {
-          "path": "package/PMGR-NOTICE.md",
+          "path": "package/power/EnumaBacklight.cpp",
           "kind": "source"
         },
         {
-          "path": "/mnt/d/Code/PortingiOS/UniXNU/scripts/audit-amfi-pmgr-contract.py",
-          "sha256": "19a0429a75341947b6908da69a26c2b9e686602e3b0f8795968009475fe5df08",
+          "path": "package/power/EnumaBattery.cpp",
           "kind": "source"
         },
         {
-          "path": "/mnt/d/Code/PortingiOS/UniXNU/scripts/kernel_target.py",
-          "kind": "source"
-        },
-        {
-          "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/XnuPrelink",
-          "kind": "source"
-        },
-        {
-          "path": "/mnt/d/Code/PortingiOS/UniXNU/.git/modules/kits/XnuPrelink",
-          "kind": "source"
-        },
-        {
-          "path": "/mnt/d/Code/PortingiOS/UniXNU/.git/HEAD",
-          "kind": "source"
-        },
-        {
-          "path": "/mnt/d/Code/PortingiOS/UniXNU/.git/packed-refs",
-          "kind": "source"
-        },
-        {
-          "path": "/mnt/d/Code/PortingiOS/UniXNU/.git/refs/heads",
-          "kind": "source"
-        },
-        {
-          "path": "out/apple-inputs/kernelcache.decompressed",
-          "sha256": "f18b4df865405f2a287b84977d7aca745e056d656d9fc9df1662970ce2969de7",
-          "kind": "external",
-          "origin": "external-input",
-          "provenance": {
-            "source": "iPad7,1 iPadOS 17.7.11 21H461 IPSW donor; see docs/live-migration-plan-20261202.md",
-            "generation": "Previously decompressed donor copied from /root/enuma-step10/UniXNU/out/ipsw/21H461/kernelcache.decompressed; staged at stable out/apple-inputs/kernelcache.decompressed",
-            "irreproducible": "The original IPSW kernelcache and decompression inputs are not declared by this profile."
-          }
-        }
-      ],
-      "outputs": [
-        "{out}/result/pmgr-bindings.o",
-        "{out}/result/libShengPlatformPower.a",
-        "{out}/result/pmgr-audit.tar"
-      ],
-      "relocatable": true,
-      "object_cache": true
-    },
-    "final-native": {
-      "command": [
-        "/home/wh1stl3/.local/bin/python3",
-        "-B",
-        "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/profiles/enuma/final-link.py",
-        "--output",
-        "{out}/result",
-        "--xnu",
-        "{node:xnu-objects}",
-        "--ordered",
-        "{node:ordered-xnu-filelist}",
-        "--support",
-        "{node:link-support}",
-        "--cc",
-        "{node:cc-kext}",
-        "--firehose",
-        "{node:firehose}",
-        "--corecrypto",
-        "{node:corecrypto}",
-        "--arm",
-        "{node:arm-drivers}",
-        "--pthread",
-        "{node:pthread-kernel}",
-        "--mockfs",
-        "{node:mockfs}",
-        "--verified",
-        "{node:verified-root}",
-        "--board",
-        "{node:direct-board}",
-        "--pmgr",
-        "{node:pmgr-binding}",
-        "--display",
-        "{node:display-binding}",
-        "--hid",
-        "{node:hid-binding}"
-      ],
-      "inputs": [
-        {
-          "node": "xnu-objects",
-          "kind": "generated"
-        },
-        {
-          "node": "ordered-xnu-filelist",
-          "kind": "generated"
-        },
-        {
-          "node": "link-support",
-          "kind": "generated"
-        },
-        {
-          "node": "cc-kext",
-          "kind": "generated"
-        },
-        {
-          "node": "firehose",
-          "kind": "generated"
-        },
-        {
-          "node": "corecrypto",
-          "kind": "generated"
-        },
-        {
-          "node": "arm-drivers",
-          "kind": "generated"
-        },
-        {
-          "node": "pthread-kernel",
-          "kind": "generated"
-        },
-        {
-          "node": "mockfs",
-          "kind": "generated"
-        },
-        {
-          "node": "verified-root",
-          "kind": "generated"
-        },
-        {
-          "node": "direct-board",
-          "kind": "generated"
-        },
-        {
-          "node": "pmgr-binding",
-          "kind": "generated"
-        },
-        {
-          "node": "display-binding",
-          "kind": "generated"
-        },
-        {
-          "node": "hid-binding",
-          "kind": "generated"
-        },
-        {
-          "path": "profiles/enuma/final-link.py",
-          "kind": "source"
-        },
-        {
-          "path": "profiles/enuma/bootstrap-link.py",
-          "kind": "source"
-        },
-        {
-          "path": "profiles/enuma/merge-filelist.py",
-          "kind": "source"
-        }
-      ],
-      "outputs": [
-        "{out}/result/native.macho",
-        "{out}/result/native-link.map",
-        "{out}/result/final.json"
-      ]
-    },
-    "final-prelink": {
-      "command": [
-        "/home/wh1stl3/.local/bin/python3",
-        "-B",
-        "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/profiles/enuma/prelink.py",
-        "--native",
-        "{node:final-native}",
-        "--output",
-        "{out}/result"
-      ],
-      "inputs": [
-        {
-          "node": "final-native",
-          "kind": "generated"
-        },
-        {
-          "path": "profiles/enuma/prelink.py",
-          "kind": "source"
-        },
-        {
-          "path": "/mnt/d/Code/PortingiOS/UniXNU/profiles/os/ipados-17.7.11-21H461/profile.toml",
-          "kind": "source"
-        },
-        {
-          "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/XnuPrelink",
-          "kind": "source"
-        },
-        {
-          "path": "out/apple-inputs/kernelcache.decompressed",
-          "sha256": "f18b4df865405f2a287b84977d7aca745e056d656d9fc9df1662970ce2969de7",
-          "kind": "external",
-          "origin": "external-input",
-          "provenance": {
-            "source": "iPad7,1 iPadOS 17.7.11 21H461 IPSW donor; see docs/live-migration-plan-20261202.md",
-            "generation": "Previously decompressed donor copied from /root/enuma-step10/UniXNU/out/ipsw/21H461/kernelcache.decompressed; staged at stable out/apple-inputs/kernelcache.decompressed",
-            "irreproducible": "The original IPSW kernelcache and decompression inputs are not declared by this profile."
-          }
-        }
-      ],
-      "outputs": [
-        "{out}/result/prelink.macho",
-        "{out}/result/prelink.json"
-      ]
-    },
-    "payload": {
-      "_comment": "The separately pinned r3 Data input derives from the 2026-11-19 macOS VM seed, edited and repacked in the macOS VM on 2026-11-27; its exact bytes cannot be reconstructed from the other declared inputs. See docs/data-seed-20261119-generation.md and docs/seed-systemgroup-r3-20261127.md. No historical FAT or boot image is read.",
-      "command": [
-        "/home/wh1stl3/.local/bin/python3",
-        "-B",
-        "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/profiles/enuma/package.py",
-        "payload",
-        "--output",
-        "{out}/result",
-        "--prelink",
-        "{node:final-prelink}"
-      ],
-      "inputs": [
-        {
-          "node": "final-prelink",
-          "kind": "generated"
-        },
-        {
-          "path": "profiles/enuma/package.py",
+          "path": "package/power/EnumaCpuFreq.cpp",
           "kind": "source",
-          "sha256": "a926107eb933914a9a39d4d0c75e05df7787a97601b0705e42dfd299432aa9a4"
+          "sha256": "19c28998b002c69587591fe1af6a0fdfd0e289ec679f7b5b6f1577669c2ec9ae"
         },
         {
-          "path": "profiles/enuma/adt-arkv.toml",
+          "path": "package/usb/Sm8250Dwc3.h",
           "kind": "source"
         },
         {
-          "path": "configs/enuma_ufs_boot.toml",
-          "kind": "source",
-          "sha256": "16cfa72e55de004cb87334f8a3041c13daa4ab202eb26fa012fafbf6f922c53d"
-        },
-        {
-          "path": "configs/enuma_ufs_boot_defconfig",
+          "path": "package/usb/Sm8250Dwc3.c",
           "kind": "source"
         },
         {
-          "path": "dts",
+          "path": "package/usb/EnumaUsbCdc.cpp",
           "kind": "source"
         },
         {
-          "path": "feeds.toml",
+          "path": "package/display/EnumaDpuSmmu.cpp",
+          "sha256": "7ab6f99048a6ad66608258c5beb3fdf2ab4e1aa828bc24d14a16a9de674ba83e",
           "kind": "source"
         },
         {
-          "path": "unixnu.lock",
+          "path": "package/wifi/EnumaWifiDriver.cpp",
+          "sha256": "f2f6cf6ec0a2170e0ad8ef7f37275f20d30bbfe51950e1e422bef09a6e72ef3c",
           "kind": "source"
         },
         {
-          "path": "../UniXNU-sm8250-common",
+          "path": "package/wifi/Sm8250Pcie.h",
+          "sha256": "bfaf3f0bb3487ea11719bb009d098781fd4aa66460a7846f657c46a16f4bf37c",
           "kind": "source"
         },
         {
-          "path": "../../UniXNU/scripts/unixnu",
+          "path": "package/wifi/Sm8250Pcie.c",
+          "sha256": "51cd037f458f804cf07de3961fe14cc111f2a6a2887a238fc51eba6432968be8",
           "kind": "source"
         },
         {
-          "path": "../../UniXNU/profiles/arch/arm64/profile.toml",
+          "path": "package/wifi/Qca6390Wifi.h",
+          "sha256": "e9894951c985313c11018b59eb3e77e617069f54cc4fd2238d4fd92001e5f454",
           "kind": "source"
         },
         {
-          "path": "../../UniXNU/profiles/os/ipados-17.7.11-21H461/profile.toml",
+          "path": "package/wifi/Qca6390Wifi.c",
+          "sha256": "670cbcc08eacd1da1e5c550ea6901134eafc916e8e7a5507b5c845ec930a6674",
           "kind": "source"
-        },
-        {
-          "path": "../../UniXNU/feeds.toml",
-          "kind": "source"
-        },
-        {
-          "path": "../../UniXNU/unixnu.local.toml",
-          "kind": "source"
-        },
-        {
-          "path": "out/apple-inputs/original-static-system.bundle",
-          "sha256": "7416ca4f8377146626bb284e2133c76bee6cb4e3ee0af5d648b186235a7323a7",
-          "kind": "external",
-          "origin": "external-input",
-          "provenance": {
-            "source": "iPad7,1 iPadOS 17.7.11 21H461 Erase identity StaticTrustCache and Cryptex1,SystemTrustCache; see out/production-os-trust-20261113/provenance.json",
-            "generation": "Production OS bundle generated on 2026-11-13 from the two trustcache modules; staged at stable out/apple-inputs/original-static-system.bundle",
-            "irreproducible": "The original IPSW trustcache components and the bundle generation inputs are not declared by this profile."
-          }
-        },
-        {
-          "path": "out/apple-inputs/data.ls-dirs-20261201.dbr",
-          "sha256": "3e3778d52cc05355dc72a4f8ea1be8f979e74975eb7dc292d3654bf686caeab5",
-          "kind": "external",
-          "origin": "external-input",
-          "provenance": {
-            "source": "iPadOS 17.7.11 21H461 OS image via data.systemgroup-r3.dbr (docs/seed-ls-directories-20261201.md)",
-            "generation": "Added mobile/Library/MobileInstallation and mobile/Library/FrontBoard (501:501 0755) in macOS 15.8.3 VM on 2026-12-01; staged at out/apple-inputs/data.ls-dirs-20261201.dbr (2,302,096 B packed; logical 2,146,996,224 B SHA-256 396522b82a961c06ae5abc1cf7b9563475c2f3955bf323ce8188b06b0769dd67)",
-            "irreproducible": "Other declared inputs omit the original OS image and VM APFS state; a fresh seed has different APFS UUIDs and transaction metadata."
-          }
         }
       ],
       "outputs": [
-        "{out}/result/payload.img",
-        "{out}/result/payload.json"
-      ]
-    },
-    "ramdisk": {
-      "command": [
-        "/home/wh1stl3/.local/bin/python3",
-        "-B",
-        "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/profiles/enuma/package.py",
-        "ramdisk",
-        "--output",
-        "{out}/result",
-        "--input",
-        "{node:payload}"
-      ],
-      "inputs": [
-        {
-          "node": "payload",
-          "kind": "generated"
-        },
-        {
-          "path": "profiles/enuma/package.py",
-          "kind": "source",
-          "sha256": "a926107eb933914a9a39d4d0c75e05df7787a97601b0705e42dfd299432aa9a4"
-        }
-      ],
-      "outputs": [
-        "{out}/result/ramdisk.img",
-        "{out}/result/ramdisk.json"
-      ]
-    },
-    "bootimg": {
-      "command": [
-        "/home/wh1stl3/.local/bin/python3",
-        "-B",
-        "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/profiles/enuma/package.py",
-        "bootimg",
-        "--output",
-        "{out}/result",
-        "--input",
-        "{node:ramdisk}"
-      ],
-      "inputs": [
-        {
-          "node": "ramdisk",
-          "kind": "generated"
-        },
-        {
-          "path": "profiles/enuma/package.py",
-          "kind": "source",
-          "sha256": "a926107eb933914a9a39d4d0c75e05df7787a97601b0705e42dfd299432aa9a4"
-        },
-        {
-          "path": "configs/enuma_ufs_boot.toml",
-          "kind": "source",
-          "sha256": "16cfa72e55de004cb87334f8a3041c13daa4ab202eb26fa012fafbf6f922c53d"
-        },
-        {
-          "path": "configs/enuma_ufs_boot_defconfig",
-          "kind": "source"
-        },
-        {
-          "path": "dts",
-          "kind": "source"
-        },
-        {
-          "path": "feeds.toml",
-          "kind": "source"
-        },
-        {
-          "path": "unixnu.lock",
-          "kind": "source"
-        },
-        {
-          "path": "../UniXNU-sm8250-common",
-          "kind": "source"
-        },
-        {
-          "path": "../../UniXNU/scripts/unixnu",
-          "kind": "source"
-        },
-        {
-          "path": "../../UniXNU/profiles/arch/arm64/profile.toml",
-          "kind": "source"
-        },
-        {
-          "path": "../../UniXNU/profiles/os/ipados-17.7.11-21H461/profile.toml",
-          "kind": "source"
-        },
-        {
-          "path": "../../UniXNU/feeds.toml",
-          "kind": "source"
-        },
-        {
-          "path": "../../UniXNU/unixnu.local.toml",
-          "kind": "source"
-        },
-        {
-          "path": "../uefi-enuma/BootShim/BootShim.S",
-          "kind": "source"
-        },
-        {
-          "path": "../uefi-enuma/Resources/Configs/enuma.toml",
-          "kind": "source"
-        },
-        {
-          "path": "../uefi-enuma/Resources/Scripts/mkbootimg.py",
-          "kind": "source"
-        },
-        {
-          "path": "../uefi-enuma/Build/enumaPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd",
-          "sha256": "e524988b8a05f15847ffc991170de8a5e0ead607400421e0835084497a71bf1e",
-          "kind": "external"
-        },
-        {
-          "path": ".cache/firmware/dtb/sm8250-xiaomi-enuma.dtb",
-          "sha256": "42d36a005024e1a7c55cb5da077a13bb17e9fb9a79dc9dfac8a61cf1e182f698",
-          "kind": "external"
-        }
-      ],
-      "outputs": [
-        "{out}/result/boot.img",
-        "{out}/result/boot.json"
+        "{out}/result/libEnumaBoardDrivers.a"
       ]
     }
   },

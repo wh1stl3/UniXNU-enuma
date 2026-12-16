@@ -6,11 +6,20 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
 #include <IOKit/IOMemoryDescriptor.h>
+#include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOService.h>
+#include <kern/thread.h>
 #include <libkern/c++/OSBoolean.h>
 #include <libkern/c++/OSDictionary.h>
+#include <libkern/c++/OSMetaClass.h>
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSString.h>
+#include <libkern/c++/OSSymbol.h>
+#include <mach/kmod.h>
+#include <sys/fcntl.h>
+#include <sys/proc.h>
+#include <sys/uio.h>
+#include <sys/vnode.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -34,6 +43,11 @@ extern "C" {
 #define ENUMA_AUDIO_TONE_FRAMES     960u           // 20 ms @ 48 kHz
 
 extern "C" {
+// Weak definitions for optional embedded squashed adsp.mbn firmware blob.
+// Static Mach-O kernel links resolve these to (nullptr, 0) unless a firmware object overrides them.
+__attribute__((weak)) const uint8_t *g_enuma_adsp_mbn_ptr = nullptr;
+__attribute__((weak)) size_t g_enuma_adsp_mbn_len = 0u;
+
 // Diag layout:
 //   [0] = init_stage (0=uninit, 1=i2c_ok, 2=amps_probed, 3=amps_cfg, 4=smem_glink_ok, 5=lpass_ready, 6=tone_played)
 //   [1] = probed_amp_count (0..8)
@@ -60,6 +74,31 @@ static void audio_mmio_wr(void *ctx, uint32_t reg, uint32_t val)
 static void audio_delay_us(void *, unsigned us)
 {
     IODelay(us);
+}
+
+static void pas_delay_us(void *, uint32_t us)
+{
+    IODelay(us);
+}
+
+static bool audio_map_mmio(uint64_t phys, uint64_t size,
+                           IOMemoryDescriptor **outDesc,
+                           IOMemoryMap **outMap, void **outVa)
+{
+    *outDesc = IOMemoryDescriptor::withPhysicalAddress(phys, size, kIODirectionInOut);
+    if (!*outDesc) return false;
+    *outMap = (*outDesc)->map(kIOMapInhibitCache);
+    if (!*outMap) {
+        OSSafeReleaseNULL(*outDesc);
+        return false;
+    }
+    *outVa = reinterpret_cast<void *>((*outMap)->getVirtualAddress());
+    if (!*outVa) {
+        OSSafeReleaseNULL(*outMap);
+        OSSafeReleaseNULL(*outDesc);
+        return false;
+    }
+    return true;
 }
 
 static void clean_dcache_range(const void *addr, size_t len)
@@ -92,6 +131,12 @@ struct enuma_audio_hw_ctx {
     volatile uint32_t *tlmm_north;
     volatile uint32_t *ipcc_base;
     uint8_t *smem_base;
+    IOMemoryDescriptor *tcsr_desc;
+    IOMemoryMap *tcsr_map;
+    volatile uint32_t *tcsr_hwlock;
+    IOMemoryDescriptor *qmp_desc;
+    IOMemoryMap *qmp_map;
+    volatile uint32_t *aoss_qmp;
     struct glink_smem_ring glink;
     bool glink_ready;
     bool adsp_pil_ready;
@@ -151,17 +196,325 @@ static void lpass_doorbell_thunk(void *ctx)
                               SM8250_IPCC_SIGNAL_GLINK);
 }
 
+static constexpr size_t kAdspMbnMinBytes   = 4097u;               // > 4096 bytes
+static constexpr size_t kAdspMbnMaxBytes   = 24u * 1024u * 1024u; // <= 24 MiB
+static constexpr size_t kAdspVfsChunkBytes = 256u * 1024u;        // 256 KiB per vn_rdwr
+
+static int load_adsp_mbn_from_vfs(uint8_t **out_buf, size_t *out_len)
+{
+    if (!out_buf || !out_len) {
+        return LPASS_ERR_PARAM;
+    }
+    *out_buf = nullptr;
+    *out_len = 0u;
+
+    static const char *const kCandidatePaths[] = {
+        "/private/var/ngpu/firmware/adsp/adsp.mbn",
+        "/private/var/mobile/adsp.mbn",
+    };
+
+    vfs_context_t ctx = vfs_context_current();
+    if (!ctx) {
+        return LPASS_ERR_STATE;
+    }
+
+    for (size_t idx = 0u; idx < sizeof(kCandidatePaths) / sizeof(kCandidatePaths[0]); ++idx) {
+        vnode_t vp = NULLVP;
+        errno_t err = vnode_open(kCandidatePaths[idx], FREAD, 0, 0, &vp, ctx);
+        if (err != 0 || vp == NULLVP) {
+            continue;
+        }
+
+        if (vnode_vtype(vp) != VREG) {
+            (void)vnode_close(vp, FREAD, ctx);
+            continue;
+        }
+
+        struct vnode_attr va;
+        VATTR_INIT(&va);
+        VATTR_WANTED(&va, va_data_size);
+        err = vnode_getattr(vp, &va, ctx);
+        if (err != 0 || !VATTR_IS_SUPPORTED(&va, va_data_size) ||
+            va.va_data_size < kAdspMbnMinBytes ||
+            va.va_data_size > kAdspMbnMaxBytes) {
+            (void)vnode_close(vp, FREAD, ctx);
+            continue;
+        }
+
+        const size_t file_size = static_cast<size_t>(va.va_data_size);
+        uint8_t *buf = static_cast<uint8_t *>(IOMallocData(file_size));
+        if (!buf) {
+            (void)vnode_close(vp, FREAD, ctx);
+            return LPASS_ERR_NOMEM;
+        }
+
+        size_t offset = 0u;
+        bool read_ok = true;
+        kauth_cred_t cred = vfs_context_ucred(ctx);
+        proc_t proc = vfs_context_proc(ctx);
+        while (offset < file_size) {
+            size_t rem = file_size - offset;
+            int chunk = static_cast<int>(rem > kAdspVfsChunkBytes ? kAdspVfsChunkBytes : rem);
+            int resid = 0;
+            int rerr = vn_rdwr(UIO_READ, vp, reinterpret_cast<caddr_t>(buf + offset),
+                               chunk, static_cast<off_t>(offset), UIO_SYSSPACE,
+                               IO_NOAUTH, cred, &resid, proc);
+            if (rerr != 0 || resid < 0 || resid >= chunk) {
+                read_ok = false;
+                break;
+            }
+            offset += static_cast<size_t>(chunk - resid);
+        }
+
+        (void)vnode_close(vp, FREAD, ctx);
+
+        if (!read_ok || offset != file_size ||
+            buf[0] != 0x7Fu || buf[1] != 'E' || buf[2] != 'L' || buf[3] != 'F') {
+            IOFreeData(buf, file_size);
+            continue;
+        }
+
+        *out_buf = buf;
+        *out_len = file_size;
+        return LPASS_OK;
+    }
+
+    return LPASS_ERR_STATE;
+}
+
 static int lpass_pil_boot_cb(void *ctx)
 {
     auto *hw = static_cast<struct enuma_audio_hw_ctx *>(ctx);
-    // Requires TZ PAS SMC auth_and_reset for .cache/firmware/adsp/adsp.mdt + .bNN.
-    return (hw && hw->adsp_pil_ready) ? LPASS_OK : LPASS_ERR_STATE;
+    if (!hw) return LPASS_ERR_PARAM;
+    if (hw->adsp_pil_ready) return LPASS_OK;
+
+    // Prefer embedded adsp.mbn if linked; otherwise dynamically load from Data volume VFS.
+    const uint8_t *mbn = g_enuma_adsp_mbn_ptr;
+    size_t mbn_len = g_enuma_adsp_mbn_len;
+    uint8_t *vfs_buf = nullptr;
+    size_t vfs_len = 0u;
+    if (!mbn || mbn_len == 0u) {
+        if (load_adsp_mbn_from_vfs(&vfs_buf, &vfs_len) != LPASS_OK) {
+            return LPASS_ERR_STATE;
+        }
+        mbn = vfs_buf;
+        mbn_len = vfs_len;
+    }
+
+    struct pil_elf_plan plan = {};
+    int rc = pil_elf_plan_segments(mbn, mbn_len, SM8250_PIL_ADSP_PHYS,
+                                   SM8250_PIL_ADSP_SIZE, &plan);
+    if (rc != LPASS_OK || !plan.has_hash || plan.ehdr_bytes > mbn_len ||
+        plan.hash_offset > mbn_len || plan.hash_bytes > mbn_len - plan.hash_offset) {
+        if (vfs_buf) IOFreeData(vfs_buf, vfs_len);
+        return LPASS_ERR_PROTO;
+    }
+    for (uint32_t i = 0u; i < plan.seg_count; ++i) {
+        const struct pil_elf_seg *s = &plan.segs[i];
+        if (s->file_offset > mbn_len || s->filesz > mbn_len - s->file_offset) {
+            if (vfs_buf) IOFreeData(vfs_buf, vfs_len);
+            return LPASS_ERR_PROTO;
+        }
+    }
+
+    // Map TCSR SMEM hwlock 3 and AOSS QMP mailbox safely on demand.
+    if (!hw->tcsr_hwlock) {
+        void *tcsrVa = nullptr;
+        if (audio_map_mmio(SM8250_TCSR_HWLOCK_SMEM_PHYS, SM8250_TCSR_HWLOCK_SIZE,
+                           &hw->tcsr_desc, &hw->tcsr_map, &tcsrVa)) {
+            hw->tcsr_hwlock = static_cast<volatile uint32_t *>(tcsrVa);
+        }
+    }
+    if (!hw->aoss_qmp) {
+        void *qmpVa = nullptr;
+        if (audio_map_mmio(SM8250_AOSS_QMP_PHYS, SM8250_AOSS_QMP_SIZE,
+                           &hw->qmp_desc, &hw->qmp_map, &qmpVa)) {
+            hw->aoss_qmp = static_cast<volatile uint32_t *>(qmpVa);
+        }
+    }
+
+    // Notify AOP of ADSP load_state=on via QMP mailbox (best-effort if already voted).
+    if (hw->aoss_qmp) {
+        (void)sm8250_qmp_send_adsp_load_state(hw->aoss_qmp, hw->ipcc_base, 1,
+                                              audio_delay_us, nullptr, 1000u);
+    }
+
+    // Build contiguous .mdt metadata buffer (ehdr + phdrs + hash segment) for TZ PAS.
+    IOBufferMemoryDescriptor *metaBuf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
+        kernel_task, kIODirectionOut | kIOMemoryPhysicallyContiguous,
+        static_cast<mach_vm_size_t>(plan.meta_bytes), 0x00000000FFFFFFFFULL);
+    if (!metaBuf) {
+        if (vfs_buf) IOFreeData(vfs_buf, vfs_len);
+        return LPASS_ERR_NOMEM;
+    }
+    if (metaBuf->prepare(kIODirectionOut) != kIOReturnSuccess) {
+        metaBuf->release();
+        if (vfs_buf) IOFreeData(vfs_buf, vfs_len);
+        return LPASS_ERR_NOMEM;
+    }
+    uint8_t *metaVa = static_cast<uint8_t *>(metaBuf->getBytesNoCopy());
+    uint64_t metaPhys = metaBuf->getPhysicalAddress();
+    if (!metaVa || metaPhys == 0ULL) {
+        metaBuf->complete(kIODirectionOut);
+        metaBuf->release();
+        if (vfs_buf) IOFreeData(vfs_buf, vfs_len);
+        return LPASS_ERR_NOMEM;
+    }
+    memset(metaVa, 0, static_cast<size_t>(plan.meta_bytes));
+    memcpy(metaVa, mbn, static_cast<size_t>(plan.ehdr_bytes));
+    memcpy(metaVa + plan.ehdr_bytes, mbn + plan.hash_offset,
+           static_cast<size_t>(plan.hash_bytes));
+    clean_dcache_range(metaVa, static_cast<size_t>(plan.meta_bytes));
+
+    struct sm8250_pas_ops pas = { nullptr, sm8250_tz_smc_default, pas_delay_us };
+    rc = sm8250_pas_init_image(&pas, SM8250_LPASS_PAS_ID, metaPhys);
+    if (rc == LPASS_OK) {
+        rc = sm8250_pas_mem_setup(&pas, SM8250_LPASS_PAS_ID,
+                                  SM8250_PIL_ADSP_PHYS, plan.span_size);
+    }
+
+    // Map PIL ADSP region on demand, copy segments, clean cache, and unmap before TZ auth_and_reset.
+    if (rc == LPASS_OK) {
+        IOMemoryDescriptor *pilDesc = nullptr;
+        IOMemoryMap *pilMap = nullptr;
+        void *pilVaRaw = nullptr;
+        if (!audio_map_mmio(SM8250_PIL_ADSP_PHYS, SM8250_PIL_ADSP_SIZE,
+                            &pilDesc, &pilMap, &pilVaRaw)) {
+            rc = LPASS_ERR_NOMEM;
+        } else {
+            uint8_t *pilVa = static_cast<uint8_t *>(pilVaRaw);
+            for (uint32_t i = 0u; i < plan.seg_count; ++i) {
+                const struct pil_elf_seg *s = &plan.segs[i];
+                uint8_t *dst = pilVa + s->region_offset;
+                if (s->filesz > 0u) {
+                    memcpy(dst, mbn + s->file_offset, static_cast<size_t>(s->filesz));
+                }
+                if (s->memsz > s->filesz) {
+                    memset(dst + s->filesz, 0, static_cast<size_t>(s->memsz - s->filesz));
+                }
+            }
+            clean_dcache_range(pilVa, static_cast<size_t>(plan.span_size));
+            OSSafeReleaseNULL(pilMap);
+            OSSafeReleaseNULL(pilDesc);
+        }
+    }
+
+    // Release VFS firmware buffer as soon as metadata & segments are copied (never hold 19 MB).
+    if (vfs_buf) {
+        IOFreeData(vfs_buf, vfs_len);
+        vfs_buf = nullptr;
+        vfs_len = 0u;
+    }
+
+    if (rc == LPASS_OK) {
+        rc = sm8250_pas_auth_and_reset(&pas, SM8250_LPASS_PAS_ID);
+    }
+
+    metaBuf->complete(kIODirectionOut);
+    metaBuf->release();
+    if (rc != LPASS_OK) {
+        return rc;
+    }
+
+    // Poll ADSP->APPS SMP2P item 443 for ready (bit 1) or fatal (bit 0).
+    if (hw->smem_base) {
+        uint32_t partOff = 0u, partSize = 0u;
+        if (sm8250_smem_find_partition(hw->smem_base, SM8250_SMEM_SIZE,
+                                       SMEM_HOST_APPS, SMEM_HOST_ADSP,
+                                       &partOff, &partSize) == LPASS_OK) {
+            const uint8_t *partBase = hw->smem_base + partOff;
+            bool smp2pReady = false;
+            for (unsigned i = 0u; i < 200u; ++i) {
+                uint32_t bits = 0u;
+                int src = sm8250_smp2p_read_bits(partBase, partSize,
+                                                 SMEM_ITEM_SMP2P_ADSP_IN, &bits);
+                if (src == LPASS_OK) {
+                    if ((bits & SM8250_SMP2P_BIT_FATAL) != 0u) {
+                        return LPASS_ERR_IO;
+                    }
+                    if ((bits & SM8250_SMP2P_BIT_READY) != 0u) {
+                        smp2pReady = true;
+                        break;
+                    }
+                }
+                IOSleep(10u);
+            }
+            if (!smp2pReady) {
+                return LPASS_ERR_STATE;
+            }
+        }
+    }
+
+    hw->adsp_pil_ready = true;
+    return LPASS_OK;
+}
+
+static int discover_glink_rings(struct enuma_audio_hw_ctx *hw)
+{
+    if (!hw || !hw->smem_base) return LPASS_ERR_STATE;
+    if (hw->glink_ready) return LPASS_OK;
+
+    uint32_t partOff = 0u, partSize = 0u;
+    int rc = sm8250_smem_find_partition(hw->smem_base, SM8250_SMEM_SIZE,
+                                        SMEM_HOST_APPS, SMEM_HOST_ADSP,
+                                        &partOff, &partSize);
+    if (rc != LPASS_OK) return rc;
+
+    // Ensure TCSR SMEM hwlock 3 is mapped before allocating SMEM items.
+    if (!hw->tcsr_hwlock) {
+        void *tcsrVa = nullptr;
+        if (audio_map_mmio(SM8250_TCSR_HWLOCK_SMEM_PHYS, SM8250_TCSR_HWLOCK_SIZE,
+                           &hw->tcsr_desc, &hw->tcsr_map, &tcsrVa)) {
+            hw->tcsr_hwlock = static_cast<volatile uint32_t *>(tcsrVa);
+        }
+    }
+    if (!hw->tcsr_hwlock) return LPASS_ERR_STATE;
+
+    uint8_t *partBase = hw->smem_base + partOff;
+    uint32_t descOff = 0u, descSize = 0u;
+    uint32_t txOff = 0u, txSize = 0u;
+    uint32_t rxOff = 0u, rxSize = 0u;
+
+    rc = sm8250_tcsr_hwlock_try_lock(hw->tcsr_hwlock, 1000u);
+    if (rc != LPASS_OK) return rc;
+    int descRc = sm8250_smem_alloc_item(partBase, partSize, SMEM_ITEM_GLINK_XPRT_DESC,
+                                        16u, &descOff, &descSize);
+    int txRc = (descRc == LPASS_OK)
+                   ? sm8250_smem_alloc_item(partBase, partSize, SMEM_ITEM_GLINK_TX_FIFO,
+                                            16384u, &txOff, &txSize)
+                   : descRc;
+    sm8250_tcsr_hwlock_unlock(hw->tcsr_hwlock);
+
+    if (descRc != LPASS_OK || descSize < 16u || txRc != LPASS_OK) {
+        return LPASS_ERR_STATE;
+    }
+
+    // ADSP creates RX FIFO (item 480) after PIL boot; poll briefly if not yet published.
+    int rxRc = LPASS_ERR_NOENT;
+    for (unsigned i = 0u; i < 100u; ++i) {
+        rxRc = sm8250_smem_find_item(partBase, partSize, SMEM_ITEM_GLINK_RX_FIFO,
+                                     &rxOff, &rxSize);
+        if (rxRc == LPASS_OK) break;
+        IOSleep(10u);
+    }
+    if (rxRc != LPASS_OK) return rxRc;
+
+    volatile uint32_t *descBase = reinterpret_cast<volatile uint32_t *>(partBase + descOff);
+    uint8_t *txFifo = partBase + txOff;
+    const uint8_t *rxFifo = partBase + rxOff;
+    rc = glink_smem_ring_init(&hw->glink, descBase, txFifo, txSize, rxFifo, rxSize);
+    hw->glink_ready = (rc == LPASS_OK);
+    return rc;
 }
 
 static int lpass_glink_open_cb(void *ctx, const char *, const char *chan)
 {
     auto *hw = static_cast<struct enuma_audio_hw_ctx *>(ctx);
-    if (!hw || !hw->glink_ready) return LPASS_ERR_STATE;
+    if (!hw) return LPASS_ERR_STATE;
+    if (!hw->glink_ready) {
+        int rc = discover_glink_rings(hw);
+        if (rc != LPASS_OK) return rc;
+    }
     return glink_smem_handshake(&hw->glink, 1u, chan,
                                 lpass_doorbell_thunk, hw, 500u);
 }
@@ -221,9 +574,13 @@ private:
     unsigned m_probedCount = 0;
     int16_t m_volumeDbQ8 = (int16_t)(-12 * 256);
     bool m_muted = true;
+    static constexpr uint32_t kStreamChunkFrames = 256u;
+    int16_t m_tdm8Scratch[kStreamChunkFrames * ENUMA_AUDIO_CHANNELS] = {};
+    uint32_t m_streamPeriodIdx = 0u;
 
     bool mapMmio(uint64_t phys, uint64_t size, IOMemoryDescriptor **outDesc,
                  IOMemoryMap **outMap, void **outVa);
+    bool ensurePcmDmaBuffer(size_t minBytes);
     void unmapAll();
     void publishAudioProperties();
     bool initHardwareAndSmem();
@@ -237,6 +594,7 @@ public:
     int applyVolumeDbQ8(int16_t db_q8);
     int applyMute(bool mute);
     int playTestTone(uint32_t freq_hz, uint32_t duration_ms);
+    void submitStereoPcm(const int16_t *stereo_in, uint32_t frames);
 };
 
 OSDefineMetaClassAndStructors(EnumaAudioDriver, IOService)
@@ -247,16 +605,48 @@ bool EnumaAudioDriver::mapMmio(uint64_t phys, uint64_t size,
                                IOMemoryDescriptor **outDesc,
                                IOMemoryMap **outMap, void **outVa)
 {
-    *outDesc = IOMemoryDescriptor::withPhysicalAddress(phys, size, kIODirectionInOut);
-    if (!*outDesc) return false;
-    *outMap = (*outDesc)->map(kIOMapInhibitCache);
-    if (!*outMap) return false;
-    *outVa = reinterpret_cast<void *>((*outMap)->getVirtualAddress());
-    return (*outVa != nullptr);
+    return audio_map_mmio(phys, size, outDesc, outMap, outVa);
+}
+
+bool EnumaAudioDriver::ensurePcmDmaBuffer(size_t minBytes)
+{
+    if (minBytes == 0u || minBytes > (16u * 1024u * 1024u)) {
+        return false;
+    }
+    const size_t allocBytes = (minBytes + 4095u) & ~static_cast<size_t>(4095u);
+    if (!m_pcmBuf) {
+        IOBufferMemoryDescriptor *buf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
+            kernel_task, kIODirectionOut | kIOMemoryPhysicallyContiguous,
+            allocBytes, 0x00000000FFFFFFFFULL);
+        if (!buf) {
+            return false;
+        }
+        if (buf->prepare(kIODirectionOut) != kIOReturnSuccess) {
+            buf->release();
+            return false;
+        }
+        uint8_t *va = static_cast<uint8_t *>(buf->getBytesNoCopy());
+        uint64_t phys = buf->getPhysicalAddress();
+        if (!va || phys == 0ULL) {
+            buf->complete(kIODirectionOut);
+            buf->release();
+            return false;
+        }
+        m_pcmBuf = buf;
+        m_pcmPrepared = true;
+        m_lpass.pcm_dma_va = va;
+        m_lpass.pcm_dma_phys = phys;
+        m_lpass.pcm_dma_size = static_cast<uint32_t>(allocBytes);
+    }
+    return m_pcmBuf && m_pcmPrepared && m_lpass.pcm_dma_va &&
+           m_lpass.pcm_dma_phys != 0ULL && m_lpass.pcm_dma_size >= minBytes;
 }
 
 void EnumaAudioDriver::unmapAll()
 {
+    m_lpass.pcm_dma_va = nullptr;
+    m_lpass.pcm_dma_phys = 0ULL;
+    m_lpass.pcm_dma_size = 0u;
     if (m_pcmBuf) {
         if (m_pcmPrepared) {
             m_pcmBuf->complete(kIODirectionOut);
@@ -265,8 +655,15 @@ void EnumaAudioDriver::unmapAll()
         m_pcmBuf->release();
         m_pcmBuf = nullptr;
     }
+    OSSafeReleaseNULL(m_hw.qmp_map);
+    OSSafeReleaseNULL(m_hw.qmp_desc);
+    m_hw.aoss_qmp = nullptr;
+    OSSafeReleaseNULL(m_hw.tcsr_map);
+    OSSafeReleaseNULL(m_hw.tcsr_desc);
+    m_hw.tcsr_hwlock = nullptr;
     OSSafeReleaseNULL(m_smemMap);
     OSSafeReleaseNULL(m_smemDesc);
+    m_hw.smem_base = nullptr;
     OSSafeReleaseNULL(m_ipccMap);
     OSSafeReleaseNULL(m_ipccDesc);
     OSSafeReleaseNULL(m_northMap);
@@ -317,25 +714,6 @@ bool EnumaAudioDriver::initHardwareAndSmem()
 
     if (mapMmio(SM8250_SMEM_PHYS, SM8250_SMEM_SIZE, &m_smemDesc, &m_smemMap, &smemVa)) {
         m_hw.smem_base = static_cast<uint8_t *>(smemVa);
-        uint32_t partOff = 0, partSize = 0;
-        if (sm8250_smem_find_partition(m_hw.smem_base, SM8250_SMEM_SIZE,
-                                       SMEM_HOST_APPS, SMEM_HOST_ADSP,
-                                       &partOff, &partSize) == LPASS_OK) {
-            uint8_t *partBase = m_hw.smem_base + partOff;
-            uint32_t descOff = 0, descSize = 0;
-            uint32_t txOff = 0, txSize = 0, rxOff = 0, rxSize = 0;
-            if (sm8250_smem_alloc_item(partBase, partSize, SMEM_ITEM_GLINK_XPRT_DESC, 16u, &descOff, &descSize) == LPASS_OK &&
-                descSize >= 16u &&
-                sm8250_smem_alloc_item(partBase, partSize, SMEM_ITEM_GLINK_TX_FIFO, 16384u, &txOff, &txSize) == LPASS_OK &&
-                sm8250_smem_find_item(partBase, partSize, SMEM_ITEM_GLINK_RX_FIFO, &rxOff, &rxSize) == LPASS_OK) {
-                volatile uint32_t *descBase = reinterpret_cast<volatile uint32_t *>(partBase + descOff);
-                uint8_t *txFifo = partBase + txOff;
-                const uint8_t *rxFifo = partBase + rxOff;
-                m_hw.glink_ready = (glink_smem_ring_init(&m_hw.glink, descBase,
-                                                         txFifo, txSize,
-                                                         rxFifo, rxSize) == LPASS_OK);
-            }
-        }
     }
 
     struct enuma_geni_io gccIo = { gccVa, audio_mmio_rd, audio_mmio_wr, audio_delay_us };
@@ -435,15 +813,26 @@ bool EnumaAudioDriver::start(IOService *provider)
         }
     }
 
-    // Power-up order: configure tert_tdm pinmux & start AFE BCLK before powering up amps.
+    // Power-up order: boot ADSP (PIL) -> discover SMEM/GLINK rings -> configure tert_tdm pinmux & start AFE BCLK.
     int lpassRc = sm8250_lpass_audio_bringup(&m_lpass);
     if (lpassRc == LPASS_OK) {
+        if (m_hw.glink_ready && enuma_audio_diag[0] < 4u) {
+            enuma_audio_diag[0] = 4u;
+        }
         (void)sm8250_tlmm_config_tert_tdm_tiles(m_hw.tlmm_west, m_hw.tlmm_south, m_hw.tlmm_north, 1);
         lpassRc = sm8250_lpass_audio_start_tdm(&m_lpass, &m_lpass.tdm);
         if (lpassRc == LPASS_OK) {
             lpassRc = sm8250_lpass_audio_open_and_run_pcm(&m_lpass, ENUMA_AUDIO_SAMPLE_RATE,
                                                           ENUMA_AUDIO_CHANNELS, ENUMA_AUDIO_BITS);
             if (lpassRc == LPASS_OK) {
+                if (ensurePcmDmaBuffer(16384u) && m_lpass.mem_map_handle == 0u) {
+                    if (sm8250_lpass_audio_map_pcm_buffer(&m_lpass, m_lpass.pcm_dma_phys,
+                                                          m_lpass.pcm_dma_size) == LPASS_OK) {
+                        for (unsigned p = 0; p < 50u && m_lpass.mem_map_handle == 0u; ++p) {
+                            pollGlinkResponses(4u);
+                        }
+                    }
+                }
                 enuma_audio_diag[0] = 5u;
             }
         }
@@ -463,21 +852,27 @@ void EnumaAudioDriver::stop(IOService *provider)
 {
     if (m_lock) {
         IOLockLock(m_lock);
+        if (g_enumaAudioInstance == this) {
+            g_enumaAudioInstance = nullptr;
+        }
         (void)cs35l41_array_set_mute(m_amps, 1);
         (void)cs35l41_array_set_power(m_amps, 0);
         (void)sm8250_lpass_audio_unmap_pcm_buffer(&m_lpass);
         (void)sm8250_lpass_audio_stop(&m_lpass);
-        if (m_hw.tlmm_west) {
-            (void)sm8250_tlmm_config_tert_tdm(m_hw.tlmm_west, 0);
+        if (m_hw.tlmm_west || m_hw.tlmm_south || m_hw.tlmm_north) {
+            (void)sm8250_tlmm_config_tert_tdm_tiles(m_hw.tlmm_west, m_hw.tlmm_south,
+                                                    m_hw.tlmm_north, 0);
         }
+        unmapAll();
         IOLockUnlock(m_lock);
         IOLockFree(m_lock);
         m_lock = nullptr;
+    } else {
+        if (g_enumaAudioInstance == this) {
+            g_enumaAudioInstance = nullptr;
+        }
+        unmapAll();
     }
-    if (g_enumaAudioInstance == this) {
-        g_enumaAudioInstance = nullptr;
-    }
-    unmapAll();
     IOService::stop(provider);
 }
 
@@ -513,15 +908,7 @@ int EnumaAudioDriver::playTestTone(uint32_t freq_hz, uint32_t duration_ms)
     IOLockLock(m_lock);
     const size_t chunkBytes = ENUMA_AUDIO_TONE_FRAMES * ENUMA_AUDIO_CHANNELS * sizeof(int16_t);
     const size_t allocBytes = (chunkBytes + 4095u) & ~static_cast<size_t>(4095u);
-    if (!m_pcmBuf) {
-        m_pcmBuf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
-            kernel_task, kIODirectionOut | kIOMemoryPhysicallyContiguous,
-            allocBytes, 0x00000000FFFFFFFFULL);
-        if (m_pcmBuf && m_pcmBuf->prepare(kIODirectionOut) == kIOReturnSuccess) {
-            m_pcmPrepared = true;
-        }
-    }
-    if (!m_pcmBuf || !m_pcmPrepared) {
+    if (!ensurePcmDmaBuffer(allocBytes)) {
         IOLockUnlock(m_lock);
         return LPASS_ERR_NOMEM;
     }
@@ -537,7 +924,7 @@ int EnumaAudioDriver::playTestTone(uint32_t freq_hz, uint32_t duration_ms)
     }
     if (rc == LPASS_OK && m_lpass.state == LPASS_STATE_ASM_RUNNING) {
         if (m_lpass.mem_map_handle == 0u) {
-            rc = sm8250_lpass_audio_map_pcm_buffer(&m_lpass, pcmPhys, static_cast<uint32_t>(allocBytes));
+            rc = sm8250_lpass_audio_map_pcm_buffer(&m_lpass, pcmPhys, m_lpass.pcm_dma_size);
             if (rc == LPASS_OK) {
                 for (unsigned p = 0; p < 50u && m_lpass.mem_map_handle == 0u; ++p) {
                     pollGlinkResponses(4u);
@@ -571,6 +958,37 @@ int EnumaAudioDriver::playTestTone(uint32_t freq_hz, uint32_t duration_ms)
     return rc;
 }
 
+void EnumaAudioDriver::submitStereoPcm(const int16_t *stereo_in, uint32_t frames)
+{
+    if (!stereo_in || frames == 0u || m_lpass.state < LPASS_STATE_ASM_RUNNING ||
+        !m_lpass.pcm_dma_va || m_lpass.pcm_dma_phys == 0ULL || m_lpass.pcm_dma_size < 2u) {
+        return;
+    }
+    if (!m_lock || !IOLockTryLock(m_lock)) {
+        return;
+    }
+    if (m_lpass.state >= LPASS_STATE_ASM_RUNNING && m_lpass.pcm_dma_va &&
+        m_lpass.pcm_dma_phys != 0ULL && m_lpass.pcm_dma_size >= 2u) {
+        uint32_t offset = 0u;
+        while (offset < frames) {
+            uint32_t chunk = frames - offset;
+            if (chunk > kStreamChunkFrames) {
+                chunk = kStreamChunkFrames;
+            }
+            sm8250_audio_stereo_to_tdm8(stereo_in + static_cast<size_t>(offset) * 2u,
+                                        m_tdm8Scratch, chunk, m_muted ? 1 : 0);
+            int rc = sm8250_lpass_stream_write_tdm8(&m_lpass, m_tdm8Scratch,
+                                                    chunk, m_streamPeriodIdx++);
+            if (rc != LPASS_OK) {
+                break;
+            }
+            offset += chunk;
+        }
+        enuma_audio_diag[7] = m_lpass.apr_tx_count;
+    }
+    IOLockUnlock(m_lock);
+}
+
 IOReturn EnumaAudioDriver::setProperties(OSObject *properties)
 {
     OSDictionary *dict = OSDynamicCast(OSDictionary, properties);
@@ -593,29 +1011,102 @@ IOReturn EnumaAudioDriver::setProperties(OSObject *properties)
     return kIOReturnSuccess;
 }
 
+extern kmod_info_t g_kernel_kmod_info;
+extern "C" kern_return_t OSKextLoadKextWithIdentifier(const char *);
+extern "C" void enuma_audio_hal_static_init(void)
+    __asm__("__GLOBAL__sub_I_EnumaAudioHal.cpp");
+extern "C" IOService *enuma_audio_hal_allocate(void);
+extern "C" volatile uint32_t enuma_audio_hal_diag[6];
+
+extern "C" void enuma_audio_hal_publish(void)
+{
+    static bool attempted = false;
+    if (attempted) {
+        return;
+    }
+    attempted = true;
+
+    const kern_return_t kext_rc = OSKextLoadKextWithIdentifier("com.apple.iokit.IOAudio2Family");
+    const OSSymbol *base_name = OSSymbol::withCString("IOAudio2Device");
+    const OSMetaClass *base_meta =
+        base_name ? OSMetaClass::getMetaClassWithName(base_name) : nullptr;
+    const unsigned base_size = base_meta ? base_meta->getClassSize() : 0u;
+    OSSafeReleaseNULL(base_name);
+    if (base_size != 0xe8u) {
+        printf("enuma audio hal: IOAudio2Family load=0x%x IOAudio2Device size=%u (expected 232)\n",
+               static_cast<unsigned>(kext_rc), base_size);
+        enuma_audio_hal_diag[0] = 0xE1u;
+        return;
+    }
+
+    void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
+    if (!handle) {
+        printf("enuma audio hal: preModLoad failed\n");
+        enuma_audio_hal_diag[0] = 0xE2u;
+        return;
+    }
+    enuma_audio_hal_static_init();
+    const kern_return_t post_rc = OSMetaClass::postModLoad(handle);
+    if (post_rc != KERN_SUCCESS) {
+        printf("enuma audio hal: postModLoad failed: 0x%x\n", static_cast<unsigned>(post_rc));
+        enuma_audio_hal_diag[0] = 0xE3u;
+        return;
+    }
+
+    IOService *platform = IOService::getPlatform();
+    IOService *hal = enuma_audio_hal_allocate();
+    const bool valid = hal && hal->metaCast("IOAudio2Device") && hal->init();
+    const bool attached = valid && platform && hal->attach(platform);
+    const bool started = attached && hal->start(platform);
+    if (!started) {
+        printf("enuma audio hal: init=%d attach=%d start=%d\n",
+               valid ? 1 : 0, attached ? 1 : 0, started ? 1 : 0);
+        if (attached) {
+            hal->detach(platform);
+        }
+        OSSafeReleaseNULL(hal);
+        enuma_audio_hal_diag[0] = 0xE4u;
+        return;
+    }
+
+    hal->setName("EnumaAudioHal");
+    hal->registerService();
+    hal->release();
+    enuma_audio_hal_diag[0] = 1u;
+    printf("enuma audio hal: published IOAudio2Device Speaker (48kHz 2ch 16-bit)\n");
+}
+
+static void audio_start_worker(void *, wait_result_t)
+{
+    // Let early boot & USB CDC-ACM initialize first.
+    IOSleep(5000u);
+    IOService *resource = IOService::getResourceService();
+    if (resource) {
+        EnumaAudioDriver *drv = OSTypeAlloc(EnumaAudioDriver);
+        if (drv && drv->init() && drv->attach(resource) && drv->start(resource)) {
+            drv->setName("EnumaAudioDriver");
+            drv->registerService();
+            drv->release();
+        } else if (drv) {
+            if (drv->getProvider() == resource) {
+                drv->detach(resource);
+            }
+            OSSafeReleaseNULL(drv);
+        }
+    }
+    enuma_audio_hal_publish();
+}
+
 extern "C" void enuma_audio_start(void)
 {
     static bool started = false;
     if (started) return;
     started = true;
 
-    IOService *resource = IOService::getResourceService();
-    if (!resource) {
-        printf("enuma audio: getResourceService() returned null\n");
-        return;
+    thread_t thread = THREAD_NULL;
+    if (kernel_thread_start(audio_start_worker, nullptr, &thread) == KERN_SUCCESS && thread) {
+        thread_deallocate(thread);
     }
-    EnumaAudioDriver *drv = OSTypeAlloc(EnumaAudioDriver);
-    if (!drv || !drv->init()) {
-        OSSafeReleaseNULL(drv);
-        return;
-    }
-    if (!drv->attach(resource) || !drv->start(resource)) {
-        drv->detach(resource);
-        OSSafeReleaseNULL(drv);
-        return;
-    }
-    drv->setName("EnumaAudioDriver");
-    drv->registerService();
 }
 
 extern "C" int enuma_audio_init(void)
@@ -623,19 +1114,37 @@ extern "C" int enuma_audio_init(void)
     return g_enumaAudioInstance ? 0 : -19;
 }
 
-extern "C" int enuma_audio_set_volume(int16_t db_q8)
+extern "C" int enuma_audio_set_volume(int32_t db_q8)
 {
-    return g_enumaAudioInstance ? g_enumaAudioInstance->applyVolumeDbQ8(db_q8) : -19;
+    if (db_q8 < -32768) db_q8 = -32768;
+    if (db_q8 > 32767) db_q8 = 32767;
+    if (!g_enumaAudioInstance) {
+        enuma_audio_diag[6] = static_cast<uint32_t>(db_q8);
+        return -19;
+    }
+    return g_enumaAudioInstance->applyVolumeDbQ8(static_cast<int16_t>(db_q8));
 }
 
 extern "C" int enuma_audio_set_mute(int mute)
 {
-    return g_enumaAudioInstance ? g_enumaAudioInstance->applyMute(mute != 0) : -19;
+    if (!g_enumaAudioInstance) {
+        enuma_audio_diag[5] = mute ? 1u : 0u;
+        return -19;
+    }
+    return g_enumaAudioInstance->applyMute(mute != 0);
 }
 
 extern "C" int enuma_audio_play_test_tone(uint32_t freq_hz, uint32_t duration_ms)
 {
     return g_enumaAudioInstance ? g_enumaAudioInstance->playTestTone(freq_hz, duration_ms) : -19;
+}
+
+extern "C" void enuma_audio_submit_stereo_pcm(const int16_t *stereo_in, uint32_t frames)
+{
+    if (!g_enumaAudioInstance || !stereo_in || frames == 0u) {
+        return;
+    }
+    g_enumaAudioInstance->submitStereoPcm(stereo_in, frames);
 }
 
 extern "C" void enuma_audio_get_diag(uint32_t out_diag[8])

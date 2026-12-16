@@ -98,6 +98,7 @@ extern "C" {
 #define SM8250_GCC_PCIE0_PIPE_CBCR      0x0006B02Cu
 #define SM8250_GCC_PCIE0_PHY_BCR_OFF    0x0006C000u
 #define SM8250_GCC_PCIE_PHY_REFGEN_CBCR 0x0006F034u
+#define SM8250_GCC_PCIE_WIFI_CLKREF_EN  0x0008C004u
 #define SM8250_GCC_DDRSS_PCIE_TBU_CBCR  0x0008D058u
 #define SM8250_GCC_AGGRE_PCIE_TBU_CBCR  0x0009000Cu
 #define SM8250_GCC_APCS_CLK_ENA_VOTE_1  0x00052008u
@@ -116,6 +117,7 @@ extern "C" {
 #define SM8250_APPS_RSC_DRV2_PHYS       0x18220000ULL
 #define SM8250_APPS_RSC_DRV2_SIZE       0x00010000ULL
 #define SM8250_RSC_TCS_OFFSET           0x0D00u
+#define SM8250_RSC_TCS_IRQ_EN           0x0000u
 #define SM8250_RSC_TCS_IRQ_STS          0x0004u
 #define SM8250_RSC_TCS_IRQ_CLR          0x0008u
 #define SM8250_RSC_TCS_CTRL             0x0014u
@@ -241,6 +243,7 @@ struct sm8250_pcie {
     uint32_t ep_bar0_size;
     uint8_t ep_msi_cap_off;
     uint64_t iova_cursor;
+    uint32_t init_substep;
 };
 
 int sm8250_cmd_db_lookup_addr(const uint8_t *db, size_t db_bytes, const char *name, uint32_t *out_addr);

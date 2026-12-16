@@ -16,10 +16,13 @@ extern "C" void enuma_hid_static_init(void) __asm__("__GLOBAL__sub_I_NativeHidIn
 extern "C" IOService *native_hid_input_allocate(void);
 extern "C" void enuma_touch_start(void);
 extern "C" void enuma_buttons_start(void);
-extern "C" void enuma_gpu_start(void);
-extern "C" void enuma_backlight_start(void);
-extern "C" void enuma_battery_start(void);
-extern "C" void enuma_cpufreq_start(void);
+extern "C" void enuma_gpu_start(void) __attribute__((weak_import));
+extern "C" void enuma_backlight_start(void) __attribute__((weak_import));
+extern "C" void enuma_battery_start(void) __attribute__((weak_import));
+extern "C" void enuma_cpufreq_start(void) __attribute__((weak_import));
+extern "C" void enuma_usb_cdc_start(void) __attribute__((weak_import));
+extern "C" void enuma_wifi_start(void) __attribute__((weak_import));
+extern "C" void enuma_audio_start(void) __attribute__((weak_import));
 
 extern "C" {
 void native_hid_input_observed(unsigned, int) {}
@@ -135,10 +138,13 @@ extern "C" void enuma_hid_standin_start(void)
         startStandin(resource);
         enuma_touch_start();
         enuma_buttons_start();
-        enuma_gpu_start();
-        enuma_backlight_start();
-        enuma_battery_start();
-        enuma_cpufreq_start();
+        if (&enuma_gpu_start) enuma_gpu_start();
+        if (&enuma_backlight_start) enuma_backlight_start();
+        if (&enuma_battery_start) enuma_battery_start();
+        if (&enuma_cpufreq_start) enuma_cpufreq_start();
+        if (&enuma_usb_cdc_start) enuma_usb_cdc_start();
+        if (&enuma_wifi_start) enuma_wifi_start();
+        if (&enuma_audio_start) enuma_audio_start();
     }
     OSSafeReleaseNULL(resource);
     OSSafeReleaseNULL(match);

@@ -87,7 +87,27 @@ def build(headers_archive, xnu_archive, output):
     for name, _, _, unit in COMPONENTS:
         destination = tree / "drivers" / name
         destination.mkdir(parents=True)
-        shutil.copyfile(BASE / "drivers" / name / (unit + ".cpp"), destination / (unit + ".cpp"))
+        dst_file = destination / (unit + ".cpp")
+        shutil.copyfile(BASE / "drivers" / name / (unit + ".cpp"), dst_file)
+        if name == "ArmCpu":
+            src = dst_file.read_text()
+            a = 'extern "C" char LowResetVectorBase[], LowResetVectorEnd[], ResetHandlerData[], const_boot_args[];'
+            b = (a + '\nextern "C" uint64_t cpu_ttep;\nextern "C" char sysreg_restore[];')
+            c = '  cleanToMemory (const_boot_args, 0x1000);\n  armcpu_smp_step[logicalId] = 4;\n  int64_t result = psciCall (hvc, 0xc4000003ULL, affinity & 0xff00ffffffULL, entry, 0);'
+            d = (
+                '  cleanToMemory (const_boot_args, 0x1000);\n'
+                '  cleanToMemory (&cpu_ttep, sizeof (cpu_ttep));\n'
+                '  cleanToMemory (sysreg_restore, 0x100);\n'
+                '  armcpu_smp_step[logicalId] = 4;\n'
+                '  int64_t result = psciCall (hvc, 0xc4000003ULL, affinity & 0xff00ffffffULL, entry, 0);\n'
+                '  for (unsigned retry = 0; result == -7 && retry < 20; ++retry) {\n'
+                '    IODelay (5000);\n'
+                '    result = psciCall (hvc, 0xc4000003ULL, affinity & 0xff00ffffffULL, entry, 0);\n'
+                '  }'
+            )
+            if src.count(a) != 1 or src.count(c) != 1:
+                raise RuntimeError("ArmCpu.cpp SMP cache-clean patch anchor mismatch")
+            dst_file.write_text(src.replace(a, b, 1).replace(c, d, 1))
     shutil.copyfile(BASE / "drivers/SoftwareAES/OriginalAESABI.h",
                     tree / "drivers/SoftwareAES/OriginalAESABI.h")
     env = environment(tree, os.environ)

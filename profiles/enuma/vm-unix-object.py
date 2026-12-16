@@ -26,10 +26,14 @@ def load(name, path):
 def stage(text):
     anchor = "__attribute__((noinline))\nstatic void\nenuma_sr_check"
     call = '\t\tprintf("enuma-sr: check ret=%d first=%u\\n", error, (unsigned int)first);\n'
+    call2 = '\tprintf("enuma-sr: call=%u size=0x%llx slide=%u kr=%d\\n",\n\t    count, (unsigned long long)size, (unsigned int)slide, kr);\n'
     if text.count(anchor) != 1 or text.count(call) != 1:
         raise ValueError("shared-region observer source anchors differ")
     text = text.replace(anchor, '#include "once-report.h"\n\n' + anchor, 1)
-    return text.replace(call, call + "\t\tenuma_once_sr_publish(error, (unsigned int)first);\n", 1)
+    text = text.replace(call, "\t\tenuma_once_sr_publish(error, (unsigned int)first);\n", 1)
+    if call2 in text:
+        text = text.replace(call2, "\t(void)count; (void)size; (void)slide; (void)kr;\n", 1)
+    return text
 
 
 def build(headers, output):

@@ -2,6 +2,10 @@
 #ifndef ENUMA_LIVE_COPY_H
 #define ENUMA_LIVE_COPY_H
 
+#ifndef ENUMA_DIAG_LEVEL
+#define ENUMA_DIAG_LEVEL 2
+#endif
+
 /* PE_Video and IOMemoryMap are declared by the display translation unit. */
 extern "C" int enuma_live_pin_begin(void);
 extern "C" void enuma_live_pin_end(void);
@@ -25,6 +29,7 @@ template <typename T> class EnumaLiveReference {
 	EnumaLiveReference &operator=(const EnumaLiveReference &) = delete;
 };
 
+#if ENUMA_DIAG_LEVEL >= 2
 class EnumaLiveOperation {
 	bool admitted;
  public:
@@ -83,5 +88,28 @@ public:
 		}
 	}
 };
+#else /* ENUMA_DIAG_LEVEL < 2 */
+class EnumaLiveOperation {
+ public:
+	EnumaLiveOperation() = default;
+	~EnumaLiveOperation() = default;
+	EnumaLiveOperation(const EnumaLiveOperation &) = delete;
+	EnumaLiveOperation &operator=(const EnumaLiveOperation &) = delete;
+	explicit operator bool() const { return true; }
+};
+
+class EnumaLiveCopy {
+	IOMemoryMap *const mapping;
+ public:
+	explicit EnumaLiveCopy(IOMemoryMap *const &current) : mapping(current) {}
+	EnumaLiveCopy(const EnumaLiveCopy &) = delete;
+	EnumaLiveCopy &operator=(const EnumaLiveCopy &) = delete;
+	~EnumaLiveCopy() = default;
+	IOMemoryMap *get() const { return mapping; }
+	bool begin(const PE_Video *) { return mapping != nullptr; }
+	void cancel() {}
+	void complete() {}
+};
+#endif /* ENUMA_DIAG_LEVEL >= 2 */
 
 #endif

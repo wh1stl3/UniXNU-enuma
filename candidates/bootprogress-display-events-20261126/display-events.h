@@ -2,6 +2,10 @@
 #ifndef ENUMA_BP_DISPLAY_EVENTS_H
 #define ENUMA_BP_DISPLAY_EVENTS_H
 
+#ifndef ENUMA_DIAG_LEVEL
+#define ENUMA_DIAG_LEVEL 2
+#endif
+
 enum enuma_bp_display_event {
 	ENUMA_DISPLAY_REGISTERED,
 	ENUMA_DISPLAY_LEGACY4_ENTER,
@@ -22,7 +26,11 @@ struct enuma_bp_display_sample {
 #ifdef __cplusplus
 extern "C" {
 #endif
+#if ENUMA_DIAG_LEVEL == 0
+static inline void enuma_bp_display_mark(enum enuma_bp_display_event event) { (void)event; }
+#else
 void enuma_bp_display_mark(enum enuma_bp_display_event);
+#endif
 void enuma_bp_display_sample(struct enuma_bp_display_sample *);
 #ifdef __cplusplus
 }

@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// SM8250-AC (enuma) MDSS DPU 6.0 SMMUv2 CB4 Stage-1 zero-copy mapper.
+//
+// Hardware facts verified on enuma via COM4 `dpu` probe:
+//   - apps_smmu@15000000: SMR[4]=0x84020820 (SID 0x820/0x822/0xC20/0xC22), S2CR[4]=0x00000004 (CB4)
+//   - CB4 is Non-Secure EL1 accessible (initial SCTLR=0xE0, M=0).
+//   - GR0 and GR1 are HYP-protected on SM8250: NEVER write GR0 or GR1 from EL1!
+//     Instead, read-only verify CBA2R[4].VA64 == 1 and CBAR[4].TYPE == 1 before enabling CB4.
+//   - L1[2] (0x80000000..0xBFFFFFFF) = 1 GiB 1:1 identity block -> keeps live UEFI GOP (0x9C000000)
+//     100% glitch-free across SCTLR.M 0->1 transition.
+//   - L1[3] (0xC0000000..0xC7FFFFFF) = 4 x 32 MiB contiguous IOVA slots (8192 x 4 KiB pages each),
+//     mapping arbitrary scatter-gather 48-bit IOSurface physical pages.
+
+#include <IOKit/IOBufferMemoryDescriptor.h>
+#include <IOKit/IOLib.h>
+#include <IOKit/IOMemoryDescriptor.h>
+#include <pexpert/pexpert.h>
+#include <stdint.h>
+#include <string.h>
+
+extern "C" volatile uint32_t native_ufs_dpu_state = 0u;
+extern "C" volatile uint32_t enuma_dpu_smmu_diag[6] = {0u, 0u, 0u, 0u, 0u, 0u};
+
+namespace {
+
+constexpr uint64_t kAppsSmmuPhys = 0x15000000ULL;
+constexpr size_t   kAppsSmmuSize = 0x00100000u;
+constexpr uint32_t kMdssSid      = 0x0820u;
+
+constexpr uint32_t kNumSlots     = 4u;
+constexpr uint32_t kPagesPerSlot = 8192u; // 32 MiB / 4 KiB
+constexpr uint32_t kL3PerSlot    = 16u;   // 16 * 512 = 8192 PTEs
+constexpr uint32_t kTotalPtPages = 2u + kNumSlots * kL3PerSlot; // 1 L1 + 1 L2 + 64 L3 = 66 pages
+constexpr uint32_t kSlotIovaBase = 0xC0000000u;
+constexpr uint32_t kSlotStride   = 0x02000000u; // 32 MiB
+
+// ARMv8-A 4 KiB descriptor bits (Stage-1, Normal Non-Cacheable MAIR[0]=0x44, Outer Shareable, AP=RW)
+constexpr uint64_t kDescBlock = 0x1ULL;
+constexpr uint64_t kDescTable = 0x3ULL;
+constexpr uint64_t kDescPage  = 0x3ULL;
+constexpr uint64_t kDescAf    = 1ULL << 10;
+constexpr uint64_t kDescShOut = 2ULL << 8;
+constexpr uint64_t kDescAttr0 = 0ULL << 2; // MAIR[0] = 0x44 (Normal NC)
+constexpr uint64_t kPaMask    = 0x0000FFFFFFFFF000ULL;
+
+struct DpuSmmuCtx {
+    IOMemoryDescriptor *smmuDesc;
+    IOMemoryMap *smmuMap;
+    volatile uint8_t *smmuBase;
+    uint32_t cbOff;
+    uint32_t origSctlr;
+    IOBufferMemoryDescriptor *ptDesc;
+    uint64_t *ptVa;
+    uint64_t ptPa;
+    bool ready;
+};
+
+static DpuSmmuCtx g_dpu;
+
+static inline uint32_t rd32(uint32_t off)
+{
+    return *reinterpret_cast<volatile uint32_t *>(g_dpu.smmuBase + off);
+}
+
+static inline void wr32(uint32_t off, uint32_t val)
+{
+    *reinterpret_cast<volatile uint32_t *>(g_dpu.smmuBase + off) = val;
+}
+
+static inline void wr64(uint32_t off, uint64_t val)
+{
+    wr32(off, static_cast<uint32_t>(val & 0xFFFFFFFFULL));
+    wr32(off + 4u, static_cast<uint32_t>(val >> 32));
+}
+
+static void cleanRange(const void *addr, size_t len)
+{
+    uintptr_t start = reinterpret_cast<uintptr_t>(addr) & ~static_cast<uintptr_t>(63u);
+    uintptr_t end = (reinterpret_cast<uintptr_t>(addr) + len + 63u) & ~static_cast<uintptr_t>(63u);
+    for (uintptr_t p = start; p < end; p += 64u)
+        __asm__ volatile("dc cvac, %0" :: "r"(p) : "memory");
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
+static void tlbiSync()
+{
+    wr32(g_dpu.cbOff + 0x618u, 0u); // CB_TLBIALL
+    __asm__ volatile("dsb sy" ::: "memory");
+    wr32(g_dpu.cbOff + 0x7F0u, 0u); // CB_TLBSYNC
+    __asm__ volatile("dsb sy" ::: "memory");
+    for (unsigned i = 0; i < 10000u; ++i) {
+        if ((rd32(g_dpu.cbOff + 0x7F4u) & 1u) == 0u) // CB_TLBSTATUS.SACTIVE
+            break;
+        IODelay(1u);
+    }
+}
+
+} // namespace
+
+extern "C" void enuma_dpu_smmu_init(void)
+{
+    static bool attempted = false;
+    if (attempted) return;
+    attempted = true;
+
+    uint32_t mode = 0u;
+    if (!PE_parse_boot_argn("sheng-dpu-scanout", &mode, sizeof(mode)) || mode < 2u) {
+        native_ufs_dpu_state = 1u;
+        return;
+    }
+
+    memset(&g_dpu, 0, sizeof(g_dpu));
+    g_dpu.smmuDesc = IOMemoryDescriptor::withPhysicalAddress(
+        static_cast<IOPhysicalAddress>(kAppsSmmuPhys), kAppsSmmuSize, kIODirectionInOut);
+    if (!g_dpu.smmuDesc) { native_ufs_dpu_state = 2u; return; }
+    g_dpu.smmuMap = g_dpu.smmuDesc->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapInhibitCache);
+    if (!g_dpu.smmuMap) { native_ufs_dpu_state = 3u; return; }
+    g_dpu.smmuBase = reinterpret_cast<volatile uint8_t *>(g_dpu.smmuMap->getVirtualAddress());
+    if (!g_dpu.smmuBase) { native_ufs_dpu_state = 4u; return; }
+
+    // 1. Locate MDSS SMR/S2CR read-only (NEVER write GR0 or GR1 on SM8250).
+    const uint32_t idr0 = rd32(0x20u);
+    const uint32_t idr1 = rd32(0x24u);
+    const uint32_t idr2 = rd32(0x28u);
+    const bool exids = ((idr0 >> 8) & 1u) != 0u;
+    uint32_t numSmr = idr0 & 0xFFu;
+    if (numSmr == 0u || numSmr > 128u) numSmr = 128u;
+    const uint32_t pg = (idr1 & (1u << 31)) ? 0x10000u : 0x1000u;
+    const uint32_t numPages = 1u << (((idr1 >> 28) & 0x7u) + 1u);
+    const uint32_t cbBase = numPages * pg;
+    const uint32_t gr1Base = pg;
+    const uint32_t idBits = exids ? 0xFFFFu : 0x7FFFu;
+
+    int foundCb = -1;
+    for (uint32_t i = 0; i < numSmr; ++i) {
+        const uint32_t smr = rd32(0x800u + i * 4u);
+        const uint32_t s2cr = rd32(0xC00u + i * 4u);
+        const bool valid = exids ? ((s2cr & (1u << 10)) != 0u) : ((smr & (1u << 31)) != 0u);
+        if (!valid) continue;
+        const uint32_t id = smr & idBits;
+        const uint32_t mask = (smr >> 16) & idBits;
+        if ((id & ~mask) == (kMdssSid & ~mask) && ((s2cr >> 16) & 3u) == 0u) {
+            foundCb = static_cast<int>(s2cr & 0xFFu);
+            break;
+        }
+    }
+    if (foundCb < 0) {
+        native_ufs_dpu_state = 5u;
+        return;
+    }
+
+    const uint32_t cb = static_cast<uint32_t>(foundCb);
+    const uint32_t cbOff = cbBase + cb * pg;
+    if (cbOff + pg > kAppsSmmuSize) {
+        native_ufs_dpu_state = 6u;
+        return;
+    }
+
+    // Read-only verify GR1 CBAR[cb] & CBA2R[cb] (must already be Stage-1 VA64; fail closed if not).
+    const uint32_t cbar = rd32(gr1Base + cb * 4u);
+    const uint32_t cba2r = rd32(gr1Base + 0x800u + cb * 4u);
+    const uint32_t sctlr = rd32(cbOff + 0x00u);
+    enuma_dpu_smmu_diag[0] = cb;
+    enuma_dpu_smmu_diag[1] = cbar;
+    enuma_dpu_smmu_diag[2] = cba2r;
+    enuma_dpu_smmu_diag[3] = sctlr;
+    if ((sctlr & 1u) != 0u) {
+        native_ufs_dpu_state = 7u; // already enabled by someone else
+        return;
+    }
+    if ((cba2r & 1u) == 0u) {
+        // CBA2R.VA64 is 0; GR1 is HYP-locked on SM8250 so fail closed safely without writing GR1!
+        native_ufs_dpu_state = 8u;
+        return;
+    }
+
+    // 2. Allocate contiguous 66-page (264 KiB) Stage-1 page-table pool (< 4 GiB PA safe).
+    const size_t ptBytes = static_cast<size_t>(kTotalPtPages) * 4096u;
+    g_dpu.ptDesc = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
+        kernel_task,
+        kIODirectionInOut | kIOMemoryPhysicallyContiguous | kIOMemoryMapperNone,
+        ptBytes,
+        0xFFFFFFFFULL);
+    if (!g_dpu.ptDesc || g_dpu.ptDesc->prepare(kIODirectionInOut) != kIOReturnSuccess) {
+        native_ufs_dpu_state = 9u;
+        return;
+    }
+    IOByteCount segLen = 0;
+    const uint64_t ptPa = static_cast<uint64_t>(g_dpu.ptDesc->getPhysicalSegment(0, &segLen, kIOMemoryMapperNone));
+    uint64_t *ptVa = static_cast<uint64_t *>(g_dpu.ptDesc->getBytesNoCopy());
+    if (!ptVa || !ptPa || segLen < ptBytes) {
+        native_ufs_dpu_state = 10u;
+        return;
+    }
+    memset(ptVa, 0, ptBytes);
+
+    // Page 0: L1 (4 entries for 32-bit IA, T0SZ=32).
+    //   L1[2] (0x80000000..0xBFFFFFFF) = 1 GiB 1:1 identity block covering UEFI GOP 0x9C000000!
+    //   L1[3] (0xC0000000..0xFFFFFFFF) = L2 table (Page 1).
+    uint64_t *l1 = ptVa;
+    uint64_t *l2 = ptVa + 512u;
+    const uint64_t l2Pa = ptPa + 4096ULL;
+    l1[2] = 0x80000000ULL | kDescAf | kDescShOut | kDescAttr0 | kDescBlock;
+    l1[3] = (l2Pa & kPaMask) | kDescTable;
+
+    // Page 1: L2[0..63] -> L3 pages 2..65 (covering 0xC0000000..0xC7FFFFFF = 4 x 32 MiB slots).
+    for (uint32_t i = 0; i < kNumSlots * kL3PerSlot; ++i) {
+        const uint64_t l3Pa = ptPa + static_cast<uint64_t>(2u + i) * 4096ULL;
+        l2[i] = (l3Pa & kPaMask) | kDescTable;
+    }
+    cleanRange(ptVa, ptBytes);
+
+    g_dpu.cbOff = cbOff;
+    g_dpu.origSctlr = sctlr;
+    g_dpu.ptVa = ptVa;
+    g_dpu.ptPa = ptPa;
+
+    // 3. Program CB registers ONLY (while SCTLR.M == 0), matching ArmSmmu4KContext.c on SM8250!
+    const uint32_t oas = (idr2 >> 4) & 0x7u;
+    // CB_TCR2: SEP=0b111 at bits [17:15] (UPSTREAM = no sign-ext from bit 31!), AS=16-bit (bit 4), PASize=OAS (2:0).
+    const uint32_t tcr2 = (7u << 15) | (1u << 4) | (oas & 0x7u);
+    // CB_TCR: TG1=4K (2<<30), non-coherent Outer-Shareable walk (0x2000), T0SZ=32 (4 GiB VA -> L1), EPD1=1 (bit 23).
+    const uint32_t tcr = (2u << 30) | 0x2000u | 32u | (1u << 23);
+    const uint64_t asidHi = static_cast<uint64_t>(cb) << 48;
+    wr32(cbOff + 0x10u, tcr2);
+    wr32(cbOff + 0x30u, tcr);
+    wr64(cbOff + 0x20u, (ptPa & kPaMask) | asidHi); // TTBR0 + ASID=cb
+    wr64(cbOff + 0x28u, asidHi);                    // TTBR1
+    wr32(cbOff + 0x38u, 0x0000FF44u);               // MAIR0: attr0=NC, attr1=WB
+    wr32(cbOff + 0x3Cu, 0u);                        // MAIR1
+    wr32(cbOff + 0x58u, 0xFFFFFFFFu);               // Clear stale FSR
+    __asm__ volatile("dsb sy" ::: "memory");
+    tlbiSync();
+
+    // Enable Stage-1 matching ArmSmmu4KContext.c (M=1, TRE=1, AFE=1, CFRE=1, HUPCF=1, ASIDPNE=1 -> 0x1167).
+    wr32(cbOff + 0x00u, 0x1167u);
+    __asm__ volatile("dsb sy" ::: "memory");
+    IODelay(50u);
+
+    const uint32_t fsr = rd32(cbOff + 0x58u);
+    enuma_dpu_smmu_diag[4] = rd32(cbOff + 0x00u);
+    enuma_dpu_smmu_diag[5] = fsr;
+    if ((fsr & 0xC00001FEu) != 0u) {
+        // Record FAR_LO in diag[4] and immediately roll back to M=0 bypass on any fault!
+        enuma_dpu_smmu_diag[4] = rd32(cbOff + 0x60u);
+        wr32(cbOff + 0x00u, sctlr);
+        __asm__ volatile("dsb sy" ::: "memory");
+        native_ufs_dpu_state = 0x10u | (fsr & 0x3FFu);
+        return;
+    }
+
+    g_dpu.ready = true;
+    native_ufs_dpu_state = 0x80000000u | cb;
+}
+
+extern "C" uint32_t native_ufs_dpu_map(unsigned slot, const uint64_t *pages, unsigned count)
+{
+    if (!g_dpu.ready || slot >= kNumSlots || !pages || count == 0u || count > kPagesPerSlot)
+        return 0u;
+
+    uint64_t *l3Slot = g_dpu.ptVa + (2u + slot * kL3PerSlot) * 512u;
+    for (unsigned i = 0; i < count; ++i)
+        l3Slot[i] = (pages[i] & kPaMask) | kDescAf | kDescShOut | kDescAttr0 | kDescPage;
+    if (count < kPagesPerSlot)
+        memset(l3Slot + count, 0, (kPagesPerSlot - count) * sizeof(uint64_t));
+
+    cleanRange(l3Slot, kPagesPerSlot * sizeof(uint64_t));
+    tlbiSync();
+    return kSlotIovaBase + slot * kSlotStride;
+}

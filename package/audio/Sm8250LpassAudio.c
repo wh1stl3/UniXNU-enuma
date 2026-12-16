@@ -231,6 +231,199 @@ int sm8250_pas_shutdown(const struct sm8250_pas_ops *pas, uint32_t pas_id)
 }
 
 // ---------------------------------------------------------------------------
+// TCSR Hardware Spinlock, AOSS QMP Mailbox & SMP2P Reader
+// ---------------------------------------------------------------------------
+
+int sm8250_tcsr_hwlock_try_lock(volatile uint32_t *lock_reg, unsigned tries)
+{
+    if (!lock_reg) return LPASS_ERR_PARAM;
+    unsigned limit = (tries == 0u) ? 1u : tries;
+    for (unsigned i = 0u; i < limit; ++i) {
+        mb_dsb();
+        *lock_reg = 1u;
+        mb_dsb();
+        if (*lock_reg == 1u) {
+            return LPASS_OK;
+        }
+    }
+    return LPASS_ERR_STATE;
+}
+
+void sm8250_tcsr_hwlock_unlock(volatile uint32_t *lock_reg)
+{
+    if (!lock_reg) return;
+    mb_dsb();
+    *lock_reg = 0u;
+    mb_dsb();
+}
+
+static uint32_t qmp_rd(volatile uint32_t *base, uint32_t off)
+{
+    mb_dsb();
+    return base[off / 4u];
+}
+
+static void qmp_wr(volatile uint32_t *base, uint32_t off, uint32_t val)
+{
+    mb_dsb();
+    base[off / 4u] = val;
+    mb_dsb();
+}
+
+int sm8250_qmp_send(volatile uint32_t *qmp_msgram, volatile uint32_t *ipcc_base,
+                    const char *msg, void (*delay_us)(void *, unsigned),
+                    void *delay_ctx, unsigned max_polls)
+{
+    if (!qmp_msgram || !msg) return LPASS_ERR_PARAM;
+    size_t msg_len = strlen(msg);
+    if (msg_len == 0u || msg_len >= QMP_MSG_MAX_LEN) {
+        return LPASS_ERR_PARAM;
+    }
+
+    if (qmp_rd(qmp_msgram, QMP_DESC_MAGIC_OFF) != QMP_DESC_MAGIC) {
+        return LPASS_ERR_PROTO;
+    }
+    uint32_t mbox_sz = qmp_rd(qmp_msgram, QMP_DESC_MCORE_MBOX_SIZE_OFF);
+    uint32_t mbox_off = qmp_rd(qmp_msgram, QMP_DESC_MCORE_MBOX_OFF);
+    if (mbox_off < 0x3Cu || (mbox_off & 3u) != 0u || mbox_sz < 8u ||
+        (uint64_t)mbox_off + (uint64_t)mbox_sz > SM8250_AOSS_QMP_SIZE) {
+        return LPASS_ERR_PROTO;
+    }
+
+    // Bring up mcore/ucore link & channel handshake if not already open.
+    if (qmp_rd(qmp_msgram, QMP_DESC_MCORE_LINK_STATE_OFF) != QMP_STATE_UP ||
+        qmp_rd(qmp_msgram, QMP_DESC_MCORE_LINK_ACK_OFF) != QMP_STATE_UP) {
+        qmp_wr(qmp_msgram, QMP_DESC_MCORE_LINK_STATE_OFF, QMP_STATE_UP);
+        sm8250_ipcc_ring_doorbell(ipcc_base, SM8250_IPCC_CLIENT_AOP,
+                                  SM8250_IPCC_SIGNAL_QMP);
+        unsigned wait_iters = (max_polls > 0u) ? max_polls : 1u;
+        int link_ok = 0;
+        for (unsigned i = 0u; i < wait_iters; ++i) {
+            if (qmp_rd(qmp_msgram, QMP_DESC_MCORE_LINK_ACK_OFF) == QMP_STATE_UP &&
+                qmp_rd(qmp_msgram, QMP_DESC_UCORE_LINK_STATE_OFF) == QMP_STATE_UP) {
+                link_ok = 1;
+                break;
+            }
+            if (delay_us) delay_us(delay_ctx, 100u);
+        }
+        if (!link_ok) return LPASS_ERR_STATE;
+    }
+    if (qmp_rd(qmp_msgram, QMP_DESC_UCORE_LINK_ACK_OFF) != QMP_STATE_UP) {
+        qmp_wr(qmp_msgram, QMP_DESC_UCORE_LINK_ACK_OFF, QMP_STATE_UP);
+    }
+
+    if (qmp_rd(qmp_msgram, QMP_DESC_MCORE_CH_STATE_OFF) != QMP_STATE_UP ||
+        qmp_rd(qmp_msgram, QMP_DESC_MCORE_CH_ACK_OFF) != QMP_STATE_UP) {
+        qmp_wr(qmp_msgram, QMP_DESC_MCORE_CH_STATE_OFF, QMP_STATE_UP);
+        sm8250_ipcc_ring_doorbell(ipcc_base, SM8250_IPCC_CLIENT_AOP,
+                                  SM8250_IPCC_SIGNAL_QMP);
+        unsigned wait_iters = (max_polls > 0u) ? max_polls : 1u;
+        int ch_ok = 0;
+        for (unsigned i = 0u; i < wait_iters; ++i) {
+            if (qmp_rd(qmp_msgram, QMP_DESC_MCORE_CH_ACK_OFF) == QMP_STATE_UP) {
+                ch_ok = 1;
+                break;
+            }
+            if (delay_us) delay_us(delay_ctx, 100u);
+        }
+        if (!ch_ok) return LPASS_ERR_STATE;
+    }
+    if (qmp_rd(qmp_msgram, QMP_DESC_UCORE_CH_STATE_OFF) == QMP_STATE_UP &&
+        qmp_rd(qmp_msgram, QMP_DESC_UCORE_CH_ACK_OFF) != QMP_STATE_UP) {
+        qmp_wr(qmp_msgram, QMP_DESC_UCORE_CH_ACK_OFF, QMP_STATE_UP);
+    }
+
+    uint32_t aligned_len = (uint32_t)((msg_len + 1u + 3u) & ~((size_t)3u));
+    if (aligned_len > QMP_MSG_MAX_LEN || aligned_len + 4u > mbox_sz) {
+        return LPASS_ERR_NOMEM;
+    }
+
+    // Ensure previous message was consumed by AOP (length word cleared to 0).
+    for (unsigned i = 0u; i < max_polls && qmp_rd(qmp_msgram, mbox_off) != 0u; ++i) {
+        if (delay_us) delay_us(delay_ctx, 100u);
+    }
+    if (qmp_rd(qmp_msgram, mbox_off) != 0u) {
+        return LPASS_ERR_STATE;
+    }
+
+    // Write NUL-padded payload as 32-bit LE words into mcore mailbox.
+    uint8_t padded[QMP_MSG_MAX_LEN];
+    memset(padded, 0, sizeof(padded));
+    memcpy(padded, msg, msg_len);
+    for (uint32_t off = 0u; off < aligned_len; off += 4u) {
+        qmp_wr(qmp_msgram, mbox_off + 4u + off, get_le32(&padded[off]));
+    }
+    qmp_wr(qmp_msgram, mbox_off, aligned_len);
+    sm8250_ipcc_ring_doorbell(ipcc_base, SM8250_IPCC_CLIENT_AOP,
+                              SM8250_IPCC_SIGNAL_QMP);
+
+    if (max_polls == 0u) {
+        return LPASS_OK;
+    }
+    for (unsigned i = 0u; i < max_polls; ++i) {
+        if (qmp_rd(qmp_msgram, mbox_off) == 0u) {
+            return LPASS_OK;
+        }
+        if (delay_us) delay_us(delay_ctx, 100u);
+    }
+    return LPASS_ERR_IO;
+}
+
+int sm8250_qmp_send_adsp_load_state(volatile uint32_t *qmp_msgram,
+                                    volatile uint32_t *ipcc_base,
+                                    int on, void (*delay_us)(void *, unsigned),
+                                    void *delay_ctx, unsigned max_polls)
+{
+    const char *msg = on
+        ? "{class: image, res: load_state, name: adsp, val: on}"
+        : "{class: image, res: load_state, name: adsp, val: off}";
+    return sm8250_qmp_send(qmp_msgram, ipcc_base, msg, delay_us, delay_ctx, max_polls);
+}
+
+int sm8250_smp2p_read_bits(const uint8_t *part_base, uint32_t part_size,
+                           uint16_t item_id, uint32_t *out_bits)
+{
+    if (!part_base || !out_bits || part_size < 32u) {
+        return LPASS_ERR_PARAM;
+    }
+    uint32_t item_off = 0u;
+    uint32_t item_sz = 0u;
+    int rc = sm8250_smem_find_item(part_base, (size_t)part_size, item_id,
+                                   &item_off, &item_sz);
+    if (rc != LPASS_OK) {
+        return rc;
+    }
+    if (item_sz < 20u) {
+        return LPASS_ERR_PROTO;
+    }
+    mb_dsb();
+    const uint8_t *item = part_base + item_off;
+    if (get_le32(&item[0]) != SM8250_SMP2P_MAGIC) {
+        return LPASS_ERR_PROTO;
+    }
+    uint16_t total_entries = get_le16(&item[12]);
+    uint16_t valid_entries = get_le16(&item[14]);
+    if (valid_entries > total_entries ||
+        20u + (size_t)valid_entries * 20u > (size_t)item_sz) {
+        return LPASS_ERR_PROTO;
+    }
+    if (valid_entries == 0u) {
+        *out_bits = 0u;
+        return LPASS_OK;
+    }
+    uint32_t val = get_le32(&item[20u + 16u]);
+    for (uint16_t i = 0u; i < valid_entries; ++i) {
+        const uint8_t *entry = item + 20u + (size_t)i * 20u;
+        if (strncmp((const char *)entry, "master-kernel", 16u) == 0) {
+            val = get_le32(&entry[16]);
+            break;
+        }
+    }
+    *out_bits = val;
+    return LPASS_OK;
+}
+
+// ---------------------------------------------------------------------------
 // SMEM TOC & Partition Lookup
 // ---------------------------------------------------------------------------
 
@@ -930,6 +1123,31 @@ static struct apr_pkt_hdr make_adsp_hdr(uint8_t dest_svc, uint16_t dest_port,
     return h;
 }
 
+int q6afe_build_clock_set(uint8_t *out, size_t cap, uint32_t token,
+                          uint16_t port_id, uint32_t clk_id,
+                          uint32_t freq_hz, uint32_t enable, size_t *out_len)
+{
+    if (!out || !out_len) return LPASS_ERR_PARAM;
+    // afe_port_cmd_set_param_v2 (16B) + afe_port_param_data_v2 (12B) + afe_clk_set (24B) = 52B
+    uint8_t payload[52];
+    memset(payload, 0, sizeof(payload));
+    put_le16(&payload[0], port_id);
+    put_le16(&payload[2], 36u); // payload_size (u16 at [2..3]) = 12 + 24
+    put_le32(&payload[16], AFE_MODULE_CLOCK_SET);
+    put_le32(&payload[20], AFE_PARAM_ID_CLOCK_SET);
+    put_le16(&payload[24], 24u); // param_size
+    put_le32(&payload[28], 1u);  // clk_set_minor_version = 1
+    put_le32(&payload[32], clk_id);
+    put_le32(&payload[36], freq_hz);
+    put_le32(&payload[40], Q6AFE_LPASS_CLK_ATTR_COUPLE_NO);
+    put_le32(&payload[44], 0u);  // clk_root = 0 (default)
+    put_le32(&payload[48], enable ? 1u : 0u);
+
+    struct apr_pkt_hdr hdr = make_adsp_hdr(APR_SVC_ADSP_AFE, 0u, 0u,
+                                           token, AFE_PORT_CMD_SET_PARAM_V2);
+    return apr_encode_packet(out, cap, &hdr, payload, sizeof(payload), out_len);
+}
+
 int q6afe_build_tdm_set_param(uint8_t *out, size_t cap, uint32_t token,
                               const struct q6afe_tdm_cfg *cfg, size_t *out_len)
 {
@@ -1236,7 +1454,15 @@ int sm8250_lpass_audio_start_tdm(struct sm8250_lpass_audio *ctx,
 
     uint8_t pkt[128];
     size_t len = 0;
-    int rc = q6afe_build_tdm_set_param(pkt, sizeof(pkt), ctx->next_token++, cfg, &len);
+    const uint32_t bclk_hz = cfg->sample_rate * (uint32_t)cfg->num_channels * (uint32_t)cfg->slot_width;
+    int rc = q6afe_build_clock_set(pkt, sizeof(pkt), ctx->next_token++,
+                                   cfg->port_id, Q6AFE_LPASS_CLK_ID_TER_TDM_IBIT,
+                                   bclk_hz, 1u, &len);
+    if (rc != LPASS_OK) return rc;
+    rc = send_apr_and_notify(ctx, pkt, len);
+    if (rc != LPASS_OK) return rc;
+
+    rc = q6afe_build_tdm_set_param(pkt, sizeof(pkt), ctx->next_token++, cfg, &len);
     if (rc != LPASS_OK) return rc;
     rc = send_apr_and_notify(ctx, pkt, len);
     if (rc != LPASS_OK) return rc;
@@ -1313,6 +1539,28 @@ int sm8250_lpass_audio_open_and_run_pcm(struct sm8250_lpass_audio *ctx,
     rc = send_apr_and_notify(ctx, pkt, len);
     if (rc != LPASS_OK) return rc;
 
+    // Poll for ADM_CMDRSP_DEVICE_OPEN_V5 so adm_copp_id is populated from ADSP before matrix routing.
+    if (ctx->ops && ctx->ops->recv_apr) {
+        uint8_t rx[128];
+        int got_adm_rsp = 0;
+        for (unsigned i = 0u; i < 40u && !got_adm_rsp; ++i) {
+            size_t rx_len = 0u;
+            int rrc = ctx->ops->recv_apr(ctx->ops->ctx, rx, sizeof(rx), &rx_len);
+            if (rrc == LPASS_OK && rx_len > 0u) {
+                struct apr_pkt_hdr rx_hdr;
+                int is_adm_open = (apr_decode_header(rx, rx_len, &rx_hdr) == LPASS_OK &&
+                                   rx_hdr.opcode == ADM_CMDRSP_DEVICE_OPEN_V5);
+                int hrc = sm8250_lpass_audio_handle_apr_rx(ctx, rx, rx_len);
+                if (is_adm_open) {
+                    if (hrc != LPASS_OK) return hrc;
+                    got_adm_rsp = 1;
+                }
+            } else if (ctx->ops->delay_us) {
+                ctx->ops->delay_us(ctx->ops->ctx, 500u);
+            }
+        }
+    }
+
     rc = q6adm_build_matrix_map_routings_v5(pkt, sizeof(pkt), ctx->next_token++,
                                             ctx->asm_session_id, ctx->adm_copp_id, &len);
     if (rc != LPASS_OK) return rc;
@@ -1372,8 +1620,11 @@ int sm8250_lpass_audio_handle_apr_rx(struct sm8250_lpass_audio *ctx,
     if (hdr.opcode == ADM_CMDRSP_DEVICE_OPEN_V5 && plen >= 6u) {
         uint32_t status = get_le32(&payload[0]);
         ctx->last_rsp_status = status;
-        ctx->adm_copp_id = get_le16(&payload[4]);
-        return (status == 0u) ? LPASS_OK : LPASS_ERR_IO;
+        if (status == 0u) {
+            ctx->adm_copp_id = get_le16(&payload[4]);
+            return LPASS_OK;
+        }
+        return LPASS_ERR_IO;
     }
     if (hdr.opcode == ASM_DATA_EVENT_WRITE_DONE_V2 && plen >= 16u) {
         uint32_t status = get_le32(&payload[12]);
@@ -1454,5 +1705,86 @@ int enuma_audio_generate_test_tone_s16(int16_t *pcm_out, size_t frames,
         }
         phase += phase_step;
     }
+    return LPASS_OK;
+}
+
+static void clean_dma_range(const void *addr, size_t len)
+{
+#ifdef __aarch64__
+    if (addr && len > 0u) {
+        uint64_t ctr = 0;
+        __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+        size_t line = (size_t)4u << ((ctr >> 16) & 15u);
+        uintptr_t p = (uintptr_t)addr & ~(uintptr_t)(line - 1u);
+        uintptr_t end = (uintptr_t)addr + len;
+        for (; p < end; p += line) {
+            __asm__ volatile("dc cvac, %0" :: "r"(p) : "memory");
+        }
+    }
+#else
+    (void)addr;
+    (void)len;
+#endif
+    mb_dsb();
+}
+
+void sm8250_audio_stereo_to_tdm8(const int16_t *stereo_in, int16_t *tdm8_out,
+                                 uint32_t frames, int muted)
+{
+    if (!tdm8_out || frames == 0u) {
+        return;
+    }
+    if (muted != 0 || !stereo_in) {
+        memset(tdm8_out, 0, (size_t)frames * 8u * sizeof(int16_t));
+        return;
+    }
+    for (uint32_t f = 0u; f < frames; ++f) {
+        int16_t l = stereo_in[(size_t)f * 2u + 0u];
+        int16_t r = stereo_in[(size_t)f * 2u + 1u];
+        int16_t *dst = tdm8_out + (size_t)f * 8u;
+        dst[0] = l;
+        dst[1] = l;
+        dst[2] = l;
+        dst[3] = l;
+        dst[4] = r;
+        dst[5] = r;
+        dst[6] = r;
+        dst[7] = r;
+    }
+}
+
+int sm8250_lpass_stream_write_tdm8(struct sm8250_lpass_audio *lpass,
+                                   const int16_t *tdm8_pcm,
+                                   uint32_t frames,
+                                   uint32_t period_idx)
+{
+    if (!lpass || !tdm8_pcm || frames == 0u) {
+        return LPASS_ERR_PARAM;
+    }
+    if (lpass->state < LPASS_STATE_ASM_RUNNING ||
+        lpass->mem_map_handle == 0u ||
+        !lpass->pcm_dma_va || lpass->pcm_dma_phys == 0ULL ||
+        lpass->pcm_dma_size < 2u) {
+        return LPASS_ERR_STATE;
+    }
+
+    uint64_t byte_len = (uint64_t)frames * 8u * (uint64_t)sizeof(int16_t);
+    uint32_t half_size = lpass->pcm_dma_size / 2u;
+    if (byte_len > (uint64_t)half_size) {
+        return LPASS_ERR_NOMEM;
+    }
+
+    uint32_t offset = (period_idx & 1u) ? half_size : 0u;
+    uint8_t *dst = lpass->pcm_dma_va + offset;
+    memcpy(dst, tdm8_pcm, (size_t)byte_len);
+    clean_dma_range(dst, (size_t)byte_len);
+
+    int rc = sm8250_lpass_audio_submit_pcm(lpass,
+                                           lpass->pcm_dma_phys + (uint64_t)offset,
+                                           (uint32_t)byte_len);
+    if (rc != LPASS_OK) {
+        return rc;
+    }
+    lpass->pcm_periods_sent++;
     return LPASS_OK;
 }

@@ -19,11 +19,23 @@ import tempfile
 DEVICE = Path(__file__).resolve().parents[2]
 PROFILE = DEVICE / "profiles/enuma/profile.json"
 ENVIRONMENT = DEVICE / "profiles/enuma/environment.json"
+DIAG_LEVEL_NODES = (
+    "arkv-objects",
+    "display-binding",
+    "mach-msg-object",
+    "ipc-object",
+    "kdebug-object",
+    "kern-exit-object",
+    "vm-fault-object",
+    "payload",
+)
 
 
-def prepare_profile(profile, directory, seed):
+def prepare_profile(profile, directory, seed, diag_level=None):
     if len(seed) != 256:
         raise ValueError("ADT random seed must contain 256 bytes")
+    if diag_level is not None and diag_level not in (0, 1, 2):
+        raise ValueError("diag_level must be 0, 1, or 2")
     source = profile.read_bytes()
     config = json.loads(source)
     config["root"] = str((profile.parent / config["root"]).resolve())
@@ -36,6 +48,15 @@ def prepare_profile(profile, directory, seed):
     node["inputs"].append({"path": str(random_file), "sha256": random_sha256, "kind": "external"})
     node["command"].extend(["--adt-random-file", str(random_file),
                             "--adt-random-sha256", random_sha256])
+    if diag_level is not None:
+        for name in DIAG_LEVEL_NODES:
+            if name in config["nodes"]:
+                cmd = list(config["nodes"][name]["command"])
+                if "--diag-level" in cmd:
+                    cmd[cmd.index("--diag-level") + 1] = str(diag_level)
+                else:
+                    cmd.extend(["--diag-level", str(diag_level)])
+                config["nodes"][name]["command"] = cmd
     generated = directory / "profile.json"
     with generated.open("x", encoding="utf-8") as stream:
         json.dump(config, stream, indent=2)
@@ -78,9 +99,13 @@ def main():
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--keep-work", action="store_true")
     parser.add_argument("--why-rebuild", action="store_true")
+    parser.add_argument("--diag-level", type=int, choices=(0, 1, 2), default=0)
+    parser.add_argument("--perf", action="store_true", help="Shorthand for --diag-level 0 (default)")
+    parser.add_argument("--debug-banner", action="store_true", help="Shorthand for --diag-level 2 (re-enable live banner & hooks)")
     args = parser.parse_args()
+    diag_level = 2 if args.debug_banner else (0 if args.perf else args.diag_level)
     directory = Path(tempfile.mkdtemp(prefix="enuma-adt-input-", dir=DEVICE / ".cache"))
-    profile = prepare_profile(PROFILE, directory, os.urandom(256))
+    profile = prepare_profile(PROFILE, directory, os.urandom(256), diag_level=diag_level)
     print(f"generated profile: {profile}", file=sys.stderr, flush=True)
     command = [sys.executable, "-B", "-m", "bk", "build", "--profile", str(profile),
                "--environment", str(args.environment), "--to", args.to, "--cache", args.cache,

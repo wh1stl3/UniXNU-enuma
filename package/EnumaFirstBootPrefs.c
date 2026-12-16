@@ -1,0 +1,239 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Dedicated pre-launchd persistent Data volume preparation for enuma:
+//   1. Ensures LaunchServices / MobileContainerManager directory hierarchy exists with proper owners.
+//   2. Ensures skip-setup XML preference plists exist (replacing MC_CLOUD_UI_TEXT_FIXUP without
+//      requiring data.dbr re-seeding or volume reset).
+// Called once after persistent UFS Data volume mounts and before PID 1 execs launchd.
+#include <sys/param.h>
+#include <sys/systm.h>
+#include <sys/proc.h>
+#include <sys/sysproto.h>
+#include <sys/fcntl.h>
+#include <sys/stat.h>
+
+static void
+enuma_ensure_ls_dirs(proc_t p, uint64_t scratch)
+{
+    static const struct {
+        const char *path;
+        uid_t uid;
+        gid_t gid;
+    } ls_dirs[] = {
+        {"/private/var/containers", 0, 0},
+        {"/private/var/containers/Bundle", 0, 0},
+        {"/private/var/containers/Bundle/Application", 0, 0},
+        {"/private/var/containers/Data", 0, 0},
+        {"/private/var/containers/Data/Application", 0, 0},
+        {"/private/var/containers/Data/PluginKitPlugin", 0, 0},
+        {"/private/var/containers/Data/InternalDaemon", 0, 0},
+        {"/private/var/containers/Data/Temp", 0, 0},
+        {"/private/var/containers/Shared", 0, 0},
+        {"/private/var/containers/Shared/SystemGroup", 0, 0},
+        {"/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache", 0, 0},
+        {"/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache/Library", 0, 0},
+        {"/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache/Library/Caches", 0, 0},
+        {"/private/var/mobile/Containers", 501, 501},
+        {"/private/var/mobile/Containers/Data", 501, 501},
+        {"/private/var/mobile/Containers/Data/Application", 501, 501},
+        {"/private/var/mobile/Containers/Data/PluginKitPlugin", 501, 501},
+        {"/private/var/mobile/Containers/Data/InternalDaemon", 501, 501},
+        {"/private/var/mobile/Containers/Shared", 501, 501},
+        {"/private/var/mobile/Containers/Shared/AppGroup", 501, 501},
+        {"/private/var/mobile/Library/Caches", 501, 501},
+        {"/private/var/mobile/Library/Caches/com.apple.LaunchServices", 501, 501},
+        {"/private/var/mobile/Library/Caches/com.apple.IconsCache", 501, 501},
+    };
+    unsigned created = 0, existed = 0, failed = 0;
+
+    for (size_t i = 0; i < sizeof(ls_dirs) / sizeof(ls_dirs[0]); ++i) {
+        const char *dir = ls_dirs[i].path;
+        size_t len = strlen(dir) + 1;
+        int32_t result = 0;
+        int error = copyout(dir, scratch, len);
+        if (error) {
+            ++failed;
+            continue;
+        }
+        struct mkdir_args md = {.path = scratch, .mode = 0755};
+        error = mkdir(p, &md, &result);
+        if (error == EEXIST) {
+            ++existed;
+            continue;
+        }
+        if (error) {
+            ++failed;
+            continue;
+        }
+        struct open_args op = {.path = scratch, .flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW, .mode = 0};
+        error = open(p, &op, &result);
+        if (error) {
+            ++failed;
+            continue;
+        }
+        int fd = result;
+        struct fchown_args owner = {.fd = fd, .uid = ls_dirs[i].uid, .gid = ls_dirs[i].gid};
+        struct fchmod_args mode = {.fd = fd, .mode = 0755};
+        int chown_err = fchown(p, &owner, &result);
+        int chmod_err = fchmod(p, &mode, &result);
+        struct close_args cl = {.fd = fd};
+        int close_err = sys_close(p, &cl, &result);
+        if (chown_err || chmod_err || close_err) {
+            ++failed;
+            continue;
+        }
+        ++created;
+    }
+    printf("enuma ls dirs: created=%u existed=%u failed=%u\n", created, existed, failed);
+}
+
+static void
+enuma_ensure_skip_setup_plists(proc_t p, uint64_t scratch)
+{
+    static const char *const dirs[] = {
+        "/private/var/mobile",
+        "/private/var/mobile/Library",
+        "/private/var/mobile/Library/Preferences",
+    };
+    for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); ++i) {
+        int32_t res = 0;
+        if (copyout(dirs[i], scratch, strlen(dirs[i]) + 1))
+            continue;
+        struct mkdir_args md = {.path = scratch, .mode = 0755};
+        if (mkdir(p, &md, &res) == 0) {
+            struct open_args op = {.path = scratch, .flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW, .mode = 0};
+            if (open(p, &op, &res) == 0) {
+                int fd = res;
+                struct fchown_args ow = {.fd = fd, .uid = 501, .gid = 501};
+                struct fchmod_args ch = {.fd = fd, .mode = 0755};
+                (void)fchown(p, &ow, &res);
+                (void)fchmod(p, &ch, &res);
+                struct close_args cl = {.fd = fd};
+                (void)sys_close(p, &cl, &res);
+            }
+        }
+    }
+
+    static const struct {
+        const char *path;
+        const char *body;
+        int overwrite;
+    } plists[] = {
+        {
+            "/private/var/mobile/Library/Preferences/com.apple.managedconfiguration.notbackedup.plist",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+            "<plist version=\"1.0\"><dict>"
+            "<key>LockdownActivationIndicatesCloudConfigurationAvailable</key><false/>"
+            "</dict></plist>\n",
+            1,
+        },
+        {
+            "/private/var/mobile/Library/Preferences/com.apple.springboard.plist",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+            "<plist version=\"1.0\"><dict>"
+            "<key>MCForceShowCloudConfigurationUI</key><false/>"
+            "<key>BKNoWatchdogs</key><true/>"
+            "</dict></plist>\n",
+            0,
+        },
+        {
+            "/private/var/mobile/Library/Preferences/com.apple.purplebuddy.plist",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+            "<plist version=\"1.0\"><dict>"
+            "<key>SetupDone</key><true/>"
+            "<key>SetupFinishedAllSteps</key><true/>"
+            "<key>SetupVersion</key><integer>11</integer>"
+            "<key>daemonizeNeedsToRun</key><false/>"
+            "</dict></plist>\n",
+            0,
+        },
+        {
+            "/private/var/mobile/Library/Preferences/com.apple.purplebuddy.notbackedup.plist",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+            "<plist version=\"1.0\"><dict>"
+            "<key>ShouldRunDiagnosticsMiniBuddy</key><false/>"
+            "<key>ShouldRunHSA2MiniBuddy</key><false/>"
+            "<key>ShouldRunKeychainSyncMiniBuddy</key><false/>"
+            "<key>ShouldRunMesaMiniBuddy</key><false/>"
+            "<key>ShouldRunPaymentMiniBuddy</key><false/>"
+            "<key>ShouldRunStandardMiniBuddy</key><false/>"
+            "<key>SilentICDPUpgrade</key><false/>"
+            "</dict></plist>\n",
+            0,
+        },
+        {
+            "/private/var/mobile/Library/Preferences/com.apple.migration.plist",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+            "<plist version=\"1.0\"><dict>"
+            "<key>LastSystemVersion</key><string>21H461</string>"
+            "<key>DMUserDataDisposition</key><dict>"
+            "<key>SyntheticDidUpgrade</key><false/>"
+            "<key>buildVersion</key><string>21H461</string>"
+            "</dict></dict></plist>\n",
+            0,
+        },
+    };
+
+    unsigned written_n = 0, existed_n = 0, failed_n = 0;
+    for (size_t i = 0; i < sizeof(plists) / sizeof(plists[0]); ++i) {
+        int32_t res = 0;
+        if (copyout(plists[i].path, scratch, strlen(plists[i].path) + 1)) {
+            ++failed_n;
+            continue;
+        }
+        int flags = O_WRONLY | O_CREAT | O_NOFOLLOW | (plists[i].overwrite ? O_TRUNC : O_EXCL);
+        struct open_args op = {.path = scratch, .flags = flags, .mode = 0600};
+        int err = open(p, &op, &res);
+        if (err == EEXIST) {
+            ++existed_n;
+            continue;
+        }
+        if (err) {
+            ++failed_n;
+            continue;
+        }
+        int fd = res;
+        size_t total = strlen(plists[i].body);
+        int werr = 0;
+        for (size_t sent = 0; sent < total;) {
+            size_t piece = MIN(total - sent, (size_t)0x1f0);
+            if ((werr = copyout(plists[i].body + sent, scratch + 0x200, piece)))
+                break;
+            struct write_args wr = {.fd = fd, .cbuf = scratch + 0x200, .nbyte = piece};
+            user_ssize_t nwr = 0;
+            if ((werr = write(p, &wr, &nwr)) || nwr != (user_ssize_t)piece) {
+                if (!werr) werr = EIO;
+                break;
+            }
+            sent += piece;
+        }
+        struct fchown_args ow = {.fd = fd, .uid = 501, .gid = 501};
+        struct fchmod_args ch = {.fd = fd, .mode = 0600};
+        struct fsync_args sy = {.fd = fd};
+        struct close_args cl = {.fd = fd};
+        if (!werr) {
+            (void)fchown(p, &ow, &res);
+            (void)fchmod(p, &ch, &res);
+            (void)fsync(p, &sy, &res);
+            ++written_n;
+        } else {
+            ++failed_n;
+        }
+        (void)sys_close(p, &cl, &res);
+    }
+    printf("enuma skip-setup plists: written=%u existed=%u failed=%u\n", written_n, existed_n, failed_n);
+}
+
+void enuma_first_boot_prefs_prepare(void *process, uint64_t scratch);
+
+void
+enuma_first_boot_prefs_prepare(void *process, uint64_t scratch)
+{
+    proc_t p = process;
+    enuma_ensure_ls_dirs(p, scratch);
+    enuma_ensure_skip_setup_plists(p, scratch);
+}

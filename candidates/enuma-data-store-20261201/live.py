@@ -190,6 +190,18 @@ def stage_ram(text, one):
     }
   };
 """)
+    text = one(text, "        native_data_persist_header = static_cast<uint32_t>(overlay.header);\n",
+               """        if (result == persist::Open::Kept && mode == 2 && !ops.failed) {
+          uint32_t autoInit = 0;
+          PE_parse_boot_argn("sheng-data-auto-init", &autoInit, sizeof(autoInit));
+          if ((autoInit >= 1 && overlay.header == 1) || (autoInit == 2 && overlay.header == 3)) {
+            IOLog("NativeRamBlock: auto-initializing persistent store (header=%d, mode=%u)\\n",
+                  overlay.header, autoInit);
+            result = overlay.open(ops, pages, seedHash, false, overlayBits, true);
+          }
+        }
+        native_data_persist_header = static_cast<uint32_t>(overlay.header);
+""")
     text = one(text, "            NativeRamBlock *self;\n",
                "            NativeRamBlock *self;\n            unsigned failure = DS_FMT;\n")
     text = one(text, "                if (!fresh) return false;\n",

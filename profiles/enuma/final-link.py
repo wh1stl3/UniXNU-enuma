@@ -15,7 +15,8 @@ SPEC = importlib.util.spec_from_file_location(
 bootstrap = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(bootstrap)
 EXTERNAL_GROUPS = ("cc", "firehose", "corecrypto", "arm", "support", "pthread",
-                   "mockfs", "verified", "board", "pmgr", "display", "hid")
+                   "mockfs", "verified", "board", "pmgr", "display", "hid",
+                   "gpu", "board_drivers")
 
 
 def command(args, root, filelist):
@@ -43,6 +44,8 @@ def command(args, root, filelist):
         force(named(args.support, "libAppleKeyStoreState.a")),
         force(named(args.board, "libEnumaBootWatchdogPolicy.a")),
         force(named(args.hid, "libShengHidInputStandin.a")),
+        force(named(args.gpu, "libEnumaGpu.a")),
+        force(named(args.board_drivers, "libEnumaBoardDrivers.a")),
     ]
 
 
@@ -78,7 +81,7 @@ def main():
     for name, count in (("xnu", 3), ("ordered", 3), ("support", 28), ("cc", 2),
                         ("firehose", 4), ("corecrypto", 4), ("arm", 8), ("pthread", 2),
                         ("mockfs", 5), ("verified", 2), ("board", 4), ("pmgr", 3),
-                        ("display", 3), ("hid", 3)):
+                        ("display", 3), ("hid", 3), ("gpu", 2), ("board-drivers", 1)):
         parser.add_argument("--" + name, required=True, type=Path, nargs=count)
     args = parser.parse_args()
     try:

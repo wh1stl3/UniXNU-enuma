@@ -3,6 +3,7 @@
 // Connects QcomGeniSpi (spi@990000) + Nvt36523 protocol to NativeHidInput.cpp.
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
+#include <kern/clock.h>
 #include <kern/thread.h>
 #include <stdint.h>
 #include <string.h>
@@ -41,6 +42,7 @@ volatile int native_touch_xs[12] = {};
 volatile int native_touch_ys[12] = {};
 volatile int native_touch_ids[12] = {};
 volatile uint32_t enuma_touch_diag[6] = {};
+volatile uint64_t enuma_last_touch_ns = 0ULL;
 }
 
 static void (*g_touch_sink)(void *) = nullptr;
@@ -100,6 +102,12 @@ static void publish_contacts(const struct nvt36523_contact *contacts, unsigned c
     native_touch_count = count;
     __asm__ volatile("dmb ish" ::: "memory");
     native_touch_seq = seq + 2;
+    {
+        uint64_t ticks = 0ULL, ns = 0ULL;
+        clock_get_uptime(&ticks);
+        absolutetime_to_nanoseconds(ticks, &ns);
+        __atomic_store_n(&enuma_last_touch_ns, ns, __ATOMIC_RELEASE);
+    }
     enuma_touch_diag[4] = enuma_touch_diag[4] + 1u;
     enuma_touch_diag[5] = count > 0
         ? ((static_cast<uint32_t>(contacts[0].x) << 16) |

@@ -26,8 +26,10 @@ def replace_once(text, old, new):
     return text.replace(old, new, 1)
 
 
-def stage(text):
+def stage(text, diag_level=2):
     anchor = 'static TUNABLE(bool, enforce_strict_reply, "ipc_strict_reply", false);'
+    if diag_level == 0:
+        return replace_once(text, anchor, anchor + '\nvoid enuma_tx_dump(void);\nvoid enuma_tx_dump(void) {}\n')
     text = replace_once(text, anchor, anchor + '\n#include "EnumaTxPeer58.inc"')
     anchor = ("\tipc_voucher_send_preprocessing(kmsg);\n\n"
               "\tport = hdr->msgh_remote_port;\n\tassert(IP_VALID(port));\n"
@@ -75,13 +77,13 @@ def command(headers, source, output):
     return cwd, argv
 
 
-def build(headers, output):
+def build(headers, output, diag_level=2):
     core = load("enuma_core_node", DEVICE / "scripts/enuma-core-node-20261202.py")
     output.mkdir()
     header_dir = output / "headers"
     core.unpack_headers(headers, header_dir)
     source = output / "ipc_kmsg.c"
-    source.write_text(stage(SOURCE.read_text()))
+    source.write_text(stage(SOURCE.read_text(), diag_level=diag_level))
     shutil.copyfile(INCLUDE, output / INCLUDE.name)
     cwd, argv = command(header_dir, source, output / "ipc_kmsg.o")
     env = dict(os.environ)
@@ -97,8 +99,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--headers", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--diag-level", type=int, choices=(0, 1, 2), default=2)
     args = parser.parse_args()
-    build(args.headers.resolve(), args.output.resolve())
+    build(args.headers.resolve(), args.output.resolve(), diag_level=args.diag_level)
 
 
 if __name__ == "__main__":

@@ -34,6 +34,19 @@ _Static_assert(QCA6390_PCIE_REMAP_ENABLE == 0x40000000u, "BAR0 remap enable must
 _Static_assert(QCA6390_CE_SOC_BASE == 0x01B80000u, "QCA6390 CE SoC base must be 0x01B80000");
 _Static_assert(WMI_INIT_CMDID == 0x0001u, "WMI_INIT_CMDID must be 0x0001");
 _Static_assert(WMI_START_SCAN_CMDID == 0x3000u, "WMI_START_SCAN_CMDID must be 0x3000");
+_Static_assert(WMI_MGMT_RX_EVENTID == 0x4001u, "WMI_MGMT_RX_EVENTID must be 0x4001");
+_Static_assert(WMI_VDEV_CREATE_CMDID == 0x5001u, "WMI_VDEV_CREATE_CMDID must be 0x5001");
+_Static_assert(WMI_VDEV_START_REQUEST_CMDID == 0x5003u, "WMI_VDEV_START_REQUEST_CMDID must be 0x5003");
+_Static_assert(WMI_VDEV_UP_CMDID == 0x5005u, "WMI_VDEV_UP_CMDID must be 0x5005");
+_Static_assert(WMI_VDEV_DOWN_CMDID == 0x5007u, "WMI_VDEV_DOWN_CMDID must be 0x5007");
+_Static_assert(WMI_VDEV_INSTALL_KEY_CMDID == 0x5008u, "WMI_VDEV_INSTALL_KEY_CMDID must be 0x5008");
+_Static_assert(WMI_PEER_CREATE_CMDID == 0x6001u, "WMI_PEER_CREATE_CMDID must be 0x6001");
+_Static_assert(WMI_PEER_DELETE_CMDID == 0x6002u, "WMI_PEER_DELETE_CMDID must be 0x6002");
+_Static_assert(WMI_PEER_ASSOC_CMDID == 0x600Cu, "WMI_PEER_ASSOC_CMDID must be 0x600C");
+_Static_assert(QCA6390_SCAN_CACHE_MAX == 32u, "QCA6390_SCAN_CACHE_MAX must be 32");
+_Static_assert(QCA6390_DP_TX_RING_SIZE == 64u, "QCA6390_DP_TX_RING_SIZE must be 64");
+_Static_assert(QCA6390_DP_RX_RING_SIZE == 64u, "QCA6390_DP_RX_RING_SIZE must be 64");
+_Static_assert(QCA6390_DP_BUF_SIZE == 2048u, "QCA6390_DP_BUF_SIZE must be 2048");
 _Static_assert(SM8250_RSC_TCS_IRQ_CLR == 0x0008u, "RSC_TCS_IRQ_CLR must be 0x08");
 _Static_assert(SM8250_RSC_TCS_STATUS == 0x0018u, "RSC_TCS_STATUS must be 0x18");
 _Static_assert(SM8250_RSC_TCS_CMD_EN == 0x001Cu, "RSC_TCS_CMD_EN must be 0x1C");
@@ -44,7 +57,7 @@ _Static_assert(SM8250_PCIE0_INTA_SPI == 0x0095u, "PCIE0_INTA_SPI must be 0x95");
 _Static_assert(SM8250_PCIE0_INTD_SPI == 0x0098u, "PCIE0_INTD_SPI must be 0x98");
 
 struct mock_pcie_hw {
-    uint32_t parf[0x1100 / 4];
+    uint32_t parf[0x3000 / 4];
     uint32_t phy[0x1000 / 4];
     uint32_t dm_core[0x1000 / 4];
     uint32_t elbi[0x100 / 4];
@@ -200,10 +213,11 @@ static void mock_pcie_wr32(void *ctx, enum sm8250_pcie_space space, uint32_t off
         } else {
             hw->rsc[off / 4u] = val;
         }
-        if (off == SM8250_RSC_TCS_OFFSET + SM8250_RSC_TCS_CMD_EN) {
+        if (off == SM8250_RSC_TCS_OFFSET + SM8250_RSC_TCS_CMD_EN && val != 0u) {
             hw->last_rsc_cmd_en = val;
         }
-        if (off == SM8250_RSC_TCS_OFFSET + SM8250_RSC_TCS_CTRL && (val & 1u)) {
+        if (off == SM8250_RSC_TCS_OFFSET + SM8250_RSC_TCS_CTRL && (val & (1u << 24))) {
+            assert((hw->rsc[(SM8250_RSC_TCS_OFFSET + SM8250_RSC_TCS_IRQ_EN) / 4u] & 1u) != 0u);
             hw->last_rsc_cmd0_addr = hw->rsc[(SM8250_RSC_TCS_OFFSET + SM8250_RSC_TCS_CMD0_ADDR) / 4u];
             hw->last_rsc_cmd1_addr = hw->rsc[(SM8250_RSC_TCS_OFFSET + SM8250_RSC_TCS_CMD0_ADDR + SM8250_RSC_TCS_CMD_STRIDE) / 4u];
             hw->rsc[(SM8250_RSC_TCS_OFFSET + SM8250_RSC_TCS_IRQ_STS) / 4u] = 1u;
@@ -352,14 +366,14 @@ static void test_cmd_db_and_vrm_rails(void) {
     memset(&pcie, 0, sizeof(pcie));
     pcie.ops = &ops;
 
-    // Construct a minimal cmd-db with 1 VRM slave containing smpa6, smpa4, smpa5, smpc8, smpf2.
+    // Construct a minimal cmd-db with 1 VRM slave containing ldoa5, ldoa9, smpa6, smpa4, smpa5, smpc8 (smpf2 absent -> optional).
     uint8_t db[512];
     memset(db, 0, sizeof(db));
     db[4] = 0xDB; db[5] = 0x30; db[6] = 0x03; db[7] = 0x0C; // magic 0x0c0330db
     db[8] = 3; // slv_id = 3 (VRM)
-    db[14] = 5; // cnt = 5
-    const char *names[5] = { "smpa6", "smpa4", "smpa5", "smpc8", "smpf2" };
-    for (unsigned i = 0; i < 5u; ++i) {
+    db[14] = 6; // cnt = 6
+    const char *names[6] = { "ldoa5", "ldoa9", "smpa6", "smpa4", "smpa5", "smpc8" };
+    for (unsigned i = 0; i < 6u; ++i) {
         uint8_t *ent = db + 144u + i * 24u;
         memcpy(ent, names[i], strlen(names[i]));
         uint32_t addr = 0x00030000u + i * 0x100u;
@@ -381,7 +395,7 @@ static void test_cmd_db_and_vrm_rails(void) {
 
     hw->rsc_votes = 0;
     assert(sm8250_wlan_power_rails_enable(&pcie, db, sizeof(db), 1) == SM8250_PCIE_OK);
-    assert(hw->rsc_votes == 5);
+    assert(hw->rsc_votes == 6);
     assert(sm8250_wlan_power_rails_enable(&pcie, db, 10u, 1) == SM8250_PCIE_ERR_PARAM);
 
     free(hw);
@@ -454,7 +468,10 @@ struct mock_qca_hw {
     uint32_t ce_hp_writes;
     uint32_t remap_ctrl;
     uint32_t ipcr_chdb_writes;
+    uint32_t ipcr_in_chdb_writes;
+    uint64_t last_ipcr_in_chdb_val;
     uint32_t erdb0_writes;
+    uint32_t erdb1_writes;
     uint64_t last_erdb0_val;
     struct qca6390_wifi *dev_ref;
 };
@@ -506,18 +523,25 @@ static void mock_bar0_wr32(void *ctx, uint32_t off, uint32_t val) {
     } else if (off == mhi + MHI_CRDB_LOWER_OFF && hw->dev_ref && hw->dev_ref->ctrl_seg.cpu) {
         // Simulate MHI Command completion in Event Ring 0: device advances ectxt[0].rp!
         struct mhi_event_ctxt *ectxt =
-            &((struct mhi_event_ctxt *)((uint8_t *)hw->dev_ref->ctrl_seg.cpu + 0x0800u))[0];
+            &((struct mhi_event_ctxt *)((uint8_t *)hw->dev_ref->ctrl_seg.cpu + 0x2000u))[0];
         struct mhi_ring_elem *ev0 =
-            (struct mhi_ring_elem *)((uint8_t *)hw->dev_ref->ctrl_seg.cpu + 0x0C00u);
-        ev0[0].ptr = 0u;
-        ev0[0].dword[0] = 0u;
-        ev0[0].dword[1] = (1u << 24);
-        ectxt->rp = ectxt->rbase + sizeof(struct mhi_ring_elem);
+            (struct mhi_ring_elem *)((uint8_t *)hw->dev_ref->ctrl_seg.cpu + 0x3200u);
+        uint32_t cur_idx = (uint32_t)((ectxt->rp - ectxt->rbase) / sizeof(struct mhi_ring_elem));
+        ev0[cur_idx].ptr = 0u;
+        ev0[cur_idx].dword[0] = 0u;
+        ev0[cur_idx].dword[1] = (1u << 24);
+        uint32_t next_idx = (cur_idx + 1u) % QCA6390_MHI_RING_ELEMENTS;
+        ectxt->rp = ectxt->rbase + (uint64_t)next_idx * sizeof(struct mhi_ring_elem);
     } else if (off == erdb) {
         hw->erdb0_writes++;
         hw->last_erdb0_val = (uint64_t)val | ((uint64_t)hw->bar0[(erdb + 4u) / 4u] << 32);
+    } else if (off == erdb + 8u) {
+        hw->erdb1_writes++;
     } else if (off == chdb + MHI_CHAN_IPCR_OUT * 8u) {
         hw->ipcr_chdb_writes++;
+    } else if (off == chdb + MHI_CHAN_IPCR_IN * 8u) {
+        hw->ipcr_in_chdb_writes++;
+        hw->last_ipcr_in_chdb_val = (uint64_t)val | ((uint64_t)hw->bar0[(off + 4u) / 4u] << 32);
     }
 }
 
@@ -639,7 +663,7 @@ static void test_mhi_remap_ce_htc_wmi(void) {
     // Verify CRCBAP points to 64B mhi_cmd_ctxt at +0x880 and MHICTRLBASE/MHIDATABASE are disjoint.
     uint64_t crcbap = (uint64_t)hw->bar0[MHI_CRCBAP_LOWER_OFF / 4u] |
                       ((uint64_t)hw->bar0[MHI_CRCBAP_HIGHER_OFF / 4u] << 32);
-    assert(crcbap == dev.ctrl_seg.iova + 0x0880u);
+    assert(crcbap == dev.ctrl_seg.iova + 0x2100u);
     uint64_t ctrl_base = (uint64_t)hw->bar0[MHI_CTRLBASE_LOWER_OFF / 4u] |
                          ((uint64_t)hw->bar0[MHI_CTRLBASE_HIGHER_OFF / 4u] << 32);
     uint64_t ctrl_limit = (uint64_t)hw->bar0[MHI_CTRLLIMIT_LOWER_OFF / 4u] |
@@ -656,10 +680,10 @@ static void test_mhi_remap_ce_htc_wmi(void) {
     assert(qca6390_mhi_start_channel(&dev, MHI_CHAN_IPCR_OUT) == QCA6390_OK);
     // Verify START_CHAN command code == 18 and ERDB was rung with updated host WP (rbase + 0 after wrapping).
     const struct mhi_ring_elem *cmd_ring =
-        (const struct mhi_ring_elem *)((const uint8_t *)dev.ctrl_seg.cpu + 0x0900u);
+        (const struct mhi_ring_elem *)((const uint8_t *)dev.ctrl_seg.cpu + 0x3000u);
     assert(((cmd_ring[0].dword[1] >> MHI_TRE_TYPE_SHIFT) & 0xFFu) == MHI_CMD_START_CHAN);
     assert(hw->erdb0_writes == 2u);
-    assert(hw->last_erdb0_val == dev.ctrl_seg.iova + 0x0C00u); // wrapped WP = index 0
+    assert(hw->last_erdb0_val == dev.ctrl_seg.iova + 0x3200u); // wrapped WP = index 0
 
     uint8_t hello[64];
     size_t hello_len = 0;
@@ -695,6 +719,733 @@ static void test_mhi_remap_ce_htc_wmi(void) {
     printf("PASS: test_mhi_remap_ce_htc_wmi\n");
 }
 
+static void mock_inject_er1_event(struct qca6390_wifi *dev, uint32_t chid, uint64_t tre_iova, uint16_t len) {
+    struct mhi_event_ctxt *ectxt =
+        &((struct mhi_event_ctxt *)((uint8_t *)dev->ctrl_seg.cpu + 0x2000u))[1];
+    struct mhi_ring_elem *ev1 =
+        (struct mhi_ring_elem *)((uint8_t *)dev->ctrl_seg.cpu + 0x3400u);
+    uint32_t cur_idx = (uint32_t)((ectxt->rp - ectxt->rbase) / sizeof(struct mhi_ring_elem));
+    ev1[cur_idx].ptr = tre_iova;
+    ev1[cur_idx].dword[0] = ((uint32_t)MHI_EV_CC_EOT << 24) | (uint32_t)len;
+    ev1[cur_idx].dword[1] = (chid << 24) | ((uint32_t)MHI_EV_TYPE_TX << 16);
+    uint32_t next_idx = (cur_idx + 1u) % QCA6390_MHI_RING_ELEMENTS;
+    ectxt->rp = ectxt->rbase + (uint64_t)next_idx * sizeof(struct mhi_ring_elem);
+}
+
+static void mock_deliver_ipcr_rx(struct qca6390_wifi *dev, uint32_t *rx_tre_cursor,
+                                 const uint8_t *pkt, size_t pkt_len) {
+    struct mhi_ring_elem *rx_ring = (struct mhi_ring_elem *)dev->ipcr_rx_ring.cpu;
+    uint32_t tre_idx = (*rx_tre_cursor) % QCA6390_MHI_RING_ELEMENTS;
+    uint64_t buf_iova = rx_ring[tre_idx].ptr;
+    void *buf_cpu = NULL;
+    for (uint32_t i = 0u; i < QCA6390_IPCR_RX_BUF_COUNT; ++i) {
+        if (dev->ipcr_rx_bufs[i].iova == buf_iova) {
+            buf_cpu = dev->ipcr_rx_bufs[i].cpu;
+            break;
+        }
+    }
+    assert(buf_cpu != NULL);
+    memcpy(buf_cpu, pkt, pkt_len);
+    uint64_t tre_iova = dev->ipcr_rx_ring.iova + (uint64_t)tre_idx * sizeof(struct mhi_ring_elem);
+    mock_inject_er1_event(dev, MHI_CHAN_IPCR_IN, tre_iova, (uint16_t)pkt_len);
+    *rx_tre_cursor = (tre_idx + 1u) % QCA6390_MHI_RING_ELEMENTS;
+}
+
+static void build_qrtr_new_server(uint8_t *buf, uint32_t src_node, uint32_t svc,
+                                  uint32_t inst, uint32_t node, uint32_t port) {
+    memset(buf, 0, 52u);
+    uint32_t hdr[8] = {
+        QRTR_VERSION_1, QRTR_TYPE_NEW_SERVER, src_node, QRTR_PORT_CTRL,
+        0u, 20u, 0xFFFFFFFFu, QRTR_PORT_CTRL
+    };
+    uint32_t ctrl[5] = { QRTR_TYPE_NEW_SERVER, svc, inst, node, port };
+    memcpy(buf, hdr, sizeof(hdr));
+    memcpy(buf + 32u, ctrl, sizeof(ctrl));
+}
+
+static void test_ipcr_rx_pool_and_wlfw_step(void) {
+    struct mock_qca_hw *hw = alloc_mock_qca_hw();
+    struct qca6390_bus_ops ops = {
+        hw, mock_bar0_rd32, mock_bar0_wr32, mock_dma_alloc, mock_dma_free, NULL
+    };
+    struct qca6390_wifi dev;
+    assert(qca6390_wifi_init(&dev, &ops, 0u) == QCA6390_OK);
+    hw->dev_ref = &dev;
+
+    assert(qca6390_mhi_power_up(&dev) == QCA6390_OK);
+    assert(qca6390_mhi_setup_ipcr_rings(&dev) == QCA6390_OK);
+    assert(qca6390_mhi_start_channel(&dev, MHI_CHAN_IPCR_OUT) == QCA6390_OK);
+    assert(qca6390_mhi_start_channel(&dev, MHI_CHAN_IPCR_IN) == QCA6390_OK);
+
+    // 1. Post IPCR RX buffer pool (8 x 4 KiB) & verify CHDB[21] and TREs.
+    assert(qca6390_mhi_post_ipcr_rx_bufs(&dev) == QCA6390_OK);
+    assert(dev.ipcr_rx_posted == 1u);
+    assert(dev.ipcr_rx_wp == QCA6390_IPCR_RX_BUF_COUNT);
+    assert(hw->ipcr_in_chdb_writes == 1u);
+    assert(hw->last_ipcr_in_chdb_val ==
+           dev.ipcr_rx_ring.iova + (uint64_t)QCA6390_IPCR_RX_BUF_COUNT * sizeof(struct mhi_ring_elem));
+    const struct mhi_ring_elem *rx_ring = (const struct mhi_ring_elem *)dev.ipcr_rx_ring.cpu;
+    for (uint32_t i = 0u; i < QCA6390_IPCR_RX_BUF_COUNT; ++i) {
+        assert(rx_ring[i].ptr == dev.ipcr_rx_bufs[i].iova);
+        assert(rx_ring[i].dword[0] == QCA6390_IPCR_RX_BUF_SIZE);
+        assert(rx_ring[i].dword[1] == ((MHI_TRE_TYPE_TRANSFER << MHI_TRE_TYPE_SHIFT) | MHI_TRE_IEOT));
+    }
+    // Second call must be idempotent.
+    assert(qca6390_mhi_post_ipcr_rx_bufs(&dev) == QCA6390_OK);
+    assert(hw->ipcr_in_chdb_writes == 1u);
+
+    // Initialize QMI WLFW waiting for QRTR NEW_SERVER(0x45).
+    qca6390_qmi_wlfw_init(&dev.qmi, 0u, 0u, 0xA0200000ULL, 0x00040000u);
+    assert(dev.qmi.state == QMI_WLFW_STATE_INIT);
+    assert(dev.qmi.wlfw_discovered == 0u);
+
+    uint8_t rx_buf[QCA6390_IPCR_RX_BUF_SIZE];
+    size_t rx_len = 0u;
+    assert(qca6390_mhi_poll_ipcr_rx(&dev, rx_buf, sizeof(rx_buf), &rx_len) == QCA6390_ERR_TIMEOUT);
+
+    // 2. Inject a ch20 TX completion (must be skipped) + QRTR HELLO from node 7 on ch21.
+    uint32_t rx_tre_cursor = 0u;
+    mock_inject_er1_event(&dev, MHI_CHAN_IPCR_OUT, dev.ipcr_tx_ring.iova, 52u);
+    uint8_t hello_pkt[64];
+    size_t hello_len = 0u;
+    assert(qca6390_qrtr_encode_hello(hello_pkt, sizeof(hello_pkt), &hello_len, 7u) == QCA6390_OK);
+    mock_deliver_ipcr_rx(&dev, &rx_tre_cursor, hello_pkt, hello_len);
+
+    assert(qca6390_mhi_poll_ipcr_rx(&dev, rx_buf, sizeof(rx_buf), &rx_len) == QCA6390_OK);
+    assert(rx_len == hello_len);
+    assert(hw->ipcr_in_chdb_writes == 2u); // Buffer re-posted to CHDB[21]
+    assert(dev.ipcr_rx_wp == QCA6390_IPCR_RX_BUF_COUNT + 1u);
+    assert(rx_ring[QCA6390_IPCR_RX_BUF_COUNT].ptr == dev.ipcr_rx_bufs[0].iova);
+    assert(qca6390_wlfw_step_rx(&dev, rx_buf, rx_len, NULL, 0u) == QCA6390_OK);
+    assert(dev.qrtr_hello_rx == 1u && dev.qrtr_remote_node == 7u);
+    assert(dev.qmi.state == QMI_WLFW_STATE_INIT);
+
+    // 3. Deliver unrelated NEW_SERVER (0x99) -> ignored.
+    uint8_t ns_pkt[52];
+    build_qrtr_new_server(ns_pkt, 7u, 0x99u, 0u, 7u, 0x0042u);
+    mock_deliver_ipcr_rx(&dev, &rx_tre_cursor, ns_pkt, sizeof(ns_pkt));
+    assert(qca6390_mhi_poll_ipcr_rx(&dev, rx_buf, sizeof(rx_buf), &rx_len) == QCA6390_OK);
+    assert(qca6390_wlfw_step_rx(&dev, rx_buf, rx_len, NULL, 0u) == QCA6390_OK);
+    assert(dev.qmi.wlfw_discovered == 0u && dev.qmi.state == QMI_WLFW_STATE_INIT);
+
+    // 4. Deliver NEW_SERVER for WLFW (0x45) -> discovers node 7 / port 0x1234 and auto-sends IND_REG!
+    uint8_t bdf[3000];
+    memset(bdf, 0x5Au, sizeof(bdf));
+    build_qrtr_new_server(ns_pkt, 7u, QCA6390_WLFW_SERVICE_ID, 0u, 7u, 0x1234u);
+    mock_deliver_ipcr_rx(&dev, &rx_tre_cursor, ns_pkt, sizeof(ns_pkt));
+    assert(qca6390_mhi_poll_ipcr_rx(&dev, rx_buf, sizeof(rx_buf), &rx_len) == QCA6390_OK);
+    assert(qca6390_wlfw_step_rx(&dev, rx_buf, rx_len, bdf, sizeof(bdf)) == QCA6390_OK);
+    assert(dev.qmi.wlfw_discovered == 1u);
+    assert(dev.qmi.wlfw_node == 7u && dev.qmi.wlfw_port == 0x1234u);
+    assert(dev.qmi.state == QMI_WLFW_STATE_IND_REG);
+    assert(hw->ipcr_chdb_writes == 1u);
+
+    // 5. Drive full QMI WLFW handshake (including 2-chunk BDF_DOWNLOAD + 1 mid-flight QMI indication).
+    const uint16_t expected_msgs[9] = {
+        QMI_WLFW_IND_REG_MSG_ID,
+        QMI_WLFW_HOST_CAP_MSG_ID,
+        QMI_WLFW_MSA_INFO_MSG_ID,
+        QMI_WLFW_MSA_READY_MSG_ID,
+        QMI_WLFW_BDF_DOWNLOAD_MSG_ID,
+        QMI_WLFW_BDF_DOWNLOAD_MSG_ID,
+        QMI_WLFW_CAL_REPORT_MSG_ID,
+        QMI_WLFW_WLAN_CFG_MSG_ID,
+        QMI_WLFW_WLAN_MODE_MSG_ID,
+    };
+    for (unsigned step = 0u; step < 9u; ++step) {
+        // Inspect the QRTR DATA request that qca6390_wlfw_step_rx just sent into dev.ipcr_tx_pkt.
+        const struct mhi_ring_elem *tx_ring = (const struct mhi_ring_elem *)dev.ipcr_tx_ring.cpu;
+        uint32_t last_tx_idx = (dev.ipcr_tx_wp + QCA6390_MHI_RING_ELEMENTS - 1u) % QCA6390_MHI_RING_ELEMENTS;
+        size_t tx_len = tx_ring[last_tx_idx].dword[0];
+        struct qca6390_qrtr_msg tx_msg;
+        assert(qca6390_qrtr_parse_packet((const uint8_t *)dev.ipcr_tx_pkt.cpu, tx_len, &tx_msg) == QCA6390_OK);
+        assert(tx_msg.type == QRTR_TYPE_DATA);
+        assert(tx_msg.dst_node == 7u && tx_msg.dst_port == 0x1234u);
+        assert(tx_msg.size >= QMI_HDR_SIZE);
+
+        uint16_t txn_id = (uint16_t)tx_msg.payload[1] | ((uint16_t)tx_msg.payload[2] << 8);
+        uint16_t msg_id = (uint16_t)tx_msg.payload[3] | ((uint16_t)tx_msg.payload[4] << 8);
+        assert(msg_id == expected_msgs[step]);
+
+        // Interleave an unsolicited QMI INDICATION before MSA_READY response to verify it does not break state.
+        if (step == 3u) {
+            uint8_t ind_qmi[QMI_HDR_SIZE] = { QMI_CTL_INDICATION, 0x01u, 0x00u, 0x21u, 0x00u, 0x00u, 0x00u };
+            uint8_t ind_qrtr[64];
+            size_t ind_qrtr_len = 0u;
+            assert(qca6390_qrtr_encode_data(ind_qrtr, sizeof(ind_qrtr), &ind_qrtr_len,
+                                            7u, 0x1234u, 1u, 1u, ind_qmi, sizeof(ind_qmi)) == QCA6390_OK);
+            mock_deliver_ipcr_rx(&dev, &rx_tre_cursor, ind_qrtr, ind_qrtr_len);
+            assert(qca6390_mhi_poll_ipcr_rx(&dev, rx_buf, sizeof(rx_buf), &rx_len) == QCA6390_OK);
+            assert(qca6390_wlfw_step_rx(&dev, rx_buf, rx_len, bdf, sizeof(bdf)) == QCA6390_OK);
+            assert(dev.qmi.ind_count == 1u && dev.qmi.last_ind_msg_id == 0x0021u);
+            assert(dev.qmi.state == QMI_WLFW_STATE_MSA_READY);
+        }
+
+        uint8_t qmi_resp[14];
+        build_qmi_ok_resp(qmi_resp, txn_id, msg_id, QMI_RESULT_SUCCESS);
+        uint8_t qrtr_resp[64];
+        size_t qrtr_resp_len = 0u;
+        assert(qca6390_qrtr_encode_data(qrtr_resp, sizeof(qrtr_resp), &qrtr_resp_len,
+                                        7u, 0x1234u, 1u, 1u, qmi_resp, sizeof(qmi_resp)) == QCA6390_OK);
+        mock_deliver_ipcr_rx(&dev, &rx_tre_cursor, qrtr_resp, qrtr_resp_len);
+        assert(qca6390_mhi_poll_ipcr_rx(&dev, rx_buf, sizeof(rx_buf), &rx_len) == QCA6390_OK);
+        assert(qca6390_wlfw_step_rx(&dev, rx_buf, rx_len, bdf, sizeof(bdf)) == QCA6390_OK);
+    }
+
+    assert(dev.qmi.state == QMI_WLFW_STATE_READY);
+    assert(dev.qmi.bdf_offset == sizeof(bdf));
+    assert(hw->ipcr_chdb_writes == 9u);
+
+    qca6390_wifi_deinit(&dev);
+    assert(hw->active_dma_allocs == 0);
+    free(hw);
+    printf("PASS: test_ipcr_rx_pool_and_wlfw_step\n");
+}
+
+static size_t build_mgmt_frame(uint8_t *buf, uint8_t subtype, const uint8_t bssid[6],
+                               uint16_t beacon_int, uint16_t cap_info,
+                               const char *ssid, int include_ds_chan, uint8_t ds_chan,
+                               int include_rsn) {
+    memset(buf, 0, 256u);
+    uint16_t fc = (uint16_t)((uint16_t)(subtype & 0x0Fu) << 4); // type=0 (Mgmt)
+    buf[0] = (uint8_t)(fc & 0xFFu);
+    buf[1] = (uint8_t)(fc >> 8);
+    memset(buf + 4u, 0xFF, 6u);      // DA = broadcast
+    memcpy(buf + 10u, bssid, 6u);    // SA = BSSID
+    memcpy(buf + 16u, bssid, 6u);    // BSSID
+    buf[32] = (uint8_t)(beacon_int & 0xFFu);
+    buf[33] = (uint8_t)(beacon_int >> 8);
+    buf[34] = (uint8_t)(cap_info & 0xFFu);
+    buf[35] = (uint8_t)(cap_info >> 8);
+
+    size_t pos = 36u;
+    // Tag 0: SSID
+    size_t ssid_len = ssid ? strlen(ssid) : 0u;
+    buf[pos++] = 0u;
+    buf[pos++] = (uint8_t)ssid_len;
+    if (ssid_len > 0u) {
+        memcpy(buf + pos, ssid, ssid_len);
+        pos += ssid_len;
+    }
+    // Tag 3: DS Parameter Set
+    if (include_ds_chan) {
+        buf[pos++] = 3u;
+        buf[pos++] = 1u;
+        buf[pos++] = ds_chan;
+    }
+    // Tag 48: RSN IE (WPA2-PSK CCMP, 20-byte body)
+    if (include_rsn) {
+        static const uint8_t kRsnBody[20] = {
+            0x01, 0x00,                   // Version 1
+            0x00, 0x0F, 0xAC, 0x04,       // Group cipher: CCMP
+            0x01, 0x00,                   // Pairwise count: 1
+            0x00, 0x0F, 0xAC, 0x04,       // Pairwise: CCMP
+            0x01, 0x00,                   // AKM count: 1
+            0x00, 0x0F, 0xAC, 0x02,       // AKM: PSK
+            0x0C, 0x00                    // RSN capabilities
+        };
+        buf[pos++] = 48u;
+        buf[pos++] = (uint8_t)sizeof(kRsnBody);
+        memcpy(buf + pos, kRsnBody, sizeof(kRsnBody));
+        pos += sizeof(kRsnBody);
+    }
+    return pos;
+}
+
+static void put_u32_le_test(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+    p[2] = (uint8_t)((v >> 16) & 0xFFu);
+    p[3] = (uint8_t)((v >> 24) & 0xFFu);
+}
+
+static void test_beacon_parser_and_wmi_scan_cache(void) {
+    // 1. Frequency-to-channel mapping (2.4 GHz & 5 GHz).
+    assert(qca6390_freq_to_chan(2412u) == 1u);
+    assert(qca6390_freq_to_chan(2437u) == 6u);
+    assert(qca6390_freq_to_chan(2472u) == 13u);
+    assert(qca6390_freq_to_chan(2484u) == 14u);
+    assert(qca6390_freq_to_chan(5180u) == 36u);
+    assert(qca6390_freq_to_chan(5240u) == 48u);
+    assert(qca6390_freq_to_chan(5745u) == 149u);
+    assert(qca6390_freq_to_chan(5825u) == 165u);
+    assert(qca6390_freq_to_chan(2400u) == 0u);
+    assert(qca6390_freq_to_chan(5181u) == 0u);
+
+    uint8_t frame[256];
+    struct qca6390_bss_entry bss;
+
+    // 2. Open AP Beacon (subtype 8) with DS Param IE.
+    const uint8_t bssid_open[6] = { 0x10, 0x20, 0x30, 0x40, 0x50, 0x01 };
+    size_t flen = build_mgmt_frame(frame, 8u, bssid_open, 100u, 0x0401u, "EnumaOpen", 1, 6u, 0);
+    assert(qca6390_parse_mgmt_beacon(frame, flen, 2437u, -52, &bss) == QCA6390_OK);
+    assert(memcmp(bss.bssid, bssid_open, 6u) == 0);
+    assert(bss.ssid_len == 9u && memcmp(bss.ssid, "EnumaOpen", 9u) == 0);
+    assert(bss.channel == 6u && bss.freq_mhz == 2437u);
+    assert(bss.beacon_interval == 100u && bss.cap_info == 0x0401u);
+    assert(bss.rssi_dbm == -52);
+    assert(bss.is_wpa2 == 0u && bss.rsn_ie_len == 0u);
+    assert(bss.ie_len == (uint8_t)(flen - 36u));
+
+    // 3. WPA2-PSK Probe Response (subtype 5) on 5 GHz (channel derived from freq, no DS Param IE).
+    const uint8_t bssid_wpa2[6] = { 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x02 };
+    flen = build_mgmt_frame(frame, 5u, bssid_wpa2, 100u, 0x0411u, "EnumaWPA2_5G", 0, 0u, 1);
+    assert(qca6390_parse_mgmt_beacon(frame, flen, 5180u, -47, &bss) == QCA6390_OK);
+    assert(memcmp(bss.bssid, bssid_wpa2, 6u) == 0);
+    assert(bss.ssid_len == 12u && memcmp(bss.ssid, "EnumaWPA2_5G", 12u) == 0);
+    assert(bss.channel == 36u && bss.freq_mhz == 5180u);
+    assert(bss.rssi_dbm == -47);
+    assert(bss.is_wpa2 == 1u && bss.rsn_ie_len == 22u);
+    assert(bss.rsn_ie[0] == 48u && bss.rsn_ie[1] == 20u);
+
+    // 4. Hidden SSID Beacon where DS Param IE (ch 11) overrides mismatched freq (2412).
+    const uint8_t bssid_hidden[6] = { 0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x03 };
+    flen = build_mgmt_frame(frame, 8u, bssid_hidden, 200u, 0x0411u, "", 1, 11u, 1);
+    assert(qca6390_parse_mgmt_beacon(frame, flen, 2412u, -68, &bss) == QCA6390_OK);
+    assert(bss.ssid_len == 0u);
+    assert(bss.channel == 11u);
+    assert(bss.is_wpa2 == 1u);
+
+    // Negative parser checks: too short, non-mgmt type, wrong subtype.
+    assert(qca6390_parse_mgmt_beacon(frame, 35u, 2412u, -60, &bss) == QCA6390_ERR_PARAM);
+    frame[0] = 0x08u; // type=2 (Data)
+    assert(qca6390_parse_mgmt_beacon(frame, flen, 2412u, -60, &bss) == QCA6390_ERR_PROTO);
+    frame[0] = 0x00u; // type=0 (Mgmt), subtype=0 (Assoc Req)
+    assert(qca6390_parse_mgmt_beacon(frame, flen, 2412u, -60, &bss) == QCA6390_ERR_PROTO);
+
+    // 5. BSS scan cache: BSSID dedup, RSSI update, hidden-SSID preservation & 32-entry eviction.
+    struct qca6390_scan_cache cache;
+    memset(&cache, 0, sizeof(cache));
+
+    flen = build_mgmt_frame(frame, 8u, bssid_open, 100u, 0x0401u, "EnumaOpen", 1, 1u, 0);
+    assert(qca6390_parse_mgmt_beacon(frame, flen, 2412u, -75, &bss) == QCA6390_OK);
+    assert(qca6390_scan_cache_upsert(&cache, &bss) == QCA6390_OK);
+    assert(cache.count == 1u && cache.scan_gen == 1u && cache.entries[0].rssi_dbm == -75);
+
+    // Same BSSID with stronger RSSI & updated channel -> deduped, not duplicated.
+    flen = build_mgmt_frame(frame, 8u, bssid_open, 100u, 0x0401u, "", 1, 6u, 0);
+    assert(qca6390_parse_mgmt_beacon(frame, flen, 2437u, -49, &bss) == QCA6390_OK);
+    assert(qca6390_scan_cache_upsert(&cache, &bss) == QCA6390_OK);
+    assert(cache.count == 1u && cache.scan_gen == 2u);
+    assert(cache.entries[0].rssi_dbm == -49 && cache.entries[0].channel == 6u);
+    assert(cache.entries[0].ssid_len == 9u && memcmp(cache.entries[0].ssid, "EnumaOpen", 9u) == 0);
+
+    // Fill cache to 32 entries (entry 10 is weakest at -94 dBm).
+    memset(&cache, 0, sizeof(cache));
+    for (uint32_t i = 0u; i < QCA6390_SCAN_CACHE_MAX; ++i) {
+        struct qca6390_bss_entry e;
+        memset(&e, 0, sizeof(e));
+        e.bssid[0] = 0x02u;
+        e.bssid[5] = (uint8_t)i;
+        e.channel = 1u;
+        e.freq_mhz = 2412u;
+        e.rssi_dbm = (i == 10u) ? (int16_t)-94 : (int16_t)(-55 - (int16_t)(i % 20u));
+        assert(qca6390_scan_cache_upsert(&cache, &e) == QCA6390_OK);
+    }
+    assert(cache.count == QCA6390_SCAN_CACHE_MAX);
+
+    // Insert 33rd AP at -42 dBm -> must evict slot 10 (-94 dBm).
+    struct qca6390_bss_entry strong;
+    memset(&strong, 0, sizeof(strong));
+    strong.bssid[0] = 0x02u;
+    strong.bssid[5] = 0xFEu;
+    strong.channel = 36u;
+    strong.freq_mhz = 5180u;
+    strong.rssi_dbm = -42;
+    assert(qca6390_scan_cache_upsert(&cache, &strong) == QCA6390_OK);
+    assert(cache.count == QCA6390_SCAN_CACHE_MAX);
+    assert(cache.entries[10].bssid[5] == 0xFEu && cache.entries[10].rssi_dbm == -42);
+
+    // 6. WMI_MGMT_RX_EVENTID end-to-end into scan cache.
+    memset(&cache, 0, sizeof(cache));
+    flen = build_mgmt_frame(frame, 8u, bssid_wpa2, 100u, 0x0411u, "WmiRxAP", 0, 0u, 1);
+    uint8_t wmi_evt[QCA6390_WMI_MGMT_RX_HDR_SIZE + 256u];
+    put_u32_le_test(wmi_evt + 0u, WMI_MGMT_RX_EVENTID);
+    put_u32_le_test(wmi_evt + 4u, 5745u); // ch 149
+    put_u32_le_test(wmi_evt + 8u, (uint32_t)(int32_t)-58);
+    put_u32_le_test(wmi_evt + 12u, (uint32_t)flen);
+    memcpy(wmi_evt + QCA6390_WMI_MGMT_RX_HDR_SIZE, frame, flen);
+    assert(qca6390_wmi_parse_mgmt_rx(wmi_evt, QCA6390_WMI_MGMT_RX_HDR_SIZE + flen, &cache) == QCA6390_OK);
+    assert(cache.count == 1u);
+    assert(memcmp(cache.entries[0].bssid, bssid_wpa2, 6u) == 0);
+    assert(cache.entries[0].ssid_len == 7u && memcmp(cache.entries[0].ssid, "WmiRxAP", 7u) == 0);
+    assert(cache.entries[0].channel == 149u && cache.entries[0].rssi_dbm == -58);
+    assert(cache.entries[0].is_wpa2 == 1u && cache.entries[0].rsn_ie_len == 22u);
+
+    // Reject wrong WMI event ID and truncated payload.
+    put_u32_le_test(wmi_evt + 0u, 0x9999u);
+    assert(qca6390_wmi_parse_mgmt_rx(wmi_evt, QCA6390_WMI_MGMT_RX_HDR_SIZE + flen, &cache) == QCA6390_ERR_PROTO);
+    put_u32_le_test(wmi_evt + 0u, WMI_MGMT_RX_EVENTID);
+    assert(qca6390_wmi_parse_mgmt_rx(wmi_evt, QCA6390_WMI_MGMT_RX_HDR_SIZE + flen - 1u, &cache) == QCA6390_ERR_PROTO);
+
+    // 7. WMI_VDEV_CREATE_CMDID encoding validation.
+    const uint8_t sta_mac[6] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 };
+    uint8_t vdev_cmd[64];
+    size_t vdev_len = 0u;
+    assert(qca6390_wmi_encode_vdev_create(vdev_cmd, sizeof(vdev_cmd), &vdev_len, 0u, sta_mac) == QCA6390_OK);
+    assert(vdev_len == 28u);
+    assert(((uint32_t)vdev_cmd[0] | ((uint32_t)vdev_cmd[1] << 8) |
+            ((uint32_t)vdev_cmd[2] << 16) | ((uint32_t)vdev_cmd[3] << 24)) == WMI_VDEV_CREATE_CMDID);
+    assert(vdev_cmd[8] == 1u); // WMI_VDEV_TYPE_STA
+    assert(memcmp(vdev_cmd + 16u, sta_mac, 6u) == 0);
+    assert(qca6390_wmi_encode_vdev_create(vdev_cmd, 16u, &vdev_len, 0u, sta_mac) == QCA6390_ERR_PARAM);
+
+    // 8. qca6390_wmi_trigger_scan over CE WMI TX pipe gated on htc.ready.
+    struct mock_qca_hw *hw = alloc_mock_qca_hw();
+    struct qca6390_bus_ops ops = {
+        hw, mock_bar0_rd32, mock_bar0_wr32, mock_dma_alloc, mock_dma_free, NULL
+    };
+    struct qca6390_wifi dev;
+    assert(qca6390_wifi_init(&dev, &ops, 0u) == QCA6390_OK);
+    uint32_t tx_hp = QCA6390_CE_SOC_BASE + QCA6390_CE_WMI_TX_PIPE * QCA6390_CE_PIPE_STRIDE + QCA6390_CE_SRNG_SRC_HP_OFF;
+    assert(qca6390_ce_init_pipe(&dev, &dev.ce_wmi_tx, QCA6390_CE_WMI_TX_PIPE, 4u, tx_hp, tx_hp + 8u) == QCA6390_OK);
+    assert(qca6390_wmi_trigger_scan(&dev, 7u, 0u) == QCA6390_ERR_IO); // htc.ready == 0
+
+    dev.htc.wmi_eid = 2u;
+    dev.htc.ready = 1;
+    assert(qca6390_wmi_trigger_scan(&dev, 7u, 0u) == QCA6390_OK);
+    assert(hw->ce_hp_writes == 1u);
+    const uint8_t *tx_pkt = (const uint8_t *)dev.wmi_tx_buf.cpu;
+    assert(tx_pkt[0] == 2u); // HTC WMI endpoint ID
+    assert(((uint32_t)tx_pkt[8] | ((uint32_t)tx_pkt[9] << 8)) == WMI_START_SCAN_CMDID);
+    assert(tx_pkt[12] == 7u); // scan_id
+
+    qca6390_wifi_deinit(&dev);
+    assert(hw->active_dma_allocs == 0);
+    free(hw);
+    printf("PASS: test_beacon_parser_and_wmi_scan_cache\n");
+}
+
+static uint32_t get_u32_le_test(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static void test_wmi_assoc_and_wpa2_handshake(void) {
+    // 1. IEEE 802.11i official PBKDF2-HMAC-SHA1 test vector:
+    //    passphrase="password", ssid="IEEE" -> f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e
+    static const uint8_t expected_pmk[32] = {
+        0xf4, 0x2c, 0x6f, 0xc5, 0x2d, 0xf0, 0xeb, 0xef,
+        0x9e, 0xbb, 0x4b, 0x90, 0xb3, 0x8a, 0x5f, 0x90,
+        0x2e, 0x83, 0xfe, 0x1b, 0x13, 0x5a, 0x70, 0xe2,
+        0x3a, 0xed, 0x76, 0x2e, 0x97, 0x10, 0xa1, 0x2e,
+    };
+    uint8_t pmk[32];
+    qca6390_wpa2_derive_pmk("password", 8u, (const uint8_t *)"IEEE", 4u, pmk);
+    assert(memcmp(pmk, expected_pmk, sizeof(expected_pmk)) == 0);
+
+    // 2. PRF-384 PTK derivation: determinism + min/max MAC and Nonce symmetry.
+    const uint8_t aa[6]  = { 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01 };
+    const uint8_t spa[6] = { 0x02, 0x82, 0x50, 0x63, 0x90, 0x01 };
+    uint8_t anonce[32], snonce[32];
+    for (unsigned i = 0u; i < 32u; ++i) {
+        anonce[i] = (uint8_t)(0x10u + i);
+        snonce[i] = (uint8_t)(0x80u + i);
+    }
+    uint8_t ptk1[48], ptk2[48], ptk_swap[48];
+    qca6390_wpa2_derive_ptk(pmk, aa, spa, anonce, snonce, ptk1);
+    qca6390_wpa2_derive_ptk(pmk, aa, spa, anonce, snonce, ptk2);
+    qca6390_wpa2_derive_ptk(pmk, spa, aa, snonce, anonce, ptk_swap);
+    assert(memcmp(ptk1, ptk2, sizeof(ptk1)) == 0);
+    assert(memcmp(ptk1, ptk_swap, sizeof(ptk1)) == 0);
+
+    // 3. Full EAPOL-Key 4-way handshake: M1 -> M2 (with valid HMAC-SHA1-128 MIC), M3 -> M4 (ptk_installed == 1).
+    struct qca6390_wpa2_ctx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    memcpy(ctx.pmk, pmk, 32u);
+    memcpy(ctx.aa, aa, 6u);
+    memcpy(ctx.spa, spa, 6u);
+    memcpy(ctx.snonce, snonce, 32u);
+
+    // Build Message 1: Pairwise (0x0008) | Ack (0x0080) | DescVer 2 (0x0002) = 0x008A
+    uint8_t m1[99];
+    memset(m1, 0, sizeof(m1));
+    m1[0] = 0x01u; // EAPOL v1
+    m1[1] = 0x03u; // EAPOL-Key
+    m1[2] = 0x00u; m1[3] = 95u;
+    m1[4] = 0x02u; // RSN
+    m1[5] = 0x00u; m1[6] = 0x8Au;
+    m1[7] = 0x00u; m1[8] = 16u; // CCMP-128 key length
+    m1[16] = 0x01u; // Replay Counter = 1
+    memcpy(m1 + 17u, anonce, 32u);
+
+    uint8_t m2[160];
+    size_t m2_len = 0u;
+    assert(qca6390_wpa2_handle_eapol_rx(&ctx, m1, sizeof(m1), m2, sizeof(m2), &m2_len) == QCA6390_OK);
+    assert(ctx.ptk_derived == 1u && ctx.ptk_installed == 0u);
+    assert(memcmp(ctx.ptk, ptk1, 48u) == 0);
+    assert(m2_len == 99u + 22u);
+    assert(m2[1] == 0x03u && m2[4] == 0x02u);
+    assert(m2[5] == 0x01u && m2[6] == 0x0Au); // Pairwise | MIC | ver 2
+    assert(m2[16] == 0x01u); // Replay Counter echoed
+    assert(memcmp(m2 + 17u, snonce, 32u) == 0);
+    assert(m2[97] == 0x00u && m2[98] == 22u && m2[99] == 0x30u); // RSN IE attached
+
+    uint8_t verify_mic[16];
+    qca6390_wpa2_compute_mic(ctx.ptk, m2, m2_len, verify_mic);
+    assert(memcmp(m2 + 81u, verify_mic, 16u) == 0);
+
+    // Build Message 3: Pairwise (0x0008) | Install (0x0040) | Ack (0x0080) | MIC (0x0100) | Secure (0x0200) | ver 2 = 0x03CA
+    uint8_t m3[99];
+    memset(m3, 0, sizeof(m3));
+    m3[0] = 0x01u;
+    m3[1] = 0x03u;
+    m3[2] = 0x00u; m3[3] = 95u;
+    m3[4] = 0x02u;
+    m3[5] = 0x03u; m3[6] = 0xCAu;
+    m3[7] = 0x00u; m3[8] = 16u;
+    m3[16] = 0x02u; // Replay Counter = 2
+    memcpy(m3 + 17u, anonce, 32u);
+    qca6390_wpa2_compute_mic(ctx.ptk, m3, sizeof(m3), m3 + 81u);
+
+    // Audit regressions: QRTR type > 0xFF rejected, BDF NULL with non-zero size rejected,
+    // and M3 with insufficient reply_cap must not mutate ptk_installed.
+    {
+        uint8_t bad_qrtr[32];
+        memset(bad_qrtr, 0, sizeof(bad_qrtr));
+        put_u32_le_test(bad_qrtr + 0u, QRTR_VERSION_1);
+        put_u32_le_test(bad_qrtr + 4u, 0x101u); // would truncate to QRTR_TYPE_DATA (1)
+        struct qca6390_qrtr_msg qm;
+        assert(qca6390_qrtr_parse_packet(bad_qrtr, sizeof(bad_qrtr), &qm) == QCA6390_ERR_PROTO);
+
+        struct qca6390_qmi_wlfw qmi_chk;
+        qca6390_qmi_wlfw_init(&qmi_chk, 1u, 1u, 0xA0100000ULL, 0x00100000u);
+        qmi_chk.state = QMI_WLFW_STATE_BDF_DOWNLOAD;
+        uint8_t qreq[256];
+        size_t qreq_len = 0u;
+        assert(qca6390_qmi_wlfw_build_next_req(&qmi_chk, NULL, 128u, qreq, sizeof(qreq), &qreq_len) == QCA6390_ERR_PARAM);
+        assert(qmi_chk.bdf_offset == 0u);
+    }
+
+    // Tampered M3 MIC must be rejected; small reply_cap must not mutate ptk_installed.
+    uint8_t m4[128];
+    size_t m4_len = 0u;
+    assert(qca6390_wpa2_handle_eapol_rx(&ctx, m3, sizeof(m3), m4, 64u, &m4_len) == QCA6390_ERR_NOMEM);
+    assert(ctx.ptk_installed == 0u);
+    m3[81] ^= 0xFFu;
+    assert(qca6390_wpa2_handle_eapol_rx(&ctx, m3, sizeof(m3), m4, sizeof(m4), &m4_len) == QCA6390_ERR_PROTO);
+    assert(ctx.ptk_installed == 0u);
+    m3[81] ^= 0xFFu;
+
+    // Valid M3 -> M4 with ptk_installed == 1 and valid MIC.
+    assert(qca6390_wpa2_handle_eapol_rx(&ctx, m3, sizeof(m3), m4, sizeof(m4), &m4_len) == QCA6390_OK);
+    assert(ctx.ptk_installed == 1u);
+    assert(m4_len == 99u);
+    assert(m4[5] == 0x03u && m4[6] == 0x0Au); // Pairwise | MIC | Secure | ver 2
+    assert(m4[16] == 0x02u);
+    qca6390_wpa2_compute_mic(ctx.ptk, m4, m4_len, verify_mic);
+    assert(memcmp(m4 + 81u, verify_mic, 16u) == 0);
+
+    // 4. All 6 WMI association & key encoders.
+    uint8_t buf[96];
+    size_t len = 0u;
+
+    assert(qca6390_wmi_encode_peer_create(buf, sizeof(buf), &len, 0u, aa) == QCA6390_OK);
+    assert(len == 20u && get_u32_le_test(buf) == WMI_PEER_CREATE_CMDID);
+    assert(memcmp(buf + 8u, aa, 6u) == 0);
+    assert(qca6390_wmi_encode_peer_create(buf, 8u, &len, 0u, aa) == QCA6390_ERR_PARAM);
+
+    assert(qca6390_wmi_encode_vdev_start(buf, sizeof(buf), &len, 0u, 5180u, (const uint8_t *)"Enuma5G", 7u) == QCA6390_OK);
+    assert(len == 56u && get_u32_le_test(buf) == WMI_VDEV_START_REQUEST_CMDID);
+    assert(get_u32_le_test(buf + 8u) == 5180u && get_u32_le_test(buf + 20u) == 7u);
+    assert(memcmp(buf + 24u, "Enuma5G", 7u) == 0);
+    assert(qca6390_wmi_encode_vdev_start(buf, sizeof(buf), &len, 0u, 5180u, (const uint8_t *)"X", 33u) == QCA6390_ERR_PARAM);
+
+    assert(qca6390_wmi_encode_peer_assoc(buf, sizeof(buf), &len, 0u, aa, 5u, 5180u, 1) == QCA6390_OK);
+    assert(len == 36u && get_u32_le_test(buf) == WMI_PEER_ASSOC_CMDID);
+    assert(memcmp(buf + 8u, aa, 6u) == 0 && get_u32_le_test(buf + 16u) == 5u);
+    assert(get_u32_le_test(buf + 20u) == 5180u && get_u32_le_test(buf + 24u) == 0x00000003u);
+
+    assert(qca6390_wmi_encode_vdev_up(buf, sizeof(buf), &len, 0u, 5u, aa) == QCA6390_OK);
+    assert(len == 20u && get_u32_le_test(buf) == WMI_VDEV_UP_CMDID);
+    assert(get_u32_le_test(buf + 8u) == 5u && memcmp(buf + 12u, aa, 6u) == 0);
+
+    assert(qca6390_wmi_encode_vdev_down(buf, sizeof(buf), &len, 0u) == QCA6390_OK);
+    assert(len == 8u && get_u32_le_test(buf) == WMI_VDEV_DOWN_CMDID && get_u32_le_test(buf + 4u) == 0u);
+    assert(qca6390_wmi_encode_vdev_down(buf, 4u, &len, 0u) == QCA6390_ERR_PARAM);
+
+    // Install TK (ptk[32..47]) with CCMP_128 (cipher=4) and NONE (cipher=0).
+    assert(qca6390_wmi_encode_install_key(buf, sizeof(buf), &len, 0u, aa, 0u,
+                                          QCA6390_WMI_CIPHER_CCMP_128, ctx.ptk + 32u, 16u) == QCA6390_OK);
+    assert(len == 64u && get_u32_le_test(buf) == WMI_VDEV_INSTALL_KEY_CMDID);
+    assert(get_u32_le_test(buf + 24u) == 4u && get_u32_le_test(buf + 28u) == 16u);
+    assert(memcmp(buf + 32u, ctx.ptk + 32u, 16u) == 0);
+
+    assert(qca6390_wmi_encode_install_key(buf, sizeof(buf), &len, 0u, aa, 0u,
+                                          QCA6390_WMI_CIPHER_NONE, NULL, 0u) == QCA6390_OK);
+    assert(len == 64u && get_u32_le_test(buf + 24u) == 0u && get_u32_le_test(buf + 28u) == 0u);
+    assert(qca6390_wmi_encode_install_key(buf, 32u, &len, 0u, aa, 0u, 4u, ctx.ptk + 32u, 16u) == QCA6390_ERR_PARAM);
+
+    printf("PASS: test_wmi_assoc_and_wpa2_handshake\n");
+}
+
+static void mock_inject_dp_rx(struct qca6390_wifi *dev, const uint8_t *frame, size_t len) {
+    uint32_t slot = dev->dp.rx_ring.hp & (dev->dp.rx_ring.nentries - 1u);
+    struct qca6390_dp_reo_desc *descs = (struct qca6390_dp_reo_desc *)dev->dp.rx_ring.ring.cpu;
+    memcpy(dev->dp.rx_bufs[slot].cpu, frame, len);
+    descs[slot].buf_addr_lo = (uint32_t)(dev->dp.rx_bufs[slot].iova & 0xFFFFFFFFu);
+    descs[slot].buf_addr_hi = (uint32_t)(dev->dp.rx_bufs[slot].iova >> 32);
+    descs[slot].info0 = (uint32_t)len;
+    descs[slot].info1 = 0u;
+    dev->dp.rx_ring.hp = (slot + 1u) & (dev->dp.rx_ring.nentries - 1u);
+}
+
+static void test_dp_tcl_tx_and_reo_rx(void) {
+    struct mock_qca_hw *hw = alloc_mock_qca_hw();
+    struct qca6390_bus_ops ops = {
+        hw, mock_bar0_rd32, mock_bar0_wr32, mock_dma_alloc, mock_dma_free, NULL
+    };
+    struct qca6390_wifi dev;
+    assert(qca6390_wifi_init(&dev, &ops, 0u) == QCA6390_OK);
+
+    // 1. DP init (and idempotency).
+    assert(qca6390_dp_init(&dev) == QCA6390_OK);
+    assert(dev.dp.initialized == 1);
+    assert(dev.dp.tx_ring.nentries == QCA6390_DP_TX_RING_SIZE);
+    assert(dev.dp.rx_ring.nentries == QCA6390_DP_RX_RING_SIZE);
+    int allocs_after_init = hw->active_dma_allocs;
+    assert(allocs_after_init == 4);
+    assert(qca6390_dp_init(&dev) == QCA6390_OK);
+    assert(hw->active_dma_allocs == allocs_after_init);
+
+    // 2. TCL TX bounds checks (<14 and >1518 rejected).
+    uint8_t frame[1600];
+    memset(frame, 0x42, sizeof(frame));
+    assert(qca6390_dp_tx_submit(&dev, frame, 13u, 0u) == QCA6390_ERR_PARAM);
+    assert(qca6390_dp_tx_submit(&dev, frame, 1519u, 0u) == QCA6390_ERR_PARAM);
+
+    // 3. TCL TX submit: verify descriptor, DMA copy, doorbell write, ring full & wrap.
+    const uint8_t dst_mac[6] = { 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01 };
+    const uint8_t src_mac[6] = { 0x02, 0x82, 0x50, 0x63, 0x90, 0x01 };
+    memcpy(frame + 0u, dst_mac, 6u);
+    memcpy(frame + 6u, src_mac, 6u);
+    frame[12] = 0x08u; frame[13] = 0x00u; // IPv4
+
+    uint32_t db_before = hw->ce_hp_writes;
+    assert(qca6390_dp_tx_submit(&dev, frame, 64u, 2u) == QCA6390_OK);
+    assert(hw->ce_hp_writes == db_before + 1u);
+    assert(dev.dp.tx_ring.hp == 1u);
+    assert(dev.dp.tx_packets == 1u);
+    const struct qca6390_dp_tcl_desc *tx_descs =
+        (const struct qca6390_dp_tcl_desc *)dev.dp.tx_ring.ring.cpu;
+    uint64_t desc_iova = (uint64_t)tx_descs[0].buf_addr_lo | ((uint64_t)tx_descs[0].buf_addr_hi << 32);
+    assert(desc_iova == dev.dp.tx_bufs[0].iova);
+    assert(tx_descs[0].info0 == ((2u << 8) | QCA6390_DP_ENCAP_ETHERNET));
+    assert(tx_descs[0].info1 == 64u);
+    assert(memcmp(dev.dp.tx_bufs[0].cpu, frame, 64u) == 0);
+
+    // Fill remaining 62 slots (ring holds nentries - 1 = 63 frames before full).
+    for (uint32_t i = 1u; i < QCA6390_DP_TX_RING_SIZE - 1u; ++i) {
+        assert(qca6390_dp_tx_submit(&dev, frame, 64u, 0u) == QCA6390_OK);
+    }
+    assert(dev.dp.tx_ring.hp == 63u);
+    assert(qca6390_dp_tx_submit(&dev, frame, 64u, 0u) == QCA6390_ERR_NOMEM);
+
+    // Advance TP (device consumed) and verify ring wraps 63 -> 0 -> 1 cleanly.
+    dev.dp.tx_ring.tp = 4u;
+    assert(qca6390_dp_tx_submit(&dev, frame, 64u, 0u) == QCA6390_OK);
+    assert(dev.dp.tx_ring.hp == 0u);
+    assert(qca6390_dp_tx_submit(&dev, frame, 64u, 0u) == QCA6390_OK);
+    assert(dev.dp.tx_ring.hp == 1u);
+    // Reset TX TP to HP so subsequent EAPOL TX tests have full ring headroom.
+    dev.dp.tx_ring.tp = dev.dp.tx_ring.hp;
+
+    // 4. REO RX poll: empty timeout, valid frame copy & recycle, invalid len & small cap.
+    uint8_t rx_out[1600];
+    size_t rx_len = 0u;
+    assert(qca6390_dp_rx_poll(&dev, rx_out, sizeof(rx_out), &rx_len) == QCA6390_ERR_TIMEOUT);
+
+    mock_inject_dp_rx(&dev, frame, 64u);
+    db_before = hw->ce_hp_writes;
+    assert(qca6390_dp_rx_poll(&dev, rx_out, sizeof(rx_out), &rx_len) == QCA6390_OK);
+    assert(rx_len == 64u && memcmp(rx_out, frame, 64u) == 0);
+    assert(dev.dp.rx_ring.tp == 1u && dev.dp.rx_packets == 1u);
+    assert(hw->ce_hp_writes == db_before + 1u); // Refill doorbell rung
+
+    // Invalid short frame (<14 bytes) rejected & recycled.
+    mock_inject_dp_rx(&dev, frame, 10u);
+    assert(qca6390_dp_rx_poll(&dev, rx_out, sizeof(rx_out), &rx_len) == QCA6390_ERR_PROTO);
+    assert(dev.dp.rx_ring.tp == 2u);
+
+    // Undersized caller buffer rejected with ERR_NOMEM & recycled.
+    mock_inject_dp_rx(&dev, frame, 64u);
+    assert(qca6390_dp_rx_poll(&dev, rx_out, 32u, &rx_len) == QCA6390_ERR_NOMEM);
+    assert(dev.dp.rx_ring.tp == 3u);
+
+    // 5. qca6390_dp_dispatch_rx: normal IPv4 frame returns 1 (pass up to en0).
+    struct qca6390_wpa2_ctx wpa2;
+    memset(&wpa2, 0, sizeof(wpa2));
+    qca6390_wpa2_derive_pmk("password", 8u, (const uint8_t *)"IEEE", 4u, wpa2.pmk);
+    memcpy(wpa2.aa, dst_mac, 6u);
+    memcpy(wpa2.spa, src_mac, 6u);
+    for (unsigned i = 0u; i < 32u; ++i) wpa2.snonce[i] = (uint8_t)(0x80u + i);
+
+    assert(qca6390_dp_dispatch_rx(&dev, frame, 64u, &wpa2) == 1);
+
+    // 6. qca6390_dp_dispatch_rx: EAPOL (0x888E) M1 -> auto-reply M2 submitted to TCL TX.
+    uint8_t eapol_m1[14u + 99u];
+    memset(eapol_m1, 0, sizeof(eapol_m1));
+    memcpy(eapol_m1 + 0u, src_mac, 6u); // DA = STA
+    memcpy(eapol_m1 + 6u, dst_mac, 6u); // SA = AP
+    eapol_m1[12] = 0x88u; eapol_m1[13] = 0x8Eu; // EAPOL
+    uint8_t *m1 = eapol_m1 + 14u;
+    m1[0] = 0x01u; m1[1] = 0x03u; m1[2] = 0x00u; m1[3] = 95u;
+    m1[4] = 0x02u; m1[5] = 0x00u; m1[6] = 0x8Au; // Pairwise | Ack | ver 2
+    m1[7] = 0x00u; m1[8] = 16u;
+    m1[16] = 0x01u; // Replay Counter = 1
+    for (unsigned i = 0u; i < 32u; ++i) m1[17u + i] = (uint8_t)(0x10u + i);
+
+    uint32_t tx_slot_m2 = dev.dp.tx_ring.hp;
+    assert(qca6390_dp_dispatch_rx(&dev, eapol_m1, sizeof(eapol_m1), &wpa2) == QCA6390_OK);
+    assert(wpa2.ptk_derived == 1u && wpa2.ptk_installed == 0u);
+    assert(dev.dp.tx_ring.hp == ((tx_slot_m2 + 1u) & (QCA6390_DP_TX_RING_SIZE - 1u)));
+    const uint8_t *m2_eth = (const uint8_t *)dev.dp.tx_bufs[tx_slot_m2].cpu;
+    assert(memcmp(m2_eth + 0u, dst_mac, 6u) == 0); // DA = AP
+    assert(memcmp(m2_eth + 6u, src_mac, 6u) == 0); // SA = STA
+    assert(m2_eth[12] == 0x88u && m2_eth[13] == 0x8Eu);
+    assert(tx_descs[tx_slot_m2].info1 == 14u + 99u + 22u);
+    uint8_t mic_chk[16];
+    qca6390_wpa2_compute_mic(wpa2.ptk, m2_eth + 14u, 99u + 22u, mic_chk);
+    assert(memcmp(m2_eth + 14u + 81u, mic_chk, 16u) == 0);
+
+    // 7. Wire CE WMI TX pipe + HTC ready, deliver EAPOL M3 -> M4 TX + WMI_VDEV_INSTALL_KEY_CMDID!
+    uint32_t wmi_tx_hp = QCA6390_CE_SOC_BASE + QCA6390_CE_WMI_TX_PIPE * QCA6390_CE_PIPE_STRIDE + QCA6390_CE_SRNG_SRC_HP_OFF;
+    assert(qca6390_ce_init_pipe(&dev, &dev.ce_wmi_tx, QCA6390_CE_WMI_TX_PIPE, 4u, wmi_tx_hp, wmi_tx_hp + 8u) == QCA6390_OK);
+    dev.htc.wmi_eid = 1u;
+    dev.htc.ready = 1;
+
+    uint8_t eapol_m3[14u + 99u];
+    memset(eapol_m3, 0, sizeof(eapol_m3));
+    memcpy(eapol_m3 + 0u, src_mac, 6u);
+    memcpy(eapol_m3 + 6u, dst_mac, 6u);
+    eapol_m3[12] = 0x88u; eapol_m3[13] = 0x8Eu;
+    uint8_t *m3 = eapol_m3 + 14u;
+    m3[0] = 0x01u; m3[1] = 0x03u; m3[2] = 0x00u; m3[3] = 95u;
+    m3[4] = 0x02u; m3[5] = 0x03u; m3[6] = 0xCAu; // Pairwise | Install | Ack | MIC | Secure | ver 2
+    m3[7] = 0x00u; m3[8] = 16u;
+    m3[16] = 0x02u;
+    for (unsigned i = 0u; i < 32u; ++i) m3[17u + i] = (uint8_t)(0x10u + i);
+    qca6390_wpa2_compute_mic(wpa2.ptk, m3, 99u, m3 + 81u);
+
+    uint32_t tx_slot_m4 = dev.dp.tx_ring.hp;
+    assert(qca6390_dp_dispatch_rx(&dev, eapol_m3, sizeof(eapol_m3), &wpa2) == QCA6390_OK);
+    assert(wpa2.ptk_installed == 1u);
+    assert(tx_descs[tx_slot_m4].info1 == 14u + 99u);
+    assert(dev.ce_wmi_tx.hp == 1u);
+    const uint8_t *key_htc = (const uint8_t *)dev.wmi_tx_buf.cpu;
+    assert(key_htc[0] == 1u);
+    assert(get_u32_le_test(key_htc + 8u) == WMI_VDEV_INSTALL_KEY_CMDID);
+    assert(get_u32_le_test(key_htc + 8u + 24u) == QCA6390_WMI_CIPHER_CCMP_128);
+    assert(memcmp(key_htc + 8u + 32u, wpa2.ptk + 32u, 16u) == 0);
+
+    // 8. Clean deinit -> zero DMA leaks!
+    qca6390_wifi_deinit(&dev);
+    assert(dev.dp.initialized == 0);
+    assert(hw->active_dma_allocs == 0);
+    free(hw);
+    printf("PASS: test_dp_tcl_tx_and_reo_rx\n");
+}
+
 int main(void) {
     test_gcc_tlmm_smmu_and_iova();
     test_cmd_db_and_vrm_rails();
@@ -703,6 +1454,10 @@ int main(void) {
     test_bhie_segmented_load();
     test_qmi_wlfw_handshake();
     test_mhi_remap_ce_htc_wmi();
+    test_ipcr_rx_pool_and_wlfw_step();
+    test_beacon_parser_and_wmi_scan_cache();
+    test_wmi_assoc_and_wpa2_handshake();
+    test_dp_tcl_tx_and_reo_rx();
     printf("ALL WIFI UNIT TESTS PASSED\n");
     return 0;
 }

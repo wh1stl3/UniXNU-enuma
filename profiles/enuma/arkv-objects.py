@@ -15,8 +15,8 @@ DEVICE = Path(__file__).resolve().parents[2]
 STORE = DEVICE / "candidates/enuma-data-store-20261201"
 PACKAGE = DEVICE / "package"
 PROBES = ("EnumaDataArkv", "EnumaDataArk", "EnumaDataArkMetadata")
-CORE_KERN_EXEC = "f406ff0ff0aadd1d7df3505ec5e4147701f03ff27d549e9a38d08802194014f2"
-CORE_VIDEO_CONSOLE = "7c2cabc714489b6a3e344f2428c6fbf88f6faa3893302ee84661d04f16038af9"
+CORE_KERN_EXEC = "6e21e5c3ff42a06b29a8a6241a8dfba0c5b44ff34320557460d07ca378066714"
+CORE_VIDEO_CONSOLE = "f9245c10af086d97eedab7d0fdfda181953509627d94d4554c44e90e034e329a"
 
 
 def load_core():
@@ -39,7 +39,7 @@ def recorded_command(case, source, output):
     return directory[1], command
 
 
-def build(headers, output):
+def build(headers, output, diag_level=2):
     core = load_core()
     env = dict(os.environ)
     for name in ("CCC_OVERRIDE_OPTIONS", "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH",
@@ -50,8 +50,8 @@ def build(headers, output):
     output.mkdir()
     baseline = output / "baseline"
     core.kernel_objects(headers, baseline,
-                        expect_exec_sha256=CORE_KERN_EXEC,
-                        expect_console_sha256=CORE_VIDEO_CONSOLE)
+                        expect_exec_sha256=CORE_KERN_EXEC if diag_level == 2 else None,
+                        expect_console_sha256=CORE_VIDEO_CONSOLE if diag_level == 2 else None)
     candidate = runpy.run_path(str(STORE / "build.py"))
     live = runpy.run_path(str(STORE / "live.py"))
     one = candidate["replace_once"]
@@ -59,7 +59,25 @@ def build(headers, output):
     console_case = baseline / "video_console"
     exec_src = exec_case / "source/bsd/kern/kern_exec.c"
     console_src = console_case / "source/osfmk/console/video_console.c"
-    exec_src.write_text(live["stage_exec"](exec_src.read_text(), one, True))
+    exec_text = live["stage_exec"](exec_src.read_text(), one, True)
+    # Permanently disable early bring-up enuma-con / enuma-vn probes (throughput benchmark & vnode dump).
+    exec_text = one(
+        exec_text,
+        "enuma_console_probe(void)\n{\n",
+        "enuma_console_probe(void)\n{\n\treturn;\n",
+    )
+    exec_text = one(
+        exec_text,
+        "enuma_path_probe(void)\n{\n",
+        "enuma_path_probe(void)\n{\n\treturn;\n",
+    )
+    if diag_level < 2:
+        exec_text = one(
+            exec_text,
+            '\t\tprintf("enuma-exec: pid=%d comm=%s\\n", pid, obs->proc_event.name);\n',
+            '\t\t(void)pid;\n',
+        )
+    exec_src.write_text(exec_text)
     banner = console_src.parent / "live-banner.inc"
     raster = console_src.parent / "live-raster.h"
     banner.write_text(live["stage_panel"](banner.read_text(), one, True))
@@ -67,8 +85,8 @@ def build(headers, output):
     for case, source, name in ((exec_case, exec_src, "kern_exec.o"),
                                (console_case, console_src, "video_console.o")):
         cwd, command = recorded_command(case, source, output / name)
-        command.extend(("-DXNU_ENUMA_DATA_STORE=1", "-I", str(STORE),
-                        "-I", str(PACKAGE)))
+        command.extend(("-DXNU_ENUMA_DATA_STORE=1", f"-DENUMA_DIAG_LEVEL={diag_level}",
+                        "-I", str(STORE), "-I", str(PACKAGE)))
         core.run(command, cwd=cwd, env=env)
     for name in PROBES:
         obj = output / (name + ".o")
@@ -88,8 +106,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--headers", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--diag-level", type=int, choices=(0, 1, 2), default=2)
     args = parser.parse_args()
-    build(args.headers.resolve(), args.output.resolve())
+    build(args.headers.resolve(), args.output.resolve(), diag_level=args.diag_level)
 
 
 if __name__ == "__main__":
