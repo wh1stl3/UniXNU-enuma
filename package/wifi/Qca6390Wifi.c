@@ -81,14 +81,19 @@ static void bar0_wr32(const struct qca6390_wifi *dev, uint32_t off, uint32_t val
     dev->ops->bar0_write32(dev->ops->ctx, off, val);
 }
 
-// MHI doorbell write order: clean ctrl/ring caches, barrier, high 32-bit first, then low 32-bit triggers the device.
+// MHI doorbell write order: barrier, high 32-bit first, then low 32-bit triggers the device.
+// Callers clean only the specific host-written descriptor/context cache lines so we never
+// clobber device-owned ectxt[].rp / event ring lines with a blanket 32 KiB dc civac.
 static void ring_doorbell(const struct qca6390_wifi *dev, uint32_t db_off, uint64_t val) {
-    if (dev->ctrl_seg.cpu) dma_clean_inval(dev->ctrl_seg.cpu, CTRL_SEG_TOTAL_SIZE);
-    if (dev->ipcr_tx_ring.cpu) dma_clean_inval(dev->ipcr_tx_ring.cpu, dev->ipcr_tx_ring.size);
-    if (dev->ipcr_rx_ring.cpu) dma_clean_inval(dev->ipcr_rx_ring.cpu, dev->ipcr_rx_ring.size);
     dma_wmb();
     bar0_wr32(dev, db_off + 4u, (uint32_t)(val >> 32));
     bar0_wr32(dev, db_off, (uint32_t)(val & 0xFFFFFFFFu));
+}
+
+static void mhi_assert_dev_wake(const struct qca6390_wifi *dev) {
+    uint32_t wake_db = dev->chdb_base + MHI_DEV_WAKE_DB_INDEX * 8u;
+    bar0_wr32(dev, wake_db + 4u, 0u);
+    bar0_wr32(dev, wake_db, 1u);
 }
 
 static void delay_ms(const struct qca6390_wifi *dev, unsigned ms) {
@@ -352,6 +357,16 @@ int qca6390_mhi_power_up(struct qca6390_wifi *dev) {
     }
     if (!ready) return QCA6390_ERR_TIMEOUT;
 
+    // Re-read CHDBOFF/ERDBOFF after MHI_STATUS_READY so doorbell bases reflect post-AMSS BAR0 offsets.
+    uint32_t chdboff = bar0_rd32(dev, dev->mhi_base + MHI_CHDBOFF_OFF);
+    if (chdboff != 0u && chdboff != 0xFFFFFFFFu && chdboff != 0xDEADBEEFu && chdboff < 0x100000u) {
+        dev->chdb_base = dev->mhi_base + chdboff;
+    }
+    uint32_t erdboff = bar0_rd32(dev, dev->mhi_base + MHI_ERDBOFF_OFF);
+    if (erdboff != 0u && erdboff != 0xFFFFFFFFu && erdboff != 0xDEADBEEFu && erdboff < 0x100000u) {
+        dev->erdb_base = dev->mhi_base + erdboff;
+    }
+
     // RMW MHICFG (0x10): clear NHWER [31:24] to 0 (all SW event rings, matching Linux mhi_init_mmio()),
     // set NER [23:16] = QCA6390_MHI_NUM_EVENT_RINGS, and preserve device-reported NHWCH [15:8] & NCH [7:0].
     uint32_t mhicfg = bar0_rd32(dev, dev->mhi_base + MHI_CFG_OFF);
@@ -456,10 +471,14 @@ int qca6390_mhi_power_up(struct qca6390_wifi *dev) {
         enum mhi_state cur = (enum mhi_state)((st & MHI_STATUS_STATE_MASK) >> MHI_STATUS_STATE_SHIFT);
         if (cur == MHI_STATE_M0) {
             dev->mhi_state = MHI_STATE_M0;
-            // ER WP was already initialized to (N-1) before M0; ring ERDB without rewriting
-            // ectxt[er] (which shares a 64B cache line with device-owned ectxt[er].rp).
+            // Hold DEV_WAKE (CHDB[127] = 1) during M0 bring-up so QCA6390 does not drop to M1.
+            mhi_assert_dev_wake(dev);
+            // ER WP was already initialized to (N-1) before M0; compute init_wp from ctrl_seg.iova
+            // without touching ectxt[er] (which shares a 64B cache line with device-owned ectxt[er].rp).
             for (uint32_t er = 0; er < QCA6390_MHI_NUM_EVENT_RINGS; ++er) {
-                uint64_t init_wp = ectxt[er].rbase +
+                uint64_t ring_base = dev->ctrl_seg.iova +
+                                     (er == 0u ? CTRL_SEG_EVT0_RING_OFF : CTRL_SEG_EVT1_RING_OFF);
+                uint64_t init_wp = ring_base +
                                    (uint64_t)(QCA6390_MHI_RING_ELEMENTS - 1u) * sizeof(struct mhi_ring_elem);
                 ring_doorbell(dev, dev->erdb_base + er * 8u, init_wp);
             }
@@ -473,7 +492,7 @@ int qca6390_mhi_power_up(struct qca6390_wifi *dev) {
 int qca6390_mhi_wait_ee(struct qca6390_wifi *dev, enum mhi_ee target_ee, unsigned max_polls) {
     int rc = validate_dev(dev);
     if (rc != QCA6390_OK || !dev->ctrl_seg.cpu) return QCA6390_ERR_PARAM;
-    if (dev->mhi_state != MHI_STATE_M0) return QCA6390_ERR_IO;
+    if (dev->mhi_state != MHI_STATE_M0 && dev->mhi_state != MHI_STATE_M1) return QCA6390_ERR_IO;
     if (max_polls == 0u) max_polls = 1u;
 
     struct mhi_ring_elem ev;
@@ -482,8 +501,11 @@ int qca6390_mhi_wait_ee(struct qca6390_wifi *dev, enum mhi_ee target_ee, unsigne
             uint32_t ev_type = (ev.dword[1] >> 16) & 0xFFu;
             uint32_t code = (ev.dword[0] >> 24) & 0xFFu;
             if (ev_type == MHI_EV_TYPE_MHI_STATE) {
+                dev->mhi_state = (enum mhi_state)code;
                 if (code == (uint32_t)MHI_STATE_M0) {
                     dev->m0_ev_seen = 1u;
+                } else if (code == (uint32_t)MHI_STATE_SYS_ERR) {
+                    return QCA6390_ERR_IO;
                 }
             } else if (ev_type == MHI_EV_TYPE_EE) {
                 dev->exec_env = (enum mhi_ee)code;
@@ -503,7 +525,7 @@ int qca6390_mhi_setup_ipcr_rings(struct qca6390_wifi *dev) {
     if (rc != QCA6390_OK || !dev->initialized || !dev->ctrl_seg.cpu) {
         return QCA6390_ERR_PARAM;
     }
-    if (dev->mhi_state != MHI_STATE_M0) {
+    if (dev->mhi_state != MHI_STATE_M0 && dev->mhi_state != MHI_STATE_M1) {
         return QCA6390_ERR_IO;
     }
 
@@ -600,14 +622,32 @@ int qca6390_mhi_poll_event(struct qca6390_wifi *dev, uint32_t er_idx, struct mhi
     uint64_t elem_off = (uint64_t)dev->er_rp_idx[er_idx] * sizeof(struct mhi_ring_elem);
     dma_copy_from(out_elem, (const uint8_t *)dev->ctrl_seg.cpu + ring_base_off + elem_off,
                   sizeof(*out_elem));
+    if (er_idx == 0u) {
+        dev->last_er0_dw0 = out_elem->dword[0];
+        dev->last_er0_dw1 = out_elem->dword[1];
+    }
 
-    // Per MHI v1.0, device owns ectxt->rp; host advances local rp_idx, updates ectxt->wp and rings ERDB with WP.
+    // Per MHI v1.0, device owns ectxt->rp; for non-burst ERs host advances local rp_idx and
+    // rings ERDB with next_wp WITHOUT dirtying ectxt->wp (same 64B cache line as device-owned rp).
     dev->er_rp_idx[er_idx] = (dev->er_rp_idx[er_idx] + 1u) % QCA6390_MHI_RING_ELEMENTS;
     uint32_t next_wp_idx = (dev->er_rp_idx[er_idx] + QCA6390_MHI_RING_ELEMENTS - 1u) % QCA6390_MHI_RING_ELEMENTS;
     dev->er_wp_idx[er_idx] = next_wp_idx;
     uint64_t next_wp = rbase + (uint64_t)next_wp_idx * sizeof(struct mhi_ring_elem);
-    ectxt->wp = next_wp;
-    ring_doorbell(dev, dev->erdb_base + er_idx * 8u, next_wp);
+    int skip_erdb = 0;
+    if (er_idx == 0u) {
+        uint32_t ev_type = (out_elem->dword[1] >> 16) & 0xFFu;
+        uint32_t code = (out_elem->dword[0] >> 24) & 0xFFu;
+        if (ev_type == MHI_EV_TYPE_MHI_STATE) {
+            if (code == (uint32_t)MHI_STATE_M1) {
+                mhi_assert_dev_wake(dev);
+            } else if (code == (uint32_t)MHI_STATE_SYS_ERR) {
+                skip_erdb = 1;
+            }
+        }
+    }
+    if (!skip_erdb) {
+        ring_doorbell(dev, dev->erdb_base + er_idx * 8u, next_wp);
+    }
     return QCA6390_OK;
 }
 
@@ -616,12 +656,17 @@ static int qca6390_mhi_send_chan_cmd(struct qca6390_wifi *dev, uint32_t chan_id,
     if (rc != QCA6390_OK || !dev->ctrl_seg.cpu || chan_id >= QCA6390_MHI_MAX_CHANNELS) {
         return QCA6390_ERR_PARAM;
     }
-    if (dev->mhi_state != MHI_STATE_M0) return QCA6390_ERR_IO;
+    if (dev->mhi_state != MHI_STATE_M0 && dev->mhi_state != MHI_STATE_M1) return QCA6390_ERR_IO;
 
     dev->last_cmd_chan = chan_id;
     dev->last_cmd_cc = 0xFFu;
     dev->last_cmd_ev_dw0 = 0u;
     dev->last_cmd_ev_dw1 = 0u;
+    dev->pre_cmd_mhi_st = bar0_rd32(dev, dev->mhi_base + MHI_STATUS_OFF);
+    if ((dev->pre_cmd_mhi_st & MHI_STATUS_SYSERR_MASK) != 0u) {
+        dev->mhi_state = MHI_STATE_SYS_ERR;
+        return QCA6390_ERR_IO;
+    }
 
     volatile struct mhi_ring_elem *cmd_ring =
         (volatile struct mhi_ring_elem *)((uint8_t *)dev->ctrl_seg.cpu + CTRL_SEG_CMD_RING_OFF);
@@ -640,15 +685,20 @@ static int qca6390_mhi_send_chan_cmd(struct qca6390_wifi *dev, uint32_t chan_id,
     dma_clean_inval((const void *)cmd_c, sizeof(struct mhi_cmd_ctxt));
     ring_doorbell(dev, dev->mhi_base + MHI_CRDB_LOWER_OFF, wp_iova);
 
-    // Wait specifically for MHI_EV_TYPE_CMD (0x21) completion on ER0, skipping
-    // asynchronous MHI_STATE (0x22) / EE (0x40) events posted during M0 bring-up.
+    // Wait specifically for MHI_EV_TYPE_CMD (0x21) completion on ER0, handling
+    // asynchronous MHI_STATE (0x20) / EE (0x40) events posted during M0 bring-up.
     struct mhi_ring_elem ev;
     for (unsigned i = 0; i < MHI_POLL_LIMIT; ++i) {
         while (qca6390_mhi_poll_event(dev, 0u, &ev) == QCA6390_OK) {
             uint32_t ev_type = (ev.dword[1] >> 16) & 0xFFu;
             uint32_t code = (ev.dword[0] >> 24) & 0xFFu;
-            if (ev_type == MHI_EV_TYPE_MHI_STATE && code == (uint32_t)MHI_STATE_M0) {
-                dev->m0_ev_seen = 1u;
+            if (ev_type == MHI_EV_TYPE_MHI_STATE) {
+                dev->mhi_state = (enum mhi_state)code;
+                if (code == (uint32_t)MHI_STATE_M0) {
+                    dev->m0_ev_seen = 1u;
+                } else if (code == (uint32_t)MHI_STATE_SYS_ERR) {
+                    return QCA6390_ERR_IO;
+                }
             } else if (ev_type == MHI_EV_TYPE_EE) {
                 dev->exec_env = (enum mhi_ee)code;
                 dev->ee_ev_seen = 1u;

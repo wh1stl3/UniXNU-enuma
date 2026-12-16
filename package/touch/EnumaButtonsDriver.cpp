@@ -3,7 +3,9 @@
 // for enuma (Xiaomi Pad 5 Pro 5G). Feeds NativeHidInput.cpp Report 2.
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
+#include <kern/clock.h>
 #include <kern/thread.h>
+#include <mach/mach_time.h>
 #include <stdint.h>
 
 #define ENUMA_SPMI_CORE_PHYS    0x0C440000ULL
@@ -32,9 +34,20 @@
 #define HID_BTN_VOL_UP          (1u << 2)
 #define HID_BTN_VOL_DOWN        (1u << 3)
 
-#define ENUMA_BTN_POLL_MS       4u
+#define ENUMA_BTN_POLL_MS        4u
+#define ENUMA_BTN_PRESS_DEBOUNCE 3u   // 3 consecutive pressed samples (12ms) before press
 #define ENUMA_BTN_MIN_HOLD_TICKS 30u  // 30 * 4ms = 120ms minimum hold for iPadOS 17.7.11
 #define ENUMA_BTN_REL_DEBOUNCE   4u   // 4 consecutive released samples (16ms) before release
+
+// [0]=events, [1]=last_mask, [2]=last_uptime_ms, [3]=spmi_err
+extern "C" volatile uint32_t enuma_btn_diag[4] = {0u, 0u, 0u, 0u};
+
+static uint32_t btn_uptime_ms()
+{
+    uint64_t ns = 0ULL;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    return static_cast<uint32_t>(ns / NSEC_PER_MSEC);
+}
 
 static void (*g_btn_sink)(void *, uint32_t) = nullptr;
 static void *g_btn_sink_ctx = nullptr;
@@ -136,31 +149,51 @@ static void buttons_worker(void *, wait_result_t)
 
     uint32_t reported_mask = 0u;
     uint32_t last_raw_mask = 0u;
+    uint32_t press_ticks[4] = {0u, 0u, 0u, 0u};
     uint32_t held_ticks[4] = {0u, 0u, 0u, 0u};
     uint32_t rel_ticks[4] = {0u, 0u, 0u, 0u};
     for (;;) {
         uint32_t raw_mask = last_raw_mask;
         uint8_t pon_val = 0u;
         uint8_t volup_val = 0u;
-        if (pon_apid >= 0 && spmi_read_byte(obs, static_cast<uint32_t>(pon_apid), PMIC_INT_RT_STS, &pon_val)) {
-            raw_mask &= ~(HID_BTN_POWER | HID_BTN_VOL_DOWN);
-            if (pon_val & 0x01u) raw_mask |= HID_BTN_POWER;
-            if (pon_val & 0x02u) raw_mask |= HID_BTN_VOL_DOWN;
+        if (pon_apid >= 0) {
+            if (spmi_read_byte(obs, static_cast<uint32_t>(pon_apid), PMIC_INT_RT_STS, &pon_val)) {
+                raw_mask &= ~(HID_BTN_POWER | HID_BTN_VOL_DOWN);
+                if (pon_val & 0x01u) raw_mask |= HID_BTN_POWER;
+                if (pon_val & 0x02u) raw_mask |= HID_BTN_VOL_DOWN;
+            } else {
+                __atomic_fetch_add(&enuma_btn_diag[3], 1u, __ATOMIC_RELAXED);
+            }
         }
-        if (volup_apid >= 0 && spmi_read_byte(obs, static_cast<uint32_t>(volup_apid), PMIC_INT_RT_STS, &volup_val)) {
-            raw_mask &= ~HID_BTN_VOL_UP;
-            if ((volup_val & 0x01u) == 0u) raw_mask |= HID_BTN_VOL_UP; // GPIO_ACTIVE_LOW
+        if (volup_apid >= 0) {
+            if (spmi_read_byte(obs, static_cast<uint32_t>(volup_apid), PMIC_INT_RT_STS, &volup_val)) {
+                raw_mask &= ~HID_BTN_VOL_UP;
+                if ((volup_val & 0x01u) == 0u) raw_mask |= HID_BTN_VOL_UP; // GPIO_ACTIVE_LOW
+            } else {
+                __atomic_fetch_add(&enuma_btn_diag[3], 1u, __ATOMIC_RELAXED);
+            }
         }
         last_raw_mask = raw_mask;
         uint32_t next_mask = reported_mask;
         for (unsigned bit = 1u; bit <= 3u; ++bit) {
             const uint32_t flag = (1u << bit);
             if (raw_mask & flag) {
-                next_mask |= flag;
-                if (held_ticks[bit] < ENUMA_BTN_MIN_HOLD_TICKS)
-                    ++held_ticks[bit];
-                rel_ticks[bit] = 0u;
+                if (reported_mask & flag) {
+                    next_mask |= flag;
+                    if (held_ticks[bit] < ENUMA_BTN_MIN_HOLD_TICKS)
+                        ++held_ticks[bit];
+                    rel_ticks[bit] = 0u;
+                } else {
+                    if (press_ticks[bit] < ENUMA_BTN_PRESS_DEBOUNCE)
+                        ++press_ticks[bit];
+                    if (press_ticks[bit] >= ENUMA_BTN_PRESS_DEBOUNCE) {
+                        next_mask |= flag;
+                        held_ticks[bit] = 1u;
+                        rel_ticks[bit] = 0u;
+                    }
+                }
             } else if (reported_mask & flag) {
+                press_ticks[bit] = 0u;
                 if (held_ticks[bit] < ENUMA_BTN_MIN_HOLD_TICKS) {
                     ++held_ticks[bit];
                     rel_ticks[bit] = 0u;
@@ -173,12 +206,16 @@ static void buttons_worker(void *, wait_result_t)
                     }
                 }
             } else {
+                press_ticks[bit] = 0u;
                 held_ticks[bit] = 0u;
                 rel_ticks[bit] = 0u;
             }
         }
         if (next_mask != reported_mask) {
             reported_mask = next_mask;
+            __atomic_fetch_add(&enuma_btn_diag[0], 1u, __ATOMIC_RELAXED);
+            __atomic_store_n(&enuma_btn_diag[1], reported_mask, __ATOMIC_RELAXED);
+            __atomic_store_n(&enuma_btn_diag[2], btn_uptime_ms(), __ATOMIC_RELAXED);
             void (*fn)(void *, uint32_t) = __atomic_load_n(&g_btn_sink, __ATOMIC_ACQUIRE);
             void *ctx = __atomic_load_n(&g_btn_sink_ctx, __ATOMIC_ACQUIRE);
 #if !defined(ENUMA_DIAG_LEVEL) || ENUMA_DIAG_LEVEL >= 2

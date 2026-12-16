@@ -45,6 +45,16 @@ extern "C" {
 // [0]=cfg1, [1]=cfg2, [2]=full_cur, [3]=hw_lvl,
 // [4]=setProperties_calls, [5]=last_goal, [6]=last_fade_ms, [7]=bl_ctrl_calls
 extern "C" volatile uint32_t enuma_bl_diag[8] = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
+// [0]=wake_cnt, [1]=last_uptime_ms, [2]=last_goal, [3]=last_ms
+extern "C" volatile uint32_t enuma_bl_wake_diag[4] = {0u, 0u, 0u, 0u};
+extern "C" void native_legacy_blank_display(void) __attribute__((weak_import));
+
+static uint32_t bl_uptime_ms()
+{
+    uint64_t ns = 0ULL;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    return static_cast<uint32_t>(ns / NSEC_PER_MSEC);
+}
 
 class EnumaBacklight;
 static const OSMetaClass *gAppleClass = nullptr;
@@ -124,6 +134,7 @@ private:
     bool initHardware();
     void beginFade(uint32_t goal, uint32_t milliseconds);
     void stepFade();
+    void recordWakeDiag(uint32_t goal, uint32_t milliseconds);
     void scheduleLevel(uint32_t goal, uint32_t milliseconds);
     static void workerLoop(void *arg, wait_result_t);
 
@@ -360,10 +371,12 @@ void EnumaBacklight::stepFade()
     if (next != m_hwLevel || !m_hwSynced) {
         const uint32_t prev = m_hwLevel;
         hwSetBrightness(next);
-        m_hwLevel = next;
+        __atomic_store_n(&m_hwLevel, next, __ATOMIC_RELEASE);
         m_hwSynced = true;
         if (next > 0u)
             __atomic_store_n(&m_lastNonZeroLevel, next, __ATOMIC_RELEASE);
+        if (next == 0u && prev != 0u && &native_legacy_blank_display)
+            native_legacy_blank_display();
         if ((next == 0u && prev != 0u) || (prev == 0u && next > 0u)) {
 #if !defined(ENUMA_DIAG_LEVEL) || ENUMA_DIAG_LEVEL >= 2
             printf("enuma backlight: level %u -> %u (bl_en=%d)\n",
@@ -448,6 +461,16 @@ void EnumaBacklight::stop(IOService *provider)
     IOService::stop(provider);
 }
 
+void EnumaBacklight::recordWakeDiag(uint32_t goal, uint32_t milliseconds)
+{
+    if (__atomic_load_n(&m_hwLevel, __ATOMIC_ACQUIRE) == 0u && goal > 0u) {
+        __atomic_fetch_add(&enuma_bl_wake_diag[0], 1u, __ATOMIC_RELAXED);
+        __atomic_store_n(&enuma_bl_wake_diag[1], bl_uptime_ms(), __ATOMIC_RELAXED);
+        __atomic_store_n(&enuma_bl_wake_diag[2], goal, __ATOMIC_RELAXED);
+        __atomic_store_n(&enuma_bl_wake_diag[3], milliseconds, __ATOMIC_RELAXED);
+    }
+}
+
 void EnumaBacklight::scheduleLevel(uint32_t goal, uint32_t milliseconds)
 {
     if (goal > ENUMA_BL_MAX_LEVEL)
@@ -498,6 +521,7 @@ IOReturn EnumaBacklight::setProperties(OSObject *properties)
 
     if (OSNumber *nits = OSDynamicCast(OSNumber, src->getObject("brightness-nits"))) {
         const uint32_t goal = levelForNits(static_cast<int32_t>(nits->unsigned32BitValue()));
+        recordWakeDiag(goal, 0u);
         __atomic_store_n(&enuma_bl_diag[5], goal, __ATOMIC_RELAXED);
         __atomic_store_n(&enuma_bl_diag[6], 0u, __ATOMIC_RELAXED);
         scheduleLevel(goal, 0u);
@@ -528,6 +552,7 @@ IOReturn EnumaBacklight::setProperties(OSObject *properties)
             : (static_cast<uint32_t>(requested) > ENUMA_BL_MAX_LEVEL
                    ? ENUMA_BL_MAX_LEVEL
                    : static_cast<uint32_t>(requested));
+        recordWakeDiag(goal, static_cast<uint32_t>(milliseconds));
         __atomic_store_n(&enuma_bl_diag[5], goal, __ATOMIC_RELAXED);
         __atomic_store_n(&enuma_bl_diag[6], static_cast<uint32_t>(milliseconds), __ATOMIC_RELAXED);
         scheduleLevel(goal, static_cast<uint32_t>(milliseconds));
@@ -549,6 +574,10 @@ IOReturn EnumaBacklight::setProperties(OSObject *properties)
             validCtrl = true;
         }
         if (validCtrl) {
+            if (ctrlOn) {
+                const uint32_t last = __atomic_load_n(&m_lastNonZeroLevel, __ATOMIC_ACQUIRE);
+                recordWakeDiag(last ? last : ENUMA_BL_INIT_LEVEL, static_cast<uint32_t>(milliseconds));
+            }
             __atomic_fetch_add(&enuma_bl_diag[7], 1u, __ATOMIC_RELAXED);
             __atomic_store_n(&enuma_bl_diag[6], static_cast<uint32_t>(milliseconds), __ATOMIC_RELAXED);
             printf("enuma backlight: backlight-control=%d\n", ctrlOn ? 1 : 0);

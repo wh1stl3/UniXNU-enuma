@@ -754,6 +754,7 @@ void EnumaAudioDriver::pollGlinkResponses(unsigned max_iters)
 
 void EnumaAudioDriver::publishAudioProperties()
 {
+    setProperty("NativeSandboxGrantProcess", "audiomxd,mediaserverd,coreaudiod");
     setProperty("IOAudioDeviceName", "Enuma Octa-Speaker CS35L41");
     setProperty("IOAudioDeviceShortName", "enuma-spk");
     setProperty("IOAudioDeviceManufacturerName", "Xiaomi / Cirrus Logic / Qualcomm");
@@ -1180,6 +1181,11 @@ extern "C" int enuma_audio_set_mute(int mute)
 extern "C" int enuma_audio_play_test_tone(uint32_t freq_hz, uint32_t duration_ms)
 {
     return g_enumaAudioInstance ? g_enumaAudioInstance->playTestTone(freq_hz, duration_ms) : -19;
+}
+
+extern "C" int enuma_audio_retry_lpass(void)
+{
+    return g_enumaAudioInstance ? g_enumaAudioInstance->tryBringupLpass() : -19;
 }
 
 extern "C" void enuma_audio_submit_stereo_pcm(const int16_t *stereo_in, uint32_t frames)

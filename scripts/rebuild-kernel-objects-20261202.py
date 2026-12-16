@@ -14,7 +14,7 @@ import sys
 
 CASES = {
     "kern_exec": ("bsd/kern/kern_exec.c",
-                  "97ab305fda684c863f1bf7842bb39cd4dc2c33287f74591ac2123cace85ea680",
+                  "a1b371fdb6167c904117b51dec16096ca9a247ab80faf09a82b79917038a260e",
                   "f1de13e32991ebfe3b2e780ce6f73bc011dab8417651e80287759370434e43de"),
     "video_console": ("osfmk/console/video_console.c",
                       "fdc3551e7ecedfa82c17894ad9a791b0a9516043e44968a13a2270e92bad9737",

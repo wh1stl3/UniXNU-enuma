@@ -8,6 +8,10 @@
 #include <kern/clock.h>
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
+#include <sys/fcntl.h>
+#include <sys/stat.h>
+#include <sys/uio.h>
+#include <sys/vnode.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -23,7 +27,10 @@ extern "C" volatile uint32_t enuma_gpu_diag3[6] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_cpufreq_mhz[4] __attribute__((weak_import));
 extern "C" volatile uint32_t native_gpu_dcvs[15] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_batt_diag[6] __attribute__((weak_import));
+extern "C" volatile uint32_t enuma_batt_wake_diag[4] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_bl_diag[8] __attribute__((weak_import));
+extern "C" volatile uint32_t enuma_bl_wake_diag[4] __attribute__((weak_import));
+extern "C" volatile uint32_t enuma_btn_diag[4] __attribute__((weak_import));
 extern "C" volatile uint32_t native_legacy_direct[14] __attribute__((weak_import));
 extern "C" volatile uint32_t native_legacy_swapstat[16] __attribute__((weak_import));
 extern "C" volatile uint32_t native_legacy_surfaces[14] __attribute__((weak_import));
@@ -36,6 +43,8 @@ extern "C" volatile uint32_t enuma_wifi_bar0_dump[8] __attribute__((weak_import)
 extern "C" volatile uint32_t enuma_wifi_net_diag[8] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_audio_diag[8] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_audio_hal_diag[6] __attribute__((weak_import));
+extern "C" int enuma_audio_retry_lpass(void) __attribute__((weak_import));
+extern "C" int enuma_audio_play_test_tone(uint32_t freq_hz, uint32_t duration_ms) __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_gpu_coherent_diag __attribute__((weak_import));
 extern "C" volatile uint32_t native_adreno_fence_wait[8] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_frame_dt_ring[256] __attribute__((weak_import));
@@ -72,8 +81,9 @@ struct enuma_crash_entry {
     uint32_t seq;
     char     comm[20];
     uint32_t _pad;
+    char     msg[384];
 };
-static_assert(sizeof(struct enuma_crash_entry) == 208, "enuma_crash_entry size mismatch");
+static_assert(sizeof(struct enuma_crash_entry) == 592, "enuma_crash_entry size mismatch");
 extern struct enuma_crash_entry enuma_crash_ring[8] __attribute__((weak_import));
 extern volatile uint32_t enuma_crash_count __attribute__((weak_import));
 extern volatile uint32_t enuma_gpu_diag2[6] __attribute__((weak_import));
@@ -157,12 +167,14 @@ struct UsbCdcContext {
     UsbMmio hsphy;
     UsbMmio smmu;
     struct sm8250_dwc3 dev;
-    char cmd_buf[128];
+    char cmd_buf[512];
     size_t cmd_len;
     char tx_ring[4096];
     size_t tx_head;
     size_t tx_tail;
     volatile uint32_t reboot_action; // 0=none, 1=reboot, 2=fastboot
+    vnode_t fw_vp;
+    off_t fw_off;
 };
 
 static UsbCdcContext g_ctx;
@@ -622,6 +634,27 @@ static void emit_dpu_probe(UsbCdcContext *c)
                  enuma_bl_diag[4], enuma_bl_diag[5], enuma_bl_diag[6], enuma_bl_diag[7]);
         tx_enqueue_str(c, line);
     }
+    if (&enuma_bl_wake_diag) {
+        snprintf(line, sizeof(line),
+                 "BL_WAKE n=%u t=%ums goal=%u ms=%u\r\n",
+                 enuma_bl_wake_diag[0], enuma_bl_wake_diag[1],
+                 enuma_bl_wake_diag[2], enuma_bl_wake_diag[3]);
+        tx_enqueue_str(c, line);
+    }
+    if (&enuma_btn_diag) {
+        snprintf(line, sizeof(line),
+                 "BTN ev=%u mask=0x%x t=%ums err=%u\r\n",
+                 enuma_btn_diag[0], enuma_btn_diag[1],
+                 enuma_btn_diag[2], enuma_btn_diag[3]);
+        tx_enqueue_str(c, line);
+    }
+    if (&enuma_batt_wake_diag) {
+        snprintf(line, sizeof(line),
+                 "BATT_WAKE ext=%u chg=%u adp=%u t=%ums\r\n",
+                 enuma_batt_wake_diag[0], enuma_batt_wake_diag[1],
+                 enuma_batt_wake_diag[2], enuma_batt_wake_diag[3]);
+        tx_enqueue_str(c, line);
+    }
 }
 
 static void emit_crash_ring(UsbCdcContext *c)
@@ -631,7 +664,7 @@ static void emit_crash_ring(UsbCdcContext *c)
         return;
     }
     const uint32_t total = __atomic_load_n(&enuma_crash_count, __ATOMIC_ACQUIRE);
-    struct enuma_crash_entry snap[8];
+    static struct enuma_crash_entry snap[8];
     uint32_t n = 0u;
     for (uint32_t i = 0u; i < 8u; ++i) {
         const uint32_t seq1 = __atomic_load_n(&enuma_crash_ring[i].seq, __ATOMIC_ACQUIRE);
@@ -641,6 +674,7 @@ static void emit_crash_ring(UsbCdcContext *c)
         const uint32_t seq2 = __atomic_load_n(&enuma_crash_ring[i].seq, __ATOMIC_ACQUIRE);
         if (seq1 == seq2 && tmp.seq == seq1) {
             tmp.comm[sizeof(tmp.comm) - 1u] = '\0';
+            tmp.msg[sizeof(tmp.msg) - 1u] = '\0';
             snap[n++] = tmp;
         }
     }
@@ -653,7 +687,7 @@ static void emit_crash_ring(UsbCdcContext *c)
         }
         snap[j] = key;
     }
-    char line[256];
+    char line[448];
     snprintf(line, sizeof(line), "CRASH total=%u captured=%u\r\n", total, n);
     tx_enqueue_str(c, line);
     for (uint32_t i = 0u; i < n; ++i) {
@@ -688,7 +722,131 @@ static void emit_crash_ring(UsbCdcContext *c)
                 tx_enqueue_str(c, line);
             }
         }
+        if ((e.flags & 4u) != 0u && e.msg[0] != '\0') {
+            char clean[sizeof(e.msg)];
+            size_t j = 0u;
+            for (; j + 1u < sizeof(clean) && e.msg[j] != '\0'; ++j) {
+                const char ch = e.msg[j];
+                clean[j] = (ch == '\r' || ch == '\n') ? ' ' : ch;
+            }
+            clean[j] = '\0';
+            snprintf(line, sizeof(line), "  msg: %s\r\n", clean);
+            tx_enqueue_str(c, line);
+        }
     }
+}
+
+static int hex_nibble(char ch)
+{
+    if (ch >= '0' && ch <= '9') return ch - '0';
+    if (ch >= 'a' && ch <= 'f') return 10 + (ch - 'a');
+    if (ch >= 'A' && ch <= 'F') return 10 + (ch - 'A');
+    return -1;
+}
+
+static void handle_fw_open(UsbCdcContext *c, const char *path)
+{
+    static const char kFwPrefix[] = "/private/var/ngpu/firmware/";
+    static constexpr size_t kFwPrefixLen = sizeof(kFwPrefix) - 1u;
+    const size_t len = strlen(path);
+    bool has_dotdot = false;
+    for (size_t i = 0; i + 1u < len; ++i) {
+        if (path[i] == '.' && path[i + 1u] == '.') {
+            has_dotdot = true;
+            break;
+        }
+    }
+    if (len <= kFwPrefixLen || strncmp(path, kFwPrefix, kFwPrefixLen) != 0 ||
+        has_dotdot || path[len - 1u] == '/') {
+        tx_enqueue_str(c, "ERR fw-open bad-path\r\n");
+        return;
+    }
+    vfs_context_t ctx = vfs_context_current();
+    if (!ctx) {
+        tx_enqueue_str(c, "ERR fw-open no-ctx\r\n");
+        return;
+    }
+    if (c->fw_vp != NULLVP) {
+        (void)vnode_close(c->fw_vp, FWRITE, ctx);
+        c->fw_vp = NULLVP;
+        c->fw_off = 0;
+    }
+    vnode_t vp = NULLVP;
+    const errno_t err = vnode_open(path, FWRITE | O_CREAT | O_TRUNC | O_NOFOLLOW,
+                                   S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH, 0, &vp, ctx);
+    if (err != 0 || vp == NULLVP) {
+        char line[96];
+        snprintf(line, sizeof(line), "ERR fw-open rc=%d\r\n", err);
+        tx_enqueue_str(c, line);
+        return;
+    }
+    if (vnode_vtype(vp) != VREG) {
+        (void)vnode_close(vp, FWRITE, ctx);
+        tx_enqueue_str(c, "ERR fw-open not-reg\r\n");
+        return;
+    }
+    c->fw_vp = vp;
+    c->fw_off = 0;
+    tx_enqueue_str(c, "OK fw-open\r\n");
+}
+
+static void handle_fw_hex(UsbCdcContext *c, const char *hex)
+{
+    if (c->fw_vp == NULLVP) {
+        tx_enqueue_str(c, "ERR fw-hex not-open\r\n");
+        return;
+    }
+    const size_t hlen = strlen(hex);
+    if (hlen == 0u || (hlen & 1u) != 0u || hlen > 512u) {
+        tx_enqueue_str(c, "ERR fw-hex bad-len\r\n");
+        return;
+    }
+    uint8_t raw[256];
+    const size_t nbytes = hlen / 2u;
+    for (size_t i = 0u; i < nbytes; ++i) {
+        const int hi = hex_nibble(hex[i * 2u]);
+        const int lo = hex_nibble(hex[i * 2u + 1u]);
+        if (hi < 0 || lo < 0) {
+            tx_enqueue_str(c, "ERR fw-hex bad-hex\r\n");
+            return;
+        }
+        raw[i] = static_cast<uint8_t>((hi << 4) | lo);
+    }
+    vfs_context_t ctx = vfs_context_current();
+    if (!ctx) {
+        tx_enqueue_str(c, "ERR fw-hex no-ctx\r\n");
+        return;
+    }
+    int resid = 0;
+    const int err = vn_rdwr(UIO_WRITE, c->fw_vp, reinterpret_cast<caddr_t>(raw),
+                            static_cast<int>(nbytes), c->fw_off, UIO_SYSSPACE,
+                            IO_NOAUTH, vfs_context_ucred(ctx), &resid, vfs_context_proc(ctx));
+    char line[96];
+    if (err != 0 || resid != 0) {
+        snprintf(line, sizeof(line), "ERR fw-hex rc=%d resid=%d\r\n", err, resid);
+        tx_enqueue_str(c, line);
+        return;
+    }
+    c->fw_off += static_cast<off_t>(nbytes);
+    snprintf(line, sizeof(line), "OK fw-hex %llu\r\n", static_cast<unsigned long long>(c->fw_off));
+    tx_enqueue_str(c, line);
+}
+
+static void handle_fw_close(UsbCdcContext *c)
+{
+    if (c->fw_vp == NULLVP) {
+        tx_enqueue_str(c, "ERR fw-close not-open\r\n");
+        return;
+    }
+    vfs_context_t ctx = vfs_context_current();
+    const off_t total_written = c->fw_off;
+    const errno_t err = ctx ? vnode_close(c->fw_vp, FWRITE, ctx) : -1;
+    c->fw_vp = NULLVP;
+    c->fw_off = 0;
+    char line[96];
+    snprintf(line, sizeof(line), "OK fw-close bytes=%llu rc=%d\r\n",
+             static_cast<unsigned long long>(total_written), err);
+    tx_enqueue_str(c, line);
 }
 
 static uint32_t g_fps_reset_idx = 0u;
@@ -819,6 +977,32 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
             tx_enqueue_str(c, "AUDIO not linked\r\n");
         }
         tx_enqueue_str(c, "=== END AUDIO ===\r\n");
+    } else if (strcmp(cmd, "audio-retry") == 0) {
+        char line[96];
+        if (&enuma_audio_retry_lpass) {
+            const int rc = enuma_audio_retry_lpass();
+            snprintf(line, sizeof(line), "AUDIO_RETRY rc=%d\r\n", rc);
+            tx_enqueue_str(c, line);
+        } else {
+            tx_enqueue_str(c, "AUDIO_RETRY not linked\r\n");
+        }
+        tx_enqueue_str(c, "=== END AUDIO-RETRY ===\r\n");
+    } else if (strcmp(cmd, "audio-tone") == 0) {
+        char line[96];
+        if (&enuma_audio_play_test_tone) {
+            const int rc = enuma_audio_play_test_tone(440u, 200u);
+            snprintf(line, sizeof(line), "AUDIO_TONE rc=%d\r\n", rc);
+            tx_enqueue_str(c, line);
+        } else {
+            tx_enqueue_str(c, "AUDIO_TONE not linked\r\n");
+        }
+        tx_enqueue_str(c, "=== END AUDIO-TONE ===\r\n");
+    } else if (strncmp(cmd, "fw-open ", 8u) == 0) {
+        handle_fw_open(c, cmd + 8);
+    } else if (strncmp(cmd, "fw-hex ", 7u) == 0) {
+        handle_fw_hex(c, cmd + 7);
+    } else if (strcmp(cmd, "fw-close") == 0) {
+        handle_fw_close(c);
     } else if (strcmp(cmd, "temp") == 0) {
         char line[256];
         snprintf(line, sizeof(line),
@@ -942,7 +1126,7 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
         tx_enqueue_str(c, "OK reboot\r\n");
         c->reboot_action = 1u;
     } else if (strcmp(cmd, "help") == 0) {
-        tx_enqueue_str(c, "commands: ping | status | dpu | fps | fps-reset | gpu | wifi | audio | temp | crash | fastboot | reboot-fastboot | reboot | help\r\n");
+        tx_enqueue_str(c, "commands: ping | status | dpu | fps | fps-reset | gpu | wifi | audio | audio-retry | audio-tone | fw-open | fw-hex | fw-close | temp | crash | fastboot | reboot-fastboot | reboot | help\r\n");
     } else if (cmd[0] != '\0') {
         tx_enqueue_str(c, "unknown command (try: ping, status, dpu, fastboot, reboot, help)\r\n");
     }
@@ -1059,6 +1243,13 @@ static void usb_cdc_worker(void *, wait_result_t)
         tx_flush_step(&g_ctx);
 
         if (g_ctx.reboot_action != 0u) {
+            if (g_ctx.fw_vp != NULLVP) {
+                vfs_context_t ctx = vfs_context_current();
+                if (ctx)
+                    (void)vnode_close(g_ctx.fw_vp, FWRITE, ctx);
+                g_ctx.fw_vp = NULLVP;
+                g_ctx.fw_off = 0;
+            }
             const bool to_fastboot = (g_ctx.reboot_action == 2u);
             // Drain pending reply bytes safely from the outer loop (never recursively inside poll).
             for (unsigned i = 0; i < 30u; ++i) {

@@ -159,6 +159,7 @@ def build_display(prelink, output, headers, tree, record, diag_level=2):
         native_disp,
         'extern "C" void native_legacy_pm_observed(unsigned,IOReturn,unsigned long);\n',
         'extern "C" void native_legacy_pm_observed(unsigned,IOReturn,unsigned long);\n'
+        'extern "C" void native_legacy_blank_display(void);\n'
         'extern "C" void enuma_backlight_set_power(bool on) __attribute__((weak_import));\n'
         'extern "C" { volatile uint32_t enuma_frame_dt_ring[256] = {}; volatile uint32_t enuma_frame_dt_idx = 0u; volatile uint32_t enuma_frame_dt_idle_gaps = 0u; volatile uint64_t enuma_frame_last_ns = 0ULL; volatile uint64_t enuma_last_frame_miss_ns = 0ULL; }\n',
     )
@@ -177,7 +178,7 @@ def build_display(prelink, output, headers, tree, record, diag_level=2):
         "                        s->fenceFor=nullptr;s->fenceCaptured=false;s->fenceSlow=false;\n"
         "                        s->gpuRequest=nullptr;s->gpuRetired=false;s->transferred=false;\n"
         "                        for(auto &e:s->validated)e=nullptr;\n"
-        "                        if(s->directOn)s->directToBoot();\n"
+        "                        s->blankToBoot();\n"
         "                        return kIOReturnSuccess;\n"
         "                    },this);\n"
         "                }else{\n"
@@ -199,8 +200,34 @@ def build_display(prelink, output, headers, tree, record, diag_level=2):
     )
     native_disp = one(
         native_disp,
+        "    bool directOn=false,directBoot=true;\n",
+        "    bool directOn=false,directBoot=true,bootBlanked=false;\n",
+    )
+    native_disp = one(
+        native_disp,
         "static constexpr uint32_t kVig[2]={0x4000,0x6000},kCtlFlush=0x15018,kBootIova=0xb8000000U,kBootStride=0x2fa0;",
         "static constexpr uint32_t kVig[2]={0x4000,0x6000},kCtlFlush=0x1018,kBootIova=0x9c000000U,kBootStride=0x1900;",
+    )
+    native_disp = one(
+        native_disp,
+        "        uint8_t *out=reinterpret_cast<uint8_t *>(bootMapping->getVirtualAddress());\n",
+        "        bootBlanked=false;\n        uint8_t *out=reinterpret_cast<uint8_t *>(bootMapping->getVirtualAddress());\n",
+    )
+    native_disp = one(
+        native_disp,
+        "public:\n    // Called by the GPU client's completion (any thread): the swap is finished on the framebuffer's work loop.\n",
+        "public:\n"
+        "    void blankToBoot() {\n"
+        "        if(!bootBlanked && bootMapping) {\n"
+        "            uint32_t width=0,height=0;getDisplayDimensions(&width,&height);\n"
+        "            if(width && height && native_legacy_fill_pixels(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),bootMapping->getLength(),kBootStride,width,height,0xFF000000U)) {\n"
+        "                __asm__ volatile(\"dsb sy\" ::: \"memory\");\n"
+        "                shadowValid=false;bootBlanked=true;\n"
+        "            }\n"
+        "        }\n"
+        "        directToBoot();\n"
+        "    }\n"
+        "    // Called by the GPU client's completion (any thread): the swap is finished on the framebuffer's work loop.\n",
     )
     native_disp = one(
         native_disp,
@@ -264,7 +291,38 @@ def build_display(prelink, output, headers, tree, record, diag_level=2):
         native_disp,
         "            if(native_legacy_gpu_offer(this,memory,sourceStride,width,height,half?halfOfferFormat():NGP_BGRX8888)) {\n",
         "            if(native_legacy_gpu_offer(this,memory,sourceStride,width,height,half?halfOfferFormat():NGP_BGRX8888)) {\n"
-        "                if(liveCopy.begin(&video)) liveCopy.complete();\n",
+        "                if(liveCopy.begin(&video)) liveCopy.complete();\n"
+        "                bootBlanked=false;\n",
+    )
+    native_disp = one(
+        native_disp,
+        "            shadowValid=false;OSSafeReleaseNULL(source);transferred=true;\n",
+        "            bootBlanked=false;shadowValid=false;OSSafeReleaseNULL(source);transferred=true;\n",
+    )
+    native_disp = one(
+        native_disp,
+        "        OSSafeReleaseNULL(source);transferred=true;\n"
+        "        native_legacy_transfer_observed(kIOReturnSuccess,request,length);\n"
+        "        finishTransfer(request);\n",
+        "        bootBlanked=false;OSSafeReleaseNULL(source);transferred=true;\n"
+        "        native_legacy_transfer_observed(kIOReturnSuccess,request,length);\n"
+        "        finishTransfer(request);\n",
+    )
+    native_disp = one(
+        native_disp,
+        'extern "C" void native_legacy_direct_snapshot(void) {if(gDirectDisplay)gDirectDisplay->snapshot();}',
+        'extern "C" void native_legacy_direct_snapshot(void) {if(gDirectDisplay)gDirectDisplay->snapshot();}\n'
+        'extern "C" void native_legacy_blank_display(void) {\n'
+        '    NativeLegacyDisplay *d=gDirectDisplay;\n'
+        '    if(!d)return;\n'
+        '    if(IOWorkLoop *loop=d->getWorkLoop()) {\n'
+        '        if(loop->inGate()){d->blankToBoot();return;}\n'
+        '        loop->runAction([](OSObject *t,void *,void *,void *,void *)->IOReturn {\n'
+        '            static_cast<NativeLegacyDisplay *>(t)->blankToBoot();\n'
+        '            return kIOReturnSuccess;\n'
+        '        },d);\n'
+        '    }\n'
+        '}',
     )
     (live / "NativeLegacyDisplay.cpp").write_text(native_disp)
     enuma_disp = (live / "EnumaLegacyDisplay.cpp").read_text()

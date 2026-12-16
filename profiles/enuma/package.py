@@ -40,6 +40,10 @@ CHS_WIDGET_SYNC_TEXT_FIXUP = "dyld_shared_cache_arm64.05,6ce374c,ff8301d1,c0035f
 # Temporary diagnostic bypass: backboardd _CoreAccessoriesInitForHID & BKBootUIPresenter dispatch_sync.
 BB_COREACC_TEXT_FIXUP = "backboardd,23bcc,03cd0114,c0035fd6"
 BB_PRESENTER_TEXT_FIXUP = "backboardd,8ba08,452f0094,1f2003d5"
+# Qualified telemetry-only omission: CoreBrightness -[CBSliderCommitTelemetry fillEntry:...] (0x1b625c088)
+# str x0, [sp, #72] -> str xzr, [sp, #72] so scalar DisplayBrightness from DisplayOpen does not throw
+# -[__NSCFNumber objectForKey:@"NitsPhysical"] on brightness slider release after sleep/wake.
+CB_SLIDER_TELEMETRY_TEXT_FIXUP = "dyld_shared_cache_arm64.17,29e8088,e02700f9,ff2700f9"
 KERNEL_ARGS = (
     "-v", "serial=3", "pmgr=2", "native-ufs-root=1", "sheng-pmgr=2",
     "offline-mobile-graphics-load=1", "offline-legacy-register=1", "offline-legacy-phase=4",
@@ -181,7 +185,7 @@ def payload_step(out, kernel, audit, random_file, random_sha256, diag_level=2):
     text_fixups = list(ctx.board["payload"].get("text_fixups", ()))
     for fixup in (LS_PREFS_TEXT_FIXUP, LS_CONTAINER_WAIT_TEXT_FIXUP,
                   CHS_WIDGET_SYNC_TEXT_FIXUP, BB_COREACC_TEXT_FIXUP,
-                  BB_PRESENTER_TEXT_FIXUP):
+                  BB_PRESENTER_TEXT_FIXUP, CB_SLIDER_TELEMETRY_TEXT_FIXUP):
         if fixup not in text_fixups:
             text_fixups.append(fixup)
     ctx.board["payload"]["text_fixups"] = text_fixups

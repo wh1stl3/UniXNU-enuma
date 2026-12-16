@@ -991,9 +991,15 @@ static void wifi_worker(void *, wait_result_t)
         }
     }
     if (rc != QCA6390_OK) {
+        const uint32_t live_mhi_st = qca_bar0_rd32(nullptr, g_wifi.mhi_base + MHI_STATUS_OFF);
+        enuma_wifi_diag[6] = (live_mhi_st & MHI_STATUS_STATE_MASK) >> MHI_STATUS_STATE_SHIFT;
+        // Preserve pre-command MHISTATUS and last ER0 event dwords in bar0_dump[1..3] for COM4 wifi triage.
+        enuma_wifi_bar0_dump[1] = g_wifi.pre_cmd_mhi_st;
+        enuma_wifi_bar0_dump[2] = g_wifi.last_er0_dw0;
+        enuma_wifi_bar0_dump[3] = g_wifi.last_er0_dw1;
         // Encode failed START_CHAN channel ID [23:16] & exact MHI completion code [7:0] (0xFF = no CMD event).
         enuma_wifi_bar0_dump[4] = ((g_wifi.last_cmd_chan & 0xFFu) << 16) | (g_wifi.last_cmd_cc & 0xFFu);
-        enuma_wifi_bar0_dump[5] = g_wifi.last_cmd_ev_dw1;
+        enuma_wifi_bar0_dump[5] = (g_wifi.last_cmd_cc == 0xFFu) ? live_mhi_st : g_wifi.last_cmd_ev_dw1;
         wifi_update_er_diag(&g_wifi);
     }
     if (rc == QCA6390_OK) rc = qca6390_mhi_post_ipcr_rx_bufs(&g_wifi);
@@ -1060,7 +1066,9 @@ static void wifi_worker(void *, wait_result_t)
               g_wifi.mhi_ver, static_cast<unsigned>(g_wifi.exec_env),
               static_cast<unsigned long long>(g_msa_buf.iova), g_wifi.htc.ready);
     } else {
-        IOLog("enuma wifi: IPCR/QRTR setup failed rc=%d\n", rc);
+        IOLog("enuma wifi: IPCR/QRTR setup failed rc=%d pre_st=0x%08x er0=(0x%08x,0x%08x) cmd_ch=%u cc=0x%02x\n",
+              rc, g_wifi.pre_cmd_mhi_st, g_wifi.last_er0_dw0, g_wifi.last_er0_dw1,
+              g_wifi.last_cmd_chan, g_wifi.last_cmd_cc);
         if (g_msa_buf.cpu) qca_dma_free(nullptr, &g_msa_buf);
         qca6390_wifi_deinit(&g_wifi);
         unmap_all_windows();

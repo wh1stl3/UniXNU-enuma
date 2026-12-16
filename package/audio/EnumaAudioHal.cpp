@@ -44,6 +44,55 @@ static bool dictSetU64(OSDictionary *dict, const char *key, uint64_t val)
     return ok;
 }
 
+static bool dictSetStr(OSDictionary *dict, const char *key, const char *val)
+{
+    OSString *str = OSString::withCString(val);
+    if (!str) {
+        return false;
+    }
+    bool ok = dict->setObject(key, str);
+    str->release();
+    return ok;
+}
+
+static OSDictionary *makeLpcmFormatDict(bool includeRange);
+
+static OSArray *makeStreamArray(uint32_t streamId, uint32_t terminalType)
+{
+    OSArray *streams = OSArray::withCapacity(1u);
+    OSDictionary *streamDict = OSDictionary::withCapacity(6u);
+    OSDictionary *curFmt = makeLpcmFormatDict(false);
+    OSDictionary *availFmt = makeLpcmFormatDict(true);
+    OSArray *availArray = OSArray::withCapacity(1u);
+    if (!streams || !streamDict || !curFmt || !availFmt || !availArray) {
+        OSSafeReleaseNULL(availArray);
+        OSSafeReleaseNULL(availFmt);
+        OSSafeReleaseNULL(curFmt);
+        OSSafeReleaseNULL(streamDict);
+        OSSafeReleaseNULL(streams);
+        return nullptr;
+    }
+
+    const bool ok = availArray->setObject(availFmt) &&
+                    dictSetU32(streamDict, "stream ID", streamId) &&
+                    dictSetU32(streamDict, "starting channel", 1u) &&
+                    dictSetU32(streamDict, "terminal type", terminalType) &&
+                    dictSetU32(streamDict, "buffer mapping options", 0u) &&
+                    streamDict->setObject("current format", curFmt) &&
+                    streamDict->setObject("available formats", availArray) &&
+                    streams->setObject(streamDict);
+
+    availArray->release();
+    availFmt->release();
+    curFmt->release();
+    streamDict->release();
+    if (!ok) {
+        streams->release();
+        return nullptr;
+    }
+    return streams;
+}
+
 static OSDictionary *makeLpcmFormatDict(bool includeRange)
 {
     OSDictionary *fmt = OSDictionary::withCapacity(includeRange ? 9u : 8u);
@@ -97,41 +146,49 @@ bool EnumaAudioHal::buildAudioProperties()
               setProperty("sample rate", rateQ32, 64) &&
               setProperty("io buffer frame size", static_cast<uint64_t>(kIoBufferFrames), 32) &&
               setProperty("output latency", 0ULL, 32) &&
-              setProperty("output safety offset", 64ULL, 32);
+              setProperty("output safety offset", 64ULL, 32) &&
+              setProperty("enuma-accs", 1ULL, 32) &&
+              setProperty("enuma-auto", 1ULL, 32);
     if (!ok) {
         return false;
     }
 
-    // Output streams array: 1 stereo 48 kHz 16-bit LPCM speaker stream.
-    OSArray *streams = OSArray::withCapacity(1u);
-    OSDictionary *streamDict = OSDictionary::withCapacity(6u);
-    OSDictionary *curFmt = makeLpcmFormatDict(false);
-    OSDictionary *availFmt = makeLpcmFormatDict(true);
-    OSArray *availArray = OSArray::withCapacity(1u);
-    if (!streams || !streamDict || !curFmt || !availFmt || !availArray) {
-        OSSafeReleaseNULL(availArray);
-        OSSafeReleaseNULL(availFmt);
-        OSSafeReleaseNULL(curFmt);
-        OSSafeReleaseNULL(streamDict);
-        OSSafeReleaseNULL(streams);
+    // Custom properties required by iPadOS VirtualAudio to accept 'thun' routing:
+    // 'accs' (0x61636373 -> "enuma-accs") and 'auto' (0x6175746f -> "enuma-auto").
+    OSArray *customProps = OSArray::withCapacity(2u);
+    OSDictionary *accsProp = OSDictionary::withCapacity(3u);
+    OSDictionary *autoProp = OSDictionary::withCapacity(3u);
+    if (!customProps || !accsProp || !autoProp) {
+        OSSafeReleaseNULL(autoProp);
+        OSSafeReleaseNULL(accsProp);
+        OSSafeReleaseNULL(customProps);
         return false;
     }
 
-    ok = availArray->setObject(availFmt) &&
-         dictSetU32(streamDict, "stream ID", kStreamId) &&
-         dictSetU32(streamDict, "starting channel", 1u) &&
-         dictSetU32(streamDict, "terminal type", 0x73706b72u) &&  // 'spkr' (kAudioStreamTerminalTypeSpeaker)
-         dictSetU32(streamDict, "buffer mapping options", 0u) &&
-         streamDict->setObject("current format", curFmt) &&
-         streamDict->setObject("available formats", availArray) &&
-         streams->setObject(streamDict) &&
-         setProperty("output streams", streams);
+    ok = dictSetU32(accsProp, "property selector", 0x61636373u) &&  // 'accs'
+         dictSetStr(accsProp, "registry key", "enuma-accs") &&
+         dictSetU32(accsProp, "driver tag", 1u) &&
+         dictSetU32(autoProp, "property selector", 0x6175746fu) &&  // 'auto'
+         dictSetStr(autoProp, "registry key", "enuma-auto") &&
+         dictSetU32(autoProp, "driver tag", 2u) &&
+         customProps->setObject(accsProp) &&
+         customProps->setObject(autoProp) &&
+         setProperty("custom property info", customProps);
 
-    availArray->release();
-    availFmt->release();
-    curFmt->release();
-    streamDict->release();
-    streams->release();
+    autoProp->release();
+    accsProp->release();
+    customProps->release();
+    if (!ok) {
+        return false;
+    }
+
+    // Output streams array: 1 stereo 48 kHz 16-bit LPCM speaker stream (ID 1, 'spkr').
+    OSArray *outStreams = makeStreamArray(kStreamId, 0x73706b72u);
+    if (!outStreams) {
+        return false;
+    }
+    ok = setProperty("output streams", outStreams);
+    outStreams->release();
     if (!ok) {
         return false;
     }
@@ -139,7 +196,7 @@ bool EnumaAudioHal::buildAudioProperties()
     // Controls array: ID 1 Volume ('levl'/'vlme'/'outp', 0..16 -> -64..0 dB)
     // and ID 2 Mute ('togl'/'mute'/'outp', 0/1).
     OSArray *controls = OSArray::withCapacity(2u);
-    OSDictionary *volDict = OSDictionary::withCapacity(9u);
+    OSDictionary *volDict = OSDictionary::withCapacity(11u);
     OSArray *rangeMap = OSArray::withCapacity(1u);
     OSDictionary *rangeEntry = OSDictionary::withCapacity(4u);
     OSDictionary *muteDict = OSDictionary::withCapacity(6u);
@@ -169,6 +226,7 @@ bool EnumaAudioHal::buildAudioProperties()
          dictSetU32(volDict, "value", mVolumeStep) &&
          dictSetU32(volDict, "minimum value", 0u) &&
          dictSetU32(volDict, "maximum value", kVolMaxStep) &&
+         dictSetU32(volDict, "transfer function", 0u) &&
          volDict->setObject("read only", kOSBooleanFalse) &&
          volDict->setObject("range map", rangeMap) &&
          dictSetU32(muteDict, "control ID", kCtrlMuteId) &&

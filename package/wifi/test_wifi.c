@@ -30,6 +30,10 @@ _Static_assert(MHI_STATUS_SYSERR_MASK == (1u << 2), "MHISTATUS SYSERR must be BI
 _Static_assert(MHI_CMD_START_CHAN == 18u, "MHI_CMD_START_CHAN must be 18");
 _Static_assert(MHI_TRE_TYPE_TRANSFER == 2u, "MHI_TRE_TYPE_TRANSFER must be 2");
 _Static_assert(MHI_TRE_IEOT == (1u << 9), "MHI_TRE_IEOT must be BIT(9)");
+_Static_assert(MHI_EV_TYPE_MHI_STATE == 0x20u, "MHI_EV_TYPE_MHI_STATE must be 0x20");
+_Static_assert(MHI_EV_TYPE_CMD == 0x21u, "MHI_EV_TYPE_CMD must be 0x21");
+_Static_assert(MHI_EV_TYPE_TX == 0x22u, "MHI_EV_TYPE_TX must be 0x22");
+_Static_assert(MHI_DEV_WAKE_DB_INDEX == 127u, "MHI_DEV_WAKE_DB_INDEX must be 127");
 _Static_assert(QCA6390_PCIE_REMAP_ENABLE == 0x40000000u, "BAR0 remap enable must be BIT(30)");
 _Static_assert(QCA6390_CE_SOC_BASE == 0x01B80000u, "QCA6390 CE SoC base must be 0x01B80000");
 _Static_assert(WMI_INIT_CMDID == 0x0001u, "WMI_INIT_CMDID must be 0x0001");
@@ -475,6 +479,10 @@ struct mock_qca_hw {
     uint32_t erdb0_writes;
     uint32_t erdb1_writes;
     uint64_t last_erdb0_val;
+    uint32_t dev_wake_writes;
+    uint64_t last_dev_wake_val;
+    uint32_t crdb_writes;
+    uint64_t last_crdb_val;
     struct qca6390_wifi *dev_ref;
 };
 
@@ -523,23 +531,35 @@ static void mock_bar0_wr32(void *ctx, uint32_t off, uint32_t val) {
                 (target_state << MHI_STATUS_STATE_SHIFT) | MHI_STATUS_READY_MASK;
         }
     } else if (off == mhi + MHI_CRDB_LOWER_OFF && hw->dev_ref && hw->dev_ref->ctrl_seg.cpu) {
-        // Simulate MHI Command completion in Event Ring 0: device advances ectxt[0].rp!
-        struct mhi_event_ctxt *ectxt =
-            &((struct mhi_event_ctxt *)((uint8_t *)hw->dev_ref->ctrl_seg.cpu + QCA6390_CTRL_SEG_EVT_OFF))[0];
-        struct mhi_ring_elem *ev0 =
-            (struct mhi_ring_elem *)((uint8_t *)hw->dev_ref->ctrl_seg.cpu + QCA6390_CTRL_SEG_EVT0_RING_OFF);
-        uint32_t cur_idx = (uint32_t)((ectxt->rp - ectxt->rbase) / sizeof(struct mhi_ring_elem));
-        uint32_t cc = (hw->force_cmd_cc != 0u) ? hw->force_cmd_cc : MHI_EV_CC_SUCCESS;
-        ev0[cur_idx].ptr = 0u;
-        ev0[cur_idx].dword[0] = (cc << 24);
-        ev0[cur_idx].dword[1] = ((uint32_t)MHI_EV_TYPE_CMD << 16);
-        uint32_t next_idx = (cur_idx + 1u) % QCA6390_MHI_RING_ELEMENTS;
-        ectxt->rp = ectxt->rbase + (uint64_t)next_idx * sizeof(struct mhi_ring_elem);
+        hw->crdb_writes++;
+        uint64_t crdb_val = (uint64_t)val | ((uint64_t)hw->bar0[(mhi + MHI_CRDB_HIGHER_OFF) / 4u] << 32);
+        hw->last_crdb_val = crdb_val;
+        struct mhi_cmd_ctxt *cmd_c =
+            (struct mhi_cmd_ctxt *)((uint8_t *)hw->dev_ref->ctrl_seg.cpu + QCA6390_CTRL_SEG_CMD_CTXT_OFF);
+        // Only emit a command completion event when CRDB advances past cmd_c->rp (initial M0 sync has wp == rp).
+        if (crdb_val != cmd_c->rp) {
+            cmd_c->rp = crdb_val;
+            // Simulate MHI Command completion in Event Ring 0: device advances ectxt[0].rp!
+            struct mhi_event_ctxt *ectxt =
+                &((struct mhi_event_ctxt *)((uint8_t *)hw->dev_ref->ctrl_seg.cpu + QCA6390_CTRL_SEG_EVT_OFF))[0];
+            struct mhi_ring_elem *ev0 =
+                (struct mhi_ring_elem *)((uint8_t *)hw->dev_ref->ctrl_seg.cpu + QCA6390_CTRL_SEG_EVT0_RING_OFF);
+            uint32_t cur_idx = (uint32_t)((ectxt->rp - ectxt->rbase) / sizeof(struct mhi_ring_elem));
+            uint32_t cc = (hw->force_cmd_cc != 0u) ? hw->force_cmd_cc : MHI_EV_CC_SUCCESS;
+            ev0[cur_idx].ptr = 0u;
+            ev0[cur_idx].dword[0] = (cc << 24);
+            ev0[cur_idx].dword[1] = ((uint32_t)MHI_EV_TYPE_CMD << 16);
+            uint32_t next_idx = (cur_idx + 1u) % QCA6390_MHI_RING_ELEMENTS;
+            ectxt->rp = ectxt->rbase + (uint64_t)next_idx * sizeof(struct mhi_ring_elem);
+        }
     } else if (off == erdb) {
         hw->erdb0_writes++;
         hw->last_erdb0_val = (uint64_t)val | ((uint64_t)hw->bar0[(erdb + 4u) / 4u] << 32);
     } else if (off == erdb + 8u) {
         hw->erdb1_writes++;
+    } else if (off == chdb + MHI_DEV_WAKE_DB_INDEX * 8u) {
+        hw->dev_wake_writes++;
+        hw->last_dev_wake_val = (uint64_t)val | ((uint64_t)hw->bar0[(off + 4u) / 4u] << 32);
     } else if (off == chdb + MHI_CHAN_IPCR_OUT * 8u) {
         hw->ipcr_chdb_writes++;
     } else if (off == chdb + MHI_CHAN_IPCR_IN * 8u) {
@@ -679,6 +699,8 @@ static void test_mhi_remap_ce_htc_wmi(void) {
     assert(data_limit < ctrl_base || data_base > ctrl_limit);
     assert(data_base == ctrl_limit + 1ULL && data_limit == 0xFFFFFFFFULL);
     assert(hw->erdb0_writes == 1u && hw->erdb1_writes == 1u);
+    assert(hw->dev_wake_writes == 1u && hw->last_dev_wake_val == 1ULL);
+    assert(hw->crdb_writes == 0u);
 
     // Verify chans[20/21] are initialized BEFORE M0 matching Linux mhi_init_dev_ctxt() (DISABLED, rbase=0).
     const struct mhi_chan_ctxt *chans =
@@ -719,7 +741,9 @@ static void test_mhi_remap_ce_htc_wmi(void) {
     assert(chans[MHI_CHAN_IPCR_OUT].chcfg == MHI_CHCFG_ENABLED_NO_BRST);
     assert(chans[MHI_CHAN_IPCR_IN].chcfg == MHI_CHCFG_ENABLED_NO_BRST);
 
-    // Inject an unsolicited MHI_STATE event on ER0 before START_CHAN to prove start_channel skips non-CMD events.
+    // Inject an unsolicited MHI_STATE(M1) event on ER0 before START_CHAN to prove start_channel
+    // re-asserts DEV_WAKE on M1, updates dev->mhi_state, and skips non-CMD events.
+    uint32_t wakes_before_start = hw->dev_wake_writes;
     {
         struct mhi_event_ctxt *ectxt0 =
             &((struct mhi_event_ctxt *)((uint8_t *)dev.ctrl_seg.cpu + QCA6390_CTRL_SEG_EVT_OFF))[0];
@@ -727,13 +751,19 @@ static void test_mhi_remap_ce_htc_wmi(void) {
             (struct mhi_ring_elem *)((uint8_t *)dev.ctrl_seg.cpu + QCA6390_CTRL_SEG_EVT0_RING_OFF);
         uint32_t idx0 = (uint32_t)((ectxt0->rp - ectxt0->rbase) / sizeof(struct mhi_ring_elem));
         ev0[idx0].ptr = 0u;
-        ev0[idx0].dword[0] = ((uint32_t)MHI_STATE_M0 << 24);
+        ev0[idx0].dword[0] = ((uint32_t)MHI_STATE_M1 << 24);
         ev0[idx0].dword[1] = ((uint32_t)MHI_EV_TYPE_MHI_STATE << 16);
         ectxt0->rp = ectxt0->rbase + (uint64_t)((idx0 + 1u) % QCA6390_MHI_RING_ELEMENTS) * sizeof(struct mhi_ring_elem);
     }
 
     assert(qca6390_mhi_start_channel(&dev, MHI_CHAN_IPCR_OUT) == QCA6390_OK);
+    // DEV_WAKE is asserted ONLY upon receiving MHI_STATE_M1 on ER0 (not unconditionally before CRDB).
+    assert(hw->dev_wake_writes == wakes_before_start + 1u && hw->last_dev_wake_val == 1ULL);
+    assert(dev.mhi_state == MHI_STATE_M1);
+    assert((dev.pre_cmd_mhi_st & MHI_STATUS_READY_MASK) != 0u);
     assert(dev.last_cmd_chan == MHI_CHAN_IPCR_OUT && dev.last_cmd_cc == MHI_EV_CC_SUCCESS);
+    assert(dev.last_er0_dw0 == ((uint32_t)MHI_EV_CC_SUCCESS << 24));
+    assert(dev.last_er0_dw1 == ((uint32_t)MHI_EV_TYPE_CMD << 16));
     // Verify START_CHAN command code == 18 and ERDB was rung for M0+EE + MHI_STATE + CMD completion.
     const struct mhi_ring_elem *cmd_ring =
         (const struct mhi_ring_elem *)((const uint8_t *)dev.ctrl_seg.cpu + QCA6390_CTRL_SEG_CMD_RING_OFF);
@@ -803,6 +833,21 @@ static void test_mhi_remap_ce_htc_wmi(void) {
     assert(((uint32_t)pkt[0] | ((uint32_t)pkt[1] << 8)) == WMI_INIT_CMDID);
     assert(qca6390_wmi_encode_start_scan(pkt, sizeof(pkt), &len, 42u, 0u, 2412u) == QCA6390_OK);
     assert(((uint32_t)pkt[0] | ((uint32_t)pkt[1] << 8)) == WMI_START_SCAN_CMDID);
+
+    // Verify MHI_STATE_SYS_ERR (0xFF) on ER0 causes early QCA6390_ERR_IO return and updates dev.mhi_state.
+    {
+        struct mhi_event_ctxt *ectxt0 =
+            &((struct mhi_event_ctxt *)((uint8_t *)dev.ctrl_seg.cpu + QCA6390_CTRL_SEG_EVT_OFF))[0];
+        struct mhi_ring_elem *ev0 =
+            (struct mhi_ring_elem *)((uint8_t *)dev.ctrl_seg.cpu + QCA6390_CTRL_SEG_EVT0_RING_OFF);
+        uint32_t idx0 = (uint32_t)((ectxt0->rp - ectxt0->rbase) / sizeof(struct mhi_ring_elem));
+        ev0[idx0].ptr = 0u;
+        ev0[idx0].dword[0] = ((uint32_t)MHI_STATE_SYS_ERR << 24);
+        ev0[idx0].dword[1] = ((uint32_t)MHI_EV_TYPE_MHI_STATE << 16);
+        ectxt0->rp = ectxt0->rbase + (uint64_t)((idx0 + 1u) % QCA6390_MHI_RING_ELEMENTS) * sizeof(struct mhi_ring_elem);
+    }
+    assert(qca6390_mhi_wait_ee(&dev, MHI_EE_AMSS, 5u) == QCA6390_ERR_IO);
+    assert(dev.mhi_state == MHI_STATE_SYS_ERR);
 
     qca6390_wifi_deinit(&dev);
     assert(hw->active_dma_allocs == 0);

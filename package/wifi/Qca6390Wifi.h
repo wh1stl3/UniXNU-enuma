@@ -197,9 +197,10 @@ enum qca6390_qmi_state {
 #define MHI_TRE_IEOB                    (1u << 8)
 #define MHI_TRE_IEOT                    (1u << 9)
 #define MHI_TRE_BEI                     (1u << 10)
-#define MHI_EV_TYPE_TX                  0x20u
+#define MHI_DEV_WAKE_DB_INDEX           127u
+#define MHI_EV_TYPE_MHI_STATE           0x20u
 #define MHI_EV_TYPE_CMD                 0x21u
-#define MHI_EV_TYPE_MHI_STATE           0x22u
+#define MHI_EV_TYPE_TX                  0x22u
 #define MHI_EV_TYPE_EE                  0x40u
 #define MHI_EV_CC_SUCCESS               1u
 #define MHI_EV_CC_EOT                   1u
@@ -490,6 +491,9 @@ struct qca6390_wifi {
     uint32_t last_cmd_cc;
     uint32_t last_cmd_ev_dw0;
     uint32_t last_cmd_ev_dw1;
+    uint32_t pre_cmd_mhi_st;
+    uint32_t last_er0_dw0;
+    uint32_t last_er0_dw1;
     uint8_t m0_ev_seen;
     uint8_t ee_ev_seen;
     uint32_t remap_window_base;

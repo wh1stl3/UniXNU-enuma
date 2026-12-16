@@ -15,6 +15,7 @@
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSSymbol.h>
+#include <mach/mach_time.h>
 #include <pexpert/pexpert.h>
 #include <stdint.h>
 
@@ -25,9 +26,19 @@ extern "C" {
 
 extern "C" struct enuma_thermal_state enuma_thermal_state __attribute__((weak));
 extern "C" volatile uint32_t enuma_usb_diag[6] __attribute__((weak_import));
+extern "C" volatile uint32_t enuma_bl_diag[8] __attribute__((weak_import));
 
 // Exported battery / fast-charging telemetry for USB CDC-ACM `status` (zero hot-path overhead)
 extern "C" volatile uint32_t enuma_batt_diag[6] = {0u, 0u, 0u, 0u, 0u, 0u};
+// [0]=ext_chg, [1]=chg_chg, [2]=adapter_chg, [3]=last_chg_uptime_ms
+extern "C" volatile uint32_t enuma_batt_wake_diag[4] = {0u, 0u, 0u, 0u};
+
+static uint32_t batt_uptime_ms()
+{
+    uint64_t ns = 0ULL;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    return static_cast<uint32_t>(ns / NSEC_PER_MSEC);
+}
 
 #define ENUMA_BAT_MASTER_I2C_PHYS   0x00A94000ULL  // qup13: wrap1 SE5
 #define ENUMA_BAT_MASTER_WRAP       1u
@@ -50,6 +61,8 @@ extern "C" volatile uint32_t enuma_batt_diag[6] = {0u, 0u, 0u, 0u, 0u, 0u};
 #define ENUMA_BAT_DESIGN_EACH_MAH   4300u
 #define ENUMA_BAT_DESIGN_TOTAL_MAH  8600u
 #define ENUMA_BAT_POLL_MS           3000u
+#define ENUMA_BAT_ADAPTER_DEBOUNCE  3u     // 3 consecutive ticks (9s) before AdapterDetails update
+#define ENUMA_BAT_SCREENOFF_TICKS   10u    // 10 * 3s = 30s updateStatus() interval when screen off & unchanged
 
 // SM8250 SPMI Arbiter v5 for PM8150B USBIN / Type-C / DCDC detection (pm8150b@2).
 #define ENUMA_SPMI_CORE_PHYS        0x0C440000ULL
@@ -217,6 +230,20 @@ private:
     struct bq_pack_sample m_lastS = {};
     bool m_hasLastM = false;
     bool m_hasLastS = false;
+    bool m_latchedFull = false;
+    bool m_pubAdapterValid = false;
+    uint32_t m_pubAdapterWatts = 0u;
+    uint32_t m_pubAdapterCurrMa = 0u;
+    uint32_t m_pubAdapterVoltMv = 0u;
+    uint32_t m_pendAdapterWatts = 0u;
+    uint32_t m_pendAdapterCurrMa = 0u;
+    uint32_t m_pendAdapterVoltMv = 0u;
+    uint32_t m_pendAdapterStreak = 0u;
+    bool m_hasPublishedState = false;
+    bool m_pubExt = false;
+    bool m_pubChg = false;
+    uint32_t m_pubSocPct = 0xFFFFFFFFu;
+    uint32_t m_screenOffSkipTicks = 0u;
 
     bool initPackBus(struct bq_pack_bus *pack, uint64_t phys, unsigned wrap, unsigned se);
     void releasePackBus(struct bq_pack_bus *pack);
@@ -235,7 +262,8 @@ private:
     void updateFastCharging(bool ext, const struct usbin_spmi_sample &spmi,
                             int32_t max_temp_c, int32_t min_temp_c,
                             uint32_t max_volt_mv, uint32_t volt_diff_mv,
-                            uint32_t *out_icl_ma, uint32_t *out_volt_mv);
+                            uint32_t *out_icl_ma, uint32_t *out_volt_mv,
+                            bool *out_spmi_ok);
     void syncRtcFromPmic();
     bool readPack(struct bq_pack_bus *pack, struct bq_pack_sample *out);
     void pollBattery();
@@ -536,7 +564,8 @@ static inline int32_t dk_to_celsius_floor(uint16_t temp_dk)
 void EnumaBattery::updateFastCharging(bool ext, const struct usbin_spmi_sample &spmi,
                                       int32_t max_temp_c, int32_t min_temp_c,
                                       uint32_t max_volt_mv, uint32_t volt_diff_mv,
-                                      uint32_t *out_icl_ma, uint32_t *out_volt_mv)
+                                      uint32_t *out_icl_ma, uint32_t *out_volt_mv,
+                                      bool *out_spmi_ok)
 {
     uint32_t adapter_icl_ma = 500u;
     uint32_t adapter_volt_mv = 5000u;
@@ -546,16 +575,20 @@ void EnumaBattery::updateFastCharging(bool ext, const struct usbin_spmi_sample &
         m_hasAppliedFastchg = false;
         if (out_icl_ma) *out_icl_ma = 0u;
         if (out_volt_mv) *out_volt_mv = 0u;
+        if (out_spmi_ok) *out_spmi_ok = true;
         return;
     }
 
     uint8_t apsd_sts = 0u, apsd_res = 0u;
     bool apsd_sts_ok = (m_usbinApid >= 0) && spmiReadByte(m_usbinApid, PMIC_USBIN_APSD_STATUS, &apsd_sts);
     bool apsd_done = apsd_sts_ok && ((apsd_sts & PMIC_APSD_DONE_BIT) != 0u);
+    bool apsd_res_ok = !apsd_done;
     if (apsd_done) {
         uint8_t raw_res = 0u;
-        if (spmiReadByte(m_usbinApid, PMIC_USBIN_APSD_RESULT_STS, &raw_res))
+        if (spmiReadByte(m_usbinApid, PMIC_USBIN_APSD_RESULT_STS, &raw_res)) {
             apsd_res = raw_res;
+            apsd_res_ok = true;
+        }
     }
 
     const bool is_hvdcp = (apsd_res & (PMIC_APSD_QC2_BIT | PMIC_APSD_QC3_BIT)) != 0u;
@@ -598,12 +631,14 @@ void EnumaBattery::updateFastCharging(bool ext, const struct usbin_spmi_sample &
 
     if (m_fastchgEnabled == 0u) {
         uint8_t icl_reg = 0u;
-        if (m_usbinApid >= 0 && spmiReadByte(m_usbinApid, PMIC_USBIN_ICL_CFG, &icl_reg) && icl_reg > 0u)
+        bool icl_ok = (m_usbinApid >= 0) && spmiReadByte(m_usbinApid, PMIC_USBIN_ICL_CFG, &icl_reg);
+        if (icl_ok && icl_reg > 0u)
             adapter_icl_ma = static_cast<uint32_t>(icl_reg) * 50u;
         else
             adapter_icl_ma = 1500u;
         if (out_icl_ma) *out_icl_ma = adapter_icl_ma;
         if (out_volt_mv) *out_volt_mv = adapter_volt_mv;
+        if (out_spmi_ok) *out_spmi_ok = (m_usbinApid < 0) || icl_ok;
         return;
     }
 
@@ -773,6 +808,10 @@ void EnumaBattery::updateFastCharging(bool ext, const struct usbin_spmi_sample &
     }
     if (out_icl_ma) *out_icl_ma = adapter_icl_ma;
     if (out_volt_mv) *out_volt_mv = adapter_volt_mv;
+    if (out_spmi_ok) {
+        *out_spmi_ok = ((m_usbinApid < 0) || (apsd_sts_ok && apsd_res_ok)) &&
+                       ((m_typecApid < 0) || spmi.snk_ok);
+    }
 }
 
 void EnumaBattery::syncRtcFromPmic()
@@ -925,9 +964,14 @@ void EnumaBattery::pollBattery()
     bool ext = m_debouncedExt;
     uint32_t adapter_icl_ma = 500u;
     uint32_t adapter_volt_mv = 5000u;
+    bool adapter_spmi_ok = true;
     updateFastCharging(ext, spmi, max_temp_c, min_temp_c, max_volt_mv, volt_diff_mv,
-                       &adapter_icl_ma, &adapter_volt_mv);
-    bool full = (soc_pct >= 100u);
+                       &adapter_icl_ma, &adapter_volt_mv, &adapter_spmi_ok);
+    if (soc_pct >= 100u)
+        m_latchedFull = true;
+    else if (soc_pct <= 98u)
+        m_latchedFull = false;
+    bool full = m_latchedFull;
     uint8_t chgr_sts = 0u;
     bool chgr_ok = (m_chgrApid >= 0) && spmiReadByte(m_chgrApid, PMIC_CHGR_STATUS, &chgr_sts);
     bool raw_charging = false;
@@ -981,6 +1025,11 @@ void EnumaBattery::pollBattery()
         time_rem = static_cast<int>(mins > 0xFFFEu ? 0xFFFEu : mins);
     }
 
+    const bool ext_changed = !m_hasPublishedState || (ext != m_pubExt);
+    const bool chg_changed = !m_hasPublishedState || (charging != m_pubChg);
+    const bool soc_changed = !m_hasPublishedState || (soc_pct != m_pubSocPct);
+    bool adapter_changed = false;
+
     setBatteryInstalled(true);
     setExternalConnected(ext);
     setExternalChargeCapable(ext);
@@ -989,25 +1038,70 @@ void EnumaBattery::pollBattery()
     setAtCriticalLevel(soc_pct <= 5u);
     setTimeRemaining(time_rem);
     if (ext) {
-        uint32_t adapter_watts = (adapter_volt_mv * adapter_icl_ma + 500000u) / 1000000u;
-        if (adapter_watts == 0u && adapter_icl_ma > 0u)
-            adapter_watts = 1u;
-        OSDictionary *adapter = OSDictionary::withCapacity(5);
-        if (adapter) {
-            OSNumber *nWatts = OSNumber::withNumber(adapter_watts, 32);
-            OSNumber *nCurr = OSNumber::withNumber(adapter_icl_ma, 32);
-            OSNumber *nVolt = OSNumber::withNumber(adapter_volt_mv, 32);
-            OSNumber *nFam = OSNumber::withNumber(0xE000400Au, 32);
-            if (nWatts) { adapter->setObject("Watts", nWatts); nWatts->release(); }
-            if (nCurr) { adapter->setObject("Current", nCurr); nCurr->release(); }
-            if (nVolt) { adapter->setObject("AdapterVoltage", nVolt); nVolt->release(); }
-            if (nFam) { adapter->setObject("FamilyCode", nFam); nFam->release(); }
-            adapter->setObject("IsWireless", kOSBooleanFalse);
-            if (m_symAdapterDetails)
-                setPSProperty(m_symAdapterDetails, adapter);
-            adapter->release();
+        uint32_t cand_curr = adapter_icl_ma;
+        uint32_t cand_volt = adapter_volt_mv;
+        uint32_t cand_watts = (cand_volt * cand_curr + 500000u) / 1000000u;
+        if (cand_watts == 0u && cand_curr > 0u)
+            cand_watts = 1u;
+        if (!adapter_spmi_ok && m_pubAdapterValid) {
+            m_pendAdapterStreak = 0u;
+        } else if (!m_pubAdapterValid || ext_changed) {
+            m_pubAdapterValid = true;
+            m_pubAdapterWatts = cand_watts;
+            m_pubAdapterCurrMa = cand_curr;
+            m_pubAdapterVoltMv = cand_volt;
+            m_pendAdapterStreak = 0u;
+            adapter_changed = true;
+        } else if (cand_watts == m_pubAdapterWatts &&
+                   cand_curr == m_pubAdapterCurrMa &&
+                   cand_volt == m_pubAdapterVoltMv) {
+            m_pendAdapterStreak = 0u;
+        } else {
+            if (m_pendAdapterStreak > 0u &&
+                cand_watts == m_pendAdapterWatts &&
+                cand_curr == m_pendAdapterCurrMa &&
+                cand_volt == m_pendAdapterVoltMv) {
+                ++m_pendAdapterStreak;
+            } else {
+                m_pendAdapterWatts = cand_watts;
+                m_pendAdapterCurrMa = cand_curr;
+                m_pendAdapterVoltMv = cand_volt;
+                m_pendAdapterStreak = 1u;
+            }
+            if (m_pendAdapterStreak >= ENUMA_BAT_ADAPTER_DEBOUNCE) {
+                m_pubAdapterWatts = cand_watts;
+                m_pubAdapterCurrMa = cand_curr;
+                m_pubAdapterVoltMv = cand_volt;
+                m_pendAdapterStreak = 0u;
+                adapter_changed = true;
+            }
+        }
+        if (adapter_changed) {
+            OSDictionary *adapter = OSDictionary::withCapacity(5);
+            if (adapter) {
+                OSNumber *nWatts = OSNumber::withNumber(m_pubAdapterWatts, 32);
+                OSNumber *nCurr = OSNumber::withNumber(m_pubAdapterCurrMa, 32);
+                OSNumber *nVolt = OSNumber::withNumber(m_pubAdapterVoltMv, 32);
+                OSNumber *nFam = OSNumber::withNumber(0xE000400Au, 32);
+                if (nWatts) { adapter->setObject("Watts", nWatts); nWatts->release(); }
+                if (nCurr) { adapter->setObject("Current", nCurr); nCurr->release(); }
+                if (nVolt) { adapter->setObject("AdapterVoltage", nVolt); nVolt->release(); }
+                if (nFam) { adapter->setObject("FamilyCode", nFam); nFam->release(); }
+                adapter->setObject("IsWireless", kOSBooleanFalse);
+                if (m_symAdapterDetails)
+                    setPSProperty(m_symAdapterDetails, adapter);
+                adapter->release();
+            }
         }
     } else {
+        m_pendAdapterStreak = 0u;
+        if (m_pubAdapterValid) {
+            m_pubAdapterValid = false;
+            m_pubAdapterWatts = 0u;
+            m_pubAdapterCurrMa = 0u;
+            m_pubAdapterVoltMv = 0u;
+            adapter_changed = true;
+        }
         if (properties && m_symAdapterDetails && properties->getObject(m_symAdapterDetails)) {
             properties->removeObject(m_symAdapterDetails);
             settingsChangedSinceUpdate = true;
@@ -1024,7 +1118,47 @@ void EnumaBattery::pollBattery()
     setPSNumber32(m_symRawMaxCap, full_mah);
     setPSNumber32(m_symDesignCap, ENUMA_BAT_DESIGN_TOTAL_MAH);
     setPSNumberSigned32(m_symTemperature, temp_centi_c);
-    updateStatus();
+
+    if (m_hasPublishedState) {
+        bool any_wake_chg = false;
+        if (ext != m_pubExt) {
+            __atomic_fetch_add(&enuma_batt_wake_diag[0], 1u, __ATOMIC_RELAXED);
+            any_wake_chg = true;
+        }
+        if (charging != m_pubChg) {
+            __atomic_fetch_add(&enuma_batt_wake_diag[1], 1u, __ATOMIC_RELAXED);
+            any_wake_chg = true;
+        }
+        if (adapter_changed) {
+            __atomic_fetch_add(&enuma_batt_wake_diag[2], 1u, __ATOMIC_RELAXED);
+            any_wake_chg = true;
+        }
+        if (any_wake_chg) {
+            __atomic_store_n(&enuma_batt_wake_diag[3], batt_uptime_ms(), __ATOMIC_RELAXED);
+        }
+    }
+
+    const bool screen_off = (&enuma_bl_diag != nullptr) &&
+                            (__atomic_load_n(&enuma_bl_diag[3], __ATOMIC_RELAXED) == 0u);
+    const bool important_changed = ext_changed || chg_changed || soc_changed || adapter_changed;
+    bool should_update = true;
+    if (screen_off && !important_changed) {
+        if (++m_screenOffSkipTicks < ENUMA_BAT_SCREENOFF_TICKS) {
+            should_update = false;
+        } else {
+            m_screenOffSkipTicks = 0u;
+        }
+    } else {
+        m_screenOffSkipTicks = 0u;
+    }
+
+    m_hasPublishedState = true;
+    m_pubExt = ext;
+    m_pubChg = charging;
+    m_pubSocPct = soc_pct;
+
+    if (should_update)
+        updateStatus();
     if (!m_hasExternal || m_lastExternal != ext) {
         m_hasExternal = true;
         m_lastExternal = ext;
