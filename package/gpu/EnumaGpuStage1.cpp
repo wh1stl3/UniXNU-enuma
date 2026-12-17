@@ -60,6 +60,7 @@ extern "C" volatile uint32_t native_adreno_cp_aperture[4];
 extern "C" volatile uint32_t native_adreno_wc_enabled;
 extern "C" volatile uint32_t native_adreno_io_coherent;
 extern "C" volatile uint32_t native_adreno_owned_coherent __attribute__((weak_import));
+extern "C" void native_adreno_gpu_interrupt(uint32_t status) __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_gpu_coherent_diag = 0u;
 extern "C" volatile uint32_t native_gpu_dcvs[15];
 extern "C" volatile uint64_t enuma_last_touch_ns;
@@ -1217,6 +1218,8 @@ void gpu_stage1_thread(void *, wait_result_t) {
                         if (status) {
                             (void)win->write32(0x0037u * 4u, status);
                             __asm__ volatile("dsb sy" ::: "memory");
+                            if (&native_adreno_gpu_interrupt)
+                                native_adreno_gpu_interrupt(status);
                         }
                         g_gpu_irq_repeat = (status == g_gpu_irq_last && !(status & (1u << 20)))
                                                ? (g_gpu_irq_repeat + 1u)
