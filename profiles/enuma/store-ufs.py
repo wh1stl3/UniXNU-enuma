@@ -24,6 +24,49 @@ def load_core():
     return module
 
 
+def patch_ufs_poll_spin(text, replace_once):
+    """Replace per-poll IODelay(2) with a 50us busy-spin followed by IODelay(200)."""
+    text = replace_once(
+        text,
+        "struct HardwareTransferPort {\n"
+        "  uint64_t deadline;\n"
+        "  uint32_t doorbell () { return read32 (gHost.hc, 0x58); }\n"
+        "  uint32_t interrupt () { return read32 (gHost.hc, 0x20); }\n"
+        "  uint32_t completedOcs () {\n"
+        "    cacheInvalidate (gHost.virt, 64);\n"
+        "    return *reinterpret_cast<volatile uint32_t *> (gHost.virt + 8) & 0xff;\n"
+        "  }\n"
+        "  bool expired () { return mach_absolute_time () >= deadline; }\n"
+        "  void delay () { IODelay (2); }\n"
+        "};\n",
+        "struct HardwareTransferPort {\n"
+        "  uint64_t deadline;\n"
+        "  uint64_t spinUntil;\n"
+        "  uint32_t doorbell () { return read32 (gHost.hc, 0x58); }\n"
+        "  uint32_t interrupt () { return read32 (gHost.hc, 0x20); }\n"
+        "  uint32_t completedOcs () {\n"
+        "    cacheInvalidate (gHost.virt, 64);\n"
+        "    return *reinterpret_cast<volatile uint32_t *> (gHost.virt + 8) & 0xff;\n"
+        "  }\n"
+        "  bool expired () { return mach_absolute_time () >= deadline; }\n"
+        "  void delay () {\n"
+        "    if (mach_absolute_time () < spinUntil) {\n"
+        "      __asm__ volatile (\"yield\" ::: \"memory\");\n"
+        "      return;\n"
+        "    }\n"
+        "    IODelay (200);\n"
+        "  }\n"
+        "};\n",
+    )
+    text = replace_once(
+        text,
+        "  clock_interval_to_deadline (timeoutUs, kMicrosecondScale, &port.deadline);\n",
+        "  clock_interval_to_deadline (timeoutUs, kMicrosecondScale, &port.deadline);\n"
+        "  clock_interval_to_deadline (50, kMicrosecondScale, &port.spinUntil);\n",
+    )
+    return text
+
+
 def stage(source):
     candidate = runpy.run_path(str(STORE / "build.py"))
     live = runpy.run_path(str(STORE / "live.py"))
@@ -31,7 +74,9 @@ def stage(source):
     commands = source / "headers/RootCommands.h"
     native.write_text(live["stage_ufs"](candidate["stage"](native.read_text()),
                                         candidate["replace_once"]))
-    commands.write_text(candidate["stage_commands"](commands.read_text()))
+    commands.write_text(patch_ufs_poll_spin(
+        candidate["stage_commands"](commands.read_text()),
+        candidate["replace_once"]))
 
 
 def build(headers, output):

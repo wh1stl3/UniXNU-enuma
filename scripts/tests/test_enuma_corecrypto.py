@@ -76,11 +76,17 @@ class CorecryptoTests(unittest.TestCase):
         archive = self.root / f"libcorecrypto_kernel_noasm{suffix}.a"
         archive.write_bytes(b"archive")
         sha = hashlib.sha256(archive.read_bytes()).hexdigest()
+        objects = [
+            {"source": rel, "object": f"{Path(rel).stem}.o", "exit_code": 0, "diagnostic": None}
+            for rel in crypto.SHA256_HW_ASM_SOURCES
+        ]
         report = {"source_revision": crypto.REVISION, "target": "arm64-apple-ios17.0",
-                  "assembly_enabled": False, "failures": 0, "compiled_sources": 1,
-                  "object_architecture_and_deployment_audited": 1,
+                  "assembly_enabled": True, "sha256_hw_asm": True,
+                  "failures": 0, "compiled_sources": len(objects),
+                  "object_architecture_and_deployment_audited": len(objects),
+                  "objects": objects,
                   "namespace_isolated": namespaced, "archive_sha256": sha}
-        survey = {"duplicate_kernel_names": []}
+        survey = {"duplicate_kernel_names": [], "missing_kernel_names": [], "unresolved_external_names": []}
         command = ["-target", "arm64-apple-ios17.0", *crypto.REQUIRED_FLAGS]
         if namespaced:
             command += ["-include", str(self.root / "namespace.h")]
@@ -92,18 +98,47 @@ class CorecryptoTests(unittest.TestCase):
     def test_variant_checks_flags_and_namespace_collisions(self):
         self.variant(False)
         crypto.validate_variant(self.root, False, lambda p: hashlib.sha256(p.read_bytes()).hexdigest())
-        _, survey, command = self.variant(True)
+        report, survey, command = self.variant(True)
         crypto.validate_variant(self.root, True, lambda p: hashlib.sha256(p.read_bytes()).hexdigest())
         survey["duplicate_kernel_names"] = ["_collision"]
         (self.root / "link-survey-namespaced.json").write_text(json.dumps(survey))
         with self.assertRaisesRegex(ValueError, "still collides"):
             crypto.validate_variant(self.root, True, lambda p: hashlib.sha256(p.read_bytes()).hexdigest())
         survey["duplicate_kernel_names"] = []
+        survey["missing_kernel_names"] = ["_AccelerateCrypto_SHA256_compress"]
         (self.root / "link-survey-namespaced.json").write_text(json.dumps(survey))
-        command.remove("-DCC_USE_ASM=0")
-        (self.root / "compile-command-namespaced.json").write_text(json.dumps(command))
-        with self.assertRaisesRegex(ValueError, "compile flags"):
+        with self.assertRaisesRegex(ValueError, "unresolved ARMv8 SHA-256"):
             crypto.validate_variant(self.root, True, lambda p: hashlib.sha256(p.read_bytes()).hexdigest())
+        survey["missing_kernel_names"] = []
+        (self.root / "link-survey-namespaced.json").write_text(json.dumps(survey))
+        report["objects"] = []
+        (self.root / "build-report-namespaced.json").write_text(json.dumps(report))
+        with self.assertRaisesRegex(ValueError, "missing compiled ARMv8 SHA-256"):
+            crypto.validate_variant(self.root, True, lambda p: hashlib.sha256(p.read_bytes()).hexdigest())
+        report["objects"] = [
+            {"source": rel, "object": f"{Path(rel).stem}.o", "exit_code": 0, "diagnostic": None}
+            for rel in crypto.SHA256_HW_ASM_SOURCES
+        ]
+        (self.root / "build-report-namespaced.json").write_text(json.dumps(report))
+        for flag in ("-DCC_USE_ASM=0", "-mno-implicit-float", "-fno-vectorize"):
+            bad_cmd = [tok for tok in command if tok != flag]
+            (self.root / "compile-command-namespaced.json").write_text(json.dumps(bad_cmd))
+            with self.assertRaisesRegex(ValueError, "compile flags"):
+                crypto.validate_variant(self.root, True, lambda p: hashlib.sha256(p.read_bytes()).hexdigest())
+
+    def test_patch_build_script_wires_hw_sha256_and_preserves_fp_guards(self):
+        upstream = (crypto.BASE / "scripts/build-corecrypto-14.py").read_text()
+        patched = crypto.patch_build_script(upstream)
+        compile(patched, "build-corecrypto-14.py", "exec")
+        for rel in (*crypto.SHA256_HW_C_SOURCES, *crypto.SHA256_HW_ASM_SOURCES):
+            self.assertIn(rel, patched)
+        self.assertIn("-march=armv8-a+crypto", patched)
+        self.assertIn("-D__apple_build_version__=15000000", patched)
+        self.assertIn("assembler-with-cpp", patched)
+        self.assertIn("-mno-implicit-float", patched)
+        self.assertIn("-fno-vectorize", patched)
+        self.assertIn("-DBUILDKERNEL=1", patched)
+        self.assertIn("_AccelerateCrypto_SHA256_compress", patched)
 
     def test_profile_declares_producer_and_generated_inputs(self):
         profile = json.loads((DEVICE / "profiles/enuma/profile.json").read_text())

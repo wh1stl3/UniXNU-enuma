@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the no-assembly corecrypto archive against this graph's XNU objects."""
+"""Build the corecrypto archive (with ARMv8 HW SHA-256) against this graph's XNU objects."""
 
 import argparse
 import importlib.util
@@ -23,6 +23,26 @@ REQUIRED_FLAGS = (
     "-std=gnu99", "-fblocks", "-O2", "-fno-vectorize", "-fno-slp-vectorize",
     "-mno-implicit-float", "-DKERNEL=1", "-DKERNEL_PRIVATE=1", "-DBUILDKERNEL=1",
     "-DCC_USE_ASM=0", "-DNDEBUG=1", "-DCC_DISABLE_RSAKEYGEN=1",
+)
+# ARMv8 hardware SHA-256 gate:
+# - Only SHA-256/224 dispatch C files switch -DCC_USE_ASM=0 -> -DCC_USE_ASM=1 + -march=armv8-a+crypto
+#   while strictly preserving -mno-implicit-float, -fno-vectorize, -fno-slp-vectorize.
+# - Both arm64 SHA-256 assembly sources are compiled with -x assembler-with-cpp, -DBUILDKERNEL=1
+#   (saves/restores v0-v7, v16-v24 around EL1 execution), -march=armv8-a+crypto, and
+#   -D__apple_build_version__=15000000 (selects modern LLVM v0.4s crypto syntax in arm64_isa_compatibility.h).
+SHA256_HW_C_SOURCES = (
+    "ccsha2/src/ccsha256_di.c",
+    "ccsha2/src/ccsha256_vng_arm_di.c",
+    "ccsha2/src/ccsha224_di.c",
+    "ccsha2/src/ccsha224_vng_arm_di.c",
+)
+SHA256_HW_ASM_SOURCES = (
+    "acceleratecrypto/Source/sha256/arm64/sha256_compress_arm64.s",
+    "acceleratecrypto/Source/sha256/arm64/sha256_compress_arm64neon.s",
+)
+SHA256_HW_REQUIRED_SYMBOLS = (
+    "_AccelerateCrypto_SHA256_compress",
+    "_AccelerateCrypto_SHA256_compress_arm64neon",
 )
 
 
@@ -51,6 +71,73 @@ def stage_xnu(tree, paths, merge):
     shutil.copyfile(objects / "metadata/all-alias.exp", root / "all-alias.exp")
 
 
+def patch_build_script(text):
+    """Enable ARMv8 HW SHA-256 in the staged copy of build-corecrypto-14.py."""
+    def replace_once(src, old, new):
+        if src.count(old) != 1:
+            raise ValueError(f"build-corecrypto-14.py anchor differs: {old[:72]}")
+        return src.replace(old, new, 1)
+
+    text = replace_once(
+        text,
+        "sources = [resolve(objects[key]['fileRef']) for key in phase['files']\n"
+        "           if objects[objects[key]['fileRef']].get('path', '').endswith('.c')]\n",
+        "sources = [resolve(objects[key]['fileRef']) for key in phase['files']\n"
+        "           if objects[objects[key]['fileRef']].get('path', '').endswith('.c')]\n"
+        f"SHA256_HW_C_SOURCES = {SHA256_HW_C_SOURCES!r}\n"
+        f"SHA256_HW_ASM_SOURCES = {SHA256_HW_ASM_SOURCES!r}\n"
+        "sources.extend(SOURCE / rel for rel in SHA256_HW_ASM_SOURCES)\n",
+    )
+    text = replace_once(
+        text,
+        "def compile_one(source):\n"
+        "    relative = str(source.relative_to(SOURCE))\n"
+        "    name = hashlib.sha256(relative.encode()).hexdigest()[:12] + '-' + source.stem\n"
+        "    destination = object_dir / (name + '.o')\n"
+        "    result = subprocess.run([*command, '-c', source, '-o', destination], stdout=subprocess.PIPE,\n"
+        "                            stderr=subprocess.STDOUT, text=True)\n",
+        "def compile_one(source):\n"
+        "    relative = source.relative_to(SOURCE).as_posix()\n"
+        "    name = hashlib.sha256(relative.encode()).hexdigest()[:12] + '-' + source.stem\n"
+        "    destination = object_dir / (name + '.o')\n"
+        "    if relative in SHA256_HW_ASM_SOURCES:\n"
+        "        cmd = []\n"
+        "        skip_next = False\n"
+        "        for tok in command:\n"
+        "            if skip_next:\n"
+        "                skip_next = False\n"
+        "                continue\n"
+        "            if tok == '-include':\n"
+        "                skip_next = True\n"
+        "                continue\n"
+        "            if tok in ('-std=gnu99', '-fblocks', '-DCC_USE_ASM=0'):\n"
+        "                continue\n"
+        "            cmd.append(tok)\n"
+        "        cmd.extend(['-march=armv8-a+crypto', '-D__apple_build_version__=15000000', '-x', 'assembler-with-cpp'])\n"
+        "    elif relative in SHA256_HW_C_SOURCES:\n"
+        "        cmd = [('-DCC_USE_ASM=1' if tok == '-DCC_USE_ASM=0' else tok) for tok in command]\n"
+        "        cmd.append('-march=armv8-a+crypto')\n"
+        "    else:\n"
+        "        cmd = list(command)\n"
+        "    result = subprocess.run([*cmd, '-c', source, '-o', destination], stdout=subprocess.PIPE,\n"
+        "                            stderr=subprocess.STDOUT, text=True)\n",
+    )
+    text = replace_once(
+        text,
+        "          'module_version': '14.0', 'target': TRIPLE, 'assembly_enabled': False,\n",
+        "          'module_version': '14.0', 'target': TRIPLE, 'assembly_enabled': True, 'sha256_hw_asm': True,\n",
+    )
+    text = replace_once(
+        text,
+        "defined = names(archive, '-U')\n",
+        "defined = names(archive, '-U')\n"
+        f"missing_hw = [s for s in {SHA256_HW_REQUIRED_SYMBOLS!r} if s not in defined]\n"
+        "if missing_hw:\n"
+        "    raise SystemExit(f'Missing ARMv8 HW SHA-256 symbols in archive: {missing_hw}')\n",
+    )
+    return text
+
+
 def validate_variant(directory, variant, sha256):
     suffix = "-namespaced" if variant else ""
     report = json.loads((directory / f"build-report{suffix}.json").read_text())
@@ -58,7 +145,8 @@ def validate_variant(directory, variant, sha256):
     command = json.loads((directory / f"compile-command{suffix}.json").read_text())
     archive = directory / f"libcorecrypto_kernel_noasm{suffix}.a"
     if (report["source_revision"] != REVISION or report["target"] != "arm64-apple-ios17.0"
-            or report["assembly_enabled"] is not False or report["failures"] != 0
+            or report["assembly_enabled"] is not True or report.get("sha256_hw_asm") is not True
+            or report["failures"] != 0
             or report["compiled_sources"] < 1
             or report["object_architecture_and_deployment_audited"] != report["compiled_sources"]
             or report["namespace_isolated"] is not variant
@@ -68,6 +156,12 @@ def validate_variant(directory, variant, sha256):
             or command[command.index("-target") + 1] != "arm64-apple-ios17.0"
             or ("-include" in command) is not variant):
         raise ValueError(f"invalid corecrypto {suffix or 'plain'} compile flags")
+    compiled = {obj["source"]: obj.get("exit_code") for obj in report.get("objects", [])}
+    if any(compiled.get(rel) != 0 for rel in SHA256_HW_ASM_SOURCES):
+        raise ValueError(f"corecrypto {suffix or 'plain'} missing compiled ARMv8 SHA-256 assembly objects")
+    unresolved = set(survey.get("missing_kernel_names", ())) | set(survey.get("unresolved_external_names", ()))
+    if any(sym in unresolved for sym in SHA256_HW_REQUIRED_SYMBOLS):
+        raise ValueError(f"corecrypto {suffix or 'plain'} has unresolved ARMv8 SHA-256 symbols")
     if variant and survey["duplicate_kernel_names"]:
         raise ValueError("namespaced corecrypto still collides with generated XNU symbols")
     return report
@@ -93,6 +187,8 @@ def build(sdk, sdk_manifest, xnu_paths, output):
     scripts.mkdir()
     for name in SCRIPTS:
         shutil.copyfile(BASE / "scripts" / name, scripts / name)
+    build_script = scripts / SCRIPTS[0]
+    build_script.write_text(patch_build_script(build_script.read_text()))
     env = arm.environment(tree, xnu.build_environment(work))
     env["CCC_OVERRIDE_OPTIONS"] += (f" +-ffile-prefix-map={work}=/__enuma_build__"
                                     " +-fdebug-compilation-dir=/__enuma_build__")
@@ -131,8 +227,11 @@ def build(sdk, sdk_manifest, xnu_paths, output):
         shutil.copyfile(built / name, destination)
         files.append({"name": name, "sha256": xnu.sha256(destination)})
     report = {
-        "scope": "corecrypto-kernel-noasm", "link_closure_complete": False,
-        "recipe": "UniXNU/UniXNU@693f5d9cae8a408dd18b39f3f9fdc4228c934241 scripts/build-corecrypto-14.py, BSD-2-Clause-Patent",
+        "scope": "corecrypto-kernel-armv8-sha256", "link_closure_complete": False,
+        "recipe": "UniXNU/UniXNU@693f5d9cae8a408dd18b39f3f9fdc4228c934241 scripts/build-corecrypto-14.py + enuma ARMv8 HW SHA-256 (.s + BUILDKERNEL=1 + +crypto), BSD-2-Clause-Patent",
+        "sha256_hw_asm": True,
+        "sha256_hw_c_sources": list(SHA256_HW_C_SOURCES),
+        "sha256_hw_asm_sources": list(SHA256_HW_ASM_SOURCES),
         "source": {"repository": "ONLYA/corecrypto-2023", "revision": REVISION,
                    "license": "original per-file notices", "provenance": "third-party snapshot; not authenticated against an Apple archive"},
         "sdk_sha256": sdk_record["sdk_sha256"], "xnu_objects_sha256": xnu.sha256(xnu_paths[0]),
