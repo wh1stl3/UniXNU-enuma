@@ -1525,7 +1525,7 @@ void gpu_stage1_thread(void *, wait_result_t) {
                                                 native_adreno_io_coherent = 1u;
                                                 coh_diag |= 8u;
                                                 if (&native_adreno_owned_coherent) {
-                                                    uint32_t owned_coh = 1u;
+                                                    uint32_t owned_coh = 0u;
                                                     (void)PE_parse_boot_argn("enuma-gpu-owned-coherent", &owned_coh, sizeof(owned_coh));
                                                     if (owned_coh != 0u) {
                                                         native_adreno_owned_coherent = 1u;
