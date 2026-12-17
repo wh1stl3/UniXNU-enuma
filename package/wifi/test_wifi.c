@@ -2584,6 +2584,43 @@ static void test_wmi_stop_scan_and_serialization(void) {
     printf("PASS: test_wmi_stop_scan_and_serialization\n");
 }
 
+static void test_wmi_assoc_tlv_alignment_and_peer_delete(void) {
+    uint8_t buf[256];
+    size_t len = 0u;
+    const uint8_t bssid[6] = {0xAAu, 0xBBu, 0xCCu, 0xDDu, 0xEEu, 0xFFu};
+
+    // 1. WMI_MGMT_TX_SEND_CMDID: 30-byte Auth Req must emit 4-byte aligned TLV length (32), not 30.
+    uint8_t auth_frame[30];
+    memset(auth_frame, 0x5Au, sizeof(auth_frame));
+    assert(qca6390_wmi_tlv_encode_mgmt_tx_send(buf, sizeof(buf), &len, 0u, 1u, 2412u,
+                                               0x12345000ULL, auth_frame, sizeof(auth_frame)) == QCA6390_OK);
+    assert(len == 4u + 36u + 4u + 32u);
+    // ARRAY_BYTE TLV header at offset 40: bits [15:0] = length (must be 32, 4-byte aligned).
+    uint32_t arr_hdr = (uint32_t)buf[40] | ((uint32_t)buf[41] << 8) |
+                       ((uint32_t)buf[42] << 16) | ((uint32_t)buf[43] << 24);
+    assert((arr_hdr & 0xFFFFu) == 32u);
+
+    // 2. WMI_VDEV_START_REQUEST_CMDID: reg_info_1 (max/min/max_reg power) and reg_info_2 (max_tx_power) non-zero.
+    assert(qca6390_wmi_tlv_encode_vdev_start(buf, sizeof(buf), &len, 0u, 2412u,
+                                             (const uint8_t *)"TestAP", 6u) == QCA6390_OK);
+    size_t chan_off = 4u + 4u + 104u + 4u; // past cmd_id + vdev_start_tlv + chan_tlv_hdr
+    uint32_t reg1 = (uint32_t)buf[chan_off + 16u] | ((uint32_t)buf[chan_off + 17u] << 8) |
+                    ((uint32_t)buf[chan_off + 18u] << 16) | ((uint32_t)buf[chan_off + 19u] << 24);
+    uint32_t reg2 = (uint32_t)buf[chan_off + 20u] | ((uint32_t)buf[chan_off + 21u] << 8) |
+                    ((uint32_t)buf[chan_off + 22u] << 16) | ((uint32_t)buf[chan_off + 23u] << 24);
+    assert((reg1 & 0xFFu) == 20u && ((reg1 >> 8) & 0xFFu) == 20u && ((reg1 >> 16) & 0xFFu) == 20u);
+    assert(((reg2 >> 8) & 0xFFu) == 20u);
+
+    // 3. WMI_PEER_DELETE_CMDID TLV encoding.
+    assert(qca6390_wmi_tlv_encode_peer_delete(buf, sizeof(buf), &len, 0u, bssid) == QCA6390_OK);
+    assert(len == 20u);
+    uint32_t cmd_id = (uint32_t)buf[0] | ((uint32_t)buf[1] << 8) |
+                      ((uint32_t)buf[2] << 16) | ((uint32_t)buf[3] << 24);
+    assert(cmd_id == WMI_PEER_DELETE_CMDID);
+    assert(memcmp(buf + 12u, bssid, 6u) == 0);
+    printf("PASS: test_wmi_assoc_tlv_alignment_and_peer_delete\n");
+}
+
 int main(void) {
     test_gcc_tlmm_smmu_and_iova();
     test_cmd_db_and_vrm_rails();
@@ -2601,6 +2638,7 @@ int main(void) {
     test_phase_abc_full_stack_equivalence();
     test_link_alive_and_bar0_credit_guard();
     test_wmi_stop_scan_and_serialization();
+    test_wmi_assoc_tlv_alignment_and_peer_delete();
     printf("ALL WIFI UNIT TESTS PASSED\n");
     return 0;
 }

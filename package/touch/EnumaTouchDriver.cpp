@@ -41,10 +41,6 @@ extern "C" {
 
 static constexpr int kHidMaxX = NVT36523_HID_X_MAX - 1;
 static constexpr int kHidMaxY = NVT36523_HID_Y_MAX - 1;
-// Bottom ~1.2% (~30px on 2560px portrait panel, inside home-indicator strip):
-// snap initial touch-down to the exact bottom edge so lockscreen swipe-up
-// never misses iPadOS's edge-gesture hot zone due to bezel/digitizer margin.
-static constexpr int kEdgeY = 240;
 
 extern "C" {
 volatile uint32_t native_touch_seq = 0;
@@ -109,15 +105,6 @@ static inline uint64_t touch_now_ns(void)
     return ns;
 }
 
-static bool contact_id_present(const struct nvt36523_contact *list, unsigned n, int id)
-{
-    for (unsigned i = 0; i < n; ++i) {
-        if (list[i].id == id)
-            return true;
-    }
-    return false;
-}
-
 static void normalize_contacts(struct nvt36523_contact *cur, unsigned count,
                                const struct nvt36523_contact *prev, unsigned prev_count)
 {
@@ -126,10 +113,12 @@ static void normalize_contacts(struct nvt36523_contact *cur, unsigned count,
         else if (cur[i].x > kHidMaxX) cur[i].x = kHidMaxX;
         if (cur[i].y < 0) cur[i].y = 0;
         else if (cur[i].y > kHidMaxY) cur[i].y = kHidMaxY;
-        if (!contact_id_present(prev, prev_count, cur[i].id) &&
-            cur[i].y >= (kHidMaxY - kEdgeY)) {
-            cur[i].y = kHidMaxY;
-        }
+        // Note: do NOT snap y >= kHidMaxY - kEdgeY to kHidMaxY; in landscape
+        // orientation that warps bottom-left keyboard keys (e.g. ".?123") into
+        // the bezel edge zone. NativeHidInput's edge::kEdgeX/Y already handles
+        // true bezel edge gestures accurately for 1600x2560.
+        (void)prev;
+        (void)prev_count;
     }
 }
 

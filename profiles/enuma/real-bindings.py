@@ -894,6 +894,11 @@ def build_hid(prelink, output, record):
         "self->buttons=static_cast<uint8_t>(uintptr_t(mask)&0xe);",
         "self->buttons=static_cast<uint8_t>(uintptr_t(mask)&0xf);",
     )
+    hid_src = one(
+        hid_src,
+        "static const int32_t kEdgeX=48*65536/3048,kEdgeY=48*65536/2032;",
+        "static const int32_t kEdgeX=24*65536/1600,kEdgeY=24*65536/2560;",
+    )
     source.write_text(hid_src)
     (out / "OriginalHidDeviceABI.h").write_text(hid["abi_header"]())
     publisher = (DEVICE / "candidates/bootprogress-hid-event-20261126/EnumaHidStandin.cpp").read_text()

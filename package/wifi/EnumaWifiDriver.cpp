@@ -1007,13 +1007,13 @@ static bool wifi_step_assoc_mlme_locked(struct qca6390_wifi *dev,
         g_mlme.wait_ticks++;
         if (dev->mlme.auth_resp_rx) {
             if (dev->mlme.auth_status != 0u) {
-                g_mlme.state = MLME_IDLE;
+                wifi_exec_vdev_down_locked(dev);
                 if (out_fail_reason) *out_fail_reason = 2; // kAssocFailed
                 return false;
             }
             g_mlme.state = MLME_SEND_ASSOC_REQ;
         } else if (g_mlme.wait_ticks >= 200u) {
-            g_mlme.state = MLME_IDLE;
+            wifi_exec_vdev_down_locked(dev);
             if (out_fail_reason) *out_fail_reason = 9; // kAssocTimeout
         }
         return false;
@@ -1037,14 +1037,14 @@ static bool wifi_step_assoc_mlme_locked(struct qca6390_wifi *dev,
         g_mlme.wait_ticks++;
         if (dev->mlme.assoc_resp_rx) {
             if (dev->mlme.assoc_status != 0u) {
-                g_mlme.state = MLME_IDLE;
+                wifi_exec_vdev_down_locked(dev);
                 if (out_fail_reason) *out_fail_reason = 2; // kAssocFailed
                 return false;
             }
             g_mlme.assoc_id = (dev->mlme.assoc_id != 0u) ? dev->mlme.assoc_id : 1u;
             g_mlme.state = MLME_SEND_PEER_ASSOC;
         } else if (g_mlme.wait_ticks >= 200u) {
-            g_mlme.state = MLME_IDLE;
+            wifi_exec_vdev_down_locked(dev);
             if (out_fail_reason) *out_fail_reason = 9; // kAssocTimeout
         }
         return false;
@@ -1107,11 +1107,19 @@ static bool wifi_step_assoc_mlme_locked(struct qca6390_wifi *dev,
 
 static void wifi_exec_vdev_down_locked(struct qca6390_wifi *dev)
 {
+    uint8_t prev_bssid[6];
+    memcpy(prev_bssid, g_mlme.bssid, sizeof(prev_bssid));
+    uint8_t bssid_or = 0u;
+    for (unsigned i = 0u; i < 6u; ++i) bssid_or |= prev_bssid[i];
     memset(&g_wpa2, 0, sizeof(g_wpa2));
     g_mlme.state = MLME_IDLE;
     if (!dev || !dev->htc.ready) return;
     uint8_t cmd[32];
     size_t cmd_len = 0u;
+    if (bssid_or != 0u &&
+        qca6390_wmi_tlv_encode_peer_delete(cmd, sizeof(cmd), &cmd_len, 0u, prev_bssid) == QCA6390_OK) {
+        (void)wifi_send_wmi_cmd(dev, cmd, cmd_len);
+    }
     if (qca6390_wmi_tlv_encode_vdev_down(cmd, sizeof(cmd), &cmd_len, 0u) == QCA6390_OK) {
         (void)wifi_send_wmi_cmd(dev, cmd, cmd_len);
         wifi_update_htc_diag(dev);

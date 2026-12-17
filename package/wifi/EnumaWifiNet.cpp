@@ -844,15 +844,19 @@ errno_t handle_a80211_set(struct apple80211req *req)
                     memcpy(gSsid, ad.ssid, slen);
                     gSsidLen = slen;
                 }
-                if (ad.auth_lower != 0u) gAuthLower = ad.auth_lower;
-                if (ad.auth_upper != 0u) gAuthUpper = ad.auth_upper;
+                gAuthLower = ad.auth_lower;
+                gAuthUpper = ad.auth_upper;
             }
             if (n >= offsetof(struct apple80211_assoc_data, bssid) + 6u) {
                 uint8_t bssid_or = 0u;
                 for (unsigned i = 0u; i < 6u; ++i) bssid_or |= ad.bssid[i];
                 if (bssid_or != 0u) {
                     memcpy(gBssid, ad.bssid, 6u);
+                } else {
+                    memset(gBssid, 0, sizeof(gBssid));
                 }
+            } else {
+                memset(gBssid, 0, sizeof(gBssid));
             }
             if (n >= offsetof(struct apple80211_assoc_data, key) + sizeof(ad.key)) {
                 uint32_t klen = ad.key_length;
@@ -864,7 +868,7 @@ errno_t handle_a80211_set(struct apple80211req *req)
                     areq.key_len = static_cast<uint8_t>(klen);
                 }
             }
-            areq.is_wpa2 = (ad.auth_upper >= 4u || areq.key_len > 0u || gAuthUpper >= 4u) ? 1u : 0u;
+            areq.is_wpa2 = (ad.auth_upper >= 4u || areq.key_len > 0u) ? 1u : 0u;
         } else {
             areq.is_wpa2 = (gAuthUpper >= 4u) ? 1u : 0u;
         }

@@ -871,6 +871,8 @@ int qca6390_wmi_encode_peer_create(uint8_t *buf, size_t cap, size_t *out_len,
                                    uint32_t vdev_id, const uint8_t peer_mac[6]);
 int qca6390_wmi_tlv_encode_peer_create(uint8_t *buf, size_t cap, size_t *out_len,
                                        uint32_t vdev_id, const uint8_t peer_mac[6]);
+int qca6390_wmi_tlv_encode_peer_delete(uint8_t *buf, size_t cap, size_t *out_len,
+                                       uint32_t vdev_id, const uint8_t peer_mac[6]);
 int qca6390_wmi_encode_vdev_start(uint8_t *buf, size_t cap, size_t *out_len,
                                   uint32_t vdev_id, uint32_t freq_mhz,
                                   const uint8_t *ssid, size_t ssid_len);

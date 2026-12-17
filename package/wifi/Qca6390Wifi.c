@@ -2698,8 +2698,8 @@ int qca6390_wmi_tlv_encode_vdev_start(uint8_t *buf, size_t cap, size_t *out_len,
     put_le32(buf + pos + 4u, freq_mhz);                       // band_center_freq1
     put_le32(buf + pos + 8u, 0u);                             // band_center_freq2
     put_le32(buf + pos + 12u, (freq_mhz >= 5000u) ? 10u : 7u); // 11AC_VHT20 / 11NG_HT20
-    put_le32(buf + pos + 16u, 20u << 16);                     // max_regpower = 20 dBm
-    put_le32(buf + pos + 20u, 20u);                           // max_txpower = 20 dBm
+    put_le32(buf + pos + 16u, (20u << 0) | (20u << 8) | (20u << 16)); // max/min/max_reg power = 20 dBm
+    put_le32(buf + pos + 20u, (20u << 8));                            // max_tx_power = 20 dBm (bits 15:8)
     pos += 24u;
 
     wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_ARRAY_STRUC, 0u);
@@ -2762,6 +2762,26 @@ int qca6390_wmi_tlv_encode_peer_assoc(uint8_t *buf, size_t cap, size_t *out_len,
     wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_STRUCT_VHT_RATE_SET, 20u);
     pos += 4u + 20u;
     wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_ARRAY_STRUC, 0u); pos += 4u;     // peer_he_mcs
+
+    *out_len = pos;
+    return QCA6390_OK;
+}
+
+int qca6390_wmi_tlv_encode_peer_delete(uint8_t *buf, size_t cap, size_t *out_len,
+                                       uint32_t vdev_id, const uint8_t peer_mac[6]) {
+    // ath11k struct wmi_peer_delete_cmd: tlv_header(4) + vdev_id(4) + peer_macaddr(8) = 16B
+    const size_t total = 4u + (4u + 12u); // 20 bytes
+    if (!buf || !out_len || !peer_mac || cap < total) return QCA6390_ERR_PARAM;
+    memset(buf, 0, total);
+    size_t pos = 0u;
+    put_le32(buf + pos, WMI_PEER_DELETE_CMDID);
+    pos += 4u;
+
+    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_STRUCT_PEER_DELETE_CMD, 12u);
+    pos += 4u;
+    put_le32(buf + pos + 0u, vdev_id);
+    memcpy(buf + pos + 4u, peer_mac, 6u);
+    pos += 12u;
 
     *out_len = pos;
     return QCA6390_OK;
@@ -2919,7 +2939,8 @@ int qca6390_wmi_tlv_encode_mgmt_tx_send(uint8_t *buf, size_t cap, size_t *out_le
     put_le32(buf + pos + 28u, 0u); // tx_params_valid = 0
     pos += 32u;
 
-    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_ARRAY_BYTE, (uint16_t)buf_len);
+    // QCA6390 WMI TLV requires 4-byte aligned TLV payload length (ath11k roundup(buf_len, 4)).
+    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_ARRAY_BYTE, (uint16_t)buf_aligned);
     pos += 4u;
     memcpy(buf + pos, frame, buf_len);
     pos += buf_aligned;
