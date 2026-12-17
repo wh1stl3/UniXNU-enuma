@@ -128,6 +128,7 @@ extern volatile uint32_t native_adreno_pool_state[12] __attribute__((weak_import
 extern volatile uint32_t native_adreno_pool_fallbacks[8] __attribute__((weak_import));
 extern volatile uint32_t native_adreno_pool_views[5] __attribute__((weak_import));
 extern volatile uint32_t enuma_adreno_lf_diag[3] __attribute__((weak_import));
+extern volatile uint32_t native_adreno_method_stats[24][4] __attribute__((weak_import));
 }
 
 // Exported USB diagnostic counters: [0]=stage, [1]=gsnpsid, [2]=dsts, [3]=events, [4]=tx_bytes, [5]=rx_bytes
@@ -2011,6 +2012,14 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
             snprintf(line, sizeof(line),
                      "GPU_LF calls=%u hits=%u ep_retry=%u\r\n",
                      enuma_adreno_lf_diag[0], enuma_adreno_lf_diag[1], enuma_adreno_lf_diag[2]);
+            tx_enqueue_str(c, line);
+        }
+        if (&native_adreno_method_stats) {
+            snprintf(line, sizeof(line),
+                     "GPU_METH sub5=%u sub19=%u wait6=%u stat8=%u gen20=%u\r\n",
+                     native_adreno_method_stats[5][0], native_adreno_method_stats[19][0],
+                     native_adreno_method_stats[6][0], native_adreno_method_stats[8][0],
+                     native_adreno_method_stats[20][0]);
             tx_enqueue_str(c, line);
         }
         tx_enqueue_str(c, "=== END GPU ===\r\n");

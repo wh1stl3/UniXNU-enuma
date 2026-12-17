@@ -90,3 +90,25 @@
   - **关键根因结论**：
     - `GPU_POOL mode=4294967295 rng=0 tot=0K free=0K alive=0 ret=0 | views=0/0/0/0/h0 | fb=705,0,0`：当前未注册专用 GPU Pool 内存区，705 次 BO 均走常规 `IOBufferMemoryDescriptor` 路径，**10 分钟长时运行零泄漏、零 Pool 耗尽**；
     - `GPU_LF calls=0 hits=0`：3591 帧中 `g.lock` 未出现锁竞争回退，证明 `1% Low ~10.5 FPS` 的瓶颈在于 `gopHwVblank=false`（软件定时器抖动）与用户态 `R2-1`/`Method 19` 未激活，直接指向 P1 整改。
+
+---
+
+## 五、P1 独立整改验收（Wave 44–46，2026-12-17）
+
+### 5.1 P1-A：SM8250 硬件 DPU VBlank IRQ + ABI 安全版 `gpupool-device-pager-close`（Wave 44，`a6e6342`）
+- **实现**：
+  1. `package/display/EnumaDpuSmmu.cpp` 提供强符号 `sheng_dpu_vblank_register/arm/last_abs`（GIC SPI 83 / INTID `115` level-high，DPU 6.0 `MDP_SSPP_TOP0_INTR` `0x0AE01010/1014/1018` `BIT(27)` `INTF_1_VSYNC`，含电平中断风暴防御，移除 `EnumaGpuStage1.cpp` 弱桩）；
+  2. 新增 `profiles/enuma/io-memory-descriptor-object.py` 重编 `IOMemoryDescriptor.cpo`，将 `closeHandler`/`closeContext` **追加至 `IOMemoryDescriptorReserved` 末尾**（保证 `IOUserServer.cpp:948` 访问 `reserved->creator` 100% ABI 兼容），提供强符号 `iokit_physical_descriptor_close_notify`。
+- **Wave 44 实机数据**（`bootimg-0.bin` `5848d960...`）：
+  - **`DPU_VB reg=1 arm=0 irqs=620 stray=0 en0=0x0 st0=0x28000300 rc=0x0`**（`irqs=620` 与 `flips=620` 1:1 精准匹配，空闲自动停用）；
+  - 同口径 10× 滑动：**`Avg 60.7 FPS (16.46 ms)`（首次破 60 FPS，较基线 `+38.0%`） | `P50 14.72 ms` (≈67.9 FPS) | `P95 30.27 ms` | `1% Low 12.7 FPS` (+16.5%)**，`GPU_REC n=0`。
+
+### 5.2 P1-B：macOS VM 重编 `21H461` `gpuaddon.bin` 激活用户态 `R2-1` Memstore（Wave 45–46）
+- **构建与 A/B 定位**：
+  - 在 macOS 15.8.3 VM（`~/enuma-gpu-p1`，`iPhoneOS16.5.sdk` + Rust `aarch64-apple-ios`）基于 `origin/main` 全部 35 个 Mesa 补丁（含 `turnip-m49-r21-and-abi-fixes.patch` 与 `turnip-obs3-submit-manifest.patch`）编出新版 `libvulkan_freedreno.dylib`（17.3 MB），并基于 `AdrenoMetal@bfb49d4` + `metal2vulkan@87a869f7` 编出新版 `NativeAdrenoMetal`（11.9 MB）；
+  - Wave 45（新版 `NativeAdrenoMetal` + 新版 Turnip）实测 `GPU_TBL mk=6 rm=6 live=0`（新版面向 macOS/iOS 27 的 `NativeAdrenoMetal` 前端在 `21H461` 拒绝打开设备）；
+  - Wave 46（A/B 拆分：保留 `21H461` 验证版 `NativeAdrenoMetal` + 换入新版 `R2-1`/`Method 19` `libvulkan_freedreno.dylib`，4 KiB 重签并重包 `gpuaddon.bin`，100% 保留 `EnumaAudio.driver`/`adsp.mbn`/壁纸/系统 TrustCache）：
+    - **`GPU_METH sub5=508 sub19=0 wait6=1563 stat8=4 gen20=0`**：461 次翻转 / 508 次提交 / 1563 次等待期间，**`GetStatus`（`stat8`）内核陷入仅 4 次（每进程初始化 1 次，运行期 0 次陷入，较基线下降 >99.7%）**，证明用户态 `R2-1` 只读共享状态页 100% 真激活！
+    - **P50 帧时间再创历史新低：`12.08 ms`（≈ 82.8 FPS！）**（`Avg 54.0 FPS`，`DPU_VB reg=1 irqs=461 stray=0`，`GPU_REC n=0`）；
+    - 全栈零回归：Wi-Fi `WIFI_BSS cnt=8`、Audio `amps=8/8 lpass=5 apr_tx=11 rx=11`、UFS `hci=0x300 fua=1699 sense=0x0`、PC-USB `icl=500`。
+  - **诚实边界**：因 `21H461` 版 `NativeAdrenoMetal` 前端未调 `Method 19`（`sub19=0`），若需同时激活用户态 `Method 19` 需后续排查 `AdrenoMetal@bfb49d4` 在 `21H461` 拒绝建设备的原因（`mk=6 rm=6`）。
