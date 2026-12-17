@@ -84,6 +84,9 @@ extern "C" int enuma_buttons_inject_key(int key, int down) __attribute__((weak_i
 extern "C" int enuma_dpu_snapshot_get_pages(uint64_t *out_pas, uint32_t max_pages,
                                             uint32_t *out_count, uint32_t *out_w,
                                             uint32_t *out_h, uint32_t *out_stride) __attribute__((weak_import));
+extern "C" unsigned armcpu_stats_row(unsigned index, char *row, unsigned size) __attribute__((weak_import));
+extern "C" int armcpu_psci_idle_control(int set, int value) __attribute__((weak_import));
+extern "C" volatile uint32_t native_legacy_panel_off __attribute__((weak_import));
 extern "C" struct msgbuf *msgbufp __attribute__((weak_import));
 extern "C" errno_t VNOP_READDIR(vnode_t, struct uio *, int, int *, int *, vfs_context_t);
 
@@ -2236,8 +2239,36 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
             tx_enqueue_str(c, line);
         }
         tx_enqueue_str(c, "=== END BATT ===\r\n");
+    } else if (strcmp(cmd, "psci") == 0 || strncmp(cmd, "psci ", 5) == 0) {
+        char line[320];
+        if (strncmp(cmd, "psci ", 5) == 0 && &armcpu_psci_idle_control != nullptr) {
+            int req = 0;
+            const char *p = cmd + 5;
+            while (*p == ' ') p++;
+            if (*p >= '0' && *p <= '4') {
+                req = *p - '0';
+                int rc = armcpu_psci_idle_control(1, req);
+                snprintf(line, sizeof(line), "PSCI set mode=%d rc=%d\r\n", req, rc);
+                tx_enqueue_str(c, line);
+            }
+        }
+        int cur_mode = (&armcpu_psci_idle_control != nullptr) ? armcpu_psci_idle_control(0, 0) : -99;
+        uint32_t po = (&native_legacy_panel_off != nullptr) ? __atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE) : 0xFFu;
+        snprintf(line, sizeof(line), "PSCI cur_mode=%d panel_off=%u\r\n", cur_mode, po);
+        tx_enqueue_str(c, line);
+        if (&armcpu_stats_row != nullptr) {
+            for (unsigned r = 0; r < 2; r++) {
+                line[0] = '\0';
+                unsigned n = armcpu_stats_row(r, line, sizeof(line) - 3);
+                if (n > 0) {
+                    line[n] = '\r'; line[n + 1] = '\n'; line[n + 2] = '\0';
+                    tx_enqueue_str(c, line);
+                }
+            }
+        }
+        tx_enqueue_str(c, "=== END PSCI ===\r\n");
     } else if (strcmp(cmd, "help") == 0) {
-        tx_enqueue_str(c, "commands: ping | status | batt | dpu | fps | fps-reset | gpu | wifi | bb | audio | audio-retry | audio-tone | rtc | rtc-set <epoch> | tap | swipe | key | snap [preview|full] | ls | cat | klog | trace-start | trace-stop | trace-dump | fw-open | fw-hex | fw-close | temp | crash | fastboot | reboot-fastboot | reboot | help\r\n");
+        tx_enqueue_str(c, "commands: ping | status | batt | psci [0..4] | dpu | fps | fps-reset | gpu | wifi | bb | audio | audio-retry | audio-tone | rtc | rtc-set <epoch> | tap | swipe | key | snap [preview|full] | ls | cat | klog | trace-start | trace-stop | trace-dump | fw-open | fw-hex | fw-close | temp | crash | fastboot | reboot-fastboot | reboot | help\r\n");
     } else if (cmd[0] != '\0') {
         tx_enqueue_str(c, "unknown command (try: ping, status, dpu, fastboot, reboot, help)\r\n");
     }

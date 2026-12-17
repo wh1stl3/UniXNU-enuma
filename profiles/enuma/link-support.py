@@ -31,6 +31,7 @@ GROUPS = {
     "sys-ulock": ("sys_ulock.o",),
     "kern-descrip": ("kern_descrip.o",),
     "bind-vfsops": ("bind_vfsops.o",),
+    "arm64-cpu": ("cpu.o",),
 }
 
 
