@@ -46,10 +46,10 @@ KERNEL_ARGS = (
     "offline-mobile-graphics-load=1", "offline-legacy-register=1", "offline-legacy-phase=4",
     "offline-legacy-gop=1", "offline-legacy-pm=1", "offline-legacy-validate=1",
     "offline-legacy-transfer=1", "offline-legacy-cpu-present=1", "sheng-vsync=120",
-    "sheng-vsync-fixed=1", "sheng-fb-gpu=1", "sheng-dpu-scanout=2",
+    "sheng-vsync-fixed=1", "sheng-fb-gpu=1", "fb-gpu=1", "sheng-dpu-scanout=2",
     "sheng-aks=1", "amfi_get_out_of_my_way=1", "sheng-disable-watchdogd=1", "sheng-lite=1", "-no_corpses",
     "sheng-no-lc=1", "enuma-cpufreq=2",
-    "sheng-staged-apps=1", "sheng-touch-hid=1", "dk=0", "sheng-smp=1", "armcpu-diagnostics=1",
+    "sheng-staged-apps=1", "sheng-touch-hid=1", "dk=0", "sheng-smp=1", "smp=1", "armcpu-diagnostics=1",
     "armcpu-self-ipi=1", "boot-progress=2", "enuma-live-banner=1", "enuma-gpu=1", "enuma-usb-cdc=1", "enuma-wifi=1",
     "enuma-baseband=1", "enuma-camera=1", "enuma-ioa2=1", "sheng-data-persist=2", "sheng-data-auto-init=1",
 )
