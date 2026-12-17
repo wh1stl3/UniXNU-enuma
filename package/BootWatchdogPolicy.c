@@ -21,9 +21,10 @@ static const char lite_jobs[] =
     "com.apple.photoanalysisd,com.apple.mediaanalysisd,com.apple.mediastream.mstreamd,com.apple.icloud.searchpartyd,"
     "com.apple.findmy.findmybeaconingd,com.apple.familycircled,com.apple.softwareupdateservicesd,"
     "com.apple.ndoagent,com.apple.biomesyncd,com.apple.email.maild,com.apple.amsengagementd,com.apple.adid,com.apple.eyereliefd,"
-    "com.apple.fairplayd.A2,com.apple.passd,com.apple.mobile.obliteration";
+    "com.apple.fairplayd.A2,com.apple.passd,com.apple.mobile.obliteration,"
+    "com.apple.WatchFacesWallpaperSupport.KaleidoscopePoster,com.apple.NanoUniverse.AegirProxyApp.AegirPoster";
 static const char lite2_jobs[] = "com.apple.iconservices.iconservicesagent";
-static char policy[2048];
+static char policy[4096];
 
 static int
 append_job(const char **cursor)
