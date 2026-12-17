@@ -665,8 +665,8 @@ static void wifi_update_htc_diag(struct qca6390_wifi *dev)
             enuma_wifi_wmi_hist[hi] = dev->wmi_evt_hist[hi];
         }
         enuma_wifi_scan_diag[0] = dev->wmi_scan_evt_count;
-        enuma_wifi_scan_diag[1] = dev->last_scan_evt_type;
-        enuma_wifi_scan_diag[2] = dev->last_scan_evt_reason;
+        enuma_wifi_scan_diag[1] = (dev->wmi_scan_evt_count > 0u) ? dev->last_scan_evt_type : dev->last_mgmt_diag0;
+        enuma_wifi_scan_diag[2] = (dev->wmi_scan_evt_count > 0u) ? dev->last_scan_evt_reason : dev->last_mgmt_diag1;
         enuma_wifi_scan_diag[3] = dev->wmi_mgmt_rx_count;
         uint32_t ce3_tp_words = 0u;
         if (dev->ce_wmi_tx.tp_shadow_cpu) {

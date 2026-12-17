@@ -780,6 +780,8 @@ struct qca6390_wifi {
     uint32_t last_scan_evt_type;
     uint32_t last_scan_evt_reason;
     uint32_t wmi_mgmt_rx_count;
+    uint32_t last_mgmt_diag0; // (wmi_len << 16) | (extract_rc & 0xFF) << 8 | (beacon_rc & 0xFF)
+    uint32_t last_mgmt_diag1; // first TLV dword at wmi_buf+4 (or 802.11 fc<<16 | frame_len)
     struct qca6390_dp_state dp;
     uint8_t wlfw_tx_staging[QCA6390_WLFW_TX_STAGING_SIZE];
 };

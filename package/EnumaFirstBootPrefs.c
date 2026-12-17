@@ -104,7 +104,7 @@ enuma_arm_staged_app_migration(proc_t p, uint64_t scratch)
 {
     static const char staged_dir[] = "/private/var/staged_system_apps";
     static const char sb_dir[] = "/private/var/mobile/Library/SpringBoard";
-    static const char marker[] = "/private/var/mobile/Library/SpringBoard/.enuma-staged-mig-v1";
+    static const char marker[] = "/private/var/mobile/Library/SpringBoard/.enuma-staged-mig-v2";
     static const char mig_src[] = "/private/var/mobile/Library/Preferences/com.apple.migration.plist";
     static const char mig_dst[] = "/private/var/mobile/Library/Preferences/com.apple.migration.plist.pre-staged";
 

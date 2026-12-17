@@ -3260,11 +3260,17 @@ int qca6390_wmi_handle_event(struct qca6390_wifi *dev, const uint8_t *wmi_buf, s
         const uint8_t *frame = NULL;
         size_t frame_len = 0u;
         int rc = qca6390_wmi_extract_mgmt_rx(wmi_buf, wmi_len, &freq_mhz, &rssi_dbm, &frame, &frame_len);
-        if (rc != QCA6390_OK) return rc;
+        if (rc != QCA6390_OK) {
+            dev->last_mgmt_diag0 = ((uint32_t)(wmi_len & 0xFFFFu) << 16) |
+                                   (((uint32_t)(-rc) & 0xFFu) << 8) | 0xFEu;
+            dev->last_mgmt_diag1 = (wmi_len >= 8u) ? get_le32(wmi_buf + 4u) : 0u;
+            return rc;
+        }
         if (frame_len >= 24u) {
             uint16_t fc = get_le16(frame);
             uint8_t type = (uint8_t)((fc >> 2) & 0x03u);
             uint8_t subtype = (uint8_t)((fc >> 4) & 0x0Fu);
+            dev->last_mgmt_diag1 = ((uint32_t)fc << 16) | (uint32_t)(frame_len & 0xFFFFu);
             if (type == 0u && subtype == 0xBu && frame_len >= 30u) {
                 // 802.11 Auth Response: alg(24..25), seq(26..27), status(28..29)
                 uint16_t auth_seq = get_le16(frame + 26u);
@@ -3285,6 +3291,8 @@ int qca6390_wmi_handle_event(struct qca6390_wifi *dev, const uint8_t *wmi_buf, s
         if (!cache) return QCA6390_ERR_PARAM;
         struct qca6390_bss_entry bss;
         rc = qca6390_parse_mgmt_beacon(frame, frame_len, freq_mhz, rssi_dbm, &bss);
+        dev->last_mgmt_diag0 = ((uint32_t)(wmi_len & 0xFFFFu) << 16) |
+                               (((rc == QCA6390_OK) ? 0u : (uint32_t)(-rc)) & 0xFFu);
         if (rc != QCA6390_OK) return rc;
         rc = qca6390_scan_cache_upsert(cache, &bss);
         if (rc == QCA6390_OK && scan_updated) *scan_updated = 1;
