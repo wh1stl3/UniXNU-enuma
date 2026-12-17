@@ -12,7 +12,6 @@
 #include <IOKit/pwr_mgt/IOPMPowerSource.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
 #include <kern/clock.h>
-#include <kern/sched.h>
 #include <kern/thread.h>
 #include <libkern/c++/OSBoolean.h>
 #include <libkern/c++/OSDictionary.h>
@@ -22,13 +21,11 @@
 #include <pexpert/pexpert.h>
 #include <stdint.h>
 
-#if !defined(XNU_KERNEL_PRIVATE)
 extern "C" kern_return_t kernel_thread_start_priority(
     thread_continue_t continuation,
     void *parameter,
     integer_t priority,
-    thread_t *new_thread) __attribute__((weak_import));
-#endif
+    thread_t *new_thread);
 
 extern "C" {
 #include "Bq25970Pump.h"
