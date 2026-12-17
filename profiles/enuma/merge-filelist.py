@@ -29,6 +29,15 @@ REPLACEMENTS = {
     "bsd/DEVELOPMENT/kern_descrip.o": "kern_descrip.o",
     "bsd/DEVELOPMENT/bind_vfsops.o": "bind_vfsops.o",
     "osfmk/DEVELOPMENT/cpu.o": "cpu.o",
+    "osfmk/DEVELOPMENT/pmap.o": "pmap.o",
+    "osfmk/DEVELOPMENT/pmap_data.o": "pmap_data.o",
+    "osfmk/DEVELOPMENT/pmap_cs.o": "pmap_cs.o",
+    "osfmk/DEVELOPMENT/pmap_iommu.o": "pmap_iommu.o",
+    "osfmk/DEVELOPMENT/pmap_misc.o": "pmap_misc.o",
+    "osfmk/DEVELOPMENT/pmap_ppl_interface.o": "pmap_ppl_interface.o",
+    "osfmk/DEVELOPMENT/arm_vm_init.o": "arm_vm_init.o",
+    "osfmk/DEVELOPMENT/machine_routines.o": "machine_routines.o",
+    "osfmk/DEVELOPMENT/sleh.o": "sleh.o",
 }
 INSERT_AFTER = "bsd/DEVELOPMENT/kern_exec.o"
 INSERTIONS = ("EnumaDataArkv.o", "EnumaDataArk.o", "EnumaDataArkMetadata.o")

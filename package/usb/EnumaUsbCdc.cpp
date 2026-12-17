@@ -91,6 +91,8 @@ extern "C" volatile uint32_t native_legacy_panel_off __attribute__((weak_import)
 extern "C" volatile uint32_t enuma_pwrctl_diag[8] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_standby_diag[8] __attribute__((weak_import));
 extern "C" void sheng_display_standby_notify(bool standby) __attribute__((weak_import));
+extern "C" uint64_t arm_vm_outside_base __attribute__((weak_import));
+extern "C" uint64_t arm_vm_outside_end __attribute__((weak_import));
 extern "C" struct msgbuf *msgbufp __attribute__((weak_import));
 extern "C" errno_t VNOP_READDIR(vnode_t, struct uio *, int, int *, int *, vfs_context_t);
 
@@ -2313,6 +2315,21 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
             tx_enqueue_str(c, "STANDBY unavailable\r\n");
         }
         tx_enqueue_str(c, "=== END STANDBY ===\r\n");
+    } else if (strcmp(cmd, "mem") == 0) {
+        char line[256];
+        uint64_t mm = static_cast<uint64_t>(max_mem);
+        uint64_t ss = static_cast<uint64_t>(sane_size);
+        uint64_t ob = (&arm_vm_outside_base) ? arm_vm_outside_base : 0ULL;
+        uint64_t oe = (&arm_vm_outside_end) ? arm_vm_outside_end : 0ULL;
+        snprintf(line, sizeof(line),
+                 "MEM max_mem=%llu MiB sane_size=%llu MiB outside=[0x%llx..0x%llx) (%llu MiB)\r\n",
+                 static_cast<unsigned long long>(mm >> 20),
+                 static_cast<unsigned long long>(ss >> 20),
+                 static_cast<unsigned long long>(ob),
+                 static_cast<unsigned long long>(oe),
+                 static_cast<unsigned long long>((oe > ob) ? ((oe - ob) >> 20) : 0ULL));
+        tx_enqueue_str(c, line);
+        tx_enqueue_str(c, "=== END MEM ===\r\n");
     } else if (strcmp(cmd, "help") == 0) {
         tx_enqueue_str(c, "commands: ping | status | batt | psci [0..4] | dpu | fps | fps-reset | gpu | wifi | bb | audio | audio-retry | audio-tone | rtc | rtc-set <epoch> | tap | swipe | key | snap [preview|full] | ls | cat | klog | trace-start | trace-stop | trace-dump | fw-open | fw-hex | fw-close | temp | crash | fastboot | reboot-fastboot | reboot | help\r\n");
     } else if (cmd[0] != '\0') {

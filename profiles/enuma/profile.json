@@ -2109,7 +2109,9 @@
         "--bind-vfsops",
         "{node:bind-vfsops-object}",
         "--arm64-cpu",
-        "{node:arm64-cpu-object}"
+        "{node:arm64-cpu-object}",
+        "--outside-mem",
+        "{node:outside-mem-objects}"
       ],
       "inputs": [
         {
@@ -2198,11 +2200,15 @@
         },
         {
           "path": "profiles/enuma/link-support.py",
-          "sha256": "c5bf4f1e116569f185ea39b25585d3efddf334223914dac7d0d44d3c5d1160fd",
+          "sha256": "96847e7c1532a34000641aea96c10af284ed3ae959114a6b0d509c8a52ec2b03",
           "kind": "source"
         },
         {
           "node": "arm64-cpu-object",
+          "kind": "generated"
+        },
+        {
+          "node": "outside-mem-objects",
           "kind": "generated"
         }
       ],
@@ -2238,6 +2244,15 @@
         "{out}/result/kern_descrip.o",
         "{out}/result/bind_vfsops.o",
         "{out}/result/cpu.o",
+        "{out}/result/pmap.o",
+        "{out}/result/pmap_data.o",
+        "{out}/result/pmap_cs.o",
+        "{out}/result/pmap_iommu.o",
+        "{out}/result/pmap_misc.o",
+        "{out}/result/pmap_ppl_interface.o",
+        "{out}/result/arm_vm_init.o",
+        "{out}/result/machine_routines.o",
+        "{out}/result/sleh.o",
         "{out}/result/components.json"
       ]
     },
@@ -2356,7 +2371,7 @@
         {
           "path": "profiles/enuma/merge-filelist.py",
           "kind": "source",
-          "sha256": "b3f8459a819b6a438085fd9f88e7dcbb005cdfc3c0bb97c3d3904f19deee310e"
+          "sha256": "bde87e7b0994466bcdc5f15635be86af7c1d68e958956bb79f346ad61d34872e"
         }
       ],
       "outputs": [
@@ -2948,7 +2963,7 @@
         {
           "path": "profiles/enuma/merge-filelist.py",
           "kind": "source",
-          "sha256": "b3f8459a819b6a438085fd9f88e7dcbb005cdfc3c0bb97c3d3904f19deee310e"
+          "sha256": "bde87e7b0994466bcdc5f15635be86af7c1d68e958956bb79f346ad61d34872e"
         },
         {
           "path": "profiles/enuma/cc-kext.py",
@@ -3034,7 +3049,7 @@
         {
           "path": "profiles/enuma/merge-filelist.py",
           "kind": "source",
-          "sha256": "b3f8459a819b6a438085fd9f88e7dcbb005cdfc3c0bb97c3d3904f19deee310e"
+          "sha256": "bde87e7b0994466bcdc5f15635be86af7c1d68e958956bb79f346ad61d34872e"
         },
         {
           "path": "profiles/enuma/cc-kext.py",
@@ -3287,7 +3302,7 @@
         {
           "path": "profiles/enuma/merge-filelist.py",
           "kind": "source",
-          "sha256": "b3f8459a819b6a438085fd9f88e7dcbb005cdfc3c0bb97c3d3904f19deee310e"
+          "sha256": "bde87e7b0994466bcdc5f15635be86af7c1d68e958956bb79f346ad61d34872e"
         }
       ],
       "outputs": [
@@ -3388,7 +3403,7 @@
         {
           "path": "profiles/enuma/merge-filelist.py",
           "kind": "source",
-          "sha256": "b3f8459a819b6a438085fd9f88e7dcbb005cdfc3c0bb97c3d3904f19deee310e"
+          "sha256": "bde87e7b0994466bcdc5f15635be86af7c1d68e958956bb79f346ad61d34872e"
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
@@ -3528,7 +3543,7 @@
         {
           "path": "profiles/enuma/merge-filelist.py",
           "kind": "source",
-          "sha256": "b3f8459a819b6a438085fd9f88e7dcbb005cdfc3c0bb97c3d3904f19deee310e"
+          "sha256": "bde87e7b0994466bcdc5f15635be86af7c1d68e958956bb79f346ad61d34872e"
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
@@ -3660,7 +3675,7 @@
         {
           "path": "profiles/enuma/merge-filelist.py",
           "kind": "source",
-          "sha256": "b3f8459a819b6a438085fd9f88e7dcbb005cdfc3c0bb97c3d3904f19deee310e"
+          "sha256": "bde87e7b0994466bcdc5f15635be86af7c1d68e958956bb79f346ad61d34872e"
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
@@ -3840,7 +3855,7 @@
         {
           "path": "profiles/enuma/merge-filelist.py",
           "kind": "source",
-          "sha256": "b3f8459a819b6a438085fd9f88e7dcbb005cdfc3c0bb97c3d3904f19deee310e"
+          "sha256": "bde87e7b0994466bcdc5f15635be86af7c1d68e958956bb79f346ad61d34872e"
         },
         {
           "node": "gpu-binding"
@@ -4111,7 +4126,7 @@
         },
         {
           "path": "../uefi-enuma/Build/enumaPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd",
-          "sha256": "6330b8ed3af1a1d6239687001121caa19f765ee9563ca3fb2a9c5119e34726c4",
+          "sha256": "d30d7177ca3aa0990417fd1daa44f0fd918d5e3d885a198b1926119a9439d75e",
           "kind": "external"
         },
         {
@@ -4162,7 +4177,7 @@
         {
           "path": "profiles/enuma/merge-filelist.py",
           "kind": "source",
-          "sha256": "b3f8459a819b6a438085fd9f88e7dcbb005cdfc3c0bb97c3d3904f19deee310e"
+          "sha256": "bde87e7b0994466bcdc5f15635be86af7c1d68e958956bb79f346ad61d34872e"
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
@@ -4429,7 +4444,7 @@
         {
           "path": "profiles/enuma/merge-filelist.py",
           "kind": "source",
-          "sha256": "b3f8459a819b6a438085fd9f88e7dcbb005cdfc3c0bb97c3d3904f19deee310e"
+          "sha256": "bde87e7b0994466bcdc5f15635be86af7c1d68e958956bb79f346ad61d34872e"
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
@@ -4503,7 +4518,7 @@
         },
         {
           "path": "package/display/EnumaDpuSmmu.cpp",
-          "sha256": "7ad1553a45df149d942950038f1c82f57f5570fcc688f7694259820684836b10",
+          "sha256": "aa388d9f4787591e874cf2ecd9e885d3f3c4a30c8a8409e5cf742249adcd5973",
           "kind": "source"
         },
         {
@@ -4676,6 +4691,52 @@
       ],
       "outputs": [
         "{out}/result/cpu.o"
+      ]
+    },
+    "outside-mem-objects": {
+      "command": [
+        "/home/wh1stl3/.local/bin/python3",
+        "-B",
+        "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/profiles/enuma/outside-mem-objects.py",
+        "--headers",
+        "{node:headers}",
+        "--output",
+        "{out}/result"
+      ],
+      "inputs": [
+        {
+          "node": "headers",
+          "kind": "generated"
+        },
+        {
+          "path": "profiles/enuma/outside-mem-objects.py",
+          "kind": "source",
+          "sha256": "d95f0b2eccf67b3baf03316415a1912160a9d52bc7e8a3f9153d21f23b5482b2"
+        },
+        {
+          "path": "profiles/enuma/enuma-window-outside-memory-adoption.patch",
+          "kind": "source",
+          "sha256": "31502573bd45687c01f38ed4515ad29e1b6d17cd9af8dd5541ac5af69f2a3450"
+        },
+        {
+          "path": "scripts/enuma-core-node-20261202.py",
+          "kind": "source"
+        },
+        {
+          "path": "profiles/enuma/ipc-object.py",
+          "kind": "source"
+        }
+      ],
+      "outputs": [
+        "{out}/result/pmap.o",
+        "{out}/result/pmap_data.o",
+        "{out}/result/pmap_cs.o",
+        "{out}/result/pmap_iommu.o",
+        "{out}/result/pmap_misc.o",
+        "{out}/result/pmap_ppl_interface.o",
+        "{out}/result/arm_vm_init.o",
+        "{out}/result/machine_routines.o",
+        "{out}/result/sleh.o"
       ]
     }
   },

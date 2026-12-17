@@ -9,6 +9,7 @@
     "drivers/GopFramebuffer": "85d08736a8c1015dfd031723e4c70ed682d20f7d",
     "drivers/RamBlock": "847e7207056bd9d2b93543b43cc272fdf6ebf57d",
     "drivers/Adreno740": "5c79c4f4097b2acf7f0cf0d93f774d39a4fa677e",
-    "drivers/AdrenoMetal": "bfb49d4e7230e03898a51dea0d51c2ba79e69645"
+    "drivers/AdrenoMetal": "bfb49d4e7230e03898a51dea0d51c2ba79e69645",
+    "drivers/DarwinBoot": "59fcf5d493a579d1a8a81b758a06686ff23f3910"
   }
 }
