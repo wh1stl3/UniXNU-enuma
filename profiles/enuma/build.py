@@ -22,6 +22,9 @@ ENVIRONMENT = DEVICE / "profiles/enuma/environment.json"
 DIAG_LEVEL_NODES = (
     "arkv-objects",
     "display-binding",
+    "gpu-binding",
+    "board-drivers",
+    "hid-binding",
     "mach-msg-object",
     "ipc-object",
     "kdebug-object",

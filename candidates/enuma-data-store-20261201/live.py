@@ -46,6 +46,7 @@ extern "C" {
 uint32_t enuma_ds_report = DS_NOT_READY << DS_REASON;
 uint64_t enuma_ds_open_pages;
 uint32_t enuma_ds_present;
+volatile uint32_t enuma_ufs_gate_diag[6];
 }
 
 static unsigned dsOpenReason (const char *reason)
@@ -78,9 +79,26 @@ static unsigned dsOpenReason (const char *reason)
     text = text[:begin] + opened + text[end:]
     text = one(text, "  return windowTransfer (StoreWindow::Data, rel, blocks, nullptr, src);\n", """  const bool first = enuma_ds_write_begin ();
   const bool ok = windowTransfer (StoreWindow::Data, rel, blocks, nullptr, src);
+  if (ok) __atomic_fetch_add (&enuma_ufs_gate_diag[2], 1u, __ATOMIC_RELAXED);
+  if (gRootDiagnostic.sense) enuma_ufs_gate_diag[5] = gRootDiagnostic.sense;
   if (first) enuma_ds_set (3u << DS_WRITE, (ok ? DS_OK : DS_FAIL) << DS_WRITE);
   return ok;
 """)
+    text = one(text,
+               "  return guard && gStoreGeometry.valid && gStoreGeometry.ownerVerified &&\n"
+               "         storeWriteAllowedLocked () && hostSyncCacheLocked () == kIOReturnSuccess;\n",
+               "  const bool ok = guard && gStoreGeometry.valid && gStoreGeometry.ownerVerified &&\n"
+               "                  storeWriteAllowedLocked () && hostSyncCacheLocked () == kIOReturnSuccess;\n"
+               "  __atomic_fetch_add (&enuma_ufs_gate_diag[ok ? 3 : 4], 1u, __ATOMIC_RELAXED);\n"
+               "  if (gRootDiagnostic.sense) enuma_ufs_gate_diag[5] = gRootDiagnostic.sense;\n"
+               "  return ok;\n")
+    text = one(text,
+               '  IOLog ("NativeUfs: warm bring-up ready (dma=0x%llx',
+               '  if (gHost.hc) {\n'
+               '    enuma_ufs_gate_diag[0] = read32 (gHost.hc, 0x08);\n'
+               '    enuma_ufs_gate_diag[1] = read32 (gHost.hc, 0x0e4);\n'
+               '  }\n'
+               '  IOLog ("NativeUfs: warm bring-up ready (dma=0x%llx')
     text = one(text, "  native_ufs_root_step = 1;\n  if (!hostBringUp (&why)) {\n",
                "  enuma_ds_begin (native_ufs_store_mode ());\n"
                "  native_ufs_root_step = 1;\n  if (!hostBringUp (&why)) {\n")

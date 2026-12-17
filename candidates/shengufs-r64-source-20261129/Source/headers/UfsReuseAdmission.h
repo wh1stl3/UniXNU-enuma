@@ -119,7 +119,13 @@ static bool capture(ReadGcc gcc,ReadHC hc,ReadSmmu smmu,const CandidateResources
   s.completed=Step::Gcc;
   if(!boundedRead(hc,r.hcSize,0x08,s.hc[1],o,Domain::Hc)) return false;
   s.hcMask|=1U<<1;
-  if(s.hc[1]!=0x210) return fail(o,Reason::Version,Domain::Hc,0x08,s.hc[1]);
+  if(s.hc[1]!=0x210) {
+    if(s.hc[1]!=0x300) return fail(o,Reason::Version,Domain::Hc,0x08,s.hc[1]);
+    uint32_t hwVer=0;
+    if(!boundedRead(hc,r.hcSize,0x0e4,hwVer,o,Domain::Hc)) return false;
+    if(hwVer==0 || hwVer==UINT32_MAX || ((hwVer>>28)&15U)!=2)
+      return fail(o,Reason::Version,Domain::Hc,0x0e4,hwVer);
+  }
   for(unsigned i=0;i<14;++i) {
     if(i!=1) {
       if(!boundedRead(hc,r.hcSize,hcOffsets[i],s.hc[i],o,Domain::Hc)) return false;

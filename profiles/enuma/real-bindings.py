@@ -175,7 +175,7 @@ def build_display(prelink, output, headers, tree, record, diag_level=2):
         "                        auto *s=static_cast<NativeLegacyDisplay *>(t);\n"
         "                        if(s->latchTimer)s->latchTimer->cancelTimeout();\n"
         "                        if(s->fenceTimer)s->fenceTimer->cancelTimeout();\n"
-        "                        s->latchRequest=nullptr;s->latchRetired=false;s->pendingSlot=-1;\n"
+        "                        s->latchRequest=nullptr;s->latchRetired=false;s->pendingSwapTime=0;s->pendingSlot=-1;\n"
         "                        s->fenceFor=nullptr;s->fenceCaptured=false;s->fenceSlow=false;\n"
         "                        s->gpuRequest=nullptr;s->gpuRetired=false;s->transferred=false;\n"
         "                        for(auto &e:s->validated)e=nullptr;\n"
@@ -206,6 +206,25 @@ def build_display(prelink, output, headers, tree, record, diag_level=2):
     )
     native_disp = one(
         native_disp,
+        "    uint64_t latchStart=0,directClock=0;\n",
+        "    uint64_t latchStart=0,directClock=0,pendingSwapTime=0;\n",
+    )
+    native_disp = one(
+        native_disp,
+        "        const uint64_t now=mach_absolute_time();\n"
+        "        native_legacy_vsync_notify(this,now,mach_continuous_time(),vsyncInterval);\n"
+        "        native_legacy_vsync_observed(1,vsyncHz);\n",
+        "        const uint64_t now=mach_absolute_time();\n"
+        "        const bool latchPending=latchRequest && pendingSwapTime &&\n"
+        "            (!latchRetired ? (now-pendingSwapTime)<vsyncInterval\n"
+        "                           : (now-pendingSwapTime)<(vsyncInterval>>2));\n"
+        "        if(!latchPending) {\n"
+        "            native_legacy_vsync_notify(this,now,mach_continuous_time(),vsyncInterval);\n"
+        "            native_legacy_vsync_observed(1,vsyncHz);\n"
+        "        }\n",
+    )
+    native_disp = one(
+        native_disp,
         "        if((mdp[kCtlFlush/4]&0x3) && ns<50000000ull){latchTimer->setTimeoutUS(500);return;}\n",
         "        if((mdp[kCtlFlush/4]&0x3) && ns<50000000ull){latchTimer->setTimeoutUS(150);return;}\n",
     )
@@ -213,19 +232,19 @@ def build_display(prelink, output, headers, tree, record, diag_level=2):
         native_disp,
         "        const OriginalLegacySwapRequest *request=latchRequest;latchRequest=nullptr;\n"
         "        finishTransfer(request,true);\n",
-        "        const OriginalLegacySwapRequest *request=latchRequest;latchRequest=nullptr;\n"
+        "        const OriginalLegacySwapRequest *request=latchRequest;latchRequest=nullptr;pendingSwapTime=0;\n"
         "        if(latchRetired){latchRetired=false;transferred=false;kickSwapQueue();return;}\n"
         "        finishTransfer(request,true);\n",
     )
     native_disp = one(
         native_disp,
         "        directToBoot();latchRequest=nullptr;pendingSlot=-1;\n",
-        "        directToBoot();latchRequest=nullptr;latchRetired=false;pendingSlot=-1;\n",
+        "        directToBoot();latchRequest=nullptr;latchRetired=false;pendingSwapTime=0;pendingSlot=-1;\n",
     )
     native_disp = one(
         native_disp,
         "        gpuRequest=nullptr;gpuRetired=false;transferred=false;\n",
-        "        if(latchTimer)latchTimer->cancelTimeout();latchRequest=nullptr;latchRetired=false;pendingSlot=-1;\n"
+        "        if(latchTimer)latchTimer->cancelTimeout();latchRequest=nullptr;latchRetired=false;pendingSwapTime=0;pendingSlot=-1;\n"
         "        gpuRequest=nullptr;gpuRetired=false;transferred=false;\n",
     )
     native_disp = one(
@@ -298,7 +317,7 @@ def build_display(prelink, output, headers, tree, record, diag_level=2):
         "                native_legacy_direct[0]=native_legacy_direct[0]+1;\n"
         "                stat(9);note(4,slot,request);noteFlipDelay(request);\n"
         "                shadowValid=false;pendingSlot=slot;latchRequest=request;transferred=true;\n"
-        "                latchStart=mach_absolute_time();latchTimer->setTimeoutUS(150);\n"
+        "                latchStart=mach_absolute_time();pendingSwapTime=latchStart;latchTimer->setTimeoutUS(150);\n"
         "                {uint64_t _fns=0ULL;absolutetime_to_nanoseconds(latchStart,&_fns);"
         "const uint64_t _prev=enuma_frame_last_ns;enuma_frame_last_ns=_fns;"
         "if(_prev && _fns>_prev){const uint64_t _du=(_fns-_prev)/1000ULL;"
@@ -544,6 +563,11 @@ def build_hid(prelink, output, record):
         "    0x05,0x0c,0x09,0x01,0xa1,0x01,0x85,0x02,\n"
         "    0x05,0x0c,0x09,0x40,0x09,0x30,0x09,0xe9,0x09,0xea,0x15,0x00,0x25,0x01,",
     )
+    hid_src = one(
+        hid_src,
+        "self->buttons=static_cast<uint8_t>(uintptr_t(mask)&0xe);",
+        "self->buttons=static_cast<uint8_t>(uintptr_t(mask)&0xf);",
+    )
     source.write_text(hid_src)
     (out / "OriginalHidDeviceABI.h").write_text(hid["abi_header"]())
     publisher = (DEVICE / "candidates/bootprogress-hid-event-20261126/EnumaHidStandin.cpp").read_text()
@@ -593,7 +617,7 @@ def build_hid(prelink, output, record):
     return ("hid/result.json", "hid/NativeHidInput.o", "hid/NativeHidInput.late.o")
 
 
-def build_gpu(output, record):
+def build_gpu(output, record, diag_level=2):
     hid = runpy.run_path(str(DEVICE / "scripts/build-enuma-r23-hid-standin.py"))
     out = output / "gpu"
     out.mkdir()
@@ -648,11 +672,15 @@ def build_gpu(output, record):
         hid["compile_cxx"](record, gpu_dir / name, cxx_obj, out, call)
         gpu_cxx_objs.append(cxx_obj)
     adreno_record = dict(record)
-    adreno_record["arguments"] = list(record["arguments"]) + [
+    adreno_flags = [
         "-Dtask_get_gpu_role(t)=0",
         "-DPRIO_DARWIN_GPU_BACKGROUND=1",
         "-DPRIO_DARWIN_GPU_UTILITY=2",
     ]
+    diag_flag = f"-DENUMA_DIAG_LEVEL={diag_level}"
+    if diag_flag not in record["arguments"]:
+        adreno_flags.append(diag_flag)
+    adreno_record["arguments"] = list(record["arguments"]) + adreno_flags
     for name in adreno_common:
         cxx_obj = out / (Path(name).stem + ".o")
         src_path = adreno_drv_dir / name
@@ -728,6 +756,330 @@ def build_gpu(output, record):
             src_path.write_text(vm_src)
         elif name == "NativeAdrenoPublish.cpp":
             pub_src = src_path.read_text()
+            pub_src = one(
+                pub_src,
+                '#include "NativeGpuTrace.inc"\n',
+                '#include "NativeGpuTrace.inc"\n'
+                '#ifndef ENUMA_DIAG_LEVEL\n'
+                '#define ENUMA_DIAG_LEVEL 0\n'
+                '#endif\n',
+            )
+            # Gate hot-path BO view diag counters & atomic refcount when ENUMA_DIAG_LEVEL == 0.
+            pub_src = one(
+                pub_src,
+                '    native_adreno_view_diag[0]=native_adreno_view_diag[0]+1;\n'
+                '    /* [5]: threads inside this function right now (a thread stuck here, on the gate or in a mapping, shows as a non-zero count that stays). */\n'
+                '    struct Inside {Inside() {__atomic_fetch_add(&native_adreno_view_diag[5],1,__ATOMIC_RELAXED);} ~Inside() {__atomic_fetch_sub(&native_adreno_view_diag[5],1,__ATOMIC_RELAXED);}} inside;\n',
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '    native_adreno_view_diag[0]=native_adreno_view_diag[0]+1;\n'
+                '    /* [5]: threads inside this function right now (a thread stuck here, on the gate or in a mapping, shows as a non-zero count that stays). */\n'
+                '    struct Inside {Inside() {__atomic_fetch_add(&native_adreno_view_diag[5],1,__ATOMIC_RELAXED);} ~Inside() {__atomic_fetch_sub(&native_adreno_view_diag[5],1,__ATOMIC_RELAXED);}} inside;\n'
+                '#endif\n',
+            )
+            pub_src = one(
+                pub_src,
+                '        v->descriptor->retain();*memory=v->descriptor;*options=kIOMapAnywhere|kIOMapInhibitCache;\n'
+                '        native_adreno_view_diag[2]=native_adreno_view_diag[2]+1;\n',
+                '        v->descriptor->retain();*memory=v->descriptor;*options=kIOMapAnywhere|kIOMapInhibitCache;\n'
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '        native_adreno_view_diag[2]=native_adreno_view_diag[2]+1;\n'
+                '#endif\n',
+            )
+            # Gate hot-path mach_absolute_time() in lockTimed/unlockTimed/microseconds.
+            pub_src = one(
+                pub_src,
+                'static void lockTimed(uint64_t *clock)\n'
+                '{\n'
+                '    if(!clock) {IOLockLock(g.lock);return;}\n'
+                '    if(!IOLockTryLock(g.lock)) {\n'
+                '        const uint64_t began=mach_absolute_time();\n'
+                '        IOLockLock(g.lock);\n'
+                '        clock[LockWaited]+=mach_absolute_time()-began;\n'
+                '    }\n'
+                '    clock[LockSince]=mach_absolute_time();\n'
+                '}\n'
+                'static void unlockTimed(uint64_t *clock)\n'
+                '{\n'
+                '    const uint64_t now=mach_absolute_time();\n'
+                '    IOLockUnlock(g.lock);\n'
+                '    if(clock)clock[LockHeld]+=now-clock[LockSince];\n'
+                '}\n'
+                'static uint32_t microseconds(uint64_t from,uint64_t to)\n'
+                '{\n'
+                '    uint64_t ns=0;\n'
+                '    if(to>from)absolutetime_to_nanoseconds(to-from,&ns);\n'
+                '    return uint32_t(ns/1000>UINT32_MAX?UINT32_MAX:ns/1000);\n'
+                '}\n',
+                'static void lockTimed(uint64_t *clock)\n'
+                '{\n'
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '    if(!clock) {IOLockLock(g.lock);return;}\n'
+                '    if(!IOLockTryLock(g.lock)) {\n'
+                '        const uint64_t began=mach_absolute_time();\n'
+                '        IOLockLock(g.lock);\n'
+                '        clock[LockWaited]+=mach_absolute_time()-began;\n'
+                '    }\n'
+                '    clock[LockSince]=mach_absolute_time();\n'
+                '#else\n'
+                '    (void)clock;\n'
+                '    IOLockLock(g.lock);\n'
+                '#endif\n'
+                '}\n'
+                'static void unlockTimed(uint64_t *clock)\n'
+                '{\n'
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '    const uint64_t now=mach_absolute_time();\n'
+                '    IOLockUnlock(g.lock);\n'
+                '    if(clock)clock[LockHeld]+=now-clock[LockSince];\n'
+                '#else\n'
+                '    (void)clock;\n'
+                '    IOLockUnlock(g.lock);\n'
+                '#endif\n'
+                '}\n'
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                'static uint32_t microseconds(uint64_t from,uint64_t to)\n'
+                '{\n'
+                '    uint64_t ns=0;\n'
+                '    if(to>from)absolutetime_to_nanoseconds(to-from,&ns);\n'
+                '    return uint32_t(ns/1000>UINT32_MAX?UINT32_MAX:ns/1000);\n'
+                '}\n'
+                '#endif\n',
+            )
+            # Gate hot-path native_adreno_metal_diag & mach_absolute_time() in runCore & run.
+            pub_src = one(
+                pub_src,
+                '    native_adreno_metal_diag.inflight=method+1;\n'
+                '    native_adreno_metal_diag.inflight_since_calls=native_adreno_metal_diag.calls;\n',
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '    native_adreno_metal_diag.inflight=method+1;\n'
+                '    native_adreno_metal_diag.inflight_since_calls=native_adreno_metal_diag.calls;\n'
+                '#endif\n',
+            )
+            pub_src = one(
+                pub_src,
+                '        uint64_t began=0,limited=0,made=0,wired=0,prepared=0,locked=0,dispatched=0;\n'
+                '        uint32_t spans=0;\n'
+                '        bool offered=false,cleaned=false;\n'
+                '        if(alloc) {\n'
+                '            memcpy(&request,input,sizeof(request));\n'
+                '            began=mach_absolute_time();\n'
+                '            lockTimed(lockWait);\n'
+                '            const uint64_t limit=connection->live_?connection->core_->boLimit():0;\n'
+                '            unlockTimed(lockWait);\n'
+                '            limited=mach_absolute_time();\n'
+                '            if(!request.contiguous && request.bytes && !(request.bytes&4095) && request.bytes<=limit)\n'
+                '                (void)NativeAdrenoMemory::prepareSystem((size_t)request.bytes,NativeAdrenoUserClient::systemWriteCombined(),&pages);\n'
+                '            offered=pages.descriptor!=nullptr;made=pages.made;wired=pages.wired;cleaned=pages.cleaned;\n'
+                '            prepared=mach_absolute_time();\n'
+                '        }\n'
+                '        /* i e38a0b1eb: a BoFree held the lock up to 38 ms, unwiring and freeing a large BO\'s pages; they now go after the lock. */\n'
+                '        NativeAdrenoSystemPages freed{};\n'
+                '        const bool freeing=method==NativeAdrenoMethodBoFree;\n'
+                '        lockTimed(lockWait);\n'
+                '        locked=mach_absolute_time();\n'
+                '        spans=native_adreno_bo_memory[1];\n'
+                '        if(connection->live_)connection->core_->offerSystemPages(pages.descriptor?&pages:nullptr);\n'
+                '        if(connection->live_ && freeing)connection->core_->collectFreedPages(&freed);\n'
+                '        status=connection->live_?connection->core_->dispatch(method,input,input_size,output,output_size,&g.clock):kIOReturnNotReady;\n'
+                '        if(connection->live_)connection->core_->offerSystemPages(nullptr);\n'
+                '        if(connection->live_ && freeing)connection->core_->collectFreedPages(nullptr);\n'
+                '        if(method==NativeAdrenoMethodBoMap && !status && connection->live_ && !connection->kernel_)\n'
+                '            if(NativeAdrenoClientRecord *record=clientRecord(connection->name_))\n'
+                '                if(connection->core_->windowPeak()>>20>record->peak_mib)record->peak_mib=uint32_t(connection->core_->windowPeak()>>20);\n'
+                '        spans=native_adreno_bo_memory[1]-spans;\n'
+                '        dispatched=mach_absolute_time();\n'
+                '        unlockTimed(lockWait);\n'
+                '        const bool taken=offered && !pages.descriptor;\n'
+                '        NativeAdrenoMemory::discardSystem(&pages);\n'
+                '        if(freed.descriptor) {native_adreno_freed_outside=native_adreno_freed_outside+1;NativeAdrenoMemory::discardSystem(&freed);}\n'
+                '        if(alloc && request.bytes>=(UINT64_C(256)<<10))\n'
+                '            if(void (*hook)(const NativeAdrenoBoTrace *)=native_adreno_bo_hook) {\n'
+                '                NativeAdrenoBoTrace trace{};\n'
+                '                trace.entered=began;trace.kib=uint32_t(request.bytes>>10);\n'
+                '                trace.flags=(NativeAdrenoUserClient::systemWriteCombined()?1u:0u)|(taken?2u:0u)|(cleaned?4u:0u)|(offered?8u:0u);\n'
+                '                trace.limit_us=microseconds(began,limited);\n'
+                '                trace.create_us=microseconds(limited,offered?made:prepared);\n'
+                '                trace.wire_us=offered?microseconds(made,wired):0;\n'
+                '                trace.clean_us=offered?microseconds(wired,prepared):0;\n'
+                '                trace.lock_us=microseconds(prepared,locked);trace.dispatch_us=microseconds(locked,dispatched);\n'
+                '                trace.discard_us=microseconds(dispatched,mach_absolute_time());trace.spans=spans;trace.status=int32_t(status);\n'
+                '                hook(&trace);\n'
+                '            }\n'
+                '    }\n'
+                '    native_adreno_metal_diag.inflight=0;\n'
+                '    native_adreno_metal_diag.calls=native_adreno_metal_diag.calls+1;\n'
+                '    native_adreno_metal_diag.last_selector=method;\n'
+                '    native_adreno_metal_diag.last_status=uint32_t(status);\n'
+                '    return status;\n'
+                '}\n'
+                'IOReturn AGXDeviceUserClient::run(uint32_t method,const void *input,size_t input_size,void *output,size_t output_size)\n'
+                '{\n'
+                '    uint64_t lockClock[LockClockWords]={};\n'
+                '    const uint64_t entered=mach_absolute_time();\n'
+                '    const IOReturn status=runTimed(method,input,input_size,output,output_size,lockClock);\n'
+                '    if(NativeAdrenoCallRec *ring=native_adreno_call_ring) {\n'
+                '        const uint32_t held=microseconds(0,lockClock[LockHeld])/16;\n'
+                '        const uint32_t n=__atomic_fetch_add(&native_adreno_call_count,1,__ATOMIC_RELAXED);\n'
+                '        NativeAdrenoCallRec &r=ring[n&262143];\n'
+                '        r.entered=entered;r.us=microseconds(entered,mach_absolute_time());r.lock_us=microseconds(0,lockClock[LockWaited]);\n'
+                '        r.method=uint16_t(method);r.held16=uint16_t(held>0xffff?0xffff:held);r.pid=proc_selfpid();\n'
+                '        r.status=uint32_t(status);\n'
+                '        r.kib=method==NativeAdrenoMethodBoAlloc && input && input_size==sizeof(NativeAdrenoAbiBoAlloc)?\n'
+                '            uint32_t(static_cast<const NativeAdrenoAbiBoAlloc *>(input)->bytes>>10):0;\n'
+                '    }\n'
+                '    return status;\n'
+                '}\n',
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '        uint64_t began=0,limited=0,made=0,wired=0,prepared=0,locked=0,dispatched=0;\n'
+                '        uint32_t spans=0;\n'
+                '        bool offered=false,cleaned=false;\n'
+                '#endif\n'
+                '        if(alloc) {\n'
+                '            memcpy(&request,input,sizeof(request));\n'
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '            began=mach_absolute_time();\n'
+                '#endif\n'
+                '            lockTimed(lockWait);\n'
+                '            const uint64_t limit=connection->live_?connection->core_->boLimit():0;\n'
+                '            unlockTimed(lockWait);\n'
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '            limited=mach_absolute_time();\n'
+                '#endif\n'
+                '            if(!request.contiguous && request.bytes && !(request.bytes&4095) && request.bytes<=limit)\n'
+                '                (void)NativeAdrenoMemory::prepareSystem((size_t)request.bytes,NativeAdrenoUserClient::systemWriteCombined(),&pages);\n'
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '            offered=pages.descriptor!=nullptr;made=pages.made;wired=pages.wired;cleaned=pages.cleaned;\n'
+                '            prepared=mach_absolute_time();\n'
+                '#endif\n'
+                '        }\n'
+                '        /* i e38a0b1eb: a BoFree held the lock up to 38 ms, unwiring and freeing a large BO\'s pages; they now go after the lock. */\n'
+                '        NativeAdrenoSystemPages freed{};\n'
+                '        const bool freeing=method==NativeAdrenoMethodBoFree;\n'
+                '        lockTimed(lockWait);\n'
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '        locked=mach_absolute_time();\n'
+                '        spans=native_adreno_bo_memory[1];\n'
+                '#endif\n'
+                '        if(connection->live_)connection->core_->offerSystemPages(pages.descriptor?&pages:nullptr);\n'
+                '        if(connection->live_ && freeing)connection->core_->collectFreedPages(&freed);\n'
+                '        status=connection->live_?connection->core_->dispatch(method,input,input_size,output,output_size,&g.clock):kIOReturnNotReady;\n'
+                '        if(connection->live_)connection->core_->offerSystemPages(nullptr);\n'
+                '        if(connection->live_ && freeing)connection->core_->collectFreedPages(nullptr);\n'
+                '        if(method==NativeAdrenoMethodBoMap && !status && connection->live_ && !connection->kernel_)\n'
+                '            if(NativeAdrenoClientRecord *record=clientRecord(connection->name_))\n'
+                '                if(connection->core_->windowPeak()>>20>record->peak_mib)record->peak_mib=uint32_t(connection->core_->windowPeak()>>20);\n'
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '        spans=native_adreno_bo_memory[1]-spans;\n'
+                '        dispatched=mach_absolute_time();\n'
+                '#endif\n'
+                '        unlockTimed(lockWait);\n'
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '        const bool taken=offered && !pages.descriptor;\n'
+                '#endif\n'
+                '        NativeAdrenoMemory::discardSystem(&pages);\n'
+                '        if(freed.descriptor) {native_adreno_freed_outside=native_adreno_freed_outside+1;NativeAdrenoMemory::discardSystem(&freed);}\n'
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '        if(alloc && request.bytes>=(UINT64_C(256)<<10))\n'
+                '            if(void (*hook)(const NativeAdrenoBoTrace *)=native_adreno_bo_hook) {\n'
+                '                NativeAdrenoBoTrace trace{};\n'
+                '                trace.entered=began;trace.kib=uint32_t(request.bytes>>10);\n'
+                '                trace.flags=(NativeAdrenoUserClient::systemWriteCombined()?1u:0u)|(taken?2u:0u)|(cleaned?4u:0u)|(offered?8u:0u);\n'
+                '                trace.limit_us=microseconds(began,limited);\n'
+                '                trace.create_us=microseconds(limited,offered?made:prepared);\n'
+                '                trace.wire_us=offered?microseconds(made,wired):0;\n'
+                '                trace.clean_us=offered?microseconds(wired,prepared):0;\n'
+                '                trace.lock_us=microseconds(prepared,locked);trace.dispatch_us=microseconds(locked,dispatched);\n'
+                '                trace.discard_us=microseconds(dispatched,mach_absolute_time());trace.spans=spans;trace.status=int32_t(status);\n'
+                '                hook(&trace);\n'
+                '            }\n'
+                '#endif\n'
+                '    }\n'
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '    native_adreno_metal_diag.inflight=0;\n'
+                '    native_adreno_metal_diag.calls=native_adreno_metal_diag.calls+1;\n'
+                '    native_adreno_metal_diag.last_selector=method;\n'
+                '    native_adreno_metal_diag.last_status=uint32_t(status);\n'
+                '#endif\n'
+                '    return status;\n'
+                '}\n'
+                'IOReturn AGXDeviceUserClient::run(uint32_t method,const void *input,size_t input_size,void *output,size_t output_size)\n'
+                '{\n'
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '    uint64_t lockClock[LockClockWords]={};\n'
+                '    const uint64_t entered=mach_absolute_time();\n'
+                '    const IOReturn status=runTimed(method,input,input_size,output,output_size,lockClock);\n'
+                '    if(NativeAdrenoCallRec *ring=native_adreno_call_ring) {\n'
+                '        const uint32_t held=microseconds(0,lockClock[LockHeld])/16;\n'
+                '        const uint32_t n=__atomic_fetch_add(&native_adreno_call_count,1,__ATOMIC_RELAXED);\n'
+                '        NativeAdrenoCallRec &r=ring[n&262143];\n'
+                '        r.entered=entered;r.us=microseconds(entered,mach_absolute_time());r.lock_us=microseconds(0,lockClock[LockWaited]);\n'
+                '        r.method=uint16_t(method);r.held16=uint16_t(held>0xffff?0xffff:held);r.pid=proc_selfpid();\n'
+                '        r.status=uint32_t(status);\n'
+                '        r.kib=method==NativeAdrenoMethodBoAlloc && input && input_size==sizeof(NativeAdrenoAbiBoAlloc)?\n'
+                '            uint32_t(static_cast<const NativeAdrenoAbiBoAlloc *>(input)->bytes>>10):0;\n'
+                '    }\n'
+                '    return status;\n'
+                '#else\n'
+                '    return runTimed(method,input,input_size,output,output_size,nullptr);\n'
+                '#endif\n'
+                '}\n',
+            )
+            pub_src = one(
+                pub_src,
+                '    native_adreno_metal_diag.ext_entries=native_adreno_metal_diag.ext_entries+1;\n'
+                '    if(selector<256)native_adreno_metal_diag.sel_bits[selector>>5]|=1u<<(selector&31);\n',
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '    native_adreno_metal_diag.ext_entries=native_adreno_metal_diag.ext_entries+1;\n'
+                '    if(selector<256)native_adreno_metal_diag.sel_bits[selector>>5]|=1u<<(selector&31);\n'
+                '#endif\n',
+            )
+            pub_src = one(
+                pub_src,
+                '        native_adreno_metal_diag.tunnel_calls=native_adreno_metal_diag.tunnel_calls+1;\n'
+                '        const IOReturn tunneled=run(header[1],reinterpret_cast<const uint8_t *>(arguments->structureInput)+8,\n'
+                '            arguments->structureInputSize-8,arguments->structureOutput,arguments->structureOutputSize);\n'
+                '        native_adreno_metal_diag.ext_status=uint32_t(tunneled);\n'
+                '        return tunneled;\n'
+                '    }\n'
+                '    native_adreno_metal_diag.ext_selector=selector;\n'
+                '    native_adreno_metal_diag.ext_in=arguments?arguments->structureInputSize:0xffff;\n'
+                '    native_adreno_metal_diag.ext_out=arguments?arguments->structureOutputSize:0xffff;\n'
+                '    if(selector<1 || selector>sizeof(table)/sizeof(table[0])) {\n'
+                '        native_adreno_metal_diag.ext_status=uint32_t(kIOReturnUnsupported);\n'
+                '        return kIOReturnUnsupported;\n'
+                '    }\n'
+                '    const IOReturn result=IOUserClient::externalMethod(selector,arguments,const_cast<IOExternalMethodDispatch *>(&table[selector-1]),\n'
+                '        target?target:this,reference);\n'
+                '    native_adreno_metal_diag.ext_status=uint32_t(result);\n'
+                '    return result;\n',
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '        native_adreno_metal_diag.tunnel_calls=native_adreno_metal_diag.tunnel_calls+1;\n'
+                '#endif\n'
+                '        const IOReturn tunneled=run(header[1],reinterpret_cast<const uint8_t *>(arguments->structureInput)+8,\n'
+                '            arguments->structureInputSize-8,arguments->structureOutput,arguments->structureOutputSize);\n'
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '        native_adreno_metal_diag.ext_status=uint32_t(tunneled);\n'
+                '#endif\n'
+                '        return tunneled;\n'
+                '    }\n'
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '    native_adreno_metal_diag.ext_selector=selector;\n'
+                '    native_adreno_metal_diag.ext_in=arguments?arguments->structureInputSize:0xffff;\n'
+                '    native_adreno_metal_diag.ext_out=arguments?arguments->structureOutputSize:0xffff;\n'
+                '#endif\n'
+                '    if(selector<1 || selector>sizeof(table)/sizeof(table[0])) {\n'
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '        native_adreno_metal_diag.ext_status=uint32_t(kIOReturnUnsupported);\n'
+                '#endif\n'
+                '        return kIOReturnUnsupported;\n'
+                '    }\n'
+                '    const IOReturn result=IOUserClient::externalMethod(selector,arguments,const_cast<IOExternalMethodDispatch *>(&table[selector-1]),\n'
+                '        target?target:this,reference);\n'
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '    native_adreno_metal_diag.ext_status=uint32_t(result);\n'
+                '#endif\n'
+                '    return result;\n',
+            )
             # Lock-free fast path for native_adreno_fences_detail() on single-ring ring0 to eliminate
             # g.lock contention between NativeLegacyDisplay::gpuWrote() and GPU submissions.
             pub_src = one(
@@ -989,7 +1341,7 @@ def build(group, headers_archive, xnu, prelink, output, diag_level=2):
     elif group == "hid":
         names = build_hid(prelink, output, record)
     elif group == "gpu":
-        names = build_gpu(output, record)
+        names = build_gpu(output, record, diag_level=diag_level)
     elif group == "board":
         names = build_board(output, record)
     else:

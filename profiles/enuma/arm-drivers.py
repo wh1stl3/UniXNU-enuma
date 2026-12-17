@@ -107,7 +107,76 @@ def build(headers_archive, xnu_archive, output):
             )
             if src.count(a) != 1 or src.count(c) != 1:
                 raise RuntimeError("ArmCpu.cpp SMP cache-clean patch anchor mismatch")
-            dst_file.write_text(src.replace(a, b, 1).replace(c, d, 1))
+            e = 'static uint64_t gBootAffinity = 0;\n'
+            f = (
+                e
+                + 'static uint64_t gOnlinePAff[4] = {};\n'
+                + 'static volatile uint32_t gOnlinePCount = 0;\n'
+                + 'static volatile uint32_t gSpiRrIdx = 0;\n'
+                + 'static volatile uint32_t gOnlinePLock = 0;\n'
+                + 'static inline void armcpu_pcore_lock (void)\n'
+                + '{\n'
+                + '  while (__atomic_exchange_n (&gOnlinePLock, 1U, __ATOMIC_ACQUIRE) != 0U) {\n'
+                + '    __asm__ volatile ("yield" ::: "memory");\n'
+                + '  }\n'
+                + '}\n'
+                + 'static inline void armcpu_pcore_unlock (void)\n'
+                + '{\n'
+                + '  __atomic_store_n (&gOnlinePLock, 0U, __ATOMIC_RELEASE);\n'
+                + '}\n'
+                + 'static uint64_t armcpu_spi_route_target (void)\n'
+                + '{\n'
+                + '  const uint32_t count = __atomic_load_n (&gOnlinePCount, __ATOMIC_ACQUIRE);\n'
+                + '  if (count == 0) { return gBootAffinity; }\n'
+                + '  const uint32_t idx = __atomic_fetch_add (&gSpiRrIdx, 1U, __ATOMIC_RELAXED);\n'
+                + '  return gOnlinePAff[idx % count];\n'
+                + '}\n'
+                + 'static void armcpu_spi_rebalance_pcores (void)\n'
+                + '{\n'
+                + '  if (gDist == 0 || armcpu_gic_ready == 0) { return; }\n'
+                + '  const uint32_t count = __atomic_load_n (&gOnlinePCount, __ATOMIC_ACQUIRE);\n'
+                + '  if (count == 0) { return; }\n'
+                + '  const uint32_t used = __atomic_load_n (&gSpiUsed, __ATOMIC_ACQUIRE);\n'
+                + '  uint32_t routed = 0;\n'
+                + '  for (uint32_t slot = 0; slot < used; ++slot) {\n'
+                + '    const uint32_t id = gSpi[slot].id;\n'
+                + '    if (id < 32 || id >= 1020 || (id >= kIpiSpiBase && id < kIpiSpiBase + 8)) { continue; }\n'
+                + '    *reinterpret_cast<volatile uint64_t *> (gDist + 0x6000 + 8ULL * id) = gOnlinePAff[routed % count];\n'
+                + '    ++routed;\n'
+                + '  }\n'
+                + '  __asm__ volatile ("dsb sy" ::: "memory");\n'
+                + '}\n'
+            )
+            g = '    armcpu_smp_step[logicalId] = 7;\n    armcpu_smp_running = armcpu_smp_running + 1;\n'
+            h = (
+                g
+                + '    if (clusterType (armcpu_smp_mpidr[logicalId]) == CLUSTER_TYPE_P) {\n'
+                + '      armcpu_pcore_lock ();\n'
+                + '      const uint32_t pslot = __atomic_load_n (&gOnlinePCount, __ATOMIC_RELAXED);\n'
+                + '      if (pslot < 4U) {\n'
+                + '        gOnlinePAff[pslot] = affinity & 0xff00ffffffULL;\n'
+                + '        __atomic_store_n (&gOnlinePCount, pslot + 1U, __ATOMIC_RELEASE);\n'
+                + '        armcpu_spi_rebalance_pcores ();\n'
+                + '      }\n'
+                + '      armcpu_pcore_unlock ();\n'
+                + '    }\n'
+            )
+            i = '  *reinterpret_cast<volatile uint64_t *> (gDist + 0x6000 + 8 * intid) = gBootAffinity;\n'
+            j = (
+                '  const uint64_t routeAff = (intid >= kIpiSpiBase && intid < kIpiSpiBase + 8)\n'
+                + '                                ? gBootAffinity\n'
+                + '                                : armcpu_spi_route_target ();\n'
+                + '  *reinterpret_cast<volatile uint64_t *> (gDist + 0x6000 + 8 * intid) = routeAff;\n'
+            )
+            if src.count(e) != 1 or src.count(g) != 1 or src.count(i) != 1:
+                raise RuntimeError("ArmCpu.cpp P-core SPI routing patch anchor mismatch")
+            dst_file.write_text(
+                src.replace(a, b, 1)
+                .replace(c, d, 1)
+                .replace(e, f, 1)
+                .replace(g, h, 1)
+                .replace(i, j, 1)
+            )
     shutil.copyfile(BASE / "drivers/SoftwareAES/OriginalAESABI.h",
                     tree / "drivers/SoftwareAES/OriginalAESABI.h")
     env = environment(tree, os.environ)

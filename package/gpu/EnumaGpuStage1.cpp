@@ -59,6 +59,7 @@ extern "C" volatile uint32_t native_adreno_mount_fail[4];
 extern "C" volatile uint32_t native_adreno_cp_aperture[4];
 extern "C" volatile uint32_t native_adreno_wc_enabled;
 extern "C" volatile uint32_t native_adreno_io_coherent;
+extern "C" volatile uint32_t native_adreno_owned_coherent __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_gpu_coherent_diag = 0u;
 extern "C" volatile uint32_t native_gpu_dcvs[15];
 extern "C" volatile uint64_t enuma_last_touch_ns;
@@ -1523,6 +1524,14 @@ void gpu_stage1_thread(void *, wait_result_t) {
                                             if ((coh_diag & 6u) == 6u) {
                                                 native_adreno_io_coherent = 1u;
                                                 coh_diag |= 8u;
+                                                if (&native_adreno_owned_coherent) {
+                                                    uint32_t owned_coh = 1u;
+                                                    (void)PE_parse_boot_argn("enuma-gpu-owned-coherent", &owned_coh, sizeof(owned_coh));
+                                                    if (owned_coh != 0u) {
+                                                        native_adreno_owned_coherent = 1u;
+                                                        coh_diag |= 16u;
+                                                    }
+                                                }
                                             }
                                         }
                                     }

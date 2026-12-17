@@ -43,6 +43,7 @@ extern "C" volatile uint32_t native_legacy_surfaces[14] __attribute__((weak_impo
 extern "C" volatile uint64_t native_gop_gpu_offers __attribute__((weak_import));
 extern "C" volatile uint64_t native_gop_gpu_completions __attribute__((weak_import));
 extern "C" volatile uint32_t native_ufs_dpu_state __attribute__((weak_import));
+extern "C" volatile uint32_t enuma_ufs_gate_diag[6] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_dpu_smmu_diag[6] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_wifi_diag[8] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_wifi_bar0_dump[8] __attribute__((weak_import));
@@ -642,6 +643,14 @@ static void emit_status_line(UsbCdcContext *c)
              sa_st, sa_files, sa_fail, sa_err);
     (void)g_vs; (void)g_ve; (void)g_q0; (void)g_q1; (void)g_pw; (void)g_in;
     tx_enqueue_str(c, line);
+    if (&enuma_ufs_gate_diag) {
+        snprintf(line, sizeof(line),
+                 "UFS hci=0x%x hw=0x%x fua=%u s35=%u/%u sense=0x%x\r\n",
+                 enuma_ufs_gate_diag[0], enuma_ufs_gate_diag[1],
+                 enuma_ufs_gate_diag[2], enuma_ufs_gate_diag[3],
+                 enuma_ufs_gate_diag[4], enuma_ufs_gate_diag[5]);
+        tx_enqueue_str(c, line);
+    }
 }
 
 static void emit_dpu_probe(UsbCdcContext *c)
@@ -1587,6 +1596,19 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
     } else if (strcmp(cmd, "status") == 0 || strcmp(cmd, "s") == 0) {
         emit_status_line(c);
         tx_enqueue_str(c, "=== END STATUS ===\r\n");
+    } else if (strcmp(cmd, "ufs") == 0) {
+        char line[160];
+        if (&enuma_ufs_gate_diag) {
+            snprintf(line, sizeof(line),
+                     "UFS hci=0x%x hw=0x%x fua=%u s35=%u/%u sense=0x%x\r\n",
+                     enuma_ufs_gate_diag[0], enuma_ufs_gate_diag[1],
+                     enuma_ufs_gate_diag[2], enuma_ufs_gate_diag[3],
+                     enuma_ufs_gate_diag[4], enuma_ufs_gate_diag[5]);
+            tx_enqueue_str(c, line);
+        } else {
+            tx_enqueue_str(c, "UFS gate_diag unavailable\r\n");
+        }
+        tx_enqueue_str(c, "=== END UFS ===\r\n");
     } else if (strcmp(cmd, "dpu") == 0) {
         emit_dpu_probe(c);
         tx_enqueue_str(c, "=== END DPU ===\r\n");

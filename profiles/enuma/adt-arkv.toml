@@ -10,3 +10,6 @@ mac-address-wifi0 = "028250639001"
 
 [adt.product.string]
 artwork-display-gamut = "sRGB"
+
+[adt.product.u32]
+udid-version = 2
