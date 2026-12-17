@@ -185,7 +185,7 @@ extern "C" int enuma_touch_inject_point(int x_px, int y_px, int down)
     uint32_t seq = native_touch_seq;
     native_touch_seq = seq + 1u;
     __asm__ volatile("dmb ish" ::: "memory");
-    native_touch_ids[0] = 0;
+    native_touch_ids[0] = 1;
     native_touch_xs[0] = hid_x;
     native_touch_ys[0] = hid_y;
     native_touch_count = down ? 1u : 0u;
