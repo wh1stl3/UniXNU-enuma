@@ -46,6 +46,8 @@ extern "C" volatile uint32_t native_ufs_dpu_state __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_dpu_smmu_diag[6] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_wifi_diag[8] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_wifi_bar0_dump[8] __attribute__((weak_import));
+extern "C" volatile uint32_t enuma_wifi_wmi_hist[16] __attribute__((weak_import));
+extern "C" volatile uint32_t enuma_wifi_scan_diag[4] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_wifi_net_diag[8] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_baseband_diag[8] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_cam_diag[8] __attribute__((weak_import));
@@ -65,6 +67,10 @@ extern "C" volatile uint32_t enuma_frame_dt_ring[256] __attribute__((weak_import
 extern "C" volatile uint32_t enuma_frame_dt_idx __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_frame_dt_idle_gaps __attribute__((weak_import));
 extern "C" volatile uint64_t enuma_frame_last_ns __attribute__((weak_import));
+extern "C" volatile int native_staged_apps_stage __attribute__((weak_import));
+extern "C" volatile int native_staged_apps_files __attribute__((weak_import));
+extern "C" volatile int native_staged_apps_failed __attribute__((weak_import));
+extern "C" volatile int native_staged_apps_error __attribute__((weak_import));
 extern "C" int enuma_touch_inject_point(int x_px, int y_px, int down) __attribute__((weak_import));
 extern "C" int enuma_buttons_inject_key(int key, int down) __attribute__((weak_import));
 extern "C" int enuma_dpu_snapshot_get_pages(uint64_t *out_pas, uint32_t max_pages,
@@ -615,12 +621,22 @@ static void emit_status_line(UsbCdcContext *c)
         ? __atomic_load_n(&enuma_panic_spmi_premap.ready, __ATOMIC_ACQUIRE) : 0u;
     const uint32_t spmi_apid = (spmi_rdy == 1u) ? enuma_panic_spmi_premap.apid : 0u;
 
+    const int sa_st = (&native_staged_apps_stage != nullptr)
+        ? __atomic_load_n(&native_staged_apps_stage, __ATOMIC_RELAXED) : 0;
+    const int sa_files = (&native_staged_apps_files != nullptr)
+        ? __atomic_load_n(&native_staged_apps_files, __ATOMIC_RELAXED) : 0;
+    const int sa_fail = (&native_staged_apps_failed != nullptr)
+        ? __atomic_load_n(&native_staged_apps_failed, __ATOMIC_RELAXED) : 0;
+    const int sa_err = (&native_staged_apps_error != nullptr)
+        ? __atomic_load_n(&native_staged_apps_error, __ATOMIC_RELAXED) : 0;
+
     char line[384];
     snprintf(line, sizeof(line),
-             "[%u.%03us] CPU=%u/%u/%u L3=%u | GPU st=%u pub=%u lvl=%u busy=%u ok=%u err=%u rc=%u | T=%d/%d/%d th=%u | BATT icl=%u rb=%u aps=0x%x ch=0x%x | USB ev=%u tx=%u rx=%u | SPMI=%u/%u\r\n",
+             "[%u.%03us] CPU=%u/%u/%u L3=%u | GPU st=%u pub=%u lvl=%u busy=%u ok=%u err=%u rc=%u | T=%d/%d/%d th=%u | BATT icl=%u rb=%u aps=0x%x ch=0x%x | USB ev=%u tx=%u rx=%u | SPMI=%u/%u | sa=%d/%d/%d/%d\r\n",
              up_s, up_ms, c0, c1, c2, c3, g_st, g_pub, g_lvl, g_busy, g_ok, g_err, g_rc,
              t_cpu, t_gpu, t_bat, th_lvl, b_icl, b_rb, b_aps, b_ch,
-             c->dev.events_total, c->dev.tx_bytes, c->dev.rx_bytes, spmi_rdy, spmi_apid);
+             c->dev.events_total, c->dev.tx_bytes, c->dev.rx_bytes, spmi_rdy, spmi_apid,
+             sa_st, sa_files, sa_fail, sa_err);
     (void)g_vs; (void)g_ve; (void)g_q0; (void)g_q1; (void)g_pw; (void)g_in;
     tx_enqueue_str(c, line);
 }
@@ -1295,7 +1311,7 @@ static void handle_ls_cmd(UsbCdcContext *c, const char *args)
         (void)tx_write_str(c, "ERR_LS_USAGE\n");
         return;
     }
-    if (!enuma_autotest_path_allowed(path)) {
+    if (!enuma_autotest_ls_path_allowed(path)) {
         (void)tx_write_str(c, "ERR_PATH_DENIED\n");
         return;
     }
@@ -1793,6 +1809,17 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
                                  (enuma_wifi_bar0_dump[1] >> 8) & 0xFFu,
                                  enuma_wifi_bar0_dump[1] & 0xFFu);
                         tx_enqueue_str(c, line);
+                        if (&enuma_wifi_scan_diag && &enuma_wifi_wmi_hist) {
+                            snprintf(line, sizeof(line),
+                                     "WIFI_SCAN sevt=%u type=0x%x rsn=0x%x mgmt=%u hist=%x,%x,%x,%x,%x,%x,%x,%x\r\n",
+                                     enuma_wifi_scan_diag[0], enuma_wifi_scan_diag[1],
+                                     enuma_wifi_scan_diag[2], enuma_wifi_scan_diag[3],
+                                     enuma_wifi_wmi_hist[8], enuma_wifi_wmi_hist[9],
+                                     enuma_wifi_wmi_hist[10], enuma_wifi_wmi_hist[11],
+                                     enuma_wifi_wmi_hist[12], enuma_wifi_wmi_hist[13],
+                                     enuma_wifi_wmi_hist[14], enuma_wifi_wmi_hist[15]);
+                            tx_enqueue_str(c, line);
+                        }
                     }
                 }
             }

@@ -99,6 +99,75 @@ enuma_ensure_ls_dirs(proc_t p, uint64_t scratch)
     printf("enuma ls dirs: created=%u existed=%u failed=%u\n", created, existed, failed);
 }
 
+static int
+enuma_arm_staged_app_migration(proc_t p, uint64_t scratch)
+{
+    static const char staged_dir[] = "/private/var/staged_system_apps";
+    static const char sb_dir[] = "/private/var/mobile/Library/SpringBoard";
+    static const char marker[] = "/private/var/mobile/Library/SpringBoard/.enuma-staged-mig-v1";
+    static const char mig_src[] = "/private/var/mobile/Library/Preferences/com.apple.migration.plist";
+    static const char mig_dst[] = "/private/var/mobile/Library/Preferences/com.apple.migration.plist.pre-staged";
+
+    if (copyout(staged_dir, scratch, sizeof(staged_dir)) != 0)
+        return 0;
+    struct open_args staged_oa = {.path = scratch, .flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW, .mode = 0};
+    int32_t dfd = -1;
+    if (open(p, &staged_oa, &dfd) != 0 || dfd < 0)
+        return 0;
+    struct close_args staged_cl = {.fd = dfd};
+    int32_t res = 0;
+    (void)sys_close(p, &staged_cl, &res);
+
+    /* Ensure SpringBoard dir exists so the one-shot marker can be created on both fresh and existing Data volumes. */
+    if (copyout(sb_dir, scratch, sizeof(sb_dir)) != 0)
+        return 0;
+    struct mkdir_args sb_md = {.path = scratch, .mode = 0755};
+    int mk_err = mkdir(p, &sb_md, &res);
+    if (mk_err == 0) {
+        struct open_args sb_oa = {.path = scratch, .flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW, .mode = 0};
+        int32_t sfd = -1;
+        if (open(p, &sb_oa, &sfd) == 0 && sfd >= 0) {
+            struct fchown_args ow = {.fd = sfd, .uid = 501, .gid = 501};
+            struct fchmod_args ch = {.fd = sfd, .mode = 0755};
+            (void)fchown(p, &ow, &res);
+            (void)fchmod(p, &ch, &res);
+            struct close_args cl = {.fd = sfd};
+            (void)sys_close(p, &cl, &res);
+        }
+    } else if (mk_err != EEXIST) {
+        return 0;
+    }
+
+    /* Atomically create one-shot marker; EEXIST means migration was already triggered on a prior boot. */
+    if (copyout(marker, scratch, sizeof(marker)) != 0)
+        return 0;
+    struct open_args moa = {
+        .path = scratch,
+        .flags = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW,
+        .mode = 0644,
+    };
+    int32_t mfd = -1;
+    if (open(p, &moa, &mfd) != 0 || mfd < 0)
+        return 0;
+    struct fchown_args mow = {.fd = mfd, .uid = 501, .gid = 501};
+    struct fsync_args msy = {.fd = mfd};
+    struct close_args mcl = {.fd = mfd};
+    (void)fchown(p, &mow, &res);
+    (void)fsync(p, &msy, &res);
+    (void)sys_close(p, &mcl, &res);
+
+    unsigned renamed = 0;
+    if (copyout(mig_src, scratch, sizeof(mig_src)) == 0 &&
+        copyout(mig_dst, scratch + 0x200, sizeof(mig_dst)) == 0) {
+        struct rename_args ra = {.from = scratch, .to = scratch + 0x200};
+        int32_t rres = 0;
+        if (rename(p, &ra, &rres) == 0)
+            renamed = 1;
+    }
+    printf("enuma staged-mig: armed one-shot SystemAppMigrator (renamed=%u)\n", renamed);
+    return 1;
+}
+
 static void
 enuma_ensure_skip_setup_plists(proc_t p, uint64_t scratch)
 {
@@ -126,10 +195,13 @@ enuma_ensure_skip_setup_plists(proc_t p, uint64_t scratch)
         }
     }
 
+    const int skip_migration_plist = enuma_arm_staged_app_migration(p, scratch);
+
     static const struct {
         const char *path;
         const char *body;
         int overwrite;
+        int skip_for_staged_mig;
     } plists[] = {
         {
             "/private/var/mobile/Library/Preferences/com.apple.managedconfiguration.notbackedup.plist",
@@ -139,6 +211,7 @@ enuma_ensure_skip_setup_plists(proc_t p, uint64_t scratch)
             "<key>LockdownActivationIndicatesCloudConfigurationAvailable</key><false/>"
             "</dict></plist>\n",
             1,
+            0,
         },
         {
             "/private/var/mobile/Library/Preferences/com.apple.springboard.plist",
@@ -148,6 +221,7 @@ enuma_ensure_skip_setup_plists(proc_t p, uint64_t scratch)
             "<key>MCForceShowCloudConfigurationUI</key><false/>"
             "<key>BKNoWatchdogs</key><true/>"
             "</dict></plist>\n",
+            0,
             0,
         },
         {
@@ -160,6 +234,7 @@ enuma_ensure_skip_setup_plists(proc_t p, uint64_t scratch)
             "<key>SetupVersion</key><integer>11</integer>"
             "<key>daemonizeNeedsToRun</key><false/>"
             "</dict></plist>\n",
+            0,
             0,
         },
         {
@@ -176,6 +251,7 @@ enuma_ensure_skip_setup_plists(proc_t p, uint64_t scratch)
             "<key>SilentICDPUpgrade</key><false/>"
             "</dict></plist>\n",
             0,
+            0,
         },
         {
             "/private/var/mobile/Library/Preferences/com.apple.migration.plist",
@@ -188,11 +264,14 @@ enuma_ensure_skip_setup_plists(proc_t p, uint64_t scratch)
             "<key>buildVersion</key><string>21H461</string>"
             "</dict></dict></plist>\n",
             0,
+            1,
         },
     };
 
     unsigned written_n = 0, existed_n = 0, failed_n = 0;
     for (size_t i = 0; i < sizeof(plists) / sizeof(plists[0]); ++i) {
+        if (skip_migration_plist && plists[i].skip_for_staged_mig)
+            continue;
         int32_t res = 0;
         if (copyout(plists[i].path, scratch, strlen(plists[i].path) + 1)) {
             ++failed_n;

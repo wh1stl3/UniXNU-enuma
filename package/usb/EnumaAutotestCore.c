@@ -141,15 +141,21 @@ static int has_allowed_prefix(const char *path, const char *prefix)
     return (path[i] == '\0' || path[i] == '/');
 }
 
-int enuma_autotest_path_allowed(const char *path)
-{
-    static const char *const k_allowed_prefixes[] = {
-        "/private/var/log",
-        "/private/var/mobile/Library/Logs",
-        "/Library/Logs",
-        "/private/var/db/diagnostics"
-    };
+static const char *const k_allowed_prefixes[] = {
+    "/private/var/log",
+    "/private/var/mobile/Library/Logs",
+    "/Library/Logs",
+    "/private/var/db/diagnostics"
+};
 
+static const char *const k_ls_extra_prefixes[] = {
+    "/private/var/staged_system_apps",
+    "/private/var/containers/Bundle/Application",
+    "/private/var/db"
+};
+
+static int path_syntax_valid(const char *path)
+{
     if (path == NULL || path[0] != '/') {
         return 0;
     }
@@ -198,8 +204,38 @@ int enuma_autotest_path_allowed(const char *path)
         }
     }
 
+    return 1;
+}
+
+int enuma_autotest_path_allowed(const char *path)
+{
+    if (!path_syntax_valid(path)) {
+        return 0;
+    }
+
     for (size_t i = 0u; i < (sizeof(k_allowed_prefixes) / sizeof(k_allowed_prefixes[0])); i++) {
         if (has_allowed_prefix(path, k_allowed_prefixes[i])) {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+int enuma_autotest_ls_path_allowed(const char *path)
+{
+    if (!path_syntax_valid(path)) {
+        return 0;
+    }
+
+    for (size_t i = 0u; i < (sizeof(k_allowed_prefixes) / sizeof(k_allowed_prefixes[0])); i++) {
+        if (has_allowed_prefix(path, k_allowed_prefixes[i])) {
+            return 1;
+        }
+    }
+
+    for (size_t i = 0u; i < (sizeof(k_ls_extra_prefixes) / sizeof(k_ls_extra_prefixes[0])); i++) {
+        if (has_allowed_prefix(path, k_ls_extra_prefixes[i])) {
             return 1;
         }
     }

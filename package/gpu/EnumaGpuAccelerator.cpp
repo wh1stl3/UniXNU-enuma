@@ -92,7 +92,14 @@ extern "C" uint32_t enuma_gpu_accelerator_publish(void)
     const bool p_withhold = accel->setProperty("NativeMetalWithhold", "apple-families");
     const bool p_grant = accel->setProperty(
         "NativeSandboxGrantProcess",
-        "backboardd,SpringBoard,iconservicesagent,Preferences,mediaserverd,PosterBoard,CollectionsPoster,LegacyPoster,AegirPoster,PhotosPosterProvider,WidgetRenderer_Default");
+        "backboardd,SpringBoard,iconservicesagent,Preferences,mediaserverd,chronod,"
+        "PosterBoard,CollectionsPoster,LegacyPoster,AegirPoster,PhotosPosterProvider,"
+        "GradientPosterExtension,EmojiPosterExtension,PridePosterExtension,"
+        "UnityPosterExtension,ExtragalacticPoster,"
+        "WidgetRenderer_Default,WidgetRenderer_System,"
+        "WeatherWidget,CalendarWidgetExtension,ClockWidget,NotesWidget,PhotosWidget,"
+        "FilesWidget,BatteriesWidget,TipsWidget,StocksWidget,SiriSuggestionsWidget,"
+        "NewsToday2,RemindersWidgetExtension,ShortcutsWidgetExtension,ContactsWidget");
     accel->registerService();
     published_rc = 1u;
     printf("enuma gpu: AGXAccelerator published size=%u plugin=%d class=%d dbg=%d wh=%d grant=%d\n",

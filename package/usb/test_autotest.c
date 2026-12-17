@@ -286,6 +286,30 @@ static void test_vfs_path_whitelist(void)
     memset(long_path + 17, 'a', sizeof(long_path) - 18);
     long_path[sizeof(long_path) - 1] = '\0';
     assert(enuma_autotest_path_allowed(long_path) == 0);
+
+    /* ls-only whitelist: permits logs + staged_system_apps + Bundle/Application + db */
+    assert(enuma_autotest_ls_path_allowed("/private/var/log") == 1);
+    assert(enuma_autotest_ls_path_allowed("/private/var/staged_system_apps") == 1);
+    assert(enuma_autotest_ls_path_allowed("/private/var/staged_system_apps/Weather.app") == 1);
+    assert(enuma_autotest_ls_path_allowed("/private/var/containers/Bundle/Application") == 1);
+    assert(enuma_autotest_ls_path_allowed("/private/var/containers/Bundle/Application/UUID") == 1);
+    assert(enuma_autotest_ls_path_allowed("/private/var/db") == 1);
+    assert(enuma_autotest_ls_path_allowed("/private/var/db/diagnostics") == 1);
+
+    /* cat whitelist still rejects ls-only dirs */
+    assert(enuma_autotest_path_allowed("/private/var/staged_system_apps") == 0);
+    assert(enuma_autotest_path_allowed("/private/var/containers/Bundle/Application") == 0);
+    assert(enuma_autotest_path_allowed("/private/var/db") == 0);
+
+    /* ls whitelist still rejects prefix confusion, traversal, and unrelated paths */
+    assert(enuma_autotest_ls_path_allowed("/private/var/staged_system_apps2") == 0);
+    assert(enuma_autotest_ls_path_allowed("/private/var/containers/Bundle/Application2") == 0);
+    assert(enuma_autotest_ls_path_allowed("/private/var/db2") == 0);
+    assert(enuma_autotest_ls_path_allowed("/private/var/db/../Keychains") == 0);
+    assert(enuma_autotest_ls_path_allowed("/private/var/staged_system_apps/..") == 0);
+    assert(enuma_autotest_ls_path_allowed("/private/var/containers/Bundle") == 0);
+    assert(enuma_autotest_ls_path_allowed("/etc/passwd") == 0);
+    assert(enuma_autotest_ls_path_allowed(NULL) == 0);
 }
 
 static void test_crc32_vectors(void)

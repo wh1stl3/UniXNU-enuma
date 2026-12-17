@@ -84,9 +84,14 @@ int enuma_autotest_swipe_step(const struct enuma_autotest_swipe *swipe,
 /* Parse key name (case-insensitive) -> ENUMA_KEY_POWER/VOLUP/VOLDOWN, or 0 on invalid. */
 int enuma_autotest_parse_key(const char *name);
 
-/* Strict read-only VFS path whitelist check.
+/* Strict read-only VFS path whitelist check (logs + diagnostics, used by cat).
  * Returns 1 if allowed, 0 if rejected. */
 int enuma_autotest_path_allowed(const char *path);
+
+/* Strict read-only VFS directory listing whitelist check (used by ls).
+ * Permits everything in enuma_autotest_path_allowed() plus staged/container/db dirs.
+ * Returns 1 if allowed, 0 if rejected. */
+int enuma_autotest_ls_path_allowed(const char *path);
 
 /* Incremental IEEE 802.3 CRC32 (zlib convention: pass 0 for initial crc). */
 uint32_t enuma_autotest_crc32_update(uint32_t crc, const uint8_t *data, size_t len);
