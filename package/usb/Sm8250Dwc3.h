@@ -327,6 +327,11 @@ int sm8250_dwc3_bulk_tx(struct sm8250_dwc3 *dev, const uint8_t *data, size_t len
 // Read received Bulk OUT bytes from internal RX ring buffer. Returns bytes read.
 size_t sm8250_dwc3_bulk_rx_read(struct sm8250_dwc3 *dev, uint8_t *out, size_t max_len);
 
+// Update QSCRATCH software VBUS valid bit on physical cable unplug/replug.
+// On VBUS drop (present == 0), clears connected/configuration/dtr/dev_addr so host-only
+// guards (e.g. PC USB 500 mA ICL cap) release immediately when switching to a wall charger.
+void sm8250_dwc3_set_vbus_valid(struct sm8250_dwc3 *dev, uint32_t present);
+
 #ifdef __cplusplus
 }
 #endif

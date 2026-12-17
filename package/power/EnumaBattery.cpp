@@ -37,6 +37,44 @@ extern "C" {
 extern "C" struct enuma_thermal_state enuma_thermal_state __attribute__((weak));
 extern "C" volatile uint32_t enuma_usb_diag[6] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_bl_diag[8] __attribute__((weak_import));
+extern "C" void enuma_usb_cdc_set_vbus(uint32_t present) __attribute__((weak_import));
+
+struct enuma_batt_full_diag {
+    uint32_t ext_connected;
+    uint32_t raw_usbin;
+    uint32_t pc_usb_host;
+    uint32_t hotplug_unplug_cnt;
+    uint32_t hotplug_plug_cnt;
+    uint32_t apsd_rerun_cnt;
+    uint32_t m_ok;
+    uint32_t m_volt_mv;
+    int32_t  m_curr_ma;
+    uint32_t m_soc_pct;
+    int32_t  m_temp_c;
+    uint32_t s_ok;
+    uint32_t s_volt_mv;
+    int32_t  s_curr_ma;
+    uint32_t s_soc_pct;
+    int32_t  s_temp_c;
+    uint32_t fg_fail_streak;
+    uint32_t usbin_rt;
+    uint32_t snk;
+    uint32_t misc;
+    uint32_t apsd_sts;
+    uint32_t apsd_res;
+    uint32_t chgr_sts;
+    uint32_t icl_tgt_ma;
+    uint32_t icl_rb_ma;
+    uint32_t icl_ovrd_reg;
+    uint32_t fcc_ma;
+    uint32_t fv_mv;
+    uint32_t pump_master_ready;
+    uint32_t pump_slave_ready;
+    uint32_t pdphy_enabled;
+    uint32_t pps_valid;
+};
+
+static struct enuma_batt_full_diag g_enuma_batt_full_diag = {};
 
 // Exported battery / fast-charging telemetry for USB CDC-ACM `status` (zero hot-path overhead)
 extern "C" volatile uint32_t enuma_batt_diag[6] = {0u, 0u, 0u, 0u, 0u, 0u};
@@ -312,6 +350,7 @@ private:
     struct enuma_pps_pm m_ppsPm = {};
     struct usbpd_pe m_pdPe = {};
     IOLock *m_fastchgLock = nullptr;
+    IOLock *m_spmiLock = nullptr;
     struct enuma_fastchg_snap m_fastchgSnap = {};
     bool m_fastchgThreadRunning = false;
     volatile bool m_fastchgStop = false;
@@ -367,6 +406,12 @@ private:
     bool m_pubChg = false;
     uint32_t m_pubSocPct = 0xFFFFFFFFu;
     uint32_t m_screenOffSkipTicks = 0u;
+    volatile uint32_t m_rawUsbinPresent = 0u;
+    volatile uint32_t m_needUnplugReset = 0u;
+    volatile uint32_t m_needApsdRerun = 0u;
+    volatile uint32_t m_hotplugUnplugCnt = 0u;
+    volatile uint32_t m_hotplugPlugCnt = 0u;
+    volatile uint32_t m_apsdRerunCnt = 0u;
 
     bool initPackBus(struct bq_pack_bus *pack, uint64_t phys, unsigned wrap, unsigned se);
     void releasePackBus(struct bq_pack_bus *pack);
@@ -780,8 +825,73 @@ void EnumaBattery::fastchgThreadLoop()
 {
     bool discover_done = false;
     bool fault_latched = false;
+    bool prev_raw_usbin_valid = false;
+    bool prev_raw_usbin = false;
+    uint32_t raw_unplug_streak = 0u;
 
     while (!m_fastchgStop) {
+        // Fast 500 ms raw PM8150B USBIN edge detector (2-tick / ~1s unplug debounce,
+        // decoupled from 6s UI debounce, serialized via m_spmiLock).
+        // Immediately releases DWC3 PC-USB latch on genuine physical unplug so swapping from
+        // PC USB to a wall charger (e.g. Cuktech 10) never stays stuck at 500 mA / 2W.
+        if (m_usbinApid >= 0 || m_typecApid >= 0) {
+            struct usbin_spmi_sample raw_spmi = {};
+            const bool raw_usbin = readUsbinPresent(&raw_spmi);
+            const bool cc_attached = raw_spmi.misc_ok &&
+                                     ((raw_spmi.misc & PMIC_TYPEC_CC_ATTACHED_BIT) != 0u);
+            // Per Qualcomm smb5-lib.c, genuine Type-C cable removal requires BOTH VBUS gone
+            // AND CC detached (cc_attached == false); VBUS brownouts on 500 mA PC USB ports
+            // keep CC_ATTACHED=1 and must NEVER drop DWC3 or COM4.
+            const bool physically_attached = raw_usbin || cc_attached;
+            if (raw_spmi.usbin_ok || raw_spmi.misc_ok) {
+                __atomic_store_n(&m_rawUsbinPresent, raw_usbin ? 1u : 0u, __ATOMIC_RELAXED);
+                if (!prev_raw_usbin_valid) {
+                    prev_raw_usbin_valid = true;
+                    prev_raw_usbin = physically_attached;
+                    raw_unplug_streak = 0u;
+                    if (!physically_attached && &enuma_usb_cdc_set_vbus != nullptr) {
+                        enuma_usb_cdc_set_vbus(0u);
+                    }
+                } else if (physically_attached) {
+                    raw_unplug_streak = 0u;
+                    if (!prev_raw_usbin) {
+                        // Physical cable replug detected!
+                        prev_raw_usbin = true;
+                        __atomic_fetch_add(&m_hotplugPlugCnt, 1u, __ATOMIC_RELAXED);
+                        __atomic_store_n(&m_needApsdRerun, 1u, __ATOMIC_RELEASE);
+                        discover_done = false;
+                        fault_latched = false;
+                        if (&enuma_usb_cdc_set_vbus != nullptr) {
+                            enuma_usb_cdc_set_vbus(1u);
+                        }
+                        if (m_timer && !m_fastchgStop) {
+                            m_timer->setTimeoutMS(100u);
+                        }
+                    }
+                } else if (prev_raw_usbin) {
+                    // Require 2 consecutive physically detached samples (~1s) before clearing DWC3.
+                    if (++raw_unplug_streak >= 2u) {
+                        raw_unplug_streak = 0u;
+                        prev_raw_usbin = false;
+                        __atomic_fetch_add(&m_hotplugUnplugCnt, 1u, __ATOMIC_RELAXED);
+                        __atomic_store_n(&m_needUnplugReset, 1u, __ATOMIC_RELEASE);
+                        discover_done = false;
+                        fault_latched = false;
+                        if (&enuma_usb_cdc_set_vbus != nullptr) {
+                            enuma_usb_cdc_set_vbus(0u);
+                        }
+                        if (m_pdphyEnabled || (m_pumpMasterReady && m_pumpMaster.enabled) ||
+                            (m_pumpSlaveReady && m_pumpSlave.enabled)) {
+                            shutdownPpsOnThread(false, true, PPS_FAULT_NONE);
+                        }
+                        if (m_timer && !m_fastchgStop) {
+                            m_timer->setTimeoutMS(50u);
+                        }
+                    }
+                }
+            }
+        }
+
         struct enuma_fastchg_snap snap = {};
         if (m_fastchgLock) {
             IOLockLock(m_fastchgLock);
@@ -1118,6 +1228,9 @@ bool EnumaBattery::spmiReadByte(int apid, uint8_t reg, uint8_t *out)
 {
     if (apid < 0 || !m_spmiObsMap || !out)
         return false;
+    if (m_spmiLock)
+        IOLockLock(m_spmiLock);
+    bool ok = false;
     void *obsrvr = reinterpret_cast<void *>(m_spmiObsMap->getVirtualAddress());
     uint32_t base = static_cast<uint32_t>(apid) * SPMI_OBSRVR_STRIDE;
     uint32_t cmd = (SPMI_OP_EXT_READL << 27) | (static_cast<uint32_t>(reg) << 4);
@@ -1125,29 +1238,40 @@ bool EnumaBattery::spmiReadByte(int apid, uint8_t reg, uint8_t *out)
     for (unsigned i = 0; i < 200u; ++i) {
         uint32_t st = bat_mmio_rd(obsrvr, base + 0x08u);
         if (st & 1u) {
-            if (st & 0x0Eu) return false;
-            *out = static_cast<uint8_t>(bat_mmio_rd(obsrvr, base + 0x18u) & 0xFFu);
-            return true;
+            if ((st & 0x0Eu) == 0u) {
+                *out = static_cast<uint8_t>(bat_mmio_rd(obsrvr, base + 0x18u) & 0xFFu);
+                ok = true;
+            }
+            break;
         }
         IODelay(5);
     }
-    return false;
+    if (m_spmiLock)
+        IOLockUnlock(m_spmiLock);
+    return ok;
 }
 
 bool EnumaBattery::spmiWriteByte(void *chnl, uint8_t reg, uint8_t val)
 {
     if (!chnl)
         return false;
+    if (m_spmiLock)
+        IOLockLock(m_spmiLock);
+    bool ok = false;
     bat_mmio_wr(chnl, 0x10u, static_cast<uint32_t>(val));
     uint32_t cmd = (SPMI_OP_EXT_WRITEL << 27) | (static_cast<uint32_t>(reg) << 4);
     bat_mmio_wr(chnl, 0x00u, cmd);
     for (unsigned i = 0; i < 200u; ++i) {
         uint32_t st = bat_mmio_rd(chnl, 0x08u);
-        if (st & 1u)
-            return (st & 0x0Eu) == 0u;
+        if (st & 1u) {
+            ok = (st & 0x0Eu) == 0u;
+            break;
+        }
         IODelay(5);
     }
-    return false;
+    if (m_spmiLock)
+        IOLockUnlock(m_spmiLock);
+    return ok;
 }
 
 bool EnumaBattery::spmiRmwByte(int apid, void *chnl, uint8_t reg, uint8_t mask, uint8_t val)
@@ -1206,7 +1330,24 @@ void EnumaBattery::updateFastCharging(bool ext, const struct usbin_spmi_sample &
     uint32_t adapter_icl_ma = 500u;
     uint32_t adapter_volt_mv = 5000u;
 
+    // Process any raw hotplug unplug reset queued by the 250-500ms fastchg monitor thread
+    // (executed here on the IOWorkLoop so m_usbinChnl SPMI writes are strictly single-threaded).
+    if (__atomic_exchange_n(&m_needUnplugReset, 0u, __ATOMIC_ACQ_REL) != 0u) {
+        if (m_usbinChnl.va) {
+            (void)spmiRmwByte(m_usbinApid, m_usbinChnl.va, PMIC_USBIN_CMD_ICL_OVERRIDE,
+                              PMIC_USBIN_ICL_OVERRIDE_BIT, 0u);
+        }
+        m_hvdcpConfigured = false;
+        m_hasAppliedFastchg = false;
+        m_appliedApsdRes = 0u;
+        m_wdogEnabled = false;
+    }
+
     if (!ext) {
+        if (m_usbinChnl.va) {
+            (void)spmiRmwByte(m_usbinApid, m_usbinChnl.va, PMIC_USBIN_CMD_ICL_OVERRIDE,
+                              PMIC_USBIN_ICL_OVERRIDE_BIT, 0u);
+        }
         if (m_fastchgLock) {
             IOLockLock(m_fastchgLock);
             m_fastchgSnap.valid = true;
@@ -1219,12 +1360,28 @@ void EnumaBattery::updateFastCharging(bool ext, const struct usbin_spmi_sample &
             IOLockUnlock(m_fastchgLock);
         }
         m_ppsActive = false;
+        m_hvdcpConfigured = false;
+        m_appliedApsdRes = 0u;
         m_wdogEnabled = false;
         m_hasAppliedFastchg = false;
         if (out_icl_ma) *out_icl_ma = 0u;
         if (out_volt_mv) *out_volt_mv = 0u;
         if (out_spmi_ok) *out_spmi_ok = true;
         return;
+    }
+
+    // On cable replug, clear stale ICL_OVERRIDE and trigger APSD_RERUN so PM8150B re-detects
+    // DCP/HVDCP/Type-C adapter type cleanly after swapping from a PC USB host.
+    if (__atomic_exchange_n(&m_needApsdRerun, 0u, __ATOMIC_ACQ_REL) != 0u) {
+        m_hvdcpConfigured = false;
+        m_hasAppliedFastchg = false;
+        m_appliedApsdRes = 0u;
+        if (m_usbinChnl.va) {
+            (void)spmiRmwByte(m_usbinApid, m_usbinChnl.va, PMIC_USBIN_CMD_ICL_OVERRIDE,
+                              PMIC_USBIN_ICL_OVERRIDE_BIT, 0u);
+            (void)spmiRmwByte(m_usbinApid, m_usbinChnl.va, PMIC_USBIN_CMD_APSD, 0x01u, 0x01u);
+            __atomic_fetch_add(&m_apsdRerunCnt, 1u, __ATOMIC_RELAXED);
+        }
     }
 
     uint8_t apsd_sts = 0u, apsd_res = 0u;
@@ -1522,8 +1679,11 @@ void EnumaBattery::updateFastCharging(bool ext, const struct usbin_spmi_sample &
     }
     {
         uint8_t icl_rb = 0u;
-        if (m_usbinApid >= 0)
+        uint8_t icl_ovrd_rb = 0u;
+        if (m_usbinApid >= 0) {
             (void)spmiReadByte(m_usbinApid, PMIC_USBIN_ICL_CFG, &icl_rb);
+            (void)spmiReadByte(m_usbinApid, PMIC_USBIN_CMD_ICL_OVERRIDE, &icl_ovrd_rb);
+        }
         enuma_batt_diag[0] = (static_cast<uint32_t>(max_temp_c & 0xFFFF) << 16) | (max_volt_mv & 0xFFFFu);
         enuma_batt_diag[1] = target_icl_ma;
         enuma_batt_diag[2] = target_fcc_ma;
@@ -1538,6 +1698,27 @@ void EnumaBattery::updateFastCharging(bool ext, const struct usbin_spmi_sample &
                              (m_hasLastM ? 16u : 0u) |
                              (m_hasLastS ? 32u : 0u);
         enuma_batt_diag[5] = static_cast<uint32_t>(icl_rb) * 50u;
+
+        g_enuma_batt_full_diag.ext_connected = 1u;
+        g_enuma_batt_full_diag.raw_usbin = __atomic_load_n(&m_rawUsbinPresent, __ATOMIC_RELAXED);
+        g_enuma_batt_full_diag.pc_usb_host = pc_usb_host ? 1u : 0u;
+        g_enuma_batt_full_diag.hotplug_unplug_cnt = __atomic_load_n(&m_hotplugUnplugCnt, __ATOMIC_RELAXED);
+        g_enuma_batt_full_diag.hotplug_plug_cnt = __atomic_load_n(&m_hotplugPlugCnt, __ATOMIC_RELAXED);
+        g_enuma_batt_full_diag.apsd_rerun_cnt = __atomic_load_n(&m_apsdRerunCnt, __ATOMIC_RELAXED);
+        g_enuma_batt_full_diag.usbin_rt = spmi.usbin_rt;
+        g_enuma_batt_full_diag.snk = spmi.snk;
+        g_enuma_batt_full_diag.misc = spmi.misc;
+        g_enuma_batt_full_diag.apsd_sts = apsd_sts;
+        g_enuma_batt_full_diag.apsd_res = apsd_res;
+        g_enuma_batt_full_diag.icl_tgt_ma = target_icl_ma;
+        g_enuma_batt_full_diag.icl_rb_ma = static_cast<uint32_t>(icl_rb) * 50u;
+        g_enuma_batt_full_diag.icl_ovrd_reg = icl_ovrd_rb;
+        g_enuma_batt_full_diag.fcc_ma = target_fcc_ma;
+        g_enuma_batt_full_diag.fv_mv = target_fv_mv;
+        g_enuma_batt_full_diag.pump_master_ready = m_pumpMasterReady ? 1u : 0u;
+        g_enuma_batt_full_diag.pump_slave_ready = m_pumpSlaveReady ? 1u : 0u;
+        g_enuma_batt_full_diag.pdphy_enabled = m_pdphyEnabled ? 1u : 0u;
+        g_enuma_batt_full_diag.pps_valid = m_pdPe.pps_cap.valid ? 1u : 0u;
     }
     if (out_icl_ma) *out_icl_ma = adapter_icl_ma;
     if (out_volt_mv) *out_volt_mv = adapter_volt_mv;
@@ -1710,6 +1891,31 @@ void EnumaBattery::pollBattery()
                        &adapter_icl_ma, &adapter_volt_mv, &adapter_spmi_ok);
     uint8_t chgr_sts = 0u;
     bool chgr_ok = (m_chgrApid >= 0) && spmiReadByte(m_chgrApid, PMIC_CHGR_STATUS, &chgr_sts);
+    g_enuma_batt_full_diag.m_ok = rawOkM ? 1u : 0u;
+    g_enuma_batt_full_diag.m_volt_mv = okM ? m.volt_mv : 0u;
+    g_enuma_batt_full_diag.m_curr_ma = okM ? m.curr_ma : 0;
+    g_enuma_batt_full_diag.m_soc_pct = okM ? m.rsoc_pct : 0u;
+    g_enuma_batt_full_diag.m_temp_c = okM ? dk_to_celsius_floor(m.temp_dk) : 0;
+    g_enuma_batt_full_diag.s_ok = rawOkS ? 1u : 0u;
+    g_enuma_batt_full_diag.s_volt_mv = okS ? s.volt_mv : 0u;
+    g_enuma_batt_full_diag.s_curr_ma = okS ? s.curr_ma : 0;
+    g_enuma_batt_full_diag.s_soc_pct = okS ? s.rsoc_pct : 0u;
+    g_enuma_batt_full_diag.s_temp_c = okS ? dk_to_celsius_floor(s.temp_dk) : 0;
+    g_enuma_batt_full_diag.fg_fail_streak = m_fgFailStreak;
+    g_enuma_batt_full_diag.chgr_sts = chgr_sts;
+    if (!ext) {
+        g_enuma_batt_full_diag.ext_connected = 0u;
+        g_enuma_batt_full_diag.raw_usbin = __atomic_load_n(&m_rawUsbinPresent, __ATOMIC_RELAXED);
+        g_enuma_batt_full_diag.pc_usb_host = 0u;
+        g_enuma_batt_full_diag.usbin_rt = spmi.usbin_rt;
+        g_enuma_batt_full_diag.snk = spmi.snk;
+        g_enuma_batt_full_diag.misc = spmi.misc;
+        g_enuma_batt_full_diag.icl_tgt_ma = 0u;
+        g_enuma_batt_full_diag.fcc_ma = 0u;
+        g_enuma_batt_full_diag.hotplug_unplug_cnt = __atomic_load_n(&m_hotplugUnplugCnt, __ATOMIC_RELAXED);
+        g_enuma_batt_full_diag.hotplug_plug_cnt = __atomic_load_n(&m_hotplugPlugCnt, __ATOMIC_RELAXED);
+        g_enuma_batt_full_diag.apsd_rerun_cnt = __atomic_load_n(&m_apsdRerunCnt, __ATOMIC_RELAXED);
+    }
     bool raw_charging = false;
     if (ext && !full) {
         uint8_t stage = chgr_sts & 0x07u;
@@ -1927,6 +2133,7 @@ bool EnumaBattery::start(IOService *provider)
         m_chargeLimitPct = 100u;
 
     m_fastchgLock = IOLockAlloc();
+    m_spmiLock = IOLockAlloc();
     initSymbols();
     bool mOk = initPackBus(&m_master, ENUMA_BAT_MASTER_I2C_PHYS,
                            ENUMA_BAT_MASTER_WRAP, ENUMA_BAT_MASTER_SE);
@@ -1980,12 +2187,23 @@ void EnumaBattery::stop(IOService *provider)
         IOLockFree(m_fastchgLock);
         m_fastchgLock = nullptr;
     }
+    if (m_spmiLock) {
+        IOLockFree(m_spmiLock);
+        m_spmiLock = nullptr;
+    }
     releasePackBus(&m_pumpBus);
     releasePackBus(&m_master);
     releasePackBus(&m_slave);
     releaseSpmiUsbin();
     releaseSymbols();
     IOPMPowerSource::stop(provider);
+}
+
+extern "C" void enuma_battery_get_full_diag(struct enuma_batt_full_diag *out)
+{
+    if (!out)
+        return;
+    *out = g_enuma_batt_full_diag;
 }
 
 extern "C" void enuma_battery_start(void)

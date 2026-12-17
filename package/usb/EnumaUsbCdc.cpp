@@ -136,6 +136,50 @@ extern volatile uint32_t native_adreno_method_stats[24][4] __attribute__((weak_i
 // Exported USB diagnostic counters: [0]=stage, [1]=gsnpsid, [2]=dsts, [3]=events, [4]=tx_bytes, [5]=rx_bytes
 extern "C" volatile uint32_t enuma_usb_diag[6] = {0u, 0u, 0u, 0u, 0u, 0u};
 
+// Cross-driver battery diagnostic snapshot for `COM4 batt`
+struct enuma_batt_full_diag {
+    uint32_t ext_connected;
+    uint32_t raw_usbin;
+    uint32_t pc_usb_host;
+    uint32_t hotplug_unplug_cnt;
+    uint32_t hotplug_plug_cnt;
+    uint32_t apsd_rerun_cnt;
+    uint32_t m_ok;
+    uint32_t m_volt_mv;
+    int32_t  m_curr_ma;
+    uint32_t m_soc_pct;
+    int32_t  m_temp_c;
+    uint32_t s_ok;
+    uint32_t s_volt_mv;
+    int32_t  s_curr_ma;
+    uint32_t s_soc_pct;
+    int32_t  s_temp_c;
+    uint32_t fg_fail_streak;
+    uint32_t usbin_rt;
+    uint32_t snk;
+    uint32_t misc;
+    uint32_t apsd_sts;
+    uint32_t apsd_res;
+    uint32_t chgr_sts;
+    uint32_t icl_tgt_ma;
+    uint32_t icl_rb_ma;
+    uint32_t icl_ovrd_reg;
+    uint32_t fcc_ma;
+    uint32_t fv_mv;
+    uint32_t pump_master_ready;
+    uint32_t pump_slave_ready;
+    uint32_t pdphy_enabled;
+    uint32_t pps_valid;
+};
+
+extern "C" {
+void enuma_battery_get_full_diag(struct enuma_batt_full_diag *out) __attribute__((weak_import));
+extern volatile uint32_t enuma_pps_diag[4] __attribute__((weak_import));
+}
+
+static volatile uint32_t g_vbus_target = 1u;
+static uint32_t g_vbus_applied = 1u;
+
 #define ENUMA_IMEM_PHYS                0x146BF000ULL
 #define ENUMA_IMEM_SIZE                0x00001000ULL
 #define ENUMA_IMEM_RESTART_REASON_OFF  0x65Cu
@@ -2137,8 +2181,49 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
     } else if (strcmp(cmd, "reboot") == 0) {
         tx_enqueue_str(c, "OK reboot\r\n");
         c->reboot_action = 1u;
+    } else if (strcmp(cmd, "batt") == 0) {
+        char line[256];
+        const uint32_t usb_st = __atomic_load_n(&enuma_usb_diag[0], __ATOMIC_RELAXED);
+        if (&enuma_battery_get_full_diag) {
+            struct enuma_batt_full_diag d = {};
+            enuma_battery_get_full_diag(&d);
+            snprintf(line, sizeof(line),
+                     "BATT_HW ext=%u raw_usbin=%u pc_usb=%u usb_st=%u unplug=%u plug=%u apsd_rerun=%u\r\n",
+                     d.ext_connected, d.raw_usbin, d.pc_usb_host, usb_st,
+                     d.hotplug_unplug_cnt, d.hotplug_plug_cnt, d.apsd_rerun_cnt);
+            tx_enqueue_str(c, line);
+            snprintf(line, sizeof(line),
+                     "BATT_FG m_ok=%u m_mv=%u m_ma=%d m_soc=%u m_t=%d | s_ok=%u s_mv=%u s_ma=%d s_soc=%u s_t=%d | fail=%u\r\n",
+                     d.m_ok, d.m_volt_mv, d.m_curr_ma, d.m_soc_pct, d.m_temp_c,
+                     d.s_ok, d.s_volt_mv, d.s_curr_ma, d.s_soc_pct, d.s_temp_c,
+                     d.fg_fail_streak);
+            tx_enqueue_str(c, line);
+            snprintf(line, sizeof(line),
+                     "BATT_SMB5 usbin_rt=0x%02x snk=0x%02x misc=0x%02x apsd_sts=0x%02x apsd_res=0x%02x chgr=0x%02x icl=%u rb=%u ovrd=0x%02x fcc=%u fv=%u\r\n",
+                     d.usbin_rt, d.snk, d.misc, d.apsd_sts, d.apsd_res, d.chgr_sts,
+                     d.icl_tgt_ma, d.icl_rb_ma, d.icl_ovrd_reg, d.fcc_ma, d.fv_mv);
+            tx_enqueue_str(c, line);
+            uint32_t p0 = 0u, p1 = 0u, p2 = 0u, p3 = 0u;
+            if (&enuma_pps_diag != nullptr) {
+                p0 = enuma_pps_diag[0];
+                p1 = enuma_pps_diag[1];
+                p2 = enuma_pps_diag[2];
+                p3 = enuma_pps_diag[3];
+            }
+            snprintf(line, sizeof(line),
+                     "BATT_PPS st=%u vbus=%u ibus=%u m_en=%u s_en=%u pps_valid=%u pm_ready=%u fault=0x%x pdphy=%u pump=%u/%u\r\n",
+                     p0, p1, p2,
+                     (p3 >> 16) & 1u, (p3 >> 17) & 1u,
+                     d.pps_valid, (p3 >> 19) & 1u, p3 & 0xFFFFu,
+                     d.pdphy_enabled, d.pump_master_ready, d.pump_slave_ready);
+            tx_enqueue_str(c, line);
+        } else {
+            snprintf(line, sizeof(line), "BATT not linked usb_st=%u\r\n", usb_st);
+            tx_enqueue_str(c, line);
+        }
+        tx_enqueue_str(c, "=== END BATT ===\r\n");
     } else if (strcmp(cmd, "help") == 0) {
-        tx_enqueue_str(c, "commands: ping | status | dpu | fps | fps-reset | gpu | wifi | bb | audio | audio-retry | audio-tone | rtc | rtc-set <epoch> | tap | swipe | key | snap [preview|full] | ls | cat | klog | trace-start | trace-stop | trace-dump | fw-open | fw-hex | fw-close | temp | crash | fastboot | reboot-fastboot | reboot | help\r\n");
+        tx_enqueue_str(c, "commands: ping | status | batt | dpu | fps | fps-reset | gpu | wifi | bb | audio | audio-retry | audio-tone | rtc | rtc-set <epoch> | tap | swipe | key | snap [preview|full] | ls | cat | klog | trace-start | trace-stop | trace-dump | fw-open | fw-hex | fw-close | temp | crash | fastboot | reboot-fastboot | reboot | help\r\n");
     } else if (cmd[0] != '\0') {
         tx_enqueue_str(c, "unknown command (try: ping, status, dpu, fastboot, reboot, help)\r\n");
     }
@@ -2237,6 +2322,15 @@ static void usb_cdc_worker(void *, wait_result_t)
     uint32_t tick = 0u;
     bool greeted = false;
     for (;;) {
+        const uint32_t vbus_want = __atomic_load_n(&g_vbus_target, __ATOMIC_ACQUIRE);
+        if (vbus_want != g_vbus_applied) {
+            g_vbus_applied = vbus_want;
+            sm8250_dwc3_set_vbus_valid(&g_ctx.dev, vbus_want);
+            if (vbus_want == 0u) {
+                greeted = false;
+                tick = 0u;
+            }
+        }
         (void)sm8250_dwc3_poll(&g_ctx.dev);
         {
             uint8_t rx_chunk[128];
@@ -2296,6 +2390,18 @@ static void usb_cdc_worker(void *, wait_result_t)
 }
 
 } // namespace
+
+extern "C" void enuma_usb_cdc_set_vbus(uint32_t present)
+{
+    const uint32_t v = present ? 1u : 0u;
+    __atomic_store_n(&g_vbus_target, v, __ATOMIC_RELEASE);
+    if (v == 0u) {
+        const uint32_t cur = __atomic_load_n(&enuma_usb_diag[0], __ATOMIC_RELAXED);
+        if (cur == 4u || cur == 5u) {
+            __atomic_store_n(&enuma_usb_diag[0], 3u, __ATOMIC_RELEASE);
+        }
+    }
+}
 
 extern "C" void enuma_usb_cdc_start(void)
 {

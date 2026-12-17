@@ -888,6 +888,53 @@ static void test_pc_usb_zero_regression_guard(void)
     printf("PASS: test_pc_usb_zero_regression_guard\n");
 }
 
+static void test_hotplug_pc_usb_to_cuktech10_transition(void)
+{
+    // Stage 1: Connected to PC USB (usb_st=5, SDP 0x01, Rp default) -> strictly PC USB (500mA, PPS blocked)
+    uint32_t usb_st = 5u;
+    assert(enuma_is_pc_usb_host(usb_st, 1u, 0x01u, 0u) == 1);
+
+    struct enuma_pps_gate_input g;
+    memset(&g, 0, sizeof(g));
+    g.ext_connected = 1u;
+    g.pc_usb_host = (uint8_t)enuma_is_pc_usb_host(usb_st, 1u, 0x01u, 0u);
+    g.pps_cap_valid = 1u;
+    g.both_packs_ok = 1u;
+    g.soc_pct = 55u;
+    g.min_temp_c = 26;
+    g.max_temp_c = 30;
+    g.max_volt_mv = 3950u;
+    g.volt_diff_mv = 15u;
+    assert(enuma_pps_check_safety_gate(&g) == 0);
+
+    // Stage 2: Physical cable unplug -> DWC3 VBUS drop clears usb_st 5 -> 3 immediately
+    usb_st = 3u;
+    g.ext_connected = 0u;
+    g.pc_usb_host = (uint8_t)enuma_is_pc_usb_host(usb_st, 0u, 0x00u, 0u);
+    assert(g.pc_usb_host == 0u);
+    assert(enuma_pps_check_safety_gate(&g) == 0);
+
+    // Stage 3: Plug Cuktech 10 (no USB host enumeration -> usb_st stays 3; Type-C Rp 3.0A or DCP 0x08)
+    // Even if APSD initially reports SDP (0x01) on Rp 3.0A, pc_usb_host MUST be 0 and PPS gate opens!
+    g.ext_connected = 1u;
+    g.pc_usb_host = (uint8_t)enuma_is_pc_usb_host(usb_st, 1u, 0x01u, 1u);
+    assert(g.pc_usb_host == 0u);
+    assert(enuma_pps_check_safety_gate(&g) == 1);
+
+    // Stage 4: APSD_RERUN finishes with DCP (0x08) -> still NOT PC USB, PPS gate stays open
+    g.pc_usb_host = (uint8_t)enuma_is_pc_usb_host(usb_st, 1u, 0x08u, 1u);
+    assert(g.pc_usb_host == 0u);
+    assert(enuma_pps_check_safety_gate(&g) == 1);
+
+    // Stage 5: Unplug Cuktech 10 & replug PC USB -> DWC3 re-enumerates (usb_st=5) -> immediately locked back to PC USB
+    usb_st = 5u;
+    g.pc_usb_host = (uint8_t)enuma_is_pc_usb_host(usb_st, 1u, 0x01u, 1u);
+    assert(g.pc_usb_host == 1u);
+    assert(enuma_pps_check_safety_gate(&g) == 0);
+
+    printf("PASS: test_hotplug_pc_usb_to_cuktech10_transition\n");
+}
+
 int main(void)
 {
     test_bq25970_init_adc_and_faults();
@@ -900,6 +947,7 @@ int main(void)
     test_wdt_cadence_and_instant_buck_fallback();
     test_full_stop_100pct_and_optional_80pct();
     test_pc_usb_zero_regression_guard();
-    printf("ALL 10 FASTCHG TIER3 UNIT TESTS PASSED\n");
+    test_hotplug_pc_usb_to_cuktech10_transition();
+    printf("ALL 11 FASTCHG TIER3 UNIT TESTS PASSED\n");
     return 0;
 }

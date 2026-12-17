@@ -898,3 +898,38 @@ size_t sm8250_dwc3_bulk_rx_read(struct sm8250_dwc3 *dev, uint8_t *out, size_t ma
     }
     return n;
 }
+
+void sm8250_dwc3_set_vbus_valid(struct sm8250_dwc3 *dev, uint32_t present)
+{
+    if (!dev || !dev->ops || !dev->initialized) {
+        return;
+    }
+    uint32_t hs_ctrl = rd32(dev, SM8250_DWC3_SPACE_QSCRATCH, 0x10u);
+    if (present == 0u) {
+        // Drop UTMI_OTG_VBUS_VALID (BIT20) while keeping SW_SESSVLD_SEL (BIT28)
+        // so DWC3 sees genuine VBUS removal and stops holding stale PC USB host state.
+        hs_ctrl &= ~(1u << 20);
+        hs_ctrl |= (1u << 28);
+        wr32(dev, SM8250_DWC3_SPACE_QSCRATCH, 0x10u, hs_ctrl);
+        mb(dev);
+
+        dev->connected = 0u;
+        dev->configuration = 0u;
+        dev->dtr = 0u;
+        dev->rts = 0u;
+        dev->dev_addr = 0u;
+        dev->bulk_out_active = 0u;
+        dev->bulk_in_active = 0u;
+        dev->bulk_tx_pending_len = 0u;
+        dev->ep0_state = SM8250_EP0_IDLE;
+        dev->ep0_out_armed = 0u;
+    } else {
+        hs_ctrl |= (1u << 20) | (1u << 28);
+        wr32(dev, SM8250_DWC3_SPACE_QSCRATCH, 0x10u, hs_ctrl);
+        mb(dev);
+
+        if (dev->ep0_state == SM8250_EP0_IDLE && !dev->ep0_out_armed) {
+            (void)dwc3_ep0_start_setup(dev);
+        }
+    }
+}
