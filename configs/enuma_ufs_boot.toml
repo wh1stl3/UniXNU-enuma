@@ -78,7 +78,7 @@ config = "enuma"
 dsc = "Platforms/Xiaomi/enumaPkg/enuma.dsc"
 fd = "Build/enumaPkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
 preflight = ["scripts/enuma_firmware_preflight.py"]
-patches = ["Resources/MuPatches/Gic-Spurious.patch"]
+patches = ["Resources/MuPatches/Gic-Spurious.patch", "Resources/MuPatches/CpuException-Fastboot.patch"]
 packages = [
   "{uefi}", "{uefi}/Platforms/Xiaomi", "{tree}/package", "{tree}/drivers/DarwinBoot", "{edk2}",
   "{uefi}/Common/Mu", "{uefi}/Common/Mu_OEM_Sample", "{uefi}/Silicon/Qualcomm", "{uefi}/Silicon/Silicium",

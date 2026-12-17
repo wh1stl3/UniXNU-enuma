@@ -3927,7 +3927,7 @@
         {
           "path": "configs/enuma_ufs_boot.toml",
           "kind": "source",
-          "sha256": "1906a52c32bbb2e16fd6e132c82db1988ca37184ee89cf5dfc5db915b57adf9c"
+          "sha256": "cffc62a4ada29a9329aa744810096bb47267a4feef53709991e666b9ba63671b"
         },
         {
           "path": "configs/enuma_ufs_boot_defconfig",
@@ -4048,7 +4048,7 @@
         {
           "path": "configs/enuma_ufs_boot.toml",
           "kind": "source",
-          "sha256": "1906a52c32bbb2e16fd6e132c82db1988ca37184ee89cf5dfc5db915b57adf9c"
+          "sha256": "cffc62a4ada29a9329aa744810096bb47267a4feef53709991e666b9ba63671b"
         },
         {
           "path": "configs/enuma_ufs_boot_defconfig",
@@ -4104,7 +4104,7 @@
         },
         {
           "path": "../uefi-enuma/Build/enumaPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd",
-          "sha256": "67e3263ffb0c94a9f731af1c64cd0c6686a1fa3bd0a61d958722609ad3cf6d6d",
+          "sha256": "6330b8ed3af1a1d6239687001121caa19f765ee9563ca3fb2a9c5119e34726c4",
           "kind": "external"
         },
         {
