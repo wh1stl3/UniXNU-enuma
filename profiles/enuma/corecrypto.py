@@ -114,6 +114,8 @@ def patch_build_script(text):
         "                continue\n"
         "            cmd.append(tok)\n"
         "        cmd.extend(['-march=armv8-a+crypto', '-D__apple_build_version__=15000000', '-x', 'assembler-with-cpp'])\n"
+        "        if '-include' in command:\n"
+        "            cmd.append('-D_AccelerateCrypto_SHA256_compress=_cc14_AccelerateCrypto_SHA256_compress')\n"
         "    elif relative in SHA256_HW_C_SOURCES:\n"
         "        cmd = [('-DCC_USE_ASM=1' if tok == '-DCC_USE_ASM=0' else tok) for tok in command]\n"
         "        cmd.append('-march=armv8-a+crypto')\n"
@@ -131,7 +133,10 @@ def patch_build_script(text):
         text,
         "defined = names(archive, '-U')\n",
         "defined = names(archive, '-U')\n"
-        f"missing_hw = [s for s in {SHA256_HW_REQUIRED_SYMBOLS!r} if s not in defined]\n"
+        "req_hw = (('_cc14_AccelerateCrypto_SHA256_compress', '_AccelerateCrypto_SHA256_compress_arm64neon')\n"
+        "          if '-include' in command else "
+        f"{SHA256_HW_REQUIRED_SYMBOLS!r})\n"
+        "missing_hw = [s for s in req_hw if s not in defined]\n"
         "if missing_hw:\n"
         "    raise SystemExit(f'Missing ARMv8 HW SHA-256 symbols in archive: {missing_hw}')\n",
     )
