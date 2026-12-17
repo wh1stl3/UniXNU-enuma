@@ -621,6 +621,9 @@ static void test_mhi_sahara_qrtr_and_qmap(void) {
 
     // Sahara chan 2/3 + extended commands.
     assert(sdx55_mhi_setup_sahara_rings(&dev) == SDX55_OK);
+    // Verify OUTBOUND ch 2 gets 64 KiB TX buffers and INBOUND ch 3 gets 4 KiB RX buffers.
+    assert(dev.chan_rings[SDX55_MHI_CHAN_SAHARA_OUT].pkt_bufs[0].size == 65536u);
+    assert(dev.chan_rings[SDX55_MHI_CHAN_SAHARA_IN].pkt_bufs[0].size == 4096u);
     assert(sdx55_mhi_start_channel(&dev, SDX55_MHI_CHAN_SAHARA_OUT) == SDX55_OK);
     assert(sdx55_mhi_start_channel(&dev, SDX55_MHI_CHAN_SAHARA_IN) == SDX55_OK);
 
@@ -889,11 +892,286 @@ static void test_rmtfs_ram_backed_and_fsg_readonly(void) {
     assert(rd_le16_test(resp + 10u) == SDX55_QMI_RESULT_SUCCESS && rmtfs.parts[SDX55_RMTFS_PART_FS1].open == 0);
 }
 
+// --- Phase 2B Tests: BHI status/sync/EE poll, Chunked Sahara READ_DATA_64, SBL->AMSS re-entry, QRTR confirm_rx->RESUME_TX ---
+
+struct mock_bhi_phase2b_hw {
+    uint32_t bar0[MOCK_BAR0_SIZE / 4u];
+    struct sdx55_mhi_modem *dev;
+    unsigned dma_sync_calls;
+    int synced_before_txdb;
+    int status_cleared_before_txdb;
+    int fail_bhi;
+    unsigned ee_polls_left;
+    uint32_t target_ee;
+    unsigned reset_writes;
+};
+
+static uint32_t p2b_bar0_rd32(void *ctx, uint32_t off) {
+    struct mock_bhi_phase2b_hw *hw = (struct mock_bhi_phase2b_hw *)ctx;
+    if (off >= MOCK_BAR0_SIZE) return 0xFFFFFFFFu;
+    if (off == 0x0200u + SDX55_BHI_EXECENV_OFF && hw->ee_polls_left > 0u) {
+        hw->ee_polls_left--;
+        if (hw->ee_polls_left == 0u) {
+            hw->bar0[off / 4u] = hw->target_ee;
+        }
+    }
+    return hw->bar0[off / 4u];
+}
+
+static void p2b_bar0_wr32(void *ctx, uint32_t off, uint32_t val) {
+    struct mock_bhi_phase2b_hw *hw = (struct mock_bhi_phase2b_hw *)ctx;
+    if (off >= MOCK_BAR0_SIZE) return;
+    hw->bar0[off / 4u] = val;
+
+    if (off == 0x0200u + SDX55_BHI_STATUS_OFF && val == 0u) {
+        hw->status_cleared_before_txdb = 1;
+    }
+    if (off == 0x0200u + SDX55_BHI_IMGTXDB_OFF && val == 1u) {
+        if (hw->dma_sync_calls > 0u) hw->synced_before_txdb = 1;
+        if (hw->fail_bhi) {
+            hw->bar0[(0x0200u + SDX55_BHI_ERRCODE_OFF) / 4u] = 0xDEADC0DEu;
+            hw->bar0[(0x0200u + SDX55_BHI_STATUS_OFF) / 4u] = SDX55_BHI_STATUS_ERROR;
+        } else {
+            hw->bar0[(0x0200u + SDX55_BHI_STATUS_OFF) / 4u] = SDX55_BHI_STATUS_SUCCESS;
+        }
+    }
+    if (off == SDX55_DEFAULT_MHI_BASE + SDX55_MHI_CTRL_OFF) {
+        if (val & SDX55_MHI_CTRL_RESET_MASK) {
+            hw->reset_writes++;
+            hw->bar0[off / 4u] &= ~SDX55_MHI_CTRL_RESET_MASK;
+            hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_STATUS_OFF) / 4u] = SDX55_MHI_STATUS_READY_MASK;
+        } else if (((val & SDX55_MHI_CTRL_STATE_MASK) >> SDX55_MHI_CTRL_STATE_SHIFT) == SDX55_MHI_STATE_M0) {
+            hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_STATUS_OFF) / 4u] =
+                (SDX55_MHI_STATE_M0 << SDX55_MHI_STATUS_STATE_SHIFT) | SDX55_MHI_STATUS_READY_MASK;
+        }
+    }
+    if (hw->dev && off == SDX55_DEFAULT_MHI_BASE + SDX55_MHI_CRDB_LOWER_OFF) {
+        struct sdx55_mhi_ring *er0 = &hw->dev->ev_rings[0];
+        struct sdx55_mhi_tre *ev = (struct sdx55_mhi_tre *)er0->ring_buf.cpu;
+        size_t slot = er0->rp_idx;
+        ev[slot].dword0 = (SDX55_MHI_EV_CC_SUCCESS << 24);
+        ev[slot].dword1 = (SDX55_MHI_TRE_TYPE_CMD_COMP << SDX55_MHI_TRE_TYPE_SHIFT);
+    }
+}
+
+static void p2b_dma_sync(void *ctx, void *addr, size_t len) {
+    struct mock_bhi_phase2b_hw *hw = (struct mock_bhi_phase2b_hw *)ctx;
+    if (addr && len > 0u) hw->dma_sync_calls++;
+}
+
+static void test_bhi_status_clear_sync_and_ee_poll(void) {
+    struct mock_bhi_phase2b_hw *hw = (struct mock_bhi_phase2b_hw *)calloc(1, sizeof(*hw));
+    assert(hw != NULL);
+    hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_VER_OFF) / 4u] = 0x01000000u;
+    hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_BHI_OFFSET_REG) / 4u] = 0x0200u;
+    hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_CHDBOFF_OFF) / 4u] = 0x0300u;
+    hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_ERDBOFF_OFF) / 4u] = 0x0700u;
+    hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_STATUS_OFF) / 4u] =
+        (SDX55_MHI_STATE_READY << SDX55_MHI_STATUS_STATE_SHIFT) | SDX55_MHI_STATUS_READY_MASK;
+    hw->bar0[(0x0200u + SDX55_BHI_EXECENV_OFF) / 4u] = SDX55_MHI_EE_PBL;
+    // Pre-populate stale BHI_STATUS_SUCCESS to verify host clears it to 0 before IMGTXDB.
+    hw->bar0[(0x0200u + SDX55_BHI_STATUS_OFF) / 4u] = SDX55_BHI_STATUS_SUCCESS;
+    hw->ee_polls_left = 4u;
+    hw->target_ee = SDX55_MHI_EE_SBL;
+
+    struct sdx55_mhi_modem dev;
+    hw->dev = &dev;
+    struct sdx55_bus_ops bus = {
+        hw, p2b_bar0_rd32, p2b_bar0_wr32, mock_dma_alloc, mock_dma_free, mock_delay_ms, p2b_dma_sync,
+    };
+    assert(sdx55_mhi_init(&dev, &bus, SDX55_DEFAULT_MHI_BASE) == SDX55_OK);
+    assert(dev.exec_env == SDX55_MHI_EE_PBL);
+
+    assert(sdx55_bhi_load_image(&dev, k_fake_sbl_img, sizeof(k_fake_sbl_img)) == SDX55_OK);
+    assert(hw->synced_before_txdb == 1);
+    assert(hw->status_cleared_before_txdb == 1);
+    assert(dev.exec_env == SDX55_MHI_EE_SBL);
+    assert(hw->ee_polls_left == 0u);
+
+    // Verify BHI_STATUS_ERROR captures BHI_ERRCODE and returns SDX55_ERR_IO.
+    hw->fail_bhi = 1;
+    assert(sdx55_bhi_load_image(&dev, k_fake_sbl_img, sizeof(k_fake_sbl_img)) == SDX55_ERR_IO);
+    assert(dev.last_bhi_errcode == 0xDEADC0DEu);
+
+    sdx55_mhi_deinit(&dev);
+    free(hw);
+}
+
+struct sahara_stream_capture {
+    uint8_t *assembled;
+    size_t cap;
+    size_t total_len;
+    unsigned chunk_count;
+    size_t chunk_lens[8];
+};
+
+static int test_sahara_stream_read(void *ctx, uint32_t image_id, uint64_t offset, void *buf, size_t len) {
+    (void)ctx;
+    if (image_id != 31u) return SDX55_ERR_IO;
+    uint8_t *dst = (uint8_t *)buf;
+    for (size_t i = 0u; i < len; ++i) {
+        dst[i] = (uint8_t)(((offset + i) * 131u + 17u) & 0xFFu);
+    }
+    return SDX55_OK;
+}
+
+static int test_sahara_stream_send(void *ctx, const void *buf, size_t len) {
+    struct sahara_stream_capture *cap = (struct sahara_stream_capture *)ctx;
+    assert(cap->total_len + len <= cap->cap);
+    memcpy(cap->assembled + cap->total_len, buf, len);
+    cap->total_len += len;
+    if (cap->chunk_count < 8u) {
+        cap->chunk_lens[cap->chunk_count] = len;
+    }
+    cap->chunk_count++;
+    return SDX55_OK;
+}
+
+static void wr_le64_test(uint8_t *p, uint64_t v) {
+    wr_le32_test(p + 0u, (uint32_t)(v & 0xFFFFFFFFu));
+    wr_le32_test(p + 4u, (uint32_t)(v >> 32));
+}
+
+static void test_sahara_chunked_read64_and_amss_reentry(void) {
+    struct mock_bhi_phase2b_hw *hw = (struct mock_bhi_phase2b_hw *)calloc(1, sizeof(*hw));
+    assert(hw != NULL);
+    hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_VER_OFF) / 4u] = 0x01000000u;
+    hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_BHI_OFFSET_REG) / 4u] = 0x0200u;
+    hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_CHDBOFF_OFF) / 4u] = 0x0300u;
+    hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_ERDBOFF_OFF) / 4u] = 0x0700u;
+    hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_STATUS_OFF) / 4u] =
+        (SDX55_MHI_STATE_READY << SDX55_MHI_STATUS_STATE_SHIFT) | SDX55_MHI_STATUS_READY_MASK;
+    hw->bar0[(0x0200u + SDX55_BHI_EXECENV_OFF) / 4u] = SDX55_MHI_EE_SBL;
+
+    struct sdx55_mhi_modem dev;
+    hw->dev = &dev;
+    struct sdx55_bus_ops bus = {
+        hw, p2b_bar0_rd32, p2b_bar0_wr32, mock_dma_alloc, mock_dma_free, mock_delay_ms, p2b_dma_sync,
+    };
+    assert(sdx55_mhi_init(&dev, &bus, SDX55_DEFAULT_MHI_BASE) == SDX55_OK);
+    assert(sdx55_mhi_power_up(&dev) == SDX55_OK);
+    assert(sdx55_mhi_setup_sahara_rings(&dev) == SDX55_OK);
+    assert(sdx55_mhi_start_channel(&dev, SDX55_MHI_CHAN_SAHARA_OUT) == SDX55_OK);
+    assert(sdx55_mhi_start_channel(&dev, SDX55_MHI_CHAN_SAHARA_IN) == SDX55_OK);
+
+    // Stream READ_DATA_64 of 150,000 bytes (offset 1024) with tx_cap = 65536u -> 3 chunks (65536, 65536, 18928).
+    const uint64_t req_off = 1024u;
+    const uint64_t req_len = 150000u;
+    uint8_t rx_pkt[32];
+    wr_le32_test(rx_pkt + 0u, SDX55_SAHARA_CMD_READ_DATA_64);
+    wr_le32_test(rx_pkt + 4u, 32u);
+    wr_le64_test(rx_pkt + 8u, 31u); // qdsp6sw.mbn
+    wr_le64_test(rx_pkt + 16u, req_off);
+    wr_le64_test(rx_pkt + 24u, req_len);
+
+    uint8_t *scratch = (uint8_t *)malloc(65536u);
+    uint8_t *assembled = (uint8_t *)malloc((size_t)req_len);
+    assert(scratch != NULL && assembled != NULL);
+    struct sahara_stream_capture cap;
+    memset(&cap, 0, sizeof(cap));
+    cap.assembled = assembled;
+    cap.cap = (size_t)req_len;
+
+    assert(sdx55_sahara_handle_rx_stream(&dev, rx_pkt, sizeof(rx_pkt),
+                                         test_sahara_stream_read, NULL,
+                                         test_sahara_stream_send, &cap,
+                                         scratch, 65536u) == SDX55_OK);
+    assert(cap.chunk_count == 3u);
+    assert(cap.chunk_lens[0] == 65536u && cap.chunk_lens[1] == 65536u && cap.chunk_lens[2] == 18928u);
+    assert(cap.total_len == (size_t)req_len);
+    assert(dev.sahara.bytes_sent == req_len);
+    assert(dev.sahara.req_image_count == 1u && dev.sahara.req_image_ids[0] == 31u);
+    for (size_t i = 0u; i < (size_t)req_len; ++i) {
+        uint8_t expect = (uint8_t)(((req_off + i) * 131u + 17u) & 0xFFu);
+        assert(assembled[i] == expect);
+    }
+
+    // DONE_RESP(more_pending=1) keeps image_done=0; DONE_RESP(more_pending=0) sets image_done=1.
+    uint8_t done_resp[12];
+    wr_le32_test(done_resp + 0u, SDX55_SAHARA_CMD_DONE_RESP);
+    wr_le32_test(done_resp + 4u, 12u);
+    wr_le32_test(done_resp + 8u, 1u);
+    assert(sdx55_sahara_handle_rx_stream(&dev, done_resp, sizeof(done_resp),
+                                         test_sahara_stream_read, NULL,
+                                         test_sahara_stream_send, &cap,
+                                         scratch, 65536u) == SDX55_OK);
+    assert(dev.sahara.image_done == 0 && dev.sahara.images_completed == 1u);
+
+    wr_le32_test(done_resp + 8u, 0u);
+    assert(sdx55_sahara_handle_rx_stream(&dev, done_resp, sizeof(done_resp),
+                                         test_sahara_stream_read, NULL,
+                                         test_sahara_stream_send, &cap,
+                                         scratch, 65536u) == SDX55_OK);
+    assert(dev.sahara.image_done == 1 && dev.sahara.images_completed == 2u);
+
+    free(assembled);
+    free(scratch);
+
+    // SBL -> AMSS MHI re-entry: simulate AMSS boot with fresh READY state & updated doorbell offsets.
+    hw->ee_polls_left = 3u;
+    hw->target_ee = SDX55_MHI_EE_AMSS;
+    hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_CHDBOFF_OFF) / 4u] = 0x0400u;
+    hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_ERDBOFF_OFF) / 4u] = 0x0800u;
+    hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_STATUS_OFF) / 4u] =
+        (SDX55_MHI_STATE_READY << SDX55_MHI_STATUS_STATE_SHIFT) | SDX55_MHI_STATUS_READY_MASK;
+
+    assert(sdx55_mhi_reenter_amss(&dev, 50u) == SDX55_OK);
+    assert(dev.exec_env == SDX55_MHI_EE_AMSS);
+    assert(dev.mhi_state == SDX55_MHI_STATE_M0);
+    assert(hw->reset_writes == 0u);
+    assert(dev.chdb_base == 0x0400u && dev.erdb_base == 0x0800u);
+    // Sahara rings were cleanly torn down during AMSS re-entry; IPCR rings start cleanly.
+    assert(dev.chan_rings[SDX55_MHI_CHAN_SAHARA_OUT].configured == 0);
+    assert(dev.chan_rings[SDX55_MHI_CHAN_SAHARA_IN].configured == 0);
+    assert(sdx55_mhi_setup_ipcr_rings(&dev) == SDX55_OK);
+    assert(sdx55_mhi_start_channel(&dev, SDX55_MHI_CHAN_IPCR_OUT) == SDX55_OK);
+    assert(sdx55_mhi_start_channel(&dev, SDX55_MHI_CHAN_IPCR_IN) == SDX55_OK);
+
+    sdx55_mhi_deinit(&dev);
+    free(hw);
+}
+
+static void test_qrtr_confirm_rx_and_resume_tx(void) {
+    uint8_t raw[64];
+    size_t raw_len = 0u;
+    const uint8_t body[4] = { 0x11u, 0x22u, 0x33u, 0x44u };
+    assert(sdx55_qrtr_encode(raw, sizeof(raw), &raw_len, SDX55_QRTR_TYPE_DATA,
+                             0u, 0x100u, 1u, 0x4001u, body, sizeof(body)) == SDX55_OK);
+    // Set confirm_rx = 1 at QRTR header offset +16.
+    wr_le32_test(raw + 16u, 1u);
+
+    struct sdx55_qrtr_pkt pkt;
+    assert(sdx55_qrtr_decode(raw, raw_len, &pkt) == SDX55_OK);
+    assert(pkt.type == SDX55_QRTR_TYPE_DATA);
+    assert(pkt.src_node == 0u && pkt.src_port == 0x100u);
+    assert(pkt.dst_node == 1u && pkt.dst_port == 0x4001u);
+    assert(pkt.confirm_rx == 1u);
+
+    // Encode RESUME_TX (7) response targeting pkt.src_node for flow (pkt.dst_node, pkt.dst_port).
+    uint8_t rtx[64];
+    size_t rtx_len = 0u;
+    assert(sdx55_qrtr_encode_resume_tx(rtx, sizeof(rtx), &rtx_len,
+                                       1u, pkt.src_node, pkt.dst_node, pkt.dst_port) == SDX55_OK);
+    struct sdx55_qrtr_pkt rtx_pkt;
+    assert(sdx55_qrtr_decode(rtx, rtx_len, &rtx_pkt) == SDX55_OK);
+    assert(rtx_pkt.type == SDX55_QRTR_TYPE_RESUME_TX);
+    assert(rtx_pkt.src_node == 1u && rtx_pkt.src_port == SDX55_QRTR_PORT_CTRL);
+    assert(rtx_pkt.dst_node == 0u && rtx_pkt.dst_port == SDX55_QRTR_PORT_CTRL);
+    assert(rtx_pkt.confirm_rx == 0u);
+    assert(rtx_pkt.payload_len == SDX55_QRTR_CTRL_PKT_SIZE);
+    assert(rd_le32_test(rtx_pkt.payload + 0u) == SDX55_QRTR_TYPE_RESUME_TX);
+    assert(rd_le32_test(rtx_pkt.payload + 4u) == 1u);
+    assert(rd_le32_test(rtx_pkt.payload + 8u) == 0x4001u);
+}
+
 int main(void) {
     test_smmu_and_pcie2_bringup();
     test_smmu_uefi_cb7_reuse();
     test_mhi_sahara_qrtr_and_qmap();
     test_rmtfs_ram_backed_and_fsg_readonly();
-    printf("test_baseband: all tests passed\n");
+    test_bhi_status_clear_sync_and_ee_poll();
+    test_sahara_chunked_read64_and_amss_reentry();
+    test_qrtr_confirm_rx_and_resume_tx();
+    printf("test_baseband: all 7 test suites passed\n");
     return 0;
 }

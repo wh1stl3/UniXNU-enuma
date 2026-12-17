@@ -8,6 +8,10 @@
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
+#include <sys/fcntl.h>
+#include <sys/proc.h>
+#include <sys/uio.h>
+#include <sys/vnode.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -225,9 +229,10 @@ static void bb_dma_sync(void *, void *addr, size_t len)
 
 // 16 MiB Stage-1 IOVA arena (0xB0000000..0xB0FFFFFF) on apps-smmu CB7 (SID 0x1D00/0x1D01).
 // Matches EnumaWifiDriver.cpp CB6 coherent WB-WA Stage-1 setup with distinct ASID 0xFA.
+// 16 x 1 MiB chunks so sbl1.mbn (548,056 B) fits in a single contiguous VA+IOVA chunk.
 static constexpr uint64_t kBbIovaBase    = 0xB0000000ULL;
-static constexpr uint32_t kBbArenaChunks = 32u;       // 32 x 512 KiB = 16 MiB
-static constexpr size_t   kBbChunkBytes  = 0x80000u;  // 512 KiB
+static constexpr uint32_t kBbArenaChunks = 16u;        // 16 x 1 MiB = 16 MiB
+static constexpr size_t   kBbChunkBytes  = 0x100000u;  // 1 MiB
 static constexpr uint32_t kBbL3Pages     = (kBbArenaChunks * kBbChunkBytes) / 0x200000u; // 8 L3 pages (2 MiB each)
 static constexpr uint64_t kBbMsiSinkIova = kBbIovaBase + (kBbArenaChunks * kBbChunkBytes) - 4096ULL;
 
@@ -369,36 +374,23 @@ static int bb_smmu_cb7_init(uint32_t cb)
 static int bb_dma_alloc(void *, size_t size, struct sdx55_dma_buf *out)
 {
     if (!out || size == 0u || !g_arena.ready) return SDX55_ERR_PARAM;
+    if (size > kBbChunkBytes) return SDX55_ERR_NOMEM; // hard guard: single contiguous VA+IOVA chunk only
     const size_t align = 4096u;
     size_t off = (g_arena.cursor + align - 1u) & ~(align - 1u);
-    if (size <= kBbChunkBytes) {
-        if ((off / kBbChunkBytes) != ((off + size - 1u) / kBbChunkBytes)) {
-            off = ((off / kBbChunkBytes) + 1u) * kBbChunkBytes;
-        }
-    } else {
-        off = (off + 65535u) & ~65535u;
+    if ((off / kBbChunkBytes) != ((off + size - 1u) / kBbChunkBytes)) {
+        off = ((off / kBbChunkBytes) + 1u) * kBbChunkBytes;
     }
     const size_t arena_limit = (kBbArenaChunks * kBbChunkBytes) - 4096u; // reserve last page for MSI sink
     if (off + size > arena_limit) return SDX55_ERR_NOMEM;
 
-    size_t rem = size;
-    size_t cur = off;
-    while (rem > 0u) {
-        const uint32_t chunk = static_cast<uint32_t>(cur / kBbChunkBytes);
-        const size_t in_chunk = cur % kBbChunkBytes;
-        size_t take = kBbChunkBytes - in_chunk;
-        if (take > rem) take = rem;
-        void *slice = g_arena.chunk_va[chunk] + in_chunk;
-        memset(slice, 0, take);
-        dma_cache_clean_inval(slice, take);
-        cur += take;
-        rem -= take;
-    }
+    const uint32_t chunk = static_cast<uint32_t>(off / kBbChunkBytes);
+    const size_t in_chunk = off % kBbChunkBytes;
+    uint8_t *va = g_arena.chunk_va[chunk] + in_chunk;
+    memset(va, 0, size);
+    dma_cache_clean_inval(va, size);
 
-    const uint32_t first_chunk = static_cast<uint32_t>(off / kBbChunkBytes);
-    const size_t first_in_chunk = off % kBbChunkBytes;
     g_arena.cursor = off + size;
-    out->cpu = g_arena.chunk_va[first_chunk] + first_in_chunk;
+    out->cpu = va;
     out->iova = kBbIovaBase + static_cast<uint64_t>(off);
     out->size = size;
     out->handle = nullptr;
@@ -423,6 +415,244 @@ static void bb_dma_free(void *, struct sdx55_dma_buf *buf)
 static void bb_delay_ms(void *, unsigned ms)
 {
     IOSleep(ms);
+}
+
+// Read-only Data-Volume VFS firmware loader for SDX55M (/private/var/ngpu/firmware/sdx55m/).
+// Matches EnumaAudioDriver.cpp:252-305 (vnode_lookup + vn_rdwr(UIO_READ) + vnode_put, strictly read-only).
+static constexpr size_t kBbVfsChunkBytes   = 65536u;
+static constexpr size_t kBbSaharaScratchSz = 65536u;
+
+static int bb_vfs_load_small_file(const char *path, uint8_t **out_buf, size_t *out_len, size_t max_bytes)
+{
+    if (!path || !out_buf || !out_len || max_bytes == 0u) return SDX55_ERR_PARAM;
+    *out_buf = nullptr;
+    *out_len = 0u;
+
+    vfs_context_t ctx = vfs_context_current();
+    if (!ctx) return SDX55_ERR_STATE;
+
+    vnode_t vp = NULLVP;
+    errno_t err = vnode_lookup(path, 0, &vp, ctx);
+    if (err != 0 || vp == NULLVP) return SDX55_ERR_IO;
+
+    if (vnode_vtype(vp) != VREG) {
+        (void)vnode_put(vp);
+        return SDX55_ERR_IO;
+    }
+
+    struct vnode_attr va;
+    VATTR_INIT(&va);
+    VATTR_WANTED(&va, va_data_size);
+    err = vnode_getattr(vp, &va, ctx);
+    if (err != 0 || !VATTR_IS_SUPPORTED(&va, va_data_size) ||
+        va.va_data_size < 4096u || va.va_data_size > max_bytes) {
+        (void)vnode_put(vp);
+        return SDX55_ERR_IO;
+    }
+
+    const size_t file_size = static_cast<size_t>(va.va_data_size);
+    uint8_t *buf = static_cast<uint8_t *>(IOMallocData(file_size));
+    if (!buf) {
+        (void)vnode_put(vp);
+        return SDX55_ERR_NOMEM;
+    }
+
+    size_t offset = 0u;
+    bool read_ok = true;
+    kauth_cred_t cred = vfs_context_ucred(ctx);
+    proc_t proc = vfs_context_proc(ctx);
+    while (offset < file_size) {
+        size_t rem = file_size - offset;
+        int chunk = static_cast<int>(rem > kBbVfsChunkBytes ? kBbVfsChunkBytes : rem);
+        int resid = 0;
+        int rerr = vn_rdwr(UIO_READ, vp, reinterpret_cast<caddr_t>(buf + offset),
+                           chunk, static_cast<off_t>(offset), UIO_SYSSPACE,
+                           IO_NOAUTH, cred, &resid, proc);
+        if (rerr != 0 || resid < 0 || resid >= chunk) {
+            read_ok = false;
+            break;
+        }
+        offset += static_cast<size_t>(chunk - resid);
+    }
+
+    (void)vnode_put(vp);
+
+    if (!read_ok || offset != file_size ||
+        buf[0] != 0x7Fu || buf[1] != 'E' || buf[2] != 'L' || buf[3] != 'F') {
+        IOFreeData(buf, file_size);
+        return SDX55_ERR_IO;
+    }
+
+    *out_buf = buf;
+    *out_len = file_size;
+    return SDX55_OK;
+}
+
+static const char *bb_sahara_image_path(uint32_t image_id)
+{
+    switch (image_id) {
+    case 16u: return "/private/var/ngpu/firmware/sdx55m/efs1.bin";
+    case 17u: return "/private/var/ngpu/firmware/sdx55m/efs2.bin";
+    case 20u: return "/private/var/ngpu/firmware/sdx55m/efs3.bin";
+    case 21u: return "/private/var/ngpu/firmware/sdx55m/sbl1.mbn";
+    case 23u: return "/private/var/ngpu/firmware/sdx55m/aop.mbn";
+    case 25u: return "/private/var/ngpu/firmware/sdx55m/tz.mbn";
+    case 28u: return "/private/var/ngpu/firmware/sdx55m/dsp1.mbn";
+    case 29u: return "/private/var/ngpu/firmware/sdx55m/acdb.mbn";
+    case 30u: return "/private/var/ngpu/firmware/sdx55m/mba.mbn";
+    case 31u: return "/private/var/ngpu/firmware/sdx55m/qdsp6sw.mbn";
+    case 32u: return "/private/var/ngpu/firmware/sdx55m/apps.mbn";
+    case 33u: return "/private/var/ngpu/firmware/sdx55m/hyp.mbn";
+    case 34u: return "/private/var/ngpu/firmware/sdx55m/devcfg.mbn";
+    case 35u: return "/private/var/ngpu/firmware/sdx55m/xbl_cfg.elf";
+    case 36u: return "/private/var/ngpu/firmware/sdx55m/sec.elf";
+    case 37u: return "/private/var/ngpu/firmware/sdx55m/modemr.jsn";
+    default:  return nullptr;
+    }
+}
+
+struct BbSaharaVfsCtx {
+    vnode_t vp;
+    uint32_t image_id;
+    uint64_t file_size;
+    bool open;
+};
+
+static void bb_sahara_vfs_close(BbSaharaVfsCtx *vctx)
+{
+    if (vctx && vctx->open && vctx->vp != NULLVP) {
+        (void)vnode_put(vctx->vp);
+    }
+    if (vctx) {
+        vctx->vp = NULLVP;
+        vctx->image_id = 0u;
+        vctx->file_size = 0u;
+        vctx->open = false;
+    }
+}
+
+static int bb_sahara_vfs_read(void *ctx, uint32_t image_id, uint64_t offset, void *buf, size_t len)
+{
+    auto *vctx = static_cast<BbSaharaVfsCtx *>(ctx);
+    if (!vctx || !buf || len == 0u) return SDX55_ERR_PARAM;
+
+    vfs_context_t vfs = vfs_context_current();
+    if (!vfs) return SDX55_ERR_STATE;
+
+    if (!vctx->open || vctx->image_id != image_id) {
+        bb_sahara_vfs_close(vctx);
+        const char *path = bb_sahara_image_path(image_id);
+        if (!path) {
+            IOLog("enuma bb: sahara unmapped image_id=%u\n", image_id);
+            return SDX55_ERR_IO;
+        }
+        vnode_t vp = NULLVP;
+        errno_t err = vnode_lookup(path, 0, &vp, vfs);
+        if (err != 0 || vp == NULLVP) {
+            IOLog("enuma bb: sahara missing image_id=%u path=%s err=%d\n", image_id, path, err);
+            return SDX55_ERR_IO;
+        }
+        if (vnode_vtype(vp) != VREG) {
+            (void)vnode_put(vp);
+            return SDX55_ERR_IO;
+        }
+        struct vnode_attr va;
+        VATTR_INIT(&va);
+        VATTR_WANTED(&va, va_data_size);
+        err = vnode_getattr(vp, &va, vfs);
+        if (err != 0 || !VATTR_IS_SUPPORTED(&va, va_data_size)) {
+            (void)vnode_put(vp);
+            return SDX55_ERR_IO;
+        }
+        vctx->vp = vp;
+        vctx->image_id = image_id;
+        vctx->file_size = va.va_data_size;
+        vctx->open = true;
+        IOLog("enuma bb: sahara streaming image_id=%u path=%s size=%llu\n",
+              image_id, path, static_cast<unsigned long long>(vctx->file_size));
+    }
+
+    if (offset > vctx->file_size || static_cast<uint64_t>(len) > vctx->file_size - offset) {
+        return SDX55_ERR_PROTO;
+    }
+
+    size_t done = 0u;
+    kauth_cred_t cred = vfs_context_ucred(vfs);
+    proc_t proc = vfs_context_proc(vfs);
+    uint8_t *dst = static_cast<uint8_t *>(buf);
+    while (done < len) {
+        size_t rem = len - done;
+        int chunk = static_cast<int>(rem > kBbVfsChunkBytes ? kBbVfsChunkBytes : rem);
+        int resid = 0;
+        int rerr = vn_rdwr(UIO_READ, vctx->vp, reinterpret_cast<caddr_t>(dst + done),
+                           chunk, static_cast<off_t>(offset + done), UIO_SYSSPACE,
+                           IO_NOAUTH, cred, &resid, proc);
+        if (rerr != 0 || resid < 0 || resid >= chunk) {
+            return SDX55_ERR_IO;
+        }
+        done += static_cast<size_t>(chunk - resid);
+    }
+    return SDX55_OK;
+}
+
+static int bb_sahara_mhi_send(void *, const void *buf, size_t len)
+{
+    for (unsigned retry = 0u; retry < 2000u; ++retry) {
+        int rc = sdx55_mhi_send_chan(&g_mhi, SDX55_MHI_CHAN_SAHARA_OUT, buf, len);
+        if (rc != SDX55_ERR_NOMEM) return rc;
+        IOSleep(1u);
+    }
+    return SDX55_ERR_TIMEOUT;
+}
+
+static int bb_run_sahara_session(void)
+{
+    int rc = sdx55_mhi_setup_sahara_rings(&g_mhi);
+    if (rc == SDX55_OK) rc = sdx55_mhi_start_channel(&g_mhi, SDX55_MHI_CHAN_SAHARA_OUT);
+    if (rc == SDX55_OK) rc = sdx55_mhi_start_channel(&g_mhi, SDX55_MHI_CHAN_SAHARA_IN);
+    if (rc != SDX55_OK) {
+        IOLog("enuma bb: Sahara channel start failed rc=%d ch=%u cc=0x%02x\n",
+              rc, g_mhi.last_cmd_chan, g_mhi.last_cmd_cc);
+        return rc;
+    }
+
+    uint8_t *scratch = static_cast<uint8_t *>(IOMallocData(kBbSaharaScratchSz));
+    if (!scratch) return SDX55_ERR_NOMEM;
+
+    BbSaharaVfsCtx vctx = { NULLVP, 0u, 0u, false };
+    unsigned idle_ticks = 0u;
+    int sahara_rc = SDX55_ERR_TIMEOUT;
+    while (idle_ticks < 6000u) { // up to 60s idle timeout
+        size_t rx_len = 0u;
+        int rx_rc = sdx55_mhi_poll_chan_rx(&g_mhi, SDX55_MHI_CHAN_SAHARA_IN, 1u,
+                                           g_bb_rx_buf, sizeof(g_bb_rx_buf), &rx_len);
+        if (rx_rc == SDX55_OK && rx_len > 0u) {
+            idle_ticks = 0u;
+            int hrc = sdx55_sahara_handle_rx_stream(&g_mhi, g_bb_rx_buf, rx_len,
+                                                    bb_sahara_vfs_read, &vctx,
+                                                    bb_sahara_mhi_send, nullptr,
+                                                    scratch, kBbSaharaScratchSz);
+            if (hrc != SDX55_OK) {
+                sahara_rc = hrc;
+                break;
+            }
+            if (g_mhi.sahara.image_done) {
+                sahara_rc = SDX55_OK;
+                break;
+            }
+        } else {
+            idle_ticks++;
+            IOSleep(10u);
+        }
+    }
+
+    bb_sahara_vfs_close(&vctx);
+    IOFreeData(scratch, kBbSaharaScratchSz);
+
+    IOLog("enuma bb: Sahara session rc=%d imgs=%u req_ids=%u bytes=%llu\n",
+          sahara_rc, g_mhi.sahara.images_completed, g_mhi.sahara.req_image_count,
+          static_cast<unsigned long long>(g_mhi.sahara.bytes_sent));
+    return sahara_rc;
 }
 
 static int bb_init_ram_rmtfs(void)
@@ -668,13 +898,65 @@ static void baseband_worker(void *, wait_result_t)
         return;
     }
 
-    rc = sdx55_mhi_power_up(&g_mhi);
+    if (g_mhi.exec_env == SDX55_MHI_EE_PBL) {
+        uint8_t *sbl_buf = nullptr;
+        size_t sbl_len = 0u;
+        rc = bb_vfs_load_small_file("/private/var/ngpu/firmware/sdx55m/sbl1.mbn",
+                                    &sbl_buf, &sbl_len, kBbChunkBytes);
+        if (rc != SDX55_OK) {
+            enuma_baseband_diag[1] = static_cast<uint32_t>(rc);
+            IOLog("enuma bb: failed to load /private/var/ngpu/firmware/sdx55m/sbl1.mbn rc=%d\n", rc);
+            sdx55_mhi_deinit(&g_mhi);
+            unmap_all_windows();
+            return;
+        }
+        rc = sdx55_bhi_load_image(&g_mhi, sbl_buf, sbl_len);
+        IOFreeData(sbl_buf, sbl_len);
+        enuma_baseband_diag[1] = static_cast<uint32_t>(rc);
+        enuma_baseband_diag[5] = static_cast<uint32_t>(g_mhi.exec_env);
+        if (rc != SDX55_OK) {
+            IOLog("enuma bb: BHI sbl1.mbn load failed rc=%d st=0x%08x err=0x%08x ee=%u\n",
+                  rc, g_mhi.last_bhi_status, g_mhi.last_bhi_errcode,
+                  static_cast<unsigned>(g_mhi.exec_env));
+            sdx55_mhi_deinit(&g_mhi);
+            unmap_all_windows();
+            return;
+        }
+        IOLog("enuma bb: BHI sbl1.mbn loaded (%zu B), EE=%u\n",
+              sbl_len, static_cast<unsigned>(g_mhi.exec_env));
+    }
+
+    if (g_mhi.exec_env == SDX55_MHI_EE_SBL) {
+        rc = sdx55_mhi_power_up(&g_mhi);
+        enuma_baseband_diag[1] = static_cast<uint32_t>(rc);
+        enuma_baseband_diag[5] = static_cast<uint32_t>(g_mhi.exec_env);
+        enuma_baseband_diag[6] = static_cast<uint32_t>(g_mhi.mhi_state);
+        if (rc != SDX55_OK) {
+            IOLog("enuma bb: SBL MHI power_up failed rc=%d mst=%u\n",
+                  rc, static_cast<unsigned>(g_mhi.mhi_state));
+            sdx55_mhi_deinit(&g_mhi);
+            unmap_all_windows();
+            return;
+        }
+        rc = bb_run_sahara_session();
+        if (rc != SDX55_OK) {
+            enuma_baseband_diag[1] = static_cast<uint32_t>(rc);
+            sdx55_mhi_deinit(&g_mhi);
+            unmap_all_windows();
+            return;
+        }
+        // SBL -> AMSS MHI re-entry: poll BHI_EXECENV == AMSS, then re-run sdx55_mhi_reset_and_ready().
+        rc = sdx55_mhi_reenter_amss(&g_mhi, 2000u);
+    } else {
+        rc = sdx55_mhi_power_up(&g_mhi);
+    }
     enuma_baseband_diag[1] = static_cast<uint32_t>(rc);
     enuma_baseband_diag[4] = g_mhi.mhi_ver;
     enuma_baseband_diag[5] = static_cast<uint32_t>(g_mhi.exec_env);
     enuma_baseband_diag[6] = static_cast<uint32_t>(g_mhi.mhi_state);
     if (rc != SDX55_OK) {
-        IOLog("enuma bb: sdx55_mhi_power_up failed rc=%d mst=%u\n", rc, static_cast<unsigned>(g_mhi.mhi_state));
+        IOLog("enuma bb: AMSS MHI power_up/re-entry failed rc=%d ee=%u mst=%u\n",
+              rc, static_cast<unsigned>(g_mhi.exec_env), static_cast<unsigned>(g_mhi.mhi_state));
         sdx55_mhi_deinit(&g_mhi);
         unmap_all_windows();
         return;
@@ -721,6 +1003,15 @@ static void baseband_worker(void *, wait_result_t)
 
             struct sdx55_qrtr_pkt pkt = {};
             if (sdx55_qrtr_decode(g_bb_rx_buf, rx_len, &pkt) != SDX55_OK) continue;
+
+            if (pkt.confirm_rx != 0u) {
+                size_t rtx_len = 0u;
+                if (sdx55_qrtr_encode_resume_tx(g_bb_tx_buf, sizeof(g_bb_tx_buf), &rtx_len,
+                                                ENUMA_BB_QRTR_LOCAL_NODE, pkt.src_node,
+                                                pkt.dst_node, pkt.dst_port) == SDX55_OK) {
+                    (void)sdx55_mhi_send_chan(&g_mhi, SDX55_MHI_CHAN_IPCR_OUT, g_bb_tx_buf, rtx_len);
+                }
+            }
 
             if (pkt.type == SDX55_QRTR_TYPE_NEW_SERVER ||
                 pkt.type == SDX55_QRTR_TYPE_DEL_SERVER ||

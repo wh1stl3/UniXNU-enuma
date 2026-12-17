@@ -294,6 +294,7 @@ struct sdx55_qrtr_pkt {
     uint8_t type;
     uint32_t src_node;
     uint32_t src_port;
+    uint32_t confirm_rx;
     uint32_t dst_node;
     uint32_t dst_port;
     const uint8_t *payload;
@@ -309,10 +310,14 @@ struct sdx55_qrtr_server {
     uint8_t active;
 };
 
+#define SDX55_SAHARA_MAX_LOGGED_IMAGES 16u
 struct sdx55_sahara_state {
     uint32_t mode;
     uint32_t active_image;
-    uint32_t bytes_sent;
+    uint64_t bytes_sent;
+    uint32_t req_image_ids[SDX55_SAHARA_MAX_LOGGED_IMAGES];
+    uint32_t req_image_count;
+    uint32_t images_completed;
     int hello_done;
     int image_done;
     int cmd_ready;
@@ -320,6 +325,8 @@ struct sdx55_sahara_state {
 };
 
 typedef int (*sdx55_sahara_image_fn)(void *ctx, uint32_t image_id, const uint8_t **out_data, size_t *out_size);
+typedef int (*sdx55_sahara_read_fn)(void *ctx, uint32_t image_id, uint64_t offset, void *buf, size_t len);
+typedef int (*sdx55_sahara_send_fn)(void *ctx, const void *buf, size_t len);
 typedef int (*sdx55_qmap_ip_fn)(void *ctx, uint32_t mux_id, const uint8_t *ip_pkt, uint32_t ip_len, uint32_t ip_version);
 
 struct sdx55_mhi_modem {
@@ -349,6 +356,8 @@ struct sdx55_mhi_modem {
     uint32_t last_er0_dw1;
     uint32_t last_cmd_chan;
     uint32_t last_cmd_cc;
+    uint32_t last_bhi_status;
+    uint32_t last_bhi_errcode;
     uint32_t rx_packets;
     uint32_t tx_packets;
     uint32_t qmap_rx_packets;
@@ -360,13 +369,23 @@ int sdx55_mhi_init(struct sdx55_mhi_modem *dev, const struct sdx55_bus_ops *ops,
 void sdx55_mhi_deinit(struct sdx55_mhi_modem *dev);
 int sdx55_mhi_reset_and_ready(struct sdx55_mhi_modem *dev);
 int sdx55_mhi_power_up(struct sdx55_mhi_modem *dev);
+int sdx55_mhi_wait_exec_env(struct sdx55_mhi_modem *dev, enum sdx55_mhi_ee target_ee,
+                            unsigned timeout_polls);
+int sdx55_mhi_reenter_amss(struct sdx55_mhi_modem *dev, unsigned timeout_polls);
 int sdx55_mhi_is_syserr(const struct sdx55_mhi_modem *dev);
 int sdx55_bhi_load_image(struct sdx55_mhi_modem *dev, const void *image, size_t size);
+int sdx55_sahara_handle_rx_stream(struct sdx55_mhi_modem *dev, const uint8_t *rx_buf, size_t rx_len,
+                                  sdx55_sahara_read_fn read_image, void *read_ctx,
+                                  sdx55_sahara_send_fn send_chunk, void *send_ctx,
+                                  uint8_t *tx_scratch, size_t tx_cap);
 int sdx55_sahara_handle_rx(struct sdx55_mhi_modem *dev, const uint8_t *rx_buf, size_t rx_len,
                            sdx55_sahara_image_fn get_image, void *image_ctx,
                            uint8_t *tx_out, size_t tx_cap, size_t *tx_len);
 
 // MHI channels (Sahara, IPCR, IP_HW0).
+int sdx55_mhi_setup_channel_pair_ex(struct sdx55_mhi_modem *dev, uint32_t out_chan, uint32_t in_chan,
+                                    uint32_t out_er, uint32_t in_er, size_t nelem,
+                                    size_t tx_buf_size, size_t rx_buf_size);
 int sdx55_mhi_setup_channel_pair(struct sdx55_mhi_modem *dev, uint32_t out_chan, uint32_t in_chan,
                                  uint32_t out_er, uint32_t in_er, size_t nelem, size_t rx_buf_size);
 int sdx55_mhi_setup_sahara_rings(struct sdx55_mhi_modem *dev);
@@ -387,6 +406,9 @@ int sdx55_qrtr_encode_del_client(uint8_t *out, size_t cap, size_t *out_len,
                                  uint32_t local_node, uint32_t local_port);
 int sdx55_qrtr_encode_new_lookup(uint8_t *out, size_t cap, size_t *out_len,
                                  uint32_t local_node, uint32_t service, uint32_t version_instance);
+int sdx55_qrtr_encode_resume_tx(uint8_t *out, size_t cap, size_t *out_len,
+                                uint32_t local_node, uint32_t remote_node,
+                                uint32_t dst_node, uint32_t dst_port);
 int sdx55_qrtr_decode(const uint8_t *pkt, size_t len, struct sdx55_qrtr_pkt *out);
 int sdx55_qrtr_ctrl_process(struct sdx55_mhi_modem *dev, const struct sdx55_qrtr_pkt *pkt,
                             uint32_t *out_event_type, struct sdx55_qrtr_server *out_srv);
