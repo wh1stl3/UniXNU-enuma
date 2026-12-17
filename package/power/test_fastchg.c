@@ -935,6 +935,50 @@ static void test_hotplug_pc_usb_to_cuktech10_transition(void)
     printf("PASS: test_hotplug_pc_usb_to_cuktech10_transition\n");
 }
 
+static void test_pc_usb_buck_icl_decoupling(void)
+{
+    uint32_t icl = 0u, fcc = 0u;
+
+    // 1. PC USB (usb_st=5) + BC1.2 CDP (0x04) -> PPS strictly blocked, Buck ICL = 1500 mA / FCC = 2000 mA
+    assert(enuma_is_pc_usb_host(5u, 1u, 0x04u, 0u) == 1);
+    enuma_compute_pc_usb_buck_limits(1u, 0x04u, 0u, 0u, 0u, 0u, &icl, &fcc);
+    assert(icl == 1500u && fcc == 2000u);
+
+    // 2. PC USB (usb_st=5) + Type-C Rp 1.5A or Rp 3.0A -> PPS strictly blocked, Buck ICL = 1500 mA / FCC = 2000 mA
+    assert(enuma_is_pc_usb_host(5u, 1u, 0x01u, 1u) == 1);
+    enuma_compute_pc_usb_buck_limits(1u, 0x01u, 1u, 0u, 0u, 0u, &icl, &fcc);
+    assert(icl == 1500u && fcc == 2000u);
+    enuma_compute_pc_usb_buck_limits(1u, 0x01u, 0u, 1u, 0u, 0u, &icl, &fcc);
+    assert(icl == 1500u && fcc == 2000u);
+
+    // 3. PC USB (usb_st=5) + pure SDP (0x01) without boot-arg override -> default 500 mA / 1500 mA
+    enuma_compute_pc_usb_buck_limits(1u, 0x01u, 0u, 0u, 0u, 0u, &icl, &fcc);
+    assert(icl == 500u && fcc == 1500u);
+
+    // 4. PC USB + pure SDP with explicit enuma-usb-pc-icl-ma=1500 (or >1500 clamped to 1500 mA)
+    enuma_compute_pc_usb_buck_limits(1u, 0x01u, 0u, 0u, 1u, 1500u, &icl, &fcc);
+    assert(icl == 1500u && fcc == 2000u);
+    enuma_compute_pc_usb_buck_limits(1u, 0x01u, 0u, 0u, 1u, 3000u, &icl, &fcc);
+    assert(icl == 1500u && fcc == 2000u);
+
+    // 5. Verify PPS safety gate STILL strictly refuses PC USB + CDP
+    struct enuma_pps_gate_input g;
+    memset(&g, 0, sizeof(g));
+    g.ext_connected = 1u;
+    g.pc_usb_host = (uint8_t)enuma_is_pc_usb_host(5u, 1u, 0x04u, 1u);
+    g.pps_cap_valid = 1u;
+    g.both_packs_ok = 1u;
+    g.soc_pct = 50u;
+    g.min_temp_c = 25;
+    g.max_temp_c = 28;
+    g.max_volt_mv = 3950u;
+    g.volt_diff_mv = 10u;
+    assert(g.pc_usb_host == 1u);
+    assert(enuma_pps_check_safety_gate(&g) == 0);
+
+    printf("PASS: test_pc_usb_buck_icl_decoupling\n");
+}
+
 int main(void)
 {
     test_bq25970_init_adc_and_faults();
@@ -948,6 +992,7 @@ int main(void)
     test_full_stop_100pct_and_optional_80pct();
     test_pc_usb_zero_regression_guard();
     test_hotplug_pc_usb_to_cuktech10_transition();
-    printf("ALL 11 FASTCHG TIER3 UNIT TESTS PASSED\n");
+    test_pc_usb_buck_icl_decoupling();
+    printf("ALL 12 FASTCHG TIER3 UNIT TESTS PASSED\n");
     return 0;
 }

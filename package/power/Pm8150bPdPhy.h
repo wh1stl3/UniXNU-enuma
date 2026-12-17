@@ -282,6 +282,18 @@ int enuma_is_pc_usb_host(uint32_t usb_diag_state,
                          uint8_t apsd_res,
                          uint8_t typec_snk_rp_3p0a);
 
+// Decoupled PM8150B Buck ICL/FCC selection when pc_usb_host == 1 (PDPHY/PPS remain strictly forbidden):
+// - BC1.2 CDP or Type-C Rp 1.5A/3.0A -> allows up to 1500 mA ICL / 2000 mA FCC (clamped by override if set).
+// - Pure SDP -> defaults to 500 mA ICL / 1500 mA FCC unless explicit boot-arg override (max 1500 mA) is set.
+void enuma_compute_pc_usb_buck_limits(uint8_t apsd_done,
+                                      uint8_t apsd_res,
+                                      uint8_t rp_1p5a,
+                                      uint8_t rp_3p0a,
+                                      uint8_t has_override,
+                                      uint32_t override_icl_ma,
+                                      uint32_t *out_icl_ma,
+                                      uint32_t *out_fcc_ma);
+
 // Execute one policy tick, enforcing all safety hard-guards on every call.
 int enuma_pps_pm_step(struct enuma_pps_pm *pm,
                       const struct enuma_pps_pm_input *in,

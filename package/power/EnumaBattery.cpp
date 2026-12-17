@@ -72,6 +72,8 @@ struct enuma_batt_full_diag {
     uint32_t pump_slave_ready;
     uint32_t pdphy_enabled;
     uint32_t pps_valid;
+    uint32_t aicl_cfg;
+    uint32_t pc_icl_override_ma;
 };
 
 static struct enuma_batt_full_diag g_enuma_batt_full_diag = {};
@@ -198,6 +200,7 @@ static uint32_t batt_uptime_ms()
 #define PMIC_USBIN_MODE_CHG_BIT     (1u << 0)
 #define PMIC_USBIN_ICL_CFG          0x70u  // 50 mA/LSB
 #define PMIC_USBIN_AICL_OPTIONS_CFG 0x80u
+#define PMIC_USBIN_AICL_EN_BIT      (1u << 2)
 #define PMIC_USBIN_SUSP_ON_COLLAPSE (1u << 7)
 #define PMIC_MISC_WDOG_PET_CMD        0x43u
 #define PMIC_MISC_WD_CFG              0x51u
@@ -357,6 +360,8 @@ private:
     volatile bool m_fastchgExited = false;
     uint32_t m_ppsEnabled = 1u;
     uint32_t m_chargeLimitPct = 100u;
+    bool m_hasPcIclOverride = false;
+    uint32_t m_pcIclOverrideMa = 0u;
     bool m_pumpMasterReady = false;
     bool m_pumpSlaveReady = false;
     bool m_ppsPmReady = false;
@@ -1413,9 +1418,13 @@ void EnumaBattery::updateFastCharging(bool ext, const struct usbin_spmi_sample &
     uint32_t target_fcc_ma = 1500u;
     // Per USB Type-C spec & Qualcomm smb5-lib.c, Type-C CC Rp (3.0A / 1.5A) takes precedence
     // over BC1.2 SDP for pure chargers/power banks (like Cuktech 10), unless connected to a PC USB host.
+    // On a PC USB host, PDPHY/PPS remain strictly forbidden, while Buck ICL is decoupled:
+    // CDP or Type-C Rp >= 1.5A (or explicit enuma-usb-pc-icl-ma boot-arg) allows up to 1500 mA.
     if (pc_usb_host) {
-        target_icl_ma = 500u;
-        target_fcc_ma = 1500u;
+        enuma_compute_pc_usb_buck_limits(apsd_done ? 1u : 0u, apsd_res,
+                                         rp_1p5a ? 1u : 0u, rp_3p0a ? 1u : 0u,
+                                         m_hasPcIclOverride ? 1u : 0u, m_pcIclOverrideMa,
+                                         &target_icl_ma, &target_fcc_ma);
     } else if (apsd_done && is_hvdcp) {
         target_icl_ma = 1800u;
         target_fcc_ma = 3000u;
@@ -1470,7 +1479,8 @@ void EnumaBattery::updateFastCharging(bool ext, const struct usbin_spmi_sample &
                                PMIC_USBIN_HVDCP_EN_BIT | PMIC_USBIN_AUTO_SRC_DET_BIT | PMIC_USBIN_HVDCP_AUTO_BIT,
                                hvdcp_val);
         ok = ok && spmiRmwByte(m_usbinApid, m_usbinChnl.va, PMIC_USBIN_AICL_OPTIONS_CFG,
-                               PMIC_USBIN_SUSP_ON_COLLAPSE, 0u);
+                               PMIC_USBIN_SUSP_ON_COLLAPSE | PMIC_USBIN_AICL_EN_BIT,
+                               PMIC_USBIN_AICL_EN_BIT);
         ok = ok && spmiRmwByte(m_usbinApid, m_usbinChnl.va, PMIC_USBIN_LOAD_CFG,
                                PMIC_USBIN_ICL_OVRD_APSD, PMIC_USBIN_ICL_OVRD_APSD);
         ok = ok && spmiRmwByte(m_usbinApid, m_usbinChnl.va, PMIC_USBIN_ICL_OPTIONS,
@@ -1680,9 +1690,11 @@ void EnumaBattery::updateFastCharging(bool ext, const struct usbin_spmi_sample &
     {
         uint8_t icl_rb = 0u;
         uint8_t icl_ovrd_rb = 0u;
+        uint8_t aicl_cfg_rb = 0u;
         if (m_usbinApid >= 0) {
             (void)spmiReadByte(m_usbinApid, PMIC_USBIN_ICL_CFG, &icl_rb);
             (void)spmiReadByte(m_usbinApid, PMIC_USBIN_CMD_ICL_OVERRIDE, &icl_ovrd_rb);
+            (void)spmiReadByte(m_usbinApid, PMIC_USBIN_AICL_OPTIONS_CFG, &aicl_cfg_rb);
         }
         enuma_batt_diag[0] = (static_cast<uint32_t>(max_temp_c & 0xFFFF) << 16) | (max_volt_mv & 0xFFFFu);
         enuma_batt_diag[1] = target_icl_ma;
@@ -1719,6 +1731,8 @@ void EnumaBattery::updateFastCharging(bool ext, const struct usbin_spmi_sample &
         g_enuma_batt_full_diag.pump_slave_ready = m_pumpSlaveReady ? 1u : 0u;
         g_enuma_batt_full_diag.pdphy_enabled = m_pdphyEnabled ? 1u : 0u;
         g_enuma_batt_full_diag.pps_valid = m_pdPe.pps_cap.valid ? 1u : 0u;
+        g_enuma_batt_full_diag.aicl_cfg = aicl_cfg_rb;
+        g_enuma_batt_full_diag.pc_icl_override_ma = m_hasPcIclOverride ? m_pcIclOverrideMa : 0u;
     }
     if (out_icl_ma) *out_icl_ma = adapter_icl_ma;
     if (out_volt_mv) *out_volt_mv = adapter_volt_mv;
@@ -2131,6 +2145,11 @@ bool EnumaBattery::start(IOService *provider)
     PE_parse_boot_argn("enuma-chg-limit", &m_chargeLimitPct, sizeof(m_chargeLimitPct));
     if (m_chargeLimitPct < 50u || m_chargeLimitPct > 100u)
         m_chargeLimitPct = 100u;
+    uint32_t pc_icl_arg = 0u;
+    if (PE_parse_boot_argn("enuma-usb-pc-icl-ma", &pc_icl_arg, sizeof(pc_icl_arg))) {
+        m_hasPcIclOverride = true;
+        m_pcIclOverrideMa = (pc_icl_arg > 1500u) ? 1500u : pc_icl_arg;
+    }
 
     m_fastchgLock = IOLockAlloc();
     m_spmiLock = IOLockAlloc();

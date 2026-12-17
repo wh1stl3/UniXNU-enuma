@@ -170,6 +170,8 @@ struct enuma_batt_full_diag {
     uint32_t pump_slave_ready;
     uint32_t pdphy_enabled;
     uint32_t pps_valid;
+    uint32_t aicl_cfg;
+    uint32_t pc_icl_override_ma;
 };
 
 extern "C" {
@@ -2199,9 +2201,9 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
                      d.fg_fail_streak);
             tx_enqueue_str(c, line);
             snprintf(line, sizeof(line),
-                     "BATT_SMB5 usbin_rt=0x%02x snk=0x%02x misc=0x%02x apsd_sts=0x%02x apsd_res=0x%02x chgr=0x%02x icl=%u rb=%u ovrd=0x%02x fcc=%u fv=%u\r\n",
+                     "BATT_SMB5 usbin_rt=0x%02x snk=0x%02x misc=0x%02x apsd_sts=0x%02x apsd_res=0x%02x chgr=0x%02x icl=%u rb=%u ovrd=0x%02x aicl=0x%02x pc_ovr=%u fcc=%u fv=%u\r\n",
                      d.usbin_rt, d.snk, d.misc, d.apsd_sts, d.apsd_res, d.chgr_sts,
-                     d.icl_tgt_ma, d.icl_rb_ma, d.icl_ovrd_reg, d.fcc_ma, d.fv_mv);
+                     d.icl_tgt_ma, d.icl_rb_ma, d.icl_ovrd_reg, d.aicl_cfg, d.pc_icl_override_ma, d.fcc_ma, d.fv_mv);
             tx_enqueue_str(c, line);
             uint32_t p0 = 0u, p1 = 0u, p2 = 0u, p3 = 0u;
             if (&enuma_pps_diag != nullptr) {

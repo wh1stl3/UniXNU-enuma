@@ -536,6 +536,37 @@ int enuma_is_pc_usb_host(uint32_t usb_diag_state,
     return 0;
 }
 
+void enuma_compute_pc_usb_buck_limits(uint8_t apsd_done,
+                                      uint8_t apsd_res,
+                                      uint8_t rp_1p5a,
+                                      uint8_t rp_3p0a,
+                                      uint8_t has_override,
+                                      uint32_t override_icl_ma,
+                                      uint32_t *out_icl_ma,
+                                      uint32_t *out_fcc_ma)
+{
+    const uint32_t kMaxPcIclMa = 1500u;
+    const uint8_t is_cdp = (apsd_done && ((apsd_res & 0x04u) != 0u)) ? 1u : 0u;
+    uint32_t icl_ma = 500u;
+    uint32_t fcc_ma = 1500u;
+
+    if (is_cdp || rp_1p5a || rp_3p0a) {
+        icl_ma = kMaxPcIclMa;
+        if (has_override && override_icl_ma > 0u) {
+            icl_ma = (override_icl_ma > kMaxPcIclMa) ? kMaxPcIclMa
+                   : ((override_icl_ma < 500u) ? 500u : override_icl_ma);
+        }
+        fcc_ma = (icl_ma >= 1000u) ? 2000u : 1500u;
+    } else if (has_override && override_icl_ma > 0u) {
+        icl_ma = (override_icl_ma > kMaxPcIclMa) ? kMaxPcIclMa
+               : ((override_icl_ma < 500u) ? 500u : override_icl_ma);
+        fcc_ma = (icl_ma >= 1000u) ? 2000u : 1500u;
+    }
+
+    if (out_icl_ma) *out_icl_ma = icl_ma;
+    if (out_fcc_ma) *out_fcc_ma = fcc_ma;
+}
+
 int enuma_pps_pm_step(struct enuma_pps_pm *pm,
                       const struct enuma_pps_pm_input *in,
                       struct enuma_pps_pm_output *out)

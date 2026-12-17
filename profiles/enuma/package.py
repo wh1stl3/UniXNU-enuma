@@ -53,7 +53,7 @@ KERNEL_ARGS = (
     "sheng-aks=1", "amfi_get_out_of_my_way=1", "sheng-disable-watchdogd=1", "sheng-lite=1", "-no_corpses",
     "sheng-no-lc=1", "enuma-cpufreq=2",
     "sheng-staged-apps=1", "sheng-touch-hid=1", "dk=0", "sheng-smp=1", "smp=1", "armcpu-diagnostics=1",
-    "armcpu-self-ipi=1", "boot-progress=2", "enuma-live-banner=1", "enuma-gpu=1", "enuma-usb-cdc=1", "enuma-wifi=1",
+    "armcpu-self-ipi=1", "boot-progress=2", "enuma-live-banner=1", "enuma-gpu=1", "enuma-usb-cdc=1", "enuma-usb-pc-icl-ma=1500", "enuma-wifi=1",
     "enuma-baseband=1", "enuma-camera=1", "enuma-ioa2=0", "sheng-data-persist=2", "sheng-data-auto-init=1",
 )
 PERF_OMIT_KERNEL_ARGS = frozenset({
