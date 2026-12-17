@@ -1482,12 +1482,11 @@ extern "C" void enuma_wifi_net_set_power_cb(void (*cb)(void *ctx, int on), void 
 extern "C" void enuma_wifi_net_update_scan_results(const struct qca6390_bss_entry *entries, uint32_t count)
 {
     state_lock();
-    uint32_t n = 0u;
     if (entries && count > 0u) {
-        n = (count > QCA6390_SCAN_CACHE_MAX) ? QCA6390_SCAN_CACHE_MAX : count;
+        uint32_t n = (count > QCA6390_SCAN_CACHE_MAX) ? QCA6390_SCAN_CACHE_MAX : count;
         memcpy(gScanResults, entries, static_cast<size_t>(n) * sizeof(gScanResults[0]));
+        gScanResultCount = n;
     }
-    gScanResultCount = n;
     gScanResultCursor = 0u;
     if (gState == APPLE80211_S_SCAN) {
         gState = gLink ? APPLE80211_S_RUN : APPLE80211_S_INIT;

@@ -710,7 +710,21 @@ int qca6390_pci_check_link_alive(struct qca6390_wifi *dev) {
     if (validate_dev(dev) != QCA6390_OK) return 0;
     uint32_t st = bar0_rd32(dev, dev->mhi_base + MHI_STATUS_OFF);
     if (st == 0xFFFFFFFFu) {
-        return 0;
+        // QCA6390 firmware can autonomously enter MHI M2 where MHISTATUS reads 0xFFFFFFFF
+        // while PCIe config space stays alive. Assert SOC_WAKE + MHI WAKE_DB and poll up to 5 ms.
+        bar0_wr32(dev, QCA6390_PCIE_SOC_WAKE_REG, 1u);
+        mhi_assert_dev_wake(dev);
+        for (unsigned i = 0u; i < 5u; ++i) {
+            delay_ms(dev, 1u);
+            st = bar0_rd32(dev, dev->mhi_base + MHI_STATUS_OFF);
+            if (st != 0xFFFFFFFFu) {
+                dev->remap_window_base = 0u;
+                break;
+            }
+        }
+        if (st == 0xFFFFFFFFu) {
+            return 0;
+        }
     }
     if ((st & MHI_STATUS_SYSERR_MASK) != 0u) {
         dev->mhi_state = MHI_STATE_SYS_ERR;
@@ -2472,11 +2486,11 @@ int qca6390_wmi_tlv_encode_start_scan(uint8_t *buf, size_t cap, size_t *out_len,
     put_le32(buf + pos + 8u, vdev_id);
     put_le32(buf + pos + 12u, 1u);         // scan_priority = LOW
     put_le32(buf + pos + 16u, 0xFFFFu);    // notify_scan_events
-    put_le32(buf + pos + 20u, 40u);        // dwell_time_active (ms)
-    put_le32(buf + pos + 24u, 110u);       // dwell_time_passive (ms)
-    put_le32(buf + pos + 28u, 50u);        // min_rest_time (ms)
-    put_le32(buf + pos + 32u, 500u);       // max_rest_time (ms)
-    put_le32(buf + pos + 48u, 20000u);     // max_scan_time (ms)
+    put_le32(buf + pos + 20u, 25u);        // dwell_time_active (ms) - fast scan
+    put_le32(buf + pos + 24u, 60u);        // dwell_time_passive (ms)
+    put_le32(buf + pos + 28u, 20u);        // min_rest_time (ms)
+    put_le32(buf + pos + 32u, 100u);       // max_rest_time (ms)
+    put_le32(buf + pos + 48u, 6000u);      // max_scan_time (ms)
     put_le32(buf + pos + 52u, 5u);         // probe_delay (ms)
     // WMI_SCAN_ADD_BCAST_PROBE_REQ | ADD_CCK_RATES | ADD_OFDM_RATES | CHAN_STAT_EVENT | FILTER_PROBE_REQ (0x3E)
     put_le32(buf + pos + 56u, 0x1Eu | WMI_SCAN_FILTER_PROBE_REQ); // scan_ctrl_flags = 0x3E

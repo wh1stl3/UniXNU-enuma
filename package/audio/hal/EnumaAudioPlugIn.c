@@ -423,7 +423,9 @@ enum {
 
 // IO Operations
 enum {
-    kAudioServerPlugInIOOperationWriteMix = FOURCC('m','i','x',' '),
+    // Apple CoreAudio AudioServerPlugIn.h: kAudioServerPlugInIOOperationWriteMix = 'rite'
+    // ('mix ' is ProcessMix, NOT WriteMix — using 'mix ' caused audiomxd to skip DoIOOperation!)
+    kAudioServerPlugInIOOperationWriteMix = FOURCC('r','i','t','e'),
 };
 
 // ---------------------------------------------------------------------------
