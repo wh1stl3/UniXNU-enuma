@@ -32,7 +32,8 @@ enum enuma_autotest_key {
     ENUMA_KEY_NONE    = 0,
     ENUMA_KEY_POWER   = 1,
     ENUMA_KEY_VOLUP   = 2,
-    ENUMA_KEY_VOLDOWN = 3
+    ENUMA_KEY_VOLDOWN = 3,
+    ENUMA_KEY_HOME    = 4
 };
 
 struct enuma_autotest_tap {

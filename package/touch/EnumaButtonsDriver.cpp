@@ -29,7 +29,8 @@
 #define ENUMA_PPID_VOL_UP       0x0C5u
 #define PMIC_INT_RT_STS         0x10u
 
-// NativeHidInput Report 2 bitmask (bits 1..3 pass through & 0xe):
+// NativeHidInput Report 2 bitmask: bit0=Home, bits 1..3=Power/Vol+/Vol-:
+#define HID_BTN_HOME            (1u << 0)
 #define HID_BTN_POWER           (1u << 1)
 #define HID_BTN_VOL_UP          (1u << 2)
 #define HID_BTN_VOL_DOWN        (1u << 3)
@@ -66,6 +67,7 @@ extern "C" int enuma_buttons_inject_key(int key, int down)
     if (key == 1) bit = HID_BTN_POWER;
     else if (key == 2) bit = HID_BTN_VOL_UP;
     else if (key == 3) bit = HID_BTN_VOL_DOWN;
+    else if (key == 4) bit = HID_BTN_HOME;
     else return -1;
 
     if (down)

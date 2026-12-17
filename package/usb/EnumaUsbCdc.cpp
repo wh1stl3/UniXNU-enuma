@@ -56,6 +56,8 @@ extern "C" volatile uint32_t enuma_audio_diag[8] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_audio_hal_diag[6] __attribute__((weak_import));
 extern "C" int enuma_audio_retry_lpass(void) __attribute__((weak_import));
 extern "C" int enuma_audio_play_test_tone(uint32_t freq_hz, uint32_t duration_ms) __attribute__((weak_import));
+extern "C" int enuma_audio_test_amp_power(int enable) __attribute__((weak_import));
+extern "C" int enuma_audio_test_pcm_only(uint32_t freq_hz, uint32_t duration_ms, uint32_t *out_done) __attribute__((weak_import));
 extern "C" void enuma_audio_get_pil_diag(uint32_t out_pil[4]) __attribute__((weak_import));
 extern "C" void enuma_audio_get_apr_diag(uint32_t out_apr[6]) __attribute__((weak_import));
 extern "C" void enuma_audio_get_glink_diag(uint32_t out_glink[11]) __attribute__((weak_import));
@@ -1752,6 +1754,27 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
             tx_enqueue_str(c, "AUDIO_TONE not linked\r\n");
         }
         tx_enqueue_str(c, "=== END AUDIO-TONE ===\r\n");
+    } else if (strcmp(cmd, "audio-pcm-only") == 0) {
+        char line[96];
+        if (&enuma_audio_test_pcm_only) {
+            uint32_t done = 0u;
+            const int rc = enuma_audio_test_pcm_only(440u, 200u, &done);
+            snprintf(line, sizeof(line), "AUDIO_PCM_ONLY rc=%d done=%u\r\n", rc, done);
+            tx_enqueue_str(c, line);
+        } else {
+            tx_enqueue_str(c, "AUDIO_PCM_ONLY not linked\r\n");
+        }
+        tx_enqueue_str(c, "=== END AUDIO-PCM-ONLY ===\r\n");
+    } else if (strcmp(cmd, "audio-amp-on") == 0) {
+        char line[96];
+        if (&enuma_audio_test_amp_power) {
+            const int rc = enuma_audio_test_amp_power(1);
+            snprintf(line, sizeof(line), "AUDIO_AMP_ON rc=%d\r\n", rc);
+            tx_enqueue_str(c, line);
+        } else {
+            tx_enqueue_str(c, "AUDIO_AMP_ON not linked\r\n");
+        }
+        tx_enqueue_str(c, "=== END AUDIO-AMP-ON ===\r\n");
     } else if (strncmp(cmd, "fw-open ", 8u) == 0) {
         handle_fw_open(c, cmd + 8);
     } else if (strncmp(cmd, "fw-hex ", 7u) == 0) {

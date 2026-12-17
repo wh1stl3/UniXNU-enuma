@@ -233,7 +233,7 @@ static void test_key_parsing(void)
 
     assert(enuma_autotest_parse_key(NULL) == ENUMA_KEY_NONE);
     assert(enuma_autotest_parse_key("") == ENUMA_KEY_NONE);
-    assert(enuma_autotest_parse_key("home") == ENUMA_KEY_NONE);
+    assert(enuma_autotest_parse_key("home") == ENUMA_KEY_HOME);
     assert(enuma_autotest_parse_key("power2") == ENUMA_KEY_NONE);
     assert(enuma_autotest_parse_key("vol") == ENUMA_KEY_NONE);
 }

@@ -927,6 +927,8 @@ public:
     int applyMute(bool mute);
     void setIoActive(bool active);
     int playTestTone(uint32_t freq_hz, uint32_t duration_ms);
+    int testAmpPower(bool enable);
+    int testPcmOnly(uint32_t freq_hz, uint32_t duration_ms, uint32_t *out_done);
     int tryBringupLpass();
     void submitStereoPcm(const int16_t *stereo_in, uint32_t frames);
     void fillAprDiag(uint32_t out_apr[6]) const;
@@ -1554,6 +1556,62 @@ int EnumaAudioDriver::playTestTone(uint32_t freq_hz, uint32_t duration_ms)
     return rc;
 }
 
+int EnumaAudioDriver::testAmpPower(bool enable)
+{
+    if (!m_lock) return LPASS_ERR_PARAM;
+    IOLockLock(m_lock);
+    int rc = cs35l41_array_set_power(m_amps, enable ? 1 : 0);
+    enuma_audio_diag[2] = static_cast<uint32_t>(rc);
+    if (rc == CS35L41_OK) {
+        m_ampsPowered = enable;
+        if (enable) (void)cs35l41_array_set_mute(m_amps, 0);
+    }
+    IOLockUnlock(m_lock);
+    return rc;
+}
+
+int EnumaAudioDriver::testPcmOnly(uint32_t freq_hz, uint32_t duration_ms, uint32_t *out_done)
+{
+    if (out_done) *out_done = 0u;
+    if (!m_lock || freq_hz == 0u || duration_ms == 0u) return LPASS_ERR_PARAM;
+    IOLockLock(m_lock);
+    const uint16_t activeCh = (m_lpass.active_channels >= 2u) ? m_lpass.active_channels : ENUMA_AUDIO_CHANNELS;
+    const size_t chunkBytes = ENUMA_AUDIO_TONE_FRAMES * activeCh * sizeof(int16_t);
+    const size_t needBytes = (chunkBytes > kPcmDmaBytes) ? chunkBytes : kPcmDmaBytes;
+    if (!ensurePcmDmaBuffer(needBytes)) {
+        IOLockUnlock(m_lock);
+        return LPASS_ERR_NOMEM;
+    }
+    int16_t *pcmVa = static_cast<int16_t *>(m_pcmBuf->getBytesNoCopy());
+    uint64_t pcmPhys = m_lpass.pcm_dma_phys;
+    int rc = enuma_audio_generate_test_tone_s16(pcmVa, ENUMA_AUDIO_TONE_FRAMES, activeCh,
+                                                ENUMA_AUDIO_SAMPLE_RATE, freq_hz, 8192);
+    if (rc == LPASS_OK) clean_dcache_range(pcmVa, chunkBytes);
+    const uint32_t start_done = m_lpass.frames_completed;
+    if (rc == LPASS_OK && m_lpass.state == LPASS_STATE_ASM_RUNNING && m_lpass.mem_map_handle != 0u) {
+        uint32_t chunks = (duration_ms + 19u) / 20u;
+        for (uint32_t i = 0; i < chunks; ++i) {
+            uint32_t prev_done = m_lpass.frames_completed;
+            rc = sm8250_lpass_audio_submit_pcm(&m_lpass, pcmPhys, static_cast<uint32_t>(chunkBytes));
+            if (rc != LPASS_OK) break;
+            for (unsigned w = 0; w < 50u && m_lpass.frames_completed == prev_done; ++w) {
+                drainGlinkResponses(8u);
+                if (m_lpass.frames_completed != prev_done) break;
+                IOLockUnlock(m_lock);
+                IOSleep(2u);
+                IOLockLock(m_lock);
+            }
+        }
+    } else if (rc == LPASS_OK) {
+        rc = LPASS_ERR_STATE;
+    }
+    if (out_done) *out_done = m_lpass.frames_completed - start_done;
+    enuma_audio_diag[4] = static_cast<uint32_t>(rc);
+    enuma_audio_diag[7] = m_lpass.apr_tx_count;
+    IOLockUnlock(m_lock);
+    return rc;
+}
+
 void EnumaAudioDriver::fillAprDiag(uint32_t out_apr[6]) const
 {
     out_apr[0] = m_lpass.apr_rx_count;
@@ -1845,6 +1903,18 @@ extern "C" int enuma_audio_set_mute(int mute)
 extern "C" int enuma_audio_play_test_tone(uint32_t freq_hz, uint32_t duration_ms)
 {
     return g_enumaAudioInstance ? g_enumaAudioInstance->playTestTone(freq_hz, duration_ms) : -19;
+}
+
+extern "C" int enuma_audio_test_amp_power(int enable)
+{
+    if (!g_enumaAudioInstance) return -19;
+    return g_enumaAudioInstance->testAmpPower(enable != 0);
+}
+
+extern "C" int enuma_audio_test_pcm_only(uint32_t freq_hz, uint32_t duration_ms, uint32_t *out_done)
+{
+    if (!g_enumaAudioInstance) return -19;
+    return g_enumaAudioInstance->testPcmOnly(freq_hz, duration_ms, out_done);
 }
 
 extern "C" int enuma_audio_retry_lpass(void)

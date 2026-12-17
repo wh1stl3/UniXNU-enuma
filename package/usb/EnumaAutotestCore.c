@@ -126,6 +126,9 @@ int enuma_autotest_parse_key(const char *name)
         streq_nocase(name, "volume_down") || streq_nocase(name, "volumedown")) {
         return ENUMA_KEY_VOLDOWN;
     }
+    if (streq_nocase(name, "home") || streq_nocase(name, "menu")) {
+        return ENUMA_KEY_HOME;
+    }
     return ENUMA_KEY_NONE;
 }
 
@@ -151,7 +154,8 @@ static const char *const k_allowed_prefixes[] = {
 static const char *const k_ls_extra_prefixes[] = {
     "/private/var/staged_system_apps",
     "/private/var/containers/Bundle/Application",
-    "/private/var/db"
+    "/private/var/db",
+    "/Applications"
 };
 
 static int path_syntax_valid(const char *path)
