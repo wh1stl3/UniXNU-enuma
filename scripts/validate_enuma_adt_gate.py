@@ -10,6 +10,12 @@ Enforces three invariants before a flashable payload/bootimg can be produced:
      so DarwinBoot's AllocateWindow fits inside enuma's 3 GiB contiguous bank
      (`0xC0000000..0x180000000`).
   3. WLAN hardware node: `/arm-io/wlan` MUST exist in the generated ADT.
+  4. TrustCache binary integrity (`ValidTrustCaches`, byte-identical to `DarwinBoot.c`):
+     module count, 4-byte aligned bounds, v2 header, entry count, hash_type (1..4),
+     and strictly sorted 20-byte CDHashes, plus ADT `/chosen/memory-map/TrustCache` pairing.
+  5. GPU Addon binary integrity (`NGPUADD2`, byte-identical to `DarwinBoot.c`):
+     `magic == b"NGPUADD2"`, `count > 0`, `reserved == 0`, `total_size == len(data)`,
+     plus ADT `/chosen/memory-map/GpuAddon` pairing.
 """
 
 from __future__ import annotations
@@ -170,6 +176,75 @@ def _decode_cluster_type(raw: bytes, cpu_name: str) -> str:
     return chr(code)
 
 
+def validate_trust_caches(data: bytes) -> None:
+    """Mirror DarwinBoot.c ValidTrustCaches() byte-for-byte."""
+    size = len(data)
+    if size < 8:
+        raise ValueError(f"TrustCache gate failure: size {size} < 8")
+    count = struct.unpack_from("<I", data, 0)[0]
+    if count == 0 or count > 128 or count > (size - 4) // 4:
+        raise ValueError(f"TrustCache gate failure: invalid module count {count} (size={size})")
+    header_end = 4 + count * 4
+    for index in range(count):
+        start = struct.unpack_from("<I", data, 4 + index * 4)[0]
+        end = struct.unpack_from("<I", data, 8 + index * 4)[0] if (index + 1) < count else size
+        if start < header_end or (start & 3) != 0 or end > size or end < start or (end - start) < 24:
+            raise ValueError(
+                f"TrustCache gate failure: module {index} invalid bounds start={start} end={end} size={size}"
+            )
+        version = struct.unpack_from("<I", data, start)[0]
+        if version != 2:
+            raise ValueError(f"TrustCache gate failure: module {index} version={version} (expected 2)")
+        entries = struct.unpack_from("<I", data, start + 20)[0]
+        if entries > (end - start - 24) // 24 or (end - start) != 24 + entries * 24:
+            raise ValueError(
+                f"TrustCache gate failure: module {index} entries={entries} size mismatch (span={end - start})"
+            )
+        prev_hash: bytes | None = None
+        for entry in range(entries):
+            off = start + 24 + entry * 24
+            cdhash = data[off:off + 20]
+            hash_type = data[off + 20]
+            if hash_type < 1 or hash_type > 4:
+                raise ValueError(
+                    f"TrustCache gate failure: module {index} entry {entry} invalid hash_type={hash_type}"
+                )
+            if prev_hash is not None and prev_hash >= cdhash:
+                raise ValueError(
+                    f"TrustCache gate failure: module {index} entry {entry} CDHash not strictly sorted"
+                )
+            prev_hash = cdhash
+
+
+def validate_gpu_addon(data: bytes) -> None:
+    """Mirror DarwinBoot.c NGPUADD2 header check (prevents EFI_COMPROMISED_DATA boot refusal)."""
+    size = len(data)
+    if size < 24 or data[:8] != b"NGPUADD2":
+        raise ValueError(f"GpuAddon gate failure: missing NGPUADD2 magic (size={size})")
+    count, reserved, total_size = struct.unpack_from("<IIQ", data, 8)
+    if count == 0 or reserved != 0 or total_size != size:
+        raise ValueError(
+            f"GpuAddon gate failure: NGPUADD2 header mismatch "
+            f"(count={count}, reserved={reserved}, total_size={total_size}, actual={size})"
+        )
+
+
+def _check_memory_map_placeholder(root: AdtNode, prop_name: str, present: bool) -> None:
+    mmap = root.lookup("/chosen/memory-map")
+    props = mmap.prop_map() if mmap is not None else {}
+    raw = props.get(prop_name)
+    if present:
+        if raw is None or len(raw) != 16 or raw != b"\0" * 16:
+            raise ValueError(
+                f"Payload gate failure: /chosen/memory-map/{prop_name} must be a 16-byte zero placeholder "
+                f"when {prop_name} payload is present"
+            )
+    elif raw is not None:
+        raise ValueError(
+            f"Payload gate failure: /chosen/memory-map/{prop_name} present in ADT without {prop_name} payload"
+        )
+
+
 def validate_adt_gate(
     *,
     adt_bytes: bytes | None = None,
@@ -177,6 +252,11 @@ def validate_adt_gate(
     dts_path: Path = DEFAULT_DTS,
     board_toml_path: Path = DEFAULT_BOARD_TOML,
     kernel_config_paths: tuple[Path, ...] | list[Path] = DEFAULT_KERNEL_CONFIGS,
+    trust_bytes: bytes | None = None,
+    trust_path: Path | None = None,
+    gpu_addon_bytes: bytes | None = None,
+    gpu_addon_path: Path | None = None,
+    check_payload_pairing: bool = False,
 ) -> None:
     """Run all post-build hard-assertion gates; raise ValueError on any violation."""
     if adt_bytes is None:
@@ -248,10 +328,28 @@ def validate_adt_gate(
     if root.lookup("/arm-io/wlan") is None:
         raise ValueError("ADT gate failure: required /arm-io/wlan node is missing from generated ADT")
 
+    # Gate 4: TrustCache binary integrity (DarwinBoot.c ValidTrustCaches)
+    if trust_bytes is None and trust_path is not None:
+        trust_bytes = trust_path.read_bytes()
+    if trust_bytes is not None:
+        validate_trust_caches(trust_bytes)
+    if check_payload_pairing:
+        _check_memory_map_placeholder(root, "TrustCache", trust_bytes is not None)
+
+    # Gate 5: GPU Addon binary integrity (DarwinBoot.c NGPUADD2)
+    if gpu_addon_bytes is None and gpu_addon_path is not None:
+        gpu_addon_bytes = gpu_addon_path.read_bytes()
+    if gpu_addon_bytes is not None:
+        validate_gpu_addon(gpu_addon_bytes)
+    if check_payload_pairing:
+        _check_memory_map_placeholder(root, "GpuAddon", gpu_addon_bytes is not None)
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--adt", required=True, type=Path, help="Path to generated kernel.macho.adt")
+    parser.add_argument("--trustcache", type=Path, default=None, help="Optional path to kernel.macho.trustcache")
+    parser.add_argument("--gpu-addon", type=Path, default=None, help="Optional path to kernel.macho.gpuaddon")
     parser.add_argument("--dts", type=Path, default=DEFAULT_DTS, help="Path to board DTS")
     parser.add_argument("--board-toml", type=Path, default=DEFAULT_BOARD_TOML, help="Path to board TOML")
     parser.add_argument(
@@ -269,6 +367,8 @@ def main() -> int:
             dts_path=args.dts,
             board_toml_path=args.board_toml,
             kernel_config_paths=configs,
+            trust_path=args.trustcache,
+            gpu_addon_path=args.gpu_addon,
         )
     except (OSError, ValueError, KeyError, tomllib.TOMLDecodeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)

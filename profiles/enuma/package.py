@@ -124,13 +124,20 @@ def build_seeded_payload(ctx, kernel, seed):
 
     original = devicetree.os
     orig_write_volume = payload.write_volume
-    captured_adt = {"bytes": None}
+    captured = {"adt": None, "trust": None, "gpu_addon": None}
 
     def write_volume_with_ui_scale(stage, *args, **kwargs):
         stage_path = Path(stage)
-        adt_file = stage_path / "EFI/UniXNU/Payloads/kernel.macho.adt"
+        payloads_dir = stage_path / "EFI/UniXNU/Payloads"
+        adt_file = payloads_dir / "kernel.macho.adt"
         if adt_file.is_file():
-            captured_adt["bytes"] = adt_file.read_bytes()
+            captured["adt"] = adt_file.read_bytes()
+        trust_file = payloads_dir / "kernel.macho.trustcache"
+        if trust_file.is_file():
+            captured["trust"] = trust_file.read_bytes()
+        addon_file = payloads_dir / "kernel.macho.gpuaddon"
+        if addon_file.is_file():
+            captured["gpu_addon"] = addon_file.read_bytes()
         toml_path = stage_path / "EFI/UniXNU/unixnu.toml"
         if toml_path.is_file():
             text = toml_path.read_text()
@@ -147,10 +154,13 @@ def build_seeded_payload(ctx, kernel, seed):
         payload.write_volume = orig_write_volume
     if calls != [256]:
         raise ValueError("ADT generator did not consume the declared random seed")
-    return captured_adt["bytes"]
+    return captured
 
 
-def run_adt_gate(adt_bytes):
+def run_adt_gate(captured):
+    adt_bytes = captured["adt"] if isinstance(captured, dict) else captured
+    trust_bytes = captured.get("trust") if isinstance(captured, dict) else None
+    gpu_addon_bytes = captured.get("gpu_addon") if isinstance(captured, dict) else None
     if adt_bytes is None:
         raise ValueError("ADT gate failure: kernel.macho.adt was not produced in payload stage")
     gate_path = DEVICE / "scripts/validate_enuma_adt_gate.py"
@@ -162,6 +172,9 @@ def run_adt_gate(adt_bytes):
         adt_bytes=adt_bytes,
         dts_path=DEVICE / "dts/enuma.dts",
         board_toml_path=BOARD,
+        trust_bytes=trust_bytes,
+        gpu_addon_bytes=gpu_addon_bytes,
+        check_payload_pairing=isinstance(captured, dict),
     )
 
 

@@ -173,6 +173,59 @@ class EnumaAdtGateTests(unittest.TestCase):
             staged_dbg = dbg.stage_panic_fastboot(dbg.stage(dbg.SOURCE.read_text(encoding="utf-8")))
             self.assertEqual(staged_dbg.count("enuma_panic_fastboot_reboot();"), 3)
 
+    def test_ngpuadd2_header_validation(self) -> None:
+        body = b"\x00" * 32
+        good = struct.pack("<8sIIQ", b"NGPUADD2", 1, 0, 24 + len(body)) + body
+        gate.validate_gpu_addon(good)
+
+        # Exact nuwa regression: total_size == 0
+        zero_total = struct.pack("<8sIIQ", b"NGPUADD2", 1, 0, 0) + body
+        with self.assertRaisesRegex(ValueError, r"total_size=0"):
+            gate.validate_gpu_addon(zero_total)
+
+        bad_magic = struct.pack("<8sIIQ", b"NGPUADD1", 1, 0, 24 + len(body)) + body
+        with self.assertRaisesRegex(ValueError, r"NGPUADD2 magic"):
+            gate.validate_gpu_addon(bad_magic)
+
+        bad_rsv = struct.pack("<8sIIQ", b"NGPUADD2", 1, 1, 24 + len(body)) + body
+        with self.assertRaisesRegex(ValueError, r"reserved=1"):
+            gate.validate_gpu_addon(bad_rsv)
+
+        zero_cnt = struct.pack("<8sIIQ", b"NGPUADD2", 0, 0, 24 + len(body)) + body
+        with self.assertRaisesRegex(ValueError, r"count=0"):
+            gate.validate_gpu_addon(zero_cnt)
+
+        real_addon = DEVICE / ".cache/firmware/adreno/gpuaddon.bin"
+        if real_addon.is_file():
+            gate.validate_gpu_addon(real_addon.read_bytes())
+
+    def test_valid_trust_caches_validation(self) -> None:
+        # Build a minimal valid v2 trustcache bundle with 1 module and 2 sorted entries
+        mod_hdr = struct.pack("<I16sI", 2, b"\x11" * 16, 2)
+        e0 = b"\x01" * 20 + bytes([2, 0, 0, 0])
+        e1 = b"\x02" * 20 + bytes([2, 0, 0, 0])
+        good = struct.pack("<II", 1, 8) + mod_hdr + e0 + e1
+        gate.validate_trust_caches(good)
+
+        # Unaligned offset
+        unaligned = struct.pack("<II", 1, 9) + mod_hdr + e0 + e1
+        with self.assertRaisesRegex(ValueError, r"invalid bounds"):
+            gate.validate_trust_caches(unaligned)
+
+        # Unsorted CDHashes
+        unsorted = struct.pack("<II", 1, 8) + mod_hdr + e1 + e0
+        with self.assertRaisesRegex(ValueError, r"strictly sorted"):
+            gate.validate_trust_caches(unsorted)
+
+        # Invalid hash_type (0)
+        bad_ht = struct.pack("<II", 1, 8) + mod_hdr + (b"\x01" * 20 + bytes([0, 0, 0, 0])) + e1
+        with self.assertRaisesRegex(ValueError, r"hash_type=0"):
+            gate.validate_trust_caches(bad_ht)
+
+        real_tc = DEVICE / ".cache/firmware/adreno/owner-trust.bundle"
+        if real_tc.is_file():
+            gate.validate_trust_caches(real_tc.read_bytes())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
