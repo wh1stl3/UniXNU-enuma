@@ -65,13 +65,8 @@ extern "C" void native_adreno_gpu_interrupt(uint32_t status) __attribute__((weak
 // under static kernel link (strong board implementations override automatically if present).
 extern "C" __attribute__((weak)) void sheng_sched_note_gpu_client_thread(void) {}
 extern "C" __attribute__((weak)) void sheng_gpu_note_display_wait(void) {}
-extern "C" __attribute__((weak)) int sheng_dpu_vblank_register(void (*)(void *), void *) { return -1; }
-extern "C" __attribute__((weak)) void sheng_dpu_vblank_arm(bool) {}
-extern "C" __attribute__((weak)) uint64_t sheng_dpu_vblank_last_abs(void) { return 0ULL; }
 extern "C" __attribute__((weak)) void sheng_display_standby_notify(bool) {}
 extern "C" __attribute__((weak)) void sheng_display_standby_wait_awake(void) {}
-extern "C" __attribute__((weak)) kern_return_t iokit_physical_descriptor_close_notify(
-    void *, void (*)(void *), void *) { return KERN_NOT_SUPPORTED; }
 // Strong board implementation overriding ArmCpu@d606344 weak stub so PSCI idle
 // will not power down cores while GPU renders are actively inflight.
 extern "C" bool sheng_sched_has_active_gpu_render(void) {

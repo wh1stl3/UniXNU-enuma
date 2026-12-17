@@ -45,6 +45,7 @@ extern "C" volatile uint64_t native_gop_gpu_completions __attribute__((weak_impo
 extern "C" volatile uint32_t native_ufs_dpu_state __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_ufs_gate_diag[6] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_dpu_smmu_diag[6] __attribute__((weak_import));
+extern "C" volatile uint32_t enuma_dpu_vblank_diag[8] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_wifi_diag[8] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_wifi_bar0_dump[8] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_wifi_wmi_hist[16] __attribute__((weak_import));
@@ -744,6 +745,15 @@ static void emit_dpu_probe(UsbCdcContext *c)
                  native_legacy_surfaces[0], native_legacy_surfaces[1],
                  native_legacy_surfaces[2], native_legacy_surfaces[5]);
         tx_enqueue_str(c, line);
+        if (&enuma_dpu_vblank_diag) {
+            snprintf(line, sizeof(line),
+                     "DPU_VB reg=%u arm=%u irqs=%u stray=%u en0=0x%x st0=0x%x en=0x%x rc=0x%x\r\n",
+                     enuma_dpu_vblank_diag[0], enuma_dpu_vblank_diag[1],
+                     enuma_dpu_vblank_diag[2], enuma_dpu_vblank_diag[3],
+                     enuma_dpu_vblank_diag[4], enuma_dpu_vblank_diag[5],
+                     enuma_dpu_vblank_diag[6], enuma_dpu_vblank_diag[7]);
+            tx_enqueue_str(c, line);
+        }
     }
     if (&enuma_bl_diag) {
         snprintf(line, sizeof(line),

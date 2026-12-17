@@ -20,6 +20,7 @@ REPLACEMENTS = {
     "bsd/DEVELOPMENT/vm_unix.o": "vm_unix.o",
     "libkern/DEVELOPMENT/OSKext.cpo": "OSKext.cpo",
     "iokit/DEVELOPMENT/IOUserClient.cpo": "IOUserClient.cpo",
+    "iokit/DEVELOPMENT/IOMemoryDescriptor.cpo": "IOMemoryDescriptor.cpo",
     "iokit/DEVELOPMENT/IOKitBSDInit.cpo": "IOKitBSDInit.cpo",
     "pexpert/DEVELOPMENT/pe_init.o": "pe_init.o",
     "osfmk/DEVELOPMENT/video_console.o": "video_console.o",

@@ -25,6 +25,7 @@ GROUPS = {
     "vm-unix": ("vm_unix.o",),
     "oskext": ("OSKext.cpo",),
     "io-user-client": ("IOUserClient.cpo",),
+    "io-memory-descriptor": ("IOMemoryDescriptor.cpo",),
     "iokit-bsd-init": ("IOKitBSDInit.cpo",),
     "pe-init": ("pe_init.o",),
     "sys-ulock": ("sys_ulock.o",),

@@ -23,6 +23,13 @@
 
 extern "C" volatile uint32_t native_ufs_dpu_state = 0u;
 extern "C" volatile uint32_t enuma_dpu_smmu_diag[6] = {0u, 0u, 0u, 0u, 0u, 0u};
+// [0]=registered, [1]=armed, [2]=vblank_irqs, [3]=stray_masked, [4]=init_en, [5]=init_st, [6]=cur_en, [7]=attach_rc
+extern "C" volatile uint32_t enuma_dpu_vblank_diag[8] = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
+
+extern "C" boolean_t ml_set_interrupts_enabled(boolean_t enable);
+extern "C" IOReturn armcpu_spi_attach(
+    uint32_t intid, bool edge, void (*handler)(void *), void *context,
+    uint32_t *readback, uint64_t *router);
 
 namespace {
 
@@ -345,4 +352,154 @@ extern "C" int enuma_dpu_snapshot_get_pages(uint64_t *out_pas, uint32_t max_page
         out_pas[i] = base_pa + static_cast<uint64_t>(i) * 4096ULL;
     *out_count = pages;
     return 0;
+}
+
+// -----------------------------------------------------------------------------
+// SM8250 DPU 6.0 Hardware VBlank IRQ (INTF_1 DSI0 Master VSYNC, GIC SPI 83)
+// -----------------------------------------------------------------------------
+namespace {
+
+constexpr uint64_t kMdssPhysBase     = 0x0AE00000ULL;
+constexpr size_t   kMdssMapSize      = 0x2000u;
+constexpr uint32_t kMdpIntrEnOff     = 0x1010u; // 0x0AE01000 + 0x10
+constexpr uint32_t kMdpIntrStatusOff = 0x1014u; // 0x0AE01000 + 0x14
+constexpr uint32_t kMdpIntrClearOff  = 0x1018u; // 0x0AE01000 + 0x18
+constexpr uint32_t kIntf1VsyncBit    = (1u << 27); // DPU 6.0 MDP_SSPP_TOP0_INTR bit 27
+constexpr uint32_t kMdssGicIntid     = 32u + 83u;  // SPI 83 (0x53), level-high
+
+struct DpuVblankState {
+    IOMemoryDescriptor *desc = nullptr;
+    IOMemoryMap *map = nullptr;
+    volatile uint8_t *mmio = nullptr;
+    void (*cb)(void *) = nullptr;
+    void *ctx = nullptr;
+    bool registered = false;
+    bool armed = false;
+};
+
+DpuVblankState g_vb;
+volatile uint64_t g_vb_last_abs = 0ULL;
+
+inline uint32_t vbRd32(uint32_t off) {
+    return *reinterpret_cast<volatile uint32_t *>(g_vb.mmio + off);
+}
+
+inline void vbWr32(uint32_t off, uint32_t val) {
+    *reinterpret_cast<volatile uint32_t *>(g_vb.mmio + off) = val;
+}
+
+void dpu_vblank_isr(void *) {
+    if (!g_vb.mmio) return;
+    const uint32_t st = vbRd32(kMdpIntrStatusOff);
+    const uint32_t en = vbRd32(kMdpIntrEnOff);
+    if (st & kIntf1VsyncBit) {
+        const uint64_t ts = mach_absolute_time();
+        vbWr32(kMdpIntrClearOff, kIntf1VsyncBit);
+        __asm__ volatile("dsb sy" ::: "memory");
+        __atomic_store_n(&g_vb_last_abs, ts, __ATOMIC_RELEASE);
+        __atomic_fetch_add(&enuma_dpu_vblank_diag[2], 1u, __ATOMIC_RELAXED);
+        if (enuma_trace_is_enabled()) {
+            enuma_trace_record(ENUMA_TRACE_CAT_DPU, ENUMA_TRACE_EV_DPU_VSYNC,
+                               ENUMA_TRACE_PHASE_INSTANT, ts, st, en);
+        }
+        if (g_vb.cb) {
+            g_vb.cb(g_vb.ctx);
+        }
+    }
+    // Level-triggered SPI 115 storm guard: mask and clear any unexpected active MDP bits.
+    const uint32_t stray = (st & ~kIntf1VsyncBit) & en;
+    if (stray != 0u) {
+        vbWr32(kMdpIntrEnOff, en & ~stray);
+        vbWr32(kMdpIntrClearOff, stray);
+        __asm__ volatile("dsb sy" ::: "memory");
+        __atomic_fetch_add(&enuma_dpu_vblank_diag[3], 1u, __ATOMIC_RELAXED);
+        enuma_dpu_vblank_diag[6] = vbRd32(kMdpIntrEnOff);
+    }
+}
+
+} // namespace
+
+extern "C" int sheng_dpu_vblank_register(void (*cb)(void *), void *ctx) {
+    if (!cb) return -1;
+    if (g_vb.registered) {
+        g_vb.cb = cb;
+        g_vb.ctx = ctx;
+        return 0;
+    }
+
+    IOMemoryDescriptor *desc = IOMemoryDescriptor::withPhysicalAddress(
+        static_cast<IOPhysicalAddress>(kMdssPhysBase),
+        static_cast<IOByteCount>(kMdssMapSize),
+        kIODirectionInOut);
+    if (!desc) {
+        enuma_dpu_vblank_diag[7] = 0xE001u;
+        return -1;
+    }
+    IOMemoryMap *map = desc->map(kIOMapAnywhere | kIOMapInhibitCache);
+    if (!map) {
+        desc->release();
+        enuma_dpu_vblank_diag[7] = 0xE002u;
+        return -1;
+    }
+
+    g_vb.desc = desc;
+    g_vb.map = map;
+    g_vb.mmio = reinterpret_cast<volatile uint8_t *>(map->getVirtualAddress());
+    g_vb.cb = cb;
+    g_vb.ctx = ctx;
+
+    const boolean_t prev = ml_set_interrupts_enabled(FALSE);
+    const uint32_t init_en = vbRd32(kMdpIntrEnOff);
+    const uint32_t init_st = vbRd32(kMdpIntrStatusOff);
+    enuma_dpu_vblank_diag[4] = init_en;
+    enuma_dpu_vblank_diag[5] = init_st;
+    // Keep INTF_1_VSYNC masked until GopFramebuffer arms it; clear any stale status.
+    vbWr32(kMdpIntrEnOff, init_en & ~kIntf1VsyncBit);
+    vbWr32(kMdpIntrClearOff, kIntf1VsyncBit);
+    __asm__ volatile("dsb sy" ::: "memory");
+    enuma_dpu_vblank_diag[6] = vbRd32(kMdpIntrEnOff);
+    ml_set_interrupts_enabled(prev);
+
+    uint32_t rb = 0u;
+    uint64_t router = 0ULL;
+    const IOReturn rc = armcpu_spi_attach(kMdssGicIntid, false, dpu_vblank_isr, nullptr, &rb, &router);
+    enuma_dpu_vblank_diag[7] = static_cast<uint32_t>(rc);
+    if (rc != kIOReturnSuccess) {
+        return -1;
+    }
+
+    g_vb.registered = true;
+    enuma_dpu_vblank_diag[0] = 1u;
+    return 0;
+}
+
+extern "C" void sheng_dpu_vblank_arm(bool enable) {
+    if (!g_vb.registered || !g_vb.mmio) return;
+    const boolean_t prev = ml_set_interrupts_enabled(FALSE);
+    if (enable) {
+        if (!g_vb.armed) {
+            vbWr32(kMdpIntrClearOff, kIntf1VsyncBit);
+            const uint32_t en = vbRd32(kMdpIntrEnOff) | kIntf1VsyncBit;
+            vbWr32(kMdpIntrEnOff, en);
+            __asm__ volatile("dsb sy" ::: "memory");
+            g_vb.armed = true;
+            enuma_dpu_vblank_diag[1] = 1u;
+            enuma_dpu_vblank_diag[6] = en;
+        }
+    } else {
+        if (g_vb.armed) {
+            const uint32_t en = vbRd32(kMdpIntrEnOff) & ~kIntf1VsyncBit;
+            vbWr32(kMdpIntrEnOff, en);
+            vbWr32(kMdpIntrClearOff, kIntf1VsyncBit);
+            __asm__ volatile("dsb sy" ::: "memory");
+            g_vb.armed = false;
+            enuma_dpu_vblank_diag[1] = 0u;
+            enuma_dpu_vblank_diag[6] = en;
+        }
+    }
+    ml_set_interrupts_enabled(prev);
+}
+
+extern "C" uint64_t sheng_dpu_vblank_last_abs(void) {
+    return __atomic_load_n(&g_vb_last_abs, __ATOMIC_ACQUIRE);
 }

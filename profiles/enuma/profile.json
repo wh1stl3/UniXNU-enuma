@@ -2047,6 +2047,8 @@
         "{node:oskext-object}",
         "--io-user-client",
         "{node:io-user-client-object}",
+        "--io-memory-descriptor",
+        "{node:io-memory-descriptor-object}",
         "--iokit-bsd-init",
         "{node:iokit-bsd-init-object}",
         "--pe-init",
@@ -2118,6 +2120,10 @@
           "kind": "generated"
         },
         {
+          "node": "io-memory-descriptor-object",
+          "kind": "generated"
+        },
+        {
           "node": "iokit-bsd-init-object",
           "kind": "generated"
         },
@@ -2135,7 +2141,7 @@
         },
         {
           "path": "profiles/enuma/link-support.py",
-          "sha256": "564929a588f21d1f70894b4eedc2d42b2737724040916833fbc4f4cb0cded219",
+          "sha256": "853e2fa807949cf16e9c5659a56622caf5ad35ace14431fe941d038e3ba7c6ba",
           "kind": "source"
         }
       ],
@@ -2164,6 +2170,7 @@
         "{out}/result/vm_unix.o",
         "{out}/result/OSKext.cpo",
         "{out}/result/IOUserClient.cpo",
+        "{out}/result/IOMemoryDescriptor.cpo",
         "{out}/result/IOKitBSDInit.cpo",
         "{out}/result/pe_init.o",
         "{out}/result/sys_ulock.o",
@@ -2285,7 +2292,8 @@
         },
         {
           "path": "profiles/enuma/merge-filelist.py",
-          "kind": "source"
+          "kind": "source",
+          "sha256": "2e50afc25cc87294cb72ac1b490c78e8c82f8f5f1128f8ebc2a731a3ff82279f"
         }
       ],
       "outputs": [
@@ -2876,7 +2884,8 @@
         },
         {
           "path": "profiles/enuma/merge-filelist.py",
-          "kind": "source"
+          "kind": "source",
+          "sha256": "2e50afc25cc87294cb72ac1b490c78e8c82f8f5f1128f8ebc2a731a3ff82279f"
         },
         {
           "path": "profiles/enuma/cc-kext.py",
@@ -2961,7 +2970,8 @@
         },
         {
           "path": "profiles/enuma/merge-filelist.py",
-          "kind": "source"
+          "kind": "source",
+          "sha256": "2e50afc25cc87294cb72ac1b490c78e8c82f8f5f1128f8ebc2a731a3ff82279f"
         },
         {
           "path": "profiles/enuma/cc-kext.py",
@@ -3213,7 +3223,8 @@
         },
         {
           "path": "profiles/enuma/merge-filelist.py",
-          "kind": "source"
+          "kind": "source",
+          "sha256": "2e50afc25cc87294cb72ac1b490c78e8c82f8f5f1128f8ebc2a731a3ff82279f"
         }
       ],
       "outputs": [
@@ -3313,7 +3324,8 @@
         },
         {
           "path": "profiles/enuma/merge-filelist.py",
-          "kind": "source"
+          "kind": "source",
+          "sha256": "2e50afc25cc87294cb72ac1b490c78e8c82f8f5f1128f8ebc2a731a3ff82279f"
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
@@ -3452,7 +3464,8 @@
         },
         {
           "path": "profiles/enuma/merge-filelist.py",
-          "kind": "source"
+          "kind": "source",
+          "sha256": "2e50afc25cc87294cb72ac1b490c78e8c82f8f5f1128f8ebc2a731a3ff82279f"
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
@@ -3583,7 +3596,8 @@
         },
         {
           "path": "profiles/enuma/merge-filelist.py",
-          "kind": "source"
+          "kind": "source",
+          "sha256": "2e50afc25cc87294cb72ac1b490c78e8c82f8f5f1128f8ebc2a731a3ff82279f"
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
@@ -3762,7 +3776,8 @@
         },
         {
           "path": "profiles/enuma/merge-filelist.py",
-          "kind": "source"
+          "kind": "source",
+          "sha256": "2e50afc25cc87294cb72ac1b490c78e8c82f8f5f1128f8ebc2a731a3ff82279f"
         },
         {
           "node": "gpu-binding"
@@ -3843,7 +3858,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "ce486c48663ce1768dfb5e0d15f44641c3fb4095bbe48bad8ece1db5465f0c3f"
+          "sha256": "35ba01b0ababdfa917a067abd36a0403ee2f9f5b7aa1568ba211c06167a350ea"
         },
         {
           "path": "scripts/validate_enuma_adt_gate.py",
@@ -3945,7 +3960,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "ce486c48663ce1768dfb5e0d15f44641c3fb4095bbe48bad8ece1db5465f0c3f"
+          "sha256": "35ba01b0ababdfa917a067abd36a0403ee2f9f5b7aa1568ba211c06167a350ea"
         }
       ],
       "outputs": [
@@ -3972,7 +3987,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "ce486c48663ce1768dfb5e0d15f44641c3fb4095bbe48bad8ece1db5465f0c3f"
+          "sha256": "35ba01b0ababdfa917a067abd36a0403ee2f9f5b7aa1568ba211c06167a350ea"
         },
         {
           "path": "configs/enuma_ufs_boot.toml",
@@ -4083,7 +4098,8 @@
         },
         {
           "path": "profiles/enuma/merge-filelist.py",
-          "kind": "source"
+          "kind": "source",
+          "sha256": "2e50afc25cc87294cb72ac1b490c78e8c82f8f5f1128f8ebc2a731a3ff82279f"
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
@@ -4349,7 +4365,8 @@
         },
         {
           "path": "profiles/enuma/merge-filelist.py",
-          "kind": "source"
+          "kind": "source",
+          "sha256": "2e50afc25cc87294cb72ac1b490c78e8c82f8f5f1128f8ebc2a731a3ff82279f"
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
@@ -4519,6 +4536,43 @@
       "outputs": [
         "{out}/result/libEnumaBoardDrivers.a"
       ]
+    },
+    "io-memory-descriptor-object": {
+      "command": [
+        "python3",
+        "-B",
+        "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/profiles/enuma/io-memory-descriptor-object.py",
+        "--headers",
+        "{node:headers}",
+        "--output",
+        "{out}/result"
+      ],
+      "inputs": [
+        {
+          "node": "headers",
+          "kind": "generated"
+        },
+        {
+          "path": "profiles/enuma/io-memory-descriptor-object.py",
+          "kind": "source",
+          "sha256": "493ed2e48632a67aed9a8eb1ace62adca11763c2db433724f329c23c845c6440"
+        },
+        {
+          "path": "profiles/enuma/iokit-bsd-init-object.py",
+          "kind": "source",
+          "sha256": "2f8c05dcd6c52bfd93a5fdfce08e5add6f9982269397e539e2215d467d180af3"
+        },
+        {
+          "path": "scripts/enuma-core-node-20261202.py",
+          "kind": "source",
+          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6"
+        }
+      ],
+      "outputs": [
+        "{out}/result/IOMemoryDescriptor.cpo"
+      ],
+      "relocatable": true,
+      "object_cache": true
     }
   },
   "tools": {
