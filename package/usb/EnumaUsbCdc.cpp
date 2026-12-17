@@ -56,6 +56,7 @@ extern "C" void enuma_wifi_trigger_scan(void) __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_baseband_diag[8] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_cam_diag[8] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_audio_diag[8] __attribute__((weak_import));
+extern "C" volatile uint32_t enuma_audio_uc_diag[6] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_audio_hal_diag[6] __attribute__((weak_import));
 extern "C" int enuma_audio_retry_lpass(void) __attribute__((weak_import));
 extern "C" int enuma_audio_play_test_tone(uint32_t freq_hz, uint32_t duration_ms) __attribute__((weak_import));
@@ -1737,6 +1738,17 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
                          "AUDIO_HAL pub=0x%x run=%u vol=%u mute=%u sio=%u ctrl=%u\r\n",
                          enuma_audio_hal_diag[0], enuma_audio_hal_diag[1], enuma_audio_hal_diag[2],
                          enuma_audio_hal_diag[3], enuma_audio_hal_diag[4], enuma_audio_hal_diag[5]);
+                tx_enqueue_str(c, line);
+            }
+            if (&enuma_audio_uc_diag) {
+                snprintf(line, sizeof(line),
+                         "AUDIO_UC open=%u sio=%u stop=%u wr=%u fr=%u clk=%u\r\n",
+                         __atomic_load_n(&enuma_audio_uc_diag[0], __ATOMIC_RELAXED),
+                         __atomic_load_n(&enuma_audio_uc_diag[1], __ATOMIC_RELAXED),
+                         __atomic_load_n(&enuma_audio_uc_diag[2], __ATOMIC_RELAXED),
+                         __atomic_load_n(&enuma_audio_uc_diag[3], __ATOMIC_RELAXED),
+                         __atomic_load_n(&enuma_audio_uc_diag[4], __ATOMIC_RELAXED),
+                         __atomic_load_n(&enuma_audio_uc_diag[5], __ATOMIC_RELAXED));
                 tx_enqueue_str(c, line);
             }
             if (&enuma_audio_get_pil_diag) {

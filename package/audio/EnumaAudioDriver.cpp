@@ -10,6 +10,7 @@
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOService.h>
 #include <IOKit/IOUserClient.h>
+#include <kern/clock.h>
 #include <kern/thread.h>
 #include <libkern/c++/OSBoolean.h>
 #include <libkern/c++/OSData.h>
@@ -62,7 +63,17 @@ __attribute__((weak)) size_t g_enuma_adsp_mbn_len = 0u;
 //   [6] = volume_db_q8 (cast uint32_t)
 //   [7] = apr_tx_count
 volatile uint32_t enuma_audio_diag[8] = {};
+// UserClient diag layout:
+//   [0] = uc_opens
+//   [1] = uc_start_io
+//   [2] = uc_stop_io
+//   [3] = uc_writes
+//   [4] = uc_frames
+//   [5] = uc_clock_patches
+volatile uint32_t enuma_audio_uc_diag[6] = {};
 char enuma_audio_adsp_crash[128] = {};
+vm_offset_t phystokv(uint64_t pa);
+uint64_t pmap_find_pa(void *pmap, uint64_t va);
 }
 
 static uint32_t audio_mmio_rd(void *ctx, uint32_t reg)
@@ -941,23 +952,71 @@ enum {
     kEnumaAudioSelStartIO      = 0u,
     kEnumaAudioSelStopIO       = 1u,
     kEnumaAudioSelWritePcmS16  = 2u,
+    kEnumaAudioSelSetHostClock = 3u,
 };
+
+// Patch CoreAudio's 24 MHz host-clock constant in the dyld shared cache to SM8250's 19.2 MHz timer.
+static IOReturn enumaSetHostClock(task_t task, uint64_t address)
+{
+    constexpr uint64_t kApple24MHz = 0x4176E36000000000ULL; // 24000000.0
+    if (!task || (address & 7u) != 0u || address < 0x180000000ULL || address >= 0x400000000ULL) {
+        return kIOReturnBadArgument;
+    }
+    IOMemoryDescriptor *memory = IOMemoryDescriptor::withAddressRange(address, 8, kIODirectionOut, task);
+    if (!memory) {
+        return kIOReturnNoMemory;
+    }
+    IOReturn r = memory->prepare();
+    if (r != kIOReturnSuccess) {
+        memory->release();
+        return r;
+    }
+    uint64_t seen = 0;
+    r = copyin(address, &seen, 8) ? kIOReturnNotReadable : kIOReturnNoResources;
+    const uint64_t pa = (r == kIOReturnNoResources) ? pmap_find_pa(get_task_pmap(task), address) : 0;
+    if (pa != 0) {
+        volatile uint64_t *value = reinterpret_cast<volatile uint64_t *>(phystokv(pa));
+        mach_timebase_info_data_t tb = {0, 0};
+        clock_timebase_info(&tb);
+        const uint64_t hz = (tb.numer != 0u) ? (1000000000ULL * tb.denom / tb.numer) : 19200000ULL;
+        const unsigned top = 63u - static_cast<unsigned>(__builtin_clzll(hz));
+        const uint64_t bits = (static_cast<uint64_t>(1023u + top) << 52) |
+                              ((hz << (52u - top)) & ((1ULL << 52) - 1ULL));
+        r = kIOReturnUnsupported;
+        if (*value == seen && (seen == kApple24MHz || seen == bits)) {
+            *value = bits;
+            __asm__ volatile("dsb sy" ::: "memory");
+            __atomic_fetch_add(&enuma_audio_uc_diag[5], 1u, __ATOMIC_RELAXED);
+            r = kIOReturnSuccess;
+        }
+    }
+    memory->complete();
+    memory->release();
+    return r;
+}
 
 class EnumaAudioUserClient : public IOUserClient {
     OSDeclareDefaultStructors(EnumaAudioUserClient)
 
 private:
     EnumaAudioDriver *m_owner = nullptr;
+    task_t m_task = nullptr;
     bool m_ioStarted = false;
 
 public:
+    void setClientTask(task_t task) { m_task = task; }
+
     virtual bool start(IOService *provider) override
     {
         if (!IOUserClient::start(provider)) {
             return false;
         }
         m_owner = OSDynamicCast(EnumaAudioDriver, provider);
-        return m_owner != nullptr;
+        if (!m_owner) {
+            return false;
+        }
+        __atomic_fetch_add(&enuma_audio_uc_diag[0], 1u, __ATOMIC_RELAXED);
+        return true;
     }
 
     virtual void stop(IOService *provider) override
@@ -994,12 +1053,14 @@ public:
         }
         switch (selector) {
         case kEnumaAudioSelStartIO:
+            __atomic_fetch_add(&enuma_audio_uc_diag[1], 1u, __ATOMIC_RELAXED);
             if (!m_ioStarted) {
                 m_ioStarted = true;
                 m_owner->setIoActive(true);
             }
             return kIOReturnSuccess;
         case kEnumaAudioSelStopIO:
+            __atomic_fetch_add(&enuma_audio_uc_diag[2], 1u, __ATOMIC_RELAXED);
             if (m_ioStarted) {
                 m_ioStarted = false;
                 m_owner->setIoActive(false);
@@ -1014,9 +1075,16 @@ public:
             }
             const int16_t *pcm = static_cast<const int16_t *>(arguments->structureInput);
             const uint32_t frames = arguments->structureInputSize / 4u;
+            __atomic_fetch_add(&enuma_audio_uc_diag[3], 1u, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&enuma_audio_uc_diag[4], frames, __ATOMIC_RELAXED);
             m_owner->submitStereoPcm(pcm, frames);
             return kIOReturnSuccess;
         }
+        case kEnumaAudioSelSetHostClock:
+            if (!arguments || arguments->scalarInputCount != 1u || arguments->structureInputSize != 0u) {
+                return kIOReturnBadArgument;
+            }
+            return enumaSetHostClock(m_task, arguments->scalarInput[0]);
         default:
             return kIOReturnUnsupported;
         }
@@ -1474,6 +1542,7 @@ IOReturn EnumaAudioDriver::newUserClient(task_t owningTask, void *securityID,
         OSSafeReleaseNULL(client);
         return kIOReturnNoMemory;
     }
+    client->setClientTask(owningTask);
     if (!client->attach(this)) {
         client->release();
         return kIOReturnError;

@@ -92,7 +92,8 @@ extern "C" uint32_t enuma_gpu_accelerator_publish(void)
     const bool p_withhold = accel->setProperty("NativeMetalWithhold", "apple-families");
     const bool p_grant = accel->setProperty(
         "NativeSandboxGrantProcess",
-        "backboardd,SpringBoard,iconservicesagent,Preferences,mediaserverd,chronod,"
+        "backboardd,SpringBoard,InputUI,MobileSafari,com.apple.WebKit.WebContent,com.apple.WebKit.GPU,"
+        "iconservicesagent,Preferences,mediaserverd,chronod,"
         "PosterBoard,CollectionsPoster,LegacyPoster,AegirPoster,PhotosPosterProvider,"
         "GradientPosterExtension,EmojiPosterExtension,PridePosterExtension,"
         "UnityPosterExtension,ExtragalacticPoster,"

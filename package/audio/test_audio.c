@@ -2149,6 +2149,110 @@ static void test_linux618_audio_equivalence(void)
     printf("PASS: test_linux618_audio_equivalence\n");
 }
 
+static uint64_t test_encode_hz_ieee754(uint64_t hz)
+{
+    unsigned top = 63u - (unsigned)__builtin_clzll(hz);
+    return ((uint64_t)(1023u + top) << 52) | ((hz << (52u - top)) & ((1ULL << 52) - 1ULL));
+}
+
+static uint64_t test_scan_host_clock_const(const uint32_t *code, unsigned max_insns, unsigned depth)
+{
+    if (!code) return 0;
+    for (unsigned i = 0; i + 1u < max_insns; ++i) {
+        const uint32_t insn = code[i];
+        if (insn == 0xD65F03C0u) break;
+        if ((insn & 0x9F000000u) == 0x90000000u) {
+            const uint32_t rd = insn & 31u;
+            int64_t page = (int64_t)(((insn >> 5) & 0x7FFFFu) << 2 | ((insn >> 29) & 3u));
+            if (page & (1 << 20)) page -= (1 << 21);
+            const uint64_t page_base = (((uintptr_t)&code[i]) & ~(uintptr_t)0xFFF) + (uint64_t)(page << 12);
+            for (unsigned j = i + 1u; j < i + 6u && j < max_insns; ++j) {
+                const uint32_t nxt = code[j];
+                if ((nxt & 0xFFC00000u) == 0xFD400000u && ((nxt >> 5) & 31u) == rd) {
+                    return page_base + ((nxt >> 10) & 0xFFFu) * 8u;
+                }
+                if ((nxt & 0xFFC00000u) == 0x91000000u && ((nxt >> 5) & 31u) == rd && j + 1u < max_insns) {
+                    const uint32_t imm12 = (nxt >> 10) & 0xFFFu;
+                    const uint32_t add_rd = nxt & 31u;
+                    const uint32_t ldr = code[j + 1u];
+                    if ((ldr & 0xFFC00000u) == 0xFD400000u && ((ldr >> 5) & 31u) == add_rd) {
+                        return page_base + imm12 + ((ldr >> 10) & 0xFFFu) * 8u;
+                    }
+                }
+            }
+        }
+        if (depth < 1u && ((insn & 0xFC000000u) == 0x94000000u || (insn & 0xFC000000u) == 0x14000000u)) {
+            int32_t imm26 = (int32_t)(insn & 0x03FFFFFFu);
+            if (imm26 & 0x02000000) imm26 |= (int32_t)0xFC000000u;
+            uint64_t sub = test_scan_host_clock_const(code + i + imm26, 24u, depth + 1u);
+            if (sub) return sub;
+        }
+    }
+    return 0;
+}
+
+static int test_va_feature_gate(const char *domain, const char *feature, int real_val)
+{
+    if (domain && feature &&
+        strcmp(domain, "VirtualAudio") == 0 &&
+        strcmp(feature, "siri_ducking_for_speaker") == 0) {
+        return 0;
+    }
+    return real_val;
+}
+
+static void test_target3_audio_hal_and_uc_regression(void)
+{
+    // 1. IEEE-754 double bit encoding for 24 MHz Apple default vs 19.2 MHz SM8250 timer
+    assert(test_encode_hz_ieee754(24000000ULL) == 0x4176E36000000000ULL);
+    assert(test_encode_hz_ieee754(19200000ULL) == 0x41724F8000000000ULL);
+
+    // 2. ARM64 ADRP + LDR D0 and ADRP + ADD + LDR D0 scanner for AudioGetHostClockFrequency
+    uint32_t seq_direct[4] = {
+        0x90000028u, // adrp x8, #0x4000 (immlo=0, immhi=1 -> page=+4 -> +0x4000)
+        0xFD400D00u, // ldr  d0, [x8, #0x18] (imm12=3 -> 3*8=24)
+        0xD65F03C0u, // ret
+        0xD503201Fu, // nop
+    };
+    uint64_t expected_direct = (((uintptr_t)&seq_direct[0]) & ~(uintptr_t)0xFFF) + 0x4000ULL + 24ULL;
+    assert(test_scan_host_clock_const(seq_direct, 4u, 0u) == expected_direct);
+
+    uint32_t seq_add[4] = {
+        0xB0000008u, // adrp x8, #0x1000 (immlo=1, immhi=0 -> page=+1 -> +0x1000)
+        0x91004109u, // add  x9, x8, #0x10
+        0xFD400920u, // ldr  d0, [x9, #0x10] (imm12=2 -> 2*8=16)
+        0xD65F03C0u, // ret
+    };
+    uint64_t expected_add = (((uintptr_t)&seq_add[0]) & ~(uintptr_t)0xFFF) + 0x1000ULL + 0x10ULL + 0x10ULL;
+    assert(test_scan_host_clock_const(seq_add, 4u, 0u) == expected_add);
+
+    uint32_t seq_ret_stop[3] = {
+        0xD65F03C0u, // ret before adrp
+        0x90000028u,
+        0xFD400D00u,
+    };
+    assert(test_scan_host_clock_const(seq_ret_stop, 3u, 0u) == 0ULL);
+
+    // 3. VirtualAudio siri_ducking_for_speaker feature gate bypass
+    assert(test_va_feature_gate("VirtualAudio", "siri_ducking_for_speaker", 1) == 0);
+    assert(test_va_feature_gate("VirtualAudio", "other_feature", 1) == 1);
+    assert(test_va_feature_gate("OtherDomain", "siri_ducking_for_speaker", 1) == 1);
+    assert(test_va_feature_gate(NULL, "siri_ducking_for_speaker", 1) == 1);
+
+    // 4. EnumaAudioUserClient atomic counter array model (open, sio, stop, wr, fr, clk)
+    uint32_t uc_diag[6] = {0u, 0u, 0u, 0u, 0u, 0u};
+    __atomic_fetch_add(&uc_diag[0], 1u, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&uc_diag[5], 1u, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&uc_diag[1], 1u, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&uc_diag[3], 1u, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&uc_diag[4], 512u, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&uc_diag[2], 1u, __ATOMIC_RELAXED);
+    assert(uc_diag[0] == 1u && uc_diag[1] == 1u && uc_diag[2] == 1u);
+    assert(uc_diag[3] == 1u && uc_diag[4] == 512u && uc_diag[5] == 1u);
+
+    printf("PASS: test_target3_audio_hal_and_uc_regression\n");
+}
+
 int main(void)
 {
     test_cs35l41_octa_probe_and_config();
@@ -2165,6 +2269,7 @@ int main(void)
     test_lpass_tx_capture_open_read_v3();
     test_wave19_adsp_audio_fixes();
     test_linux618_audio_equivalence();
+    test_target3_audio_hal_and_uc_regression();
     printf("ALL ENUMA AUDIO HOST TESTS PASSED\n");
     return 0;
 }

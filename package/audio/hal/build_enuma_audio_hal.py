@@ -33,9 +33,14 @@ targets:         [ arm64-ios ]
 install-name:    '/usr/lib/libSystem.B.dylib'
 exports:
   - targets:         [ arm64-ios ]
-    symbols:         [ ___stack_chk_fail, ___stack_chk_guard, _mach_absolute_time,
-                       _mach_task_self_, _mach_timebase_info, _memcpy, _memset,
+    symbols:         [ ___stack_chk_fail, ___stack_chk_guard,
+                       __dyld_register_func_for_add_image,
+                       _dladdr, _dlopen, _dlsym, _getpagesize,
+                       _mach_absolute_time, _mach_task_self_, _mach_timebase_info,
+                       _memcpy, _memset, _mprotect, _nanosleep,
+                       _pthread_create, _pthread_detach,
                        _pthread_mutex_lock, _pthread_mutex_unlock,
+                       _strcmp, _strstr, _vm_protect,
                        dyld_stub_binder ]
 ...
 """
@@ -61,10 +66,10 @@ targets:         [ arm64-ios ]
 install-name:    '/System/Library/Frameworks/IOKit.framework/IOKit'
 exports:
   - targets:         [ arm64-ios ]
-    symbols:         [ _IOConnectCallStructMethod, _IOObjectRelease,
-                       _IORegistryEntrySetCFProperties, _IOServiceClose,
-                       _IOServiceGetMatchingService, _IOServiceMatching,
-                       _IOServiceOpen ]
+    symbols:         [ _IOConnectCallScalarMethod, _IOConnectCallStructMethod,
+                       _IOObjectRelease, _IORegistryEntrySetCFProperties,
+                       _IOServiceClose, _IOServiceGetMatchingService,
+                       _IOServiceMatching, _IOServiceOpen ]
 ...
 """
 
@@ -252,7 +257,54 @@ def pack_addon(addon_in: Path, addon_out: Path, prefix: str, src_dir: Path,
     return len(files)
 
 
-def append_trust_cdhash(trust_in: Path, trust_out: Path, cdhash_hex: str) -> tuple[int, int, bool]:
+def extract_macho_cdhash(data: bytes) -> str | None:
+    if len(data) < 32:
+        return None
+    magic, _, _, _, ncmds, _, _, _ = struct.unpack_from("<IIIIIIII", data, 0)
+    if magic != 0xFEEDFACF:
+        return None
+    off = 32
+    for _ in range(ncmds):
+        cmd, cmdsize = struct.unpack_from("<II", data, off)
+        if cmd == 0x1D:
+            doff, dsize = struct.unpack_from("<II", data, off + 8)
+            sig = data[doff : doff + dsize]
+            smagic, _, scnt = struct.unpack_from(">III", sig, 0)
+            if smagic == 0xFADE0CC0 and scnt >= 1:
+                for i in range(scnt):
+                    btype, boff = struct.unpack_from(">II", sig, 12 + i * 8)
+                    if btype == 0:
+                        cmagic, clen = struct.unpack_from(">II", sig, boff)
+                        if cmagic == 0xFADE0C02:
+                            return hashlib.sha256(sig[boff : boff + clen]).hexdigest()[:40]
+        off += cmdsize
+    return None
+
+
+def extract_addon_cdhash(addon_path: Path, target_name: str) -> str | None:
+    if not addon_path.is_file():
+        return None
+    data = addon_path.read_bytes()
+    if data[:8] != b"NGPUADD2":
+        return None
+    count = struct.unpack_from("<I", data, 8)[0]
+    at = 24
+    for _ in range(count):
+        plen, _, size, packed = struct.unpack_from("<IIQQ", data, at)
+        at += 24
+        name = data[at : at + plen - 1].decode()
+        at += (plen + 7) & ~7
+        raw_packed = data[at : at + packed]
+        at += (packed + 7) & ~7
+        if name == target_name:
+            body = zlib.decompress(raw_packed)
+            assert len(body) == size
+            return extract_macho_cdhash(body)
+    return None
+
+
+def append_trust_cdhash(trust_in: Path, trust_out: Path, cdhash_hex: str,
+                        replace_cdhash_hex: str | None = None) -> tuple[int, int, str]:
     data = trust_in.read_bytes()
     count = struct.unpack_from("<I", data, 0)[0]
     starts = list(struct.unpack_from(f"<{count}I", data, 4)) + [len(data)]
@@ -267,16 +319,31 @@ def append_trust_cdhash(trust_in: Path, trust_out: Path, cdhash_hex: str) -> tup
             if m[24 + j * 24 : 24 + j * 24 + 20] == target:
                 if trust_in != trust_out:
                     trust_out.write_bytes(data)
-                return count, count, False
+                return count, count, "already present"
 
     ident = uuid.uuid5(uuid.NAMESPACE_URL, "org.unixnu.owner:" + cdhash_hex).bytes
-    modules.append(struct.pack("<I16sI", 2, ident, 1) + target + bytes([2, 0, 0, 0]))
+    new_mod = struct.pack("<I16sI", 2, ident, 1) + target + bytes([2, 0, 0, 0])
+
+    action = "appended"
+    if replace_cdhash_hex:
+        old_target = bytes.fromhex(replace_cdhash_hex)
+        for idx, m in enumerate(modules):
+            _, _, nh = struct.unpack_from("<I16sI", m, 0)
+            if nh == 1 and m[24 : 44] == old_target:
+                modules[idx] = new_mod
+                action = f"replaced mod[{idx}]"
+                break
+        else:
+            modules.append(new_mod)
+    else:
+        modules.append(new_mod)
+
     cursor, offsets = 4 + 4 * len(modules), []
     for m in modules:
         offsets.append(cursor)
         cursor += len(m)
     trust_out.write_bytes(struct.pack(f"<{len(modules) + 1}I", len(modules), *offsets) + b"".join(modules))
-    return count, len(modules), True
+    return count, len(modules), action
 
 
 def main() -> None:
@@ -374,6 +441,8 @@ def main() -> None:
                 print(f"Backed up {addon.name} -> {adsp_bak.name}")
             extra_files.append(("firmware/adsp/adsp.mbn", 0o644, adsp_bytes))
 
+        old_audio_cdhash = extract_addon_cdhash(addon, "audio/EnumaAudio.driver/EnumaAudio")
+
         tmp_addon = adreno_dir / "gpuaddon.bin.tmp"
         nfiles = pack_addon(addon, tmp_addon, "audio/EnumaAudio.driver", bundle, extra_files=extra_files)
         tmp_addon.replace(addon)
@@ -381,12 +450,11 @@ def main() -> None:
         print(f"Packed audio/EnumaAudio.driver{adsp_note} into {addon} ({nfiles} total files, {addon.stat().st_size} B)")
 
         tmp_trust = adreno_dir / "owner-trust.bundle.tmp"
-        # Always rebuild owner-trust.bundle from the pristine .bak baseline so
-        # repeated rebuilds never accumulate stale/duplicate CDHash modules.
-        old_c, new_c, added = append_trust_cdhash(trust_bak, tmp_trust, cdhash)
+        # Update the live owner-trust.bundle in-place (replacing the previous EnumaAudio.driver
+        # single-hash module if present) so newer GPU Turnip CDHashes in mod[0] are always preserved.
+        old_c, new_c, action = append_trust_cdhash(trust, tmp_trust, cdhash, replace_cdhash_hex=old_audio_cdhash)
         tmp_trust.replace(trust)
-        status = f"{old_c} -> {new_c} modules (from {trust_bak.name})" if added else f"{old_c} modules (already present)"
-        print(f"Updated {trust}: {status}")
+        print(f"Updated {trust}: {old_c} -> {new_c} modules ({action})")
 
 
 if __name__ == "__main__":

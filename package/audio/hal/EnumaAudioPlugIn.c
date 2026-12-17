@@ -16,10 +16,41 @@ typedef struct _opaque_pthread_mutex_t {
 
 #define PTHREAD_MUTEX_INITIALIZER { 0x32AAABA7L, { 0 } }
 
+typedef void *pthread_t;
+struct timespec {
+    long tv_sec;
+    long tv_nsec;
+};
+
 extern int   pthread_mutex_lock(pthread_mutex_t *mutex);
 extern int   pthread_mutex_unlock(pthread_mutex_t *mutex);
+extern int   pthread_create(pthread_t *thread, const void *attr,
+                            void *(*start_routine)(void *), void *arg);
+extern int   pthread_detach(pthread_t thread);
+extern int   nanosleep(const struct timespec *rqtp, struct timespec *rmtp);
 extern void *memcpy(void *dst, const void *src, size_t n);
 extern void *memset(void *dst, int c, size_t n);
+extern int   strcmp(const char *s1, const char *s2);
+extern char *strstr(const char *haystack, const char *needle);
+extern int   getpagesize(void);
+extern int   mprotect(void *addr, size_t len, int prot);
+
+typedef struct dl_info {
+    const char *dli_fname;
+    void       *dli_fbase;
+    const char *dli_sname;
+    void       *dli_saddr;
+} Dl_info;
+
+#define RTLD_LAZY    0x1
+#define RTLD_DEFAULT ((void *)(intptr_t)-2)
+
+struct mach_header;
+extern int   dladdr(const void *addr, Dl_info *info);
+extern void *dlopen(const char *path, int mode);
+extern void *dlsym(void *handle, const char *symbol);
+extern void  _dyld_register_func_for_add_image(void (*func)(const struct mach_header *mh,
+                                                            intptr_t vmaddr_slide));
 
 // ---------------------------------------------------------------------------
 // Minimal ABI-exact CoreFoundation / CoreAudio / Mach / IOKit declarations
@@ -101,6 +132,8 @@ extern void CFDictionarySetValue(CFMutableDictionaryRef theDict, const void *key
 extern uint64_t      mach_absolute_time(void);
 extern kern_return_t mach_timebase_info(mach_timebase_info_data_t *info);
 extern mach_port_t   mach_task_self_;
+extern kern_return_t vm_protect(mach_port_t target_task, uintptr_t address,
+                                uintptr_t size, int set_maximum, int new_protection);
 
 typedef io_object_t  io_connect_t;
 extern CFMutableDictionaryRef IOServiceMatching(const char *name);
@@ -110,6 +143,9 @@ extern kern_return_t IORegistryEntrySetCFProperties(io_registry_entry_t entry,
 extern kern_return_t IOServiceOpen(io_service_t service, mach_port_t owningTask,
                                    uint32_t type, io_connect_t *connect);
 extern kern_return_t IOServiceClose(io_connect_t connect);
+extern kern_return_t IOConnectCallScalarMethod(io_connect_t connection, uint32_t selector,
+                                               const uint64_t *input, uint32_t inputCnt,
+                                               uint64_t *output, uint32_t *outputCnt);
 extern kern_return_t IOConnectCallStructMethod(io_connect_t connection, uint32_t selector,
                                                const void *inputStruct, size_t inputStructCnt,
                                                void *outputStruct, size_t *outputStructCnt);
@@ -274,6 +310,7 @@ enum {
     kAudioHardwareBadDeviceError         = (OSStatus)FOURCC('!','d','e','v'),
     kAudioHardwareBadStreamError         = (OSStatus)FOURCC('!','s','t','r'),
     kAudioHardwareUnsupportedOperationError = (OSStatus)FOURCC('u','n','o','p'),
+    kAudioDeviceUnsupportedFormatError   = (OSStatus)FOURCC('!','d','a','t'),
 };
 
 #define S_OK           ((HRESULT)0x00000000)
@@ -307,9 +344,11 @@ enum {
     kAudioObjectPropertyClass                = FOURCC('c','l','a','s'),
     kAudioObjectPropertyOwner                = FOURCC('s','t','d','v'),
     kAudioObjectPropertyName                 = FOURCC('l','n','a','m'),
+    kAudioObjectPropertyModelName            = FOURCC('l','m','o','d'),
     kAudioObjectPropertyManufacturer         = FOURCC('l','m','a','k'),
     kAudioObjectPropertyOwnedObjects         = FOURCC('o','w','n','d'),
     kAudioObjectPropertyControlList          = FOURCC('c','t','r','l'),
+    kAudioObjectPropertyTapList              = FOURCC('t','a','p','s'),
     kAudioObjectPropertyCustomPropertyInfoList = FOURCC('c','u','s','t'),
 };
 
@@ -345,6 +384,7 @@ enum {
     kAudioDevicePropertyClockIsStable              = FOURCC('c','s','t','b'),
     kAudioDevicePropertyPreferredChannelsForStereo = FOURCC('d','c','h','2'),
     kAudioDevicePropertyPreferredChannelLayout     = FOURCC('s','r','n','d'),
+    kAudioDevicePropertyJackIsConnected            = FOURCC('j','a','c','k'),
     kAudioDevicePropertyAccs                       = FOURCC('a','c','c','s'),
     kAudioDevicePropertyAuto                       = FOURCC('a','u','t','o'),
     kAudioDeviceTransportTypeThunderbolt           = FOURCC('t','h','u','n'),
@@ -427,15 +467,89 @@ static Boolean  gMuted = 0;
 static Boolean  gStreamActive = 1;
 static io_service_t gKernelAudioSvc = 0;
 static io_connect_t gKernelAudioConn = 0;
+static Boolean      gHostClockPatched = 0;
 
-#define ENUMA_AUDIO_SEL_START_IO      0u
-#define ENUMA_AUDIO_SEL_STOP_IO       1u
-#define ENUMA_AUDIO_SEL_WRITE_PCM_S16 2u
-#define ENUMA_PCM_CHUNK_FRAMES        512u
+#define ENUMA_AUDIO_SEL_START_IO       0u
+#define ENUMA_AUDIO_SEL_STOP_IO        1u
+#define ENUMA_AUDIO_SEL_WRITE_PCM_S16  2u
+#define ENUMA_AUDIO_SEL_SET_HOST_CLOCK 3u
+#define ENUMA_PCM_CHUNK_FRAMES         512u
 
 // ---------------------------------------------------------------------------
 // Kernel EnumaAudioDriver Bridge (IORegistryEntrySetCFProperties + IOUserClient)
 // ---------------------------------------------------------------------------
+
+static uint64_t scan_host_clock_const(const uint32_t *code, unsigned maxInsns, unsigned depth)
+{
+    if (!code) {
+        return 0;
+    }
+    for (unsigned i = 0; i + 1u < maxInsns; ++i) {
+        const uint32_t insn = code[i];
+        if (insn == 0xD65F03C0u) {
+            break; // ret
+        }
+        if ((insn & 0x9F000000u) == 0x90000000u) {
+            const uint32_t rd = insn & 31u;
+            int64_t page = (int64_t)(((insn >> 5) & 0x7FFFFu) << 2 | ((insn >> 29) & 3u));
+            if (page & (1 << 20)) {
+                page -= (1 << 21);
+            }
+            const uint64_t pageBase = (((uintptr_t)&code[i]) & ~(uintptr_t)0xFFF) + (uint64_t)(page << 12);
+            for (unsigned j = i + 1u; j < i + 6u && j < maxInsns; ++j) {
+                const uint32_t nxt = code[j];
+                if ((nxt & 0xFFC00000u) == 0xFD400000u && ((nxt >> 5) & 31u) == rd) {
+                    return pageBase + ((nxt >> 10) & 0xFFFu) * 8u;
+                }
+                if ((nxt & 0xFFC00000u) == 0x91000000u && ((nxt >> 5) & 31u) == rd && j + 1u < maxInsns) {
+                    const uint32_t imm12 = (nxt >> 10) & 0xFFFu;
+                    const uint32_t addRd = nxt & 31u;
+                    const uint32_t ldr = code[j + 1u];
+                    if ((ldr & 0xFFC00000u) == 0xFD400000u && ((ldr >> 5) & 31u) == addRd) {
+                        return pageBase + imm12 + ((ldr >> 10) & 0xFFFu) * 8u;
+                    }
+                }
+            }
+        }
+        if (depth < 1u &&
+            ((insn & 0xFC000000u) == 0x94000000u || (insn & 0xFC000000u) == 0x14000000u)) {
+            int32_t imm26 = (int32_t)(insn & 0x03FFFFFFu);
+            if (imm26 & 0x02000000) {
+                imm26 |= (int32_t)0xFC000000u;
+            }
+            const uint32_t *callee = code + i + imm26;
+            uint64_t sub = scan_host_clock_const(callee, 24u, depth + 1u);
+            if (sub) {
+                return sub;
+            }
+        }
+    }
+    return 0;
+}
+
+static void patch_host_clock_locked(io_connect_t conn)
+{
+    if (gHostClockPatched || conn == 0) {
+        return;
+    }
+    void *ca = dlopen("/System/Library/Frameworks/CoreAudio.framework/CoreAudio", RTLD_LAZY);
+    void *sym = ca ? dlsym(ca, "AudioGetHostClockFrequency") : dlsym(RTLD_DEFAULT, "AudioGetHostClockFrequency");
+    if (!sym) {
+        sym = dlsym(RTLD_DEFAULT, "AudioGetHostClockFrequency");
+    }
+    uintptr_t addr = (uintptr_t)sym & (((uintptr_t)1 << 47) - 1);
+    if (!addr) {
+        return;
+    }
+    const uint32_t *code = (const uint32_t *)addr;
+    uint64_t target = scan_host_clock_const(code, 24u, 0u);
+    if (!target) {
+        return;
+    }
+    if (IOConnectCallScalarMethod(conn, ENUMA_AUDIO_SEL_SET_HOST_CLOCK, &target, 1u, NULL, NULL) == 0) {
+        gHostClockPatched = 1;
+    }
+}
 
 static io_service_t get_kernel_audio_service_locked(void)
 {
@@ -454,6 +568,9 @@ static io_connect_t get_kernel_audio_conn_locked(void)
 {
     io_connect_t conn = __atomic_load_n(&gKernelAudioConn, __ATOMIC_ACQUIRE);
     if (conn != 0) {
+        if (!gHostClockPatched) {
+            patch_host_clock_locked(conn);
+        }
         return conn;
     }
     io_service_t svc = get_kernel_audio_service_locked();
@@ -463,6 +580,7 @@ static io_connect_t get_kernel_audio_conn_locked(void)
     io_connect_t opened = 0;
     if (IOServiceOpen(svc, mach_task_self_, 0u, &opened) == 0 && opened != 0) {
         __atomic_store_n(&gKernelAudioConn, opened, __ATOMIC_RELEASE);
+        patch_host_clock_locked(opened);
         return opened;
     }
     return 0;
@@ -643,6 +761,26 @@ static ULONG Enuma_Release(void *inDriver)
 // Lifecycle
 // ---------------------------------------------------------------------------
 
+static void *connect_retry_thread(void *arg)
+{
+    (void)arg;
+    for (unsigned i = 0; i < 40u; ++i) {
+        pthread_mutex_lock(&gStateLock);
+        io_connect_t conn = get_kernel_audio_conn_locked();
+        if (conn != 0) {
+            kernel_sync_volume_locked(gVolumeScalar);
+            kernel_sync_mute_locked(gMuted);
+        }
+        pthread_mutex_unlock(&gStateLock);
+        if (conn != 0) {
+            break;
+        }
+        struct timespec ts = { 2, 0 };
+        (void)nanosleep(&ts, NULL);
+    }
+    return NULL;
+}
+
 static OSStatus Enuma_Initialize(AudioServerPlugInDriverRef inDriver,
                                  AudioServerPlugInHostRef inHost)
 {
@@ -650,9 +788,16 @@ static OSStatus Enuma_Initialize(AudioServerPlugInDriverRef inDriver,
     pthread_mutex_lock(&gStateLock);
     gHost = inHost;
     init_host_ticks_per_frame();
+    io_connect_t conn = get_kernel_audio_conn_locked();
     kernel_sync_volume_locked(gVolumeScalar);
     kernel_sync_mute_locked(gMuted);
     pthread_mutex_unlock(&gStateLock);
+    if (conn == 0) {
+        pthread_t th = NULL;
+        if (pthread_create(&th, NULL, connect_retry_thread, NULL) == 0) {
+            (void)pthread_detach(th);
+        }
+    }
     return kAudioHardwareNoError;
 }
 
@@ -737,9 +882,11 @@ static Boolean has_device_property(const AudioObjectPropertyAddress *addr)
     case kAudioObjectPropertyClass:
     case kAudioObjectPropertyOwner:
     case kAudioObjectPropertyName:
+    case kAudioObjectPropertyModelName:
     case kAudioObjectPropertyManufacturer:
     case kAudioObjectPropertyOwnedObjects:
     case kAudioObjectPropertyControlList:
+    case kAudioObjectPropertyTapList:
     case kAudioObjectPropertyCustomPropertyInfoList:
     case kAudioDevicePropertyDeviceUID:
     case kAudioDevicePropertyModelUID:
@@ -760,6 +907,7 @@ static Boolean has_device_property(const AudioObjectPropertyAddress *addr)
         return 1;
     case kAudioDevicePropertyDeviceCanBeDefaultDevice:
     case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice:
+    case kAudioDevicePropertyJackIsConnected:
     case kAudioDevicePropertyLatency:
     case kAudioDevicePropertySafetyOffset:
     case kAudioDevicePropertyPreferredChannelsForStereo:
@@ -776,6 +924,7 @@ static Boolean has_stream_property(const AudioObjectPropertyAddress *addr)
     case kAudioObjectPropertyBaseClass:
     case kAudioObjectPropertyClass:
     case kAudioObjectPropertyOwner:
+    case kAudioObjectPropertyTapList:
     case kAudioStreamPropertyIsActive:
     case kAudioStreamPropertyDirection:
     case kAudioStreamPropertyTerminalType:
@@ -861,8 +1010,13 @@ static OSStatus Enuma_IsPropertySettable(AudioServerPlugInDriverRef inDriver,
     } else if (inObjectID == kObjectID_Mute_Output_Master &&
                inAddress->mSelector == kAudioBooleanControlPropertyValue) {
         *outIsSettable = 1;
+    } else if (inObjectID == kObjectID_Device &&
+               inAddress->mSelector == kAudioDevicePropertyNominalSampleRate) {
+        *outIsSettable = 1;
     } else if (inObjectID == kObjectID_Stream_Output &&
-               inAddress->mSelector == kAudioStreamPropertyIsActive) {
+               (inAddress->mSelector == kAudioStreamPropertyIsActive ||
+                inAddress->mSelector == kAudioStreamPropertyVirtualFormat ||
+                inAddress->mSelector == kAudioStreamPropertyPhysicalFormat)) {
         *outIsSettable = 1;
     }
     return kAudioHardwareNoError;
@@ -915,8 +1069,10 @@ static OSStatus Enuma_GetPropertyDataSize(AudioServerPlugInDriverRef inDriver,
         case kAudioDevicePropertyRelatedDevices:
             *outDataSize = sizeof(AudioObjectID); return kAudioHardwareNoError;
         case kAudioObjectPropertyCustomPropertyInfoList:
+        case kAudioObjectPropertyTapList:
             *outDataSize = 0u; return kAudioHardwareNoError;
         case kAudioObjectPropertyName:
+        case kAudioObjectPropertyModelName:
         case kAudioObjectPropertyManufacturer:
         case kAudioDevicePropertyDeviceUID:
         case kAudioDevicePropertyModelUID:
@@ -949,6 +1105,7 @@ static OSStatus Enuma_GetPropertyDataSize(AudioServerPlugInDriverRef inDriver,
         case kAudioDevicePropertyDeviceIsRunning:
         case kAudioDevicePropertyDeviceCanBeDefaultDevice:
         case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice:
+        case kAudioDevicePropertyJackIsConnected:
         case kAudioDevicePropertyLatency:
         case kAudioDevicePropertySafetyOffset:
         case kAudioDevicePropertyIsHidden:
@@ -977,6 +1134,8 @@ static OSStatus Enuma_GetPropertyDataSize(AudioServerPlugInDriverRef inDriver,
             *outDataSize = sizeof(AudioClassID); return kAudioHardwareNoError;
         case kAudioObjectPropertyOwner:
             *outDataSize = sizeof(AudioObjectID); return kAudioHardwareNoError;
+        case kAudioObjectPropertyTapList:
+            *outDataSize = 0u; return kAudioHardwareNoError;
         case kAudioStreamPropertyIsActive:
         case kAudioStreamPropertyDirection:
         case kAudioStreamPropertyTerminalType:
@@ -1072,6 +1231,7 @@ static OSStatus Enuma_GetPropertyData(AudioServerPlugInDriverRef inDriver,
         case kAudioPlugInPropertyBoxList:
         case kAudioPlugInPropertyClockDeviceList:
         case kAudioObjectPropertyCustomPropertyInfoList:
+        case kAudioObjectPropertyTapList:
             *outDataSize = 0u;
             return kAudioHardwareNoError;
         case kAudioObjectPropertyManufacturer:
@@ -1127,6 +1287,7 @@ static OSStatus Enuma_GetPropertyData(AudioServerPlugInDriverRef inDriver,
             *outDataSize = sizeof(AudioObjectID);
             return kAudioHardwareNoError;
         case kAudioObjectPropertyName:
+        case kAudioObjectPropertyModelName:
             if (inDataSize < sizeof(CFStringRef)) return kAudioHardwareBadPropertySizeError;
             *(CFStringRef *)outData = CFStringCreateWithCString(kCFAllocatorDefault, ENUMA_DEVICE_NAME, kCFStringEncodingUTF8);
             *outDataSize = sizeof(CFStringRef);
@@ -1192,6 +1353,7 @@ static OSStatus Enuma_GetPropertyData(AudioServerPlugInDriverRef inDriver,
             *outDataSize = sizeof(AudioObjectID);
             return kAudioHardwareNoError;
         case kAudioObjectPropertyCustomPropertyInfoList:
+        case kAudioObjectPropertyTapList:
             *outDataSize = 0u;
             return kAudioHardwareNoError;
         case kAudioDevicePropertyTransportType:
@@ -1228,8 +1390,12 @@ static OSStatus Enuma_GetPropertyData(AudioServerPlugInDriverRef inDriver,
             return kAudioHardwareNoError;
         case kAudioDevicePropertyDeviceCanBeDefaultDevice:
         case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice:
+        case kAudioDevicePropertyJackIsConnected:
+            if (inAddress->mScope == kAudioObjectPropertyScopeInput) {
+                return kAudioHardwareUnknownPropertyError;
+            }
             if (inDataSize < sizeof(UInt32)) return kAudioHardwareBadPropertySizeError;
-            *(UInt32 *)outData = (inAddress->mScope == kAudioObjectPropertyScopeInput) ? 0u : 1u;
+            *(UInt32 *)outData = 1u;
             *outDataSize = sizeof(UInt32);
             return kAudioHardwareNoError;
         case kAudioDevicePropertySafetyOffset:
@@ -1293,6 +1459,9 @@ static OSStatus Enuma_GetPropertyData(AudioServerPlugInDriverRef inDriver,
             *(AudioObjectID *)outData = kObjectID_Device;
             *outDataSize = sizeof(AudioObjectID);
             return kAudioHardwareNoError;
+        case kAudioObjectPropertyTapList:
+            *outDataSize = 0u;
+            return kAudioHardwareNoError;
         case kAudioStreamPropertyIsActive:
             if (inDataSize < sizeof(UInt32)) return kAudioHardwareBadPropertySizeError;
             pthread_mutex_lock(&gStateLock);
@@ -1353,6 +1522,9 @@ static OSStatus Enuma_GetPropertyData(AudioServerPlugInDriverRef inDriver,
             if (inDataSize < sizeof(AudioObjectID)) return kAudioHardwareBadPropertySizeError;
             *(AudioObjectID *)outData = kObjectID_Device;
             *outDataSize = sizeof(AudioObjectID);
+            return kAudioHardwareNoError;
+        case kAudioObjectPropertyTapList:
+            *outDataSize = 0u;
             return kAudioHardwareNoError;
         case kAudioControlPropertyScope:
             if (inDataSize < sizeof(UInt32)) return kAudioHardwareBadPropertySizeError;
@@ -1415,6 +1587,9 @@ static OSStatus Enuma_GetPropertyData(AudioServerPlugInDriverRef inDriver,
             if (inDataSize < sizeof(AudioObjectID)) return kAudioHardwareBadPropertySizeError;
             *(AudioObjectID *)outData = kObjectID_Device;
             *outDataSize = sizeof(AudioObjectID);
+            return kAudioHardwareNoError;
+        case kAudioObjectPropertyTapList:
+            *outDataSize = 0u;
             return kAudioHardwareNoError;
         case kAudioControlPropertyScope:
             if (inDataSize < sizeof(UInt32)) return kAudioHardwareBadPropertySizeError;
@@ -1505,6 +1680,19 @@ static OSStatus Enuma_SetPropertyData(AudioServerPlugInDriverRef inDriver,
             kAudioBooleanControlPropertyValue, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain
         };
         numChanged = 1;
+    } else if (inObjectID == kObjectID_Device &&
+               inAddress->mSelector == kAudioDevicePropertyNominalSampleRate) {
+        if (inDataSize < sizeof(Float64)) return kAudioHardwareBadPropertySizeError;
+        Float64 sr = *(const Float64 *)inData;
+        return (sr == ENUMA_SAMPLE_RATE) ? kAudioHardwareNoError : kAudioDeviceUnsupportedFormatError;
+    } else if (inObjectID == kObjectID_Stream_Output &&
+               (inAddress->mSelector == kAudioStreamPropertyVirtualFormat ||
+                inAddress->mSelector == kAudioStreamPropertyPhysicalFormat)) {
+        if (inDataSize < sizeof(AudioStreamBasicDescription)) return kAudioHardwareBadPropertySizeError;
+        const AudioStreamBasicDescription *f = (const AudioStreamBasicDescription *)inData;
+        return (f->mSampleRate == ENUMA_SAMPLE_RATE && f->mChannelsPerFrame == ENUMA_CHANNELS)
+                   ? kAudioHardwareNoError
+                   : kAudioDeviceUnsupportedFormatError;
     } else if (inObjectID == kObjectID_Stream_Output &&
                inAddress->mSelector == kAudioStreamPropertyIsActive) {
         if (inDataSize < sizeof(UInt32)) return kAudioHardwareBadPropertySizeError;
@@ -1740,4 +1928,129 @@ void *EnumaAudioPlugIn_Create(CFAllocatorRef inAllocator, CFUUIDRef inRequestedT
         return &gDriverInterfacePtr;
     }
     return NULL;
+}
+
+// ---------------------------------------------------------------------------
+// VirtualAudio.plugin non-PAC arm64 dyld GOT rebind
+// Disables VirtualAudio's "siri_ducking_for_speaker" gate so speaker routes
+// are not rejected for missing Apple FDR Thiele-Small calibration.
+// ---------------------------------------------------------------------------
+
+struct enuma_mh64 {
+    uint32_t magic, cputype, cpusubtype, filetype, ncmds, sizeofcmds, flags, reserved;
+};
+struct enuma_lc {
+    uint32_t cmd, cmdsize;
+};
+struct enuma_seg64 {
+    uint32_t cmd, cmdsize;
+    char     segname[16];
+    uint64_t vmaddr, vmsize, fileoff, filesize;
+    uint32_t maxprot, initprot, nsects, flags;
+};
+struct enuma_sect64 {
+    char     sectname[16], segname[16];
+    uint64_t addr, size;
+    uint32_t offset, align, reloff, nreloc, flags, reserved1, reserved2, reserved3;
+};
+struct enuma_symtab {
+    uint32_t cmd, cmdsize, symoff, nsyms, stroff, strsize;
+};
+struct enuma_dysym {
+    uint32_t cmd, cmdsize, r[12], indirectsymoff, nindirectsyms, r2[4];
+};
+struct enuma_nlist64 {
+    uint32_t n_strx;
+    uint8_t  n_type, n_sect;
+    uint16_t n_desc;
+    uint64_t n_value;
+};
+
+static int (*gRealFeatureEnabled)(const char *, const char *);
+
+static int enuma_hook_feature(const char *domain, const char *feature)
+{
+    if (domain && feature &&
+        strcmp(domain, "VirtualAudio") == 0 &&
+        strcmp(feature, "siri_ducking_for_speaker") == 0) {
+        return 0;
+    }
+    return gRealFeatureEnabled ? gRealFeatureEnabled(domain, feature) : 0;
+}
+
+static void rebind_virtual_audio(const struct enuma_mh64 *h, intptr_t slide)
+{
+    const struct enuma_lc *lc = (const struct enuma_lc *)(h + 1);
+    const struct enuma_seg64 *linkedit = NULL;
+    const struct enuma_symtab *symtab = NULL;
+    const struct enuma_dysym *dysym = NULL;
+    for (uint32_t i = 0; i < h->ncmds; ++i, lc = (const struct enuma_lc *)((const uint8_t *)lc + lc->cmdsize)) {
+        if (lc->cmd == 0x19u && strcmp(((const struct enuma_seg64 *)lc)->segname, "__LINKEDIT") == 0) {
+            linkedit = (const struct enuma_seg64 *)lc;
+        } else if (lc->cmd == 0x2u) {
+            symtab = (const struct enuma_symtab *)lc;
+        } else if (lc->cmd == 0xBu) {
+            dysym = (const struct enuma_dysym *)lc;
+        }
+    }
+    if (!linkedit || !symtab || !dysym) {
+        return;
+    }
+    const uintptr_t base = (uintptr_t)slide + (uintptr_t)linkedit->vmaddr - (uintptr_t)linkedit->fileoff;
+    const struct enuma_nlist64 *syms = (const struct enuma_nlist64 *)(base + symtab->symoff);
+    const char *strs = (const char *)(base + symtab->stroff);
+    const uint32_t *indirect = (const uint32_t *)(base + dysym->indirectsymoff);
+    const size_t pgsz = (size_t)getpagesize();
+
+    lc = (const struct enuma_lc *)(h + 1);
+    for (uint32_t i = 0; i < h->ncmds; ++i, lc = (const struct enuma_lc *)((const uint8_t *)lc + lc->cmdsize)) {
+        if (lc->cmd != 0x19u) {
+            continue;
+        }
+        const struct enuma_seg64 *seg = (const struct enuma_seg64 *)lc;
+        const struct enuma_sect64 *sect = (const struct enuma_sect64 *)(seg + 1);
+        for (uint32_t s = 0; s < seg->nsects; ++s, ++sect) {
+            const uint32_t stype = sect->flags & 0xFFu;
+            if (stype != 0x6u && stype != 0x7u) {
+                continue; // S_NON_LAZY_SYMBOL_POINTERS / S_LAZY_SYMBOL_POINTERS
+            }
+            void **slots = (void **)((uintptr_t)slide + (uintptr_t)sect->addr);
+            for (uint64_t k = 0; k < sect->size / sizeof(void *); ++k) {
+                const uint32_t idx = indirect[sect->reserved1 + k];
+                if (idx & 0xC0000000u) {
+                    continue;
+                }
+                const char *name = strs + syms[idx].n_strx;
+                if (strcmp(name, "__os_feature_enabled_impl") != 0 || slots[k] == (void *)enuma_hook_feature) {
+                    continue;
+                }
+                const uintptr_t page = (uintptr_t)&slots[k] & ~(pgsz - 1u);
+                if (mprotect((void *)page, pgsz, 3) != 0 &&
+                    vm_protect(mach_task_self_, page, pgsz, 0, 0x13) != 0) {
+                    continue;
+                }
+                if (!gRealFeatureEnabled) {
+                    gRealFeatureEnabled = (int (*)(const char *, const char *))slots[k];
+                }
+                slots[k] = (void *)enuma_hook_feature;
+            }
+        }
+    }
+}
+
+static void enuma_image_added(const struct mach_header *h, intptr_t slide)
+{
+    const struct enuma_mh64 *mh = (const struct enuma_mh64 *)h;
+    Dl_info info;
+    if (!mh || mh->magic != 0xFEEDFACFu || !dladdr(h, &info) || !info.dli_fname ||
+        !strstr(info.dli_fname, "VirtualAudio.plugin/")) {
+        return;
+    }
+    rebind_virtual_audio(mh, slide);
+}
+
+__attribute__((constructor))
+static void enuma_watch_virtual_audio(void)
+{
+    _dyld_register_func_for_add_image(enuma_image_added);
 }
