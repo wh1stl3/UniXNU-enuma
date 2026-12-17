@@ -166,6 +166,7 @@ enum qca6390_qmi_state {
 };
 
 // QCA6390 BAR0 sliding 512KB window remap (0x80000..0xFFFFF) for SoC CE registers (0x00A00000).
+#define QCA6390_PCIE_SOC_WAKE_REG       0x00003004u
 #define QCA6390_PCIE_REMAP_CTRL_OFF     0x0000310Cu
 #define QCA6390_PCIE_REMAP_ENABLE       (1u << 30)
 #define QCA6390_PCIE_WINDOW_START       0x00080000u
@@ -305,6 +306,8 @@ enum qca6390_qmi_state {
 #define WMI_VDEV_TYPE_AP                1u
 #define WMI_VDEV_TYPE_STA               2u
 #define WMI_SCAN_EVENT_COMPLETED        (1u << 1)
+#define WMI_SCAN_STOP_ONE               1u
+#define WMI_SCAN_STOP_VDEV_ALL          2u
 #define WMI_SCAN_FILTER_PROBE_REQ       0x20u
 #define WMI_RSRC_CFG_FLAG2_CALC_NEXT_DTIM_COUNT_SET (1u << 9)
 #define WMI_PEER_AUTH                   0x00000001u
@@ -325,6 +328,7 @@ enum qca6390_qmi_state {
 #define WMITLV_TAG_STRUCT_INIT_CMD              0x004Au
 #define WMITLV_TAG_STRUCT_RESOURCE_CONFIG       0x004Bu
 #define WMITLV_TAG_STRUCT_START_SCAN_CMD        0x004Du
+#define WMITLV_TAG_STRUCT_STOP_SCAN_CMD         0x004Eu
 #define WMITLV_TAG_STRUCT_SCAN_CHAN_LIST_CMD    0x004Fu
 #define WMITLV_TAG_STRUCT_CHANNEL               0x0050u
 #define WMITLV_TAG_STRUCT_VDEV_CREATE_CMD       0x0056u
@@ -797,6 +801,8 @@ int qca6390_mhi_setup_ipcr_rings(struct qca6390_wifi *dev);
 int qca6390_mhi_start_channel(struct qca6390_wifi *dev, uint32_t chan_id);
 int qca6390_mhi_reset_channel(struct qca6390_wifi *dev, uint32_t chan_id);
 int qca6390_mhi_poll_event(struct qca6390_wifi *dev, uint32_t er_idx, struct mhi_ring_elem *out_elem);
+int qca6390_pci_check_link_alive(struct qca6390_wifi *dev);
+int qca6390_ce_wmi_tx_is_idle(struct qca6390_wifi *dev);
 int qca6390_mhi_send_ipcr(struct qca6390_wifi *dev, const void *data, size_t len);
 int qca6390_mhi_post_ipcr_rx_bufs(struct qca6390_wifi *dev);
 int qca6390_mhi_poll_ipcr_rx(struct qca6390_wifi *dev, uint8_t *out_buf, size_t cap, size_t *out_len);
@@ -855,6 +861,8 @@ int qca6390_wmi_encode_start_scan(uint8_t *buf, size_t cap, size_t *out_len,
                                   uint32_t scan_id, uint32_t vdev_id, uint32_t freq_mhz);
 int qca6390_wmi_tlv_encode_start_scan(uint8_t *buf, size_t cap, size_t *out_len,
                                       uint32_t scan_id, uint32_t vdev_id, uint32_t freq_mhz);
+int qca6390_wmi_tlv_encode_stop_scan(uint8_t *buf, size_t cap, size_t *out_len,
+                                     uint32_t scan_id, uint32_t vdev_id);
 int qca6390_wmi_encode_vdev_create(uint8_t *buf, size_t cap, size_t *out_len,
                                    uint32_t vdev_id, const uint8_t mac[6]);
 int qca6390_wmi_tlv_encode_vdev_create(uint8_t *buf, size_t cap, size_t *out_len,
@@ -909,6 +917,7 @@ int qca6390_build_assoc_req(uint8_t *buf, size_t cap, size_t *out_len,
                             const uint8_t *ssid, size_t ssid_len,
                             const uint8_t *rsn_ie, size_t rsn_ie_len, uint16_t seq);
 int qca6390_wmi_trigger_scan(struct qca6390_wifi *dev, uint32_t scan_id, uint32_t vdev_id);
+int qca6390_wmi_stop_scan(struct qca6390_wifi *dev, uint32_t scan_id, uint32_t vdev_id);
 
 int qca6390_aes_unwrap(const uint8_t kek[16], const uint8_t *cipher, size_t cipher_len,
                        uint8_t *plain, size_t plain_cap, size_t *out_plain_len);

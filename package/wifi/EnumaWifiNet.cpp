@@ -949,7 +949,6 @@ errno_t handle_a80211_set(struct apple80211req *req)
         return 0;
     case APPLE80211_IOC_SCAN_CACHE_CLEAR: {
         state_lock();
-        gScanResultCount = 0u;
         gScanResultCursor = 0u;
         state_unlock();
         return 0;

@@ -52,6 +52,7 @@ extern "C" volatile uint32_t enuma_wifi_wmi_hist[16] __attribute__((weak_import)
 extern "C" volatile uint32_t enuma_wifi_scan_diag[4] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_wifi_net_diag[8] __attribute__((weak_import));
 extern "C" int enuma_wifi_net_format_bss_list(char *buf, size_t cap) __attribute__((weak_import));
+extern "C" void enuma_wifi_trigger_scan(void) __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_baseband_diag[8] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_cam_diag[8] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_audio_diag[8] __attribute__((weak_import));
@@ -1927,6 +1928,14 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
             ++printed_smrs;
         }
         tx_enqueue_str(c, "=== END WIFI ===\r\n");
+    } else if (strcmp(cmd, "wifi-scan") == 0) {
+        if (&enuma_wifi_trigger_scan) {
+            enuma_wifi_trigger_scan();
+            tx_enqueue_str(c, "OK wifi-scan\r\n");
+        } else {
+            tx_enqueue_str(c, "WIFI_SCAN not linked\r\n");
+        }
+        tx_enqueue_str(c, "=== END WIFI-SCAN ===\r\n");
     } else if (strcmp(cmd, "bb") == 0) {
         char line[192];
         if (&enuma_baseband_diag) {

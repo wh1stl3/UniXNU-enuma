@@ -77,7 +77,7 @@ struct mock_pcie_hw {
     uint32_t dm_core[0x1000 / 4];
     uint32_t elbi[0x100 / 4];
     uint32_t iatu[0x1000 / 4];
-    uint32_t ep_cfg[0x100 / 4];
+    uint32_t ep_cfg[0x1000 / 4];
     uint32_t gcc[0xA0000 / 4];
     uint32_t smmu[0x10000 / 4];
     uint32_t tlmm_west[0x100000 / 4];
@@ -481,6 +481,8 @@ struct mock_qca_hw {
     int force_bhi_err;
     int force_bhie_err;
     int force_syserr;
+    int force_dead_bar0;
+    uint32_t soc_wake_writes;
     uint32_t force_cmd_cc;
     uint32_t ce_hp_writes;
     uint32_t remap_ctrl;
@@ -500,6 +502,7 @@ struct mock_qca_hw {
 static uint32_t mock_bar0_rd32(void *ctx, uint32_t off) {
     struct mock_qca_hw *hw = (struct mock_qca_hw *)ctx;
     assert(off < sizeof(hw->bar0));
+    if (hw->force_dead_bar0) return 0xFFFFFFFFu;
     return hw->bar0[off / 4u];
 }
 
@@ -508,6 +511,10 @@ static void mock_bar0_wr32(void *ctx, uint32_t off, uint32_t val) {
     assert(off < sizeof(hw->bar0));
     hw->bar0[off / 4u] = val;
 
+    if (off == QCA6390_PCIE_SOC_WAKE_REG && val == 1u) {
+        hw->soc_wake_writes++;
+        return;
+    }
     if (off == QCA6390_PCIE_REMAP_CTRL_OFF) {
         hw->remap_ctrl = val;
         return;
@@ -2373,11 +2380,216 @@ static void test_phase_abc_full_stack_equivalence(void) {
     printf("PASS: test_phase_abc_full_stack_equivalence\n");
 }
 
+static void test_pcie_aspm_l1ss_disable(void) {
+    struct mock_pcie_hw *hw = alloc_mock_pcie_hw();
+    struct sm8250_pcie_ops ops = {
+        hw, mock_pcie_rd32, mock_pcie_wr32,
+        mock_gpio_set, mock_clk_en, mock_reg_en, NULL
+    };
+
+    // Populate RC (DM_CORE) PCIe Express cap at 0x70 and L1SS ext cap at 0x150.
+    hw->dm_core[PCI_CAP_PTR_OFF / 4u] = 0x70u;
+    hw->dm_core[0x70u / 4u] = 0x00000010u; // PCI_CAP_ID_EXP, next=0
+    hw->dm_core[(0x70u + 0x10u) / 4u] = 0x00400103u; // LNKCTL: ASPM L0s|L1 + CLKREQ_EN + unrelated bit
+    hw->dm_core[0x100u / 4u] = (0x150u << 20) | (1u << 16) | 0x0001u; // AER -> next=0x150
+    hw->dm_core[0x150u / 4u] = (0x000u << 20) | (1u << 16) | 0x001Eu; // L1SS ext cap
+    hw->dm_core[(0x150u + 0x08u) / 4u] = 0x0028000Fu; // L1SS_CTL1: bits [3:0] enabled
+
+    // Populate EP config space: MSI at 0x50 -> PCIe Exp at 0x70, ext cap AER(0x100) -> L1SS(0x200).
+    hw->ep_cfg[0x50u / 4u] = ((0x0080u | (5u << 1)) << 16) | (0x70u << 8) | 0x0005u;
+    hw->ep_cfg[0x70u / 4u] = 0x00000010u; // PCI_CAP_ID_EXP, next=0
+    hw->ep_cfg[(0x70u + 0x08u) / 4u] = 0x00002810u; // DEVCTL: MaxReadReq=512B (2<<12) | RelaxedOrdering
+    hw->ep_cfg[(0x70u + 0x10u) / 4u] = 0x00400103u; // LNKCTL: ASPM L0s|L1 + CLKREQ_EN
+    hw->ep_cfg[0x100u / 4u] = (0x200u << 20) | (1u << 16) | 0x0001u; // AER -> next=0x200
+    hw->ep_cfg[0x200u / 4u] = (0x000u << 20) | (1u << 16) | 0x001Eu; // L1SS ext cap
+    hw->ep_cfg[(0x200u + 0x08u) / 4u] = 0x0028000Fu; // L1SS_CTL1: bits [3:0] enabled
+
+    struct sm8250_pcie pcie;
+    memset(&pcie, 0, sizeof(pcie));
+    assert(sm8250_pcie_init(&pcie, &ops) == SM8250_PCIE_OK);
+
+    // RC ASPM/CLKREQ and L1SS bits must be cleared while preserving unrelated bits.
+    assert((hw->dm_core[(0x70u + 0x10u) / 4u] & (0x3u | (1u << 8))) == 0u);
+    assert(hw->dm_core[(0x70u + 0x10u) / 4u] == 0x00400000u);
+    assert((hw->dm_core[(0x150u + 0x08u) / 4u] & 0xFu) == 0u);
+    assert(hw->dm_core[(0x150u + 0x08u) / 4u] == 0x00280000u);
+
+    assert(sm8250_pcie_enable_ep_bar0_and_msi(&pcie, QCA6390_DEFAULT_BDF,
+                                              SM8250_PCIE0_MEM_PHYS,
+                                              SM8250_PCIE0_MSI_DOORBELL_PHYS,
+                                              SM8250_PCIE0_MSI_SPI_BASE) == SM8250_PCIE_OK);
+
+    // EP ASPM/CLKREQ, MaxReadReq (128B = 0), and L1SS bits must be cleared.
+    assert((hw->ep_cfg[(0x70u + 0x08u) / 4u] & (0x7u << 12)) == 0u);
+    assert(hw->ep_cfg[(0x70u + 0x08u) / 4u] == 0x00000810u);
+    assert((hw->ep_cfg[(0x70u + 0x10u) / 4u] & (0x3u | (1u << 8))) == 0u);
+    assert(hw->ep_cfg[(0x70u + 0x10u) / 4u] == 0x00400000u);
+    assert((hw->ep_cfg[(0x200u + 0x08u) / 4u] & 0xFu) == 0u);
+    assert(hw->ep_cfg[(0x200u + 0x08u) / 4u] == 0x00280000u);
+
+    free(hw);
+    printf("PASS: test_pcie_aspm_l1ss_disable\n");
+}
+
+static void test_link_alive_and_bar0_credit_guard(void) {
+    struct mock_qca_hw *hw = alloc_mock_qca_hw();
+    struct qca6390_bus_ops ops = {
+        hw, mock_bar0_rd32, mock_bar0_wr32, mock_dma_alloc, mock_dma_free, NULL
+    };
+    struct qca6390_wifi dev;
+    hw->dev_ref = &dev;
+    assert(qca6390_wifi_init(&dev, &ops, 0u) == QCA6390_OK);
+    assert(qca6390_mhi_power_up(&dev) == QCA6390_OK);
+    assert(qca6390_ce_setup_pipes(&dev) == QCA6390_OK);
+
+    // 1. M0 state: link alive, no spurious wake.
+    hw->bar0[(dev.mhi_base + MHI_STATUS_OFF) / 4u] =
+        ((uint32_t)MHI_STATE_M0 << MHI_STATUS_STATE_SHIFT) | MHI_STATUS_READY_MASK;
+    uint32_t wake_before = hw->dev_wake_writes;
+    uint32_t soc_wake_before = hw->soc_wake_writes;
+    dev.remap_window_base = QCA6390_CE_SOC_BASE;
+    assert(qca6390_pci_check_link_alive(&dev) == 1);
+    assert(hw->dev_wake_writes == wake_before && hw->soc_wake_writes == soc_wake_before);
+    assert(dev.remap_window_base == QCA6390_CE_SOC_BASE);
+
+    // 2. M1 state: link alive, asserts dev_wake + writes 0x3004=1 + invalidates remap_window_base.
+    hw->bar0[(dev.mhi_base + MHI_STATUS_OFF) / 4u] =
+        ((uint32_t)MHI_STATE_M1 << MHI_STATUS_STATE_SHIFT) | MHI_STATUS_READY_MASK;
+    assert(qca6390_pci_check_link_alive(&dev) == 1);
+    assert(hw->dev_wake_writes == wake_before + 1u);
+    assert(hw->soc_wake_writes == soc_wake_before + 1u);
+    assert(dev.remap_window_base == 0u);
+
+    // 3. M2 state: same wake recovery.
+    dev.remap_window_base = QCA6390_CE_SOC_BASE;
+    hw->bar0[(dev.mhi_base + MHI_STATUS_OFF) / 4u] =
+        ((uint32_t)MHI_STATE_M2 << MHI_STATUS_STATE_SHIFT) | MHI_STATUS_READY_MASK;
+    assert(qca6390_pci_check_link_alive(&dev) == 1);
+    assert(hw->dev_wake_writes == wake_before + 2u);
+    assert(hw->soc_wake_writes == soc_wake_before + 2u);
+    assert(dev.remap_window_base == 0u);
+
+    // 4. SYSERR state: returns 0 and marks MHI_STATE_SYS_ERR.
+    hw->bar0[(dev.mhi_base + MHI_STATUS_OFF) / 4u] = MHI_STATUS_SYSERR_MASK;
+    assert(qca6390_pci_check_link_alive(&dev) == 0);
+    assert(dev.mhi_state == MHI_STATE_SYS_ERR);
+
+    // 5. Dead BAR0 (0xFFFFFFFF): check_link_alive == 0 AND ce_wmi_tx_is_idle == 0 (never fabricates credits!).
+    dev.mhi_state = MHI_STATE_M0;
+    hw->bar0[(dev.mhi_base + MHI_STATUS_OFF) / 4u] =
+        ((uint32_t)MHI_STATE_M0 << MHI_STATUS_STATE_SHIFT) | MHI_STATUS_READY_MASK;
+    hw->force_dead_bar0 = 1;
+    assert(qca6390_pci_check_link_alive(&dev) == 0);
+    assert(qca6390_ce_wmi_tx_is_idle(&dev) == 0);
+
+    // Restore live BAR0: equal HP/TP (non-0xFFFFFFFF) -> idle == 1; unequal -> idle == 0.
+    hw->force_dead_bar0 = 0;
+    uint32_t hp_win = QCA6390_PCIE_WINDOW_START + (dev.ce_wmi_tx.hp_reg_off & QCA6390_PCIE_WINDOW_MASK);
+    uint32_t tp_win = QCA6390_PCIE_WINDOW_START + (dev.ce_wmi_tx.tp_reg_off & QCA6390_PCIE_WINDOW_MASK);
+    hw->bar0[hp_win / 4u] = 12u;
+    hw->bar0[tp_win / 4u] = 12u;
+    assert(qca6390_ce_wmi_tx_is_idle(&dev) == 1);
+    hw->bar0[tp_win / 4u] = 8u;
+    assert(qca6390_ce_wmi_tx_is_idle(&dev) == 0);
+    // Even if MHISTATUS is alive, 0xFFFFFFFF in CE3 HP/TP must still return 0.
+    hw->bar0[hp_win / 4u] = 0xFFFFFFFFu;
+    hw->bar0[tp_win / 4u] = 0xFFFFFFFFu;
+    assert(qca6390_ce_wmi_tx_is_idle(&dev) == 0);
+
+    qca6390_wifi_deinit(&dev);
+    assert(hw->active_dma_allocs == 0);
+    free(hw);
+    printf("PASS: test_link_alive_and_bar0_credit_guard\n");
+}
+
+static void test_wmi_stop_scan_and_serialization(void) {
+    struct mock_qca_hw *hw = alloc_mock_qca_hw();
+    struct qca6390_bus_ops ops = {
+        hw, mock_bar0_rd32, mock_bar0_wr32, mock_dma_alloc, mock_dma_free, NULL
+    };
+    struct qca6390_wifi dev;
+    hw->dev_ref = &dev;
+    assert(qca6390_wifi_init(&dev, &ops, 0u) == QCA6390_OK);
+    assert(qca6390_mhi_power_up(&dev) == QCA6390_OK);
+    assert(qca6390_ce_setup_pipes(&dev) == QCA6390_OK);
+    dev.htc.wmi_eid = 2u;
+    dev.htc.wmi_tx_credits = 4u;
+    dev.htc.ready = 1;
+
+    // 1. WMI_TLV_STOP_SCAN_CMDID (0x3002) encoding for single scan_id and vdev_all (scan_id == 0).
+    uint8_t cmd[64];
+    size_t len = 0u;
+    assert(qca6390_wmi_tlv_encode_stop_scan(cmd, sizeof(cmd), &len, 7u, 0u) == QCA6390_OK);
+    assert(len == 28u);
+    assert(get_u32_le_test(cmd + 0u) == WMI_TLV_STOP_SCAN_CMDID);
+    assert(get_u32_le_test(cmd + 4u) == (((uint32_t)WMITLV_TAG_STRUCT_STOP_SCAN_CMD << 16) | 20u));
+    assert(get_u32_le_test(cmd + 8u) == 7u);                 // requestor
+    assert(get_u32_le_test(cmd + 12u) == 7u);                // scan_id
+    assert(get_u32_le_test(cmd + 16u) == WMI_SCAN_STOP_ONE); // req_type
+    assert(get_u32_le_test(cmd + 20u) == 0u);                // vdev_id
+    assert(get_u32_le_test(cmd + 24u) == 0u);                // pdev_id
+
+    assert(qca6390_wmi_tlv_encode_stop_scan(cmd, sizeof(cmd), &len, 0u, 1u) == QCA6390_OK);
+    assert(get_u32_le_test(cmd + 16u) == WMI_SCAN_STOP_VDEV_ALL);
+    assert(get_u32_le_test(cmd + 20u) == 1u);
+    assert(qca6390_wmi_tlv_encode_stop_scan(cmd, 16u, &len, 1u, 0u) == QCA6390_ERR_PARAM);
+
+    // 2. Serialized scan lifecycle & cache preservation across 12 consecutive scans (including timeouts).
+    struct qca6390_scan_cache cache;
+    memset(&cache, 0, sizeof(cache));
+    struct qca6390_bss_entry bss;
+    memset(&bss, 0, sizeof(bss));
+    bss.bssid[0] = 0xAAu; bss.bssid[5] = 0x01u;
+    memcpy(bss.ssid, "StableAP", 8u);
+    bss.ssid_len = 8u;
+    bss.channel = 6u;
+    bss.freq_mhz = 2437u;
+    bss.rssi_dbm = -52;
+    assert(qca6390_scan_cache_upsert(&cache, &bss) == QCA6390_OK);
+    assert(cache.count == 1u);
+
+    uint8_t scan_done_evt[20];
+    memset(scan_done_evt, 0, sizeof(scan_done_evt));
+    put_u32_le_test(scan_done_evt + 0u, WMI_SCAN_EVENTID);
+    put_u32_le_test(scan_done_evt + 4u, ((uint32_t)WMITLV_TAG_STRUCT_SCAN_EVENT << 16) | 12u);
+    put_u32_le_test(scan_done_evt + 8u, WMI_SCAN_EVENT_COMPLETED);
+
+    int scan_in_progress = 0;
+    uint32_t active_scan_id = 0u;
+    for (uint32_t s = 1u; s <= 12u; ++s) {
+        dev.htc.wmi_tx_credits = 2u;
+        assert(!scan_in_progress);
+        assert(qca6390_wmi_trigger_scan(&dev, s, 0u) == QCA6390_OK);
+        scan_in_progress = 1;
+        active_scan_id = s;
+
+        if ((s % 4u) == 0u) {
+            // Simulate 8s timeout -> STOP_SCAN sent and existing cache preserved (count stays >= 1).
+            uint32_t hp_before = dev.ce_wmi_tx.hp;
+            assert(qca6390_wmi_stop_scan(&dev, active_scan_id, 0u) == QCA6390_OK);
+            assert(dev.ce_wmi_tx.hp == ((hp_before + 1u) % QCA6390_CE_SRC_RING_NELEM));
+            scan_in_progress = 0;
+        } else {
+            int updated = 0;
+            assert(qca6390_wmi_handle_event(&dev, scan_done_evt, sizeof(scan_done_evt), &cache, &updated) == QCA6390_OK);
+            assert(updated == 2);
+            scan_in_progress = 0;
+        }
+        assert(cache.count == 1u);
+    }
+
+    qca6390_wifi_deinit(&dev);
+    assert(hw->active_dma_allocs == 0);
+    free(hw);
+    printf("PASS: test_wmi_stop_scan_and_serialization\n");
+}
+
 int main(void) {
     test_gcc_tlmm_smmu_and_iova();
     test_cmd_db_and_vrm_rails();
     test_pcie_init_and_ep_config();
     test_pcie_error_paths();
+    test_pcie_aspm_l1ss_disable();
     test_bhie_segmented_load();
     test_qmi_wlfw_handshake();
     test_mhi_remap_ce_htc_wmi();
@@ -2387,6 +2599,8 @@ int main(void) {
     test_dp_tcl_tx_and_reo_rx();
     test_phase_b_ce_srng_htc_wmi_tlv();
     test_phase_abc_full_stack_equivalence();
+    test_link_alive_and_bar0_credit_guard();
+    test_wmi_stop_scan_and_serialization();
     printf("ALL WIFI UNIT TESTS PASSED\n");
     return 0;
 }

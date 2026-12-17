@@ -8,6 +8,14 @@
 #define GCC_POLL_LIMIT        500u
 #define RSC_POLL_LIMIT        500u
 #define PCI_CAP_ID_MSI        0x05u
+#define PCI_CAP_ID_EXP        0x10u
+#define PCI_EXT_CAP_ID_L1SS   0x001Eu
+#define PCI_EXP_DEVCTL_OFF    0x08u
+#define PCI_EXP_LNKCTL_OFF    0x10u
+#define PCI_EXP_LNKCTL_ASPM_CLKREQ_MASK (0x3u | (1u << 8))
+#define PCI_EXP_DEVCTL_READRQ_MASK      (0x7u << 12)
+#define PCI_L1SS_CTL1_OFF     0x08u
+#define PCI_L1SS_CTL1_EN_MASK 0x0000000Fu
 
 struct pcie_phy_reg_val {
     uint16_t off;
@@ -587,6 +595,38 @@ int sm8250_pcie_init(struct sm8250_pcie *pcie, const struct sm8250_pcie_ops *ops
         uint32_t lnkctl2 = rd32(pcie, SM8250_PCIE_SPACE_DM_CORE, 0x00A0u);
         wr32(pcie, SM8250_PCIE_SPACE_DM_CORE, 0x00A0u, (lnkctl2 & ~0xFu) | 1u);
     }
+    // Disable ASPM (L0s/L1), CLKREQ, and L1SS on RC so QCA6390 never drops into L1/L1SS unexpectedly.
+    {
+        uint32_t cap_ptr = rd32(pcie, SM8250_PCIE_SPACE_DM_CORE, PCI_CAP_PTR_OFF);
+        uint8_t off = (uint8_t)(cap_ptr & 0xFCu);
+        for (unsigned step = 0u; step < 48u && off >= 0x40u; ++step) {
+            uint32_t hdr = rd32(pcie, SM8250_PCIE_SPACE_DM_CORE, off);
+            if (hdr == 0u || hdr == 0xFFFFFFFFu) break;
+            if ((uint8_t)(hdr & 0xFFu) == PCI_CAP_ID_EXP) {
+                uint32_t lnkctl = rd32(pcie, SM8250_PCIE_SPACE_DM_CORE, (uint32_t)off + PCI_EXP_LNKCTL_OFF);
+                wr32(pcie, SM8250_PCIE_SPACE_DM_CORE, (uint32_t)off + PCI_EXP_LNKCTL_OFF,
+                     lnkctl & ~PCI_EXP_LNKCTL_ASPM_CLKREQ_MASK);
+                break;
+            }
+            uint8_t next = (uint8_t)((hdr >> 8) & 0xFCu);
+            if (next == off) break;
+            off = next;
+        }
+        uint16_t ecap = 0x100u;
+        for (unsigned step = 0u; step < 48u && ecap >= 0x100u && ecap <= 0xFF4u; ++step) {
+            uint32_t ehdr = rd32(pcie, SM8250_PCIE_SPACE_DM_CORE, ecap);
+            if (ehdr == 0u || ehdr == 0xFFFFFFFFu) break;
+            if ((uint16_t)(ehdr & 0xFFFFu) == PCI_EXT_CAP_ID_L1SS) {
+                uint32_t l1ss_ctl1 = rd32(pcie, SM8250_PCIE_SPACE_DM_CORE, (uint32_t)ecap + PCI_L1SS_CTL1_OFF);
+                wr32(pcie, SM8250_PCIE_SPACE_DM_CORE, (uint32_t)ecap + PCI_L1SS_CTL1_OFF,
+                     l1ss_ctl1 & ~PCI_L1SS_CTL1_EN_MASK);
+                break;
+            }
+            uint16_t next = (uint16_t)((ehdr >> 20) & 0xFFCu);
+            if (next == 0u || next == ecap) break;
+            ecap = next;
+        }
+    }
     wr32(pcie, SM8250_PCIE_SPACE_DM_CORE, PCIE_MISC_CONTROL_1_OFF, misc & ~PCIE_DBI_RO_WR_EN);
 
     if (ops->gpio_set) {
@@ -771,6 +811,45 @@ int sm8250_pcie_enable_ep_bar0_and_msi(struct sm8250_pcie *pcie, uint16_t bdf,
         rc = sm8250_pcie_cfg_write32(pcie, bdf, msi_off, msi_ctrl);
         if (rc != SM8250_PCIE_OK) return rc;
         pcie->ep_msi_cap_off = msi_off;
+    }
+
+    // Disable ASPM (L0s/L1), CLKREQ, cap MaxReadReq to 128B, and disable L1SS on EP.
+    uint8_t exp_off = 0;
+    if (find_pci_cap(pcie, bdf, PCI_CAP_ID_EXP, &exp_off) == SM8250_PCIE_OK) {
+        uint32_t devctl = 0;
+        rc = sm8250_pcie_cfg_read32(pcie, bdf, (uint16_t)(exp_off + PCI_EXP_DEVCTL_OFF), &devctl);
+        if (rc != SM8250_PCIE_OK) return rc;
+        rc = sm8250_pcie_cfg_write32(pcie, bdf, (uint16_t)(exp_off + PCI_EXP_DEVCTL_OFF),
+                                     devctl & ~PCI_EXP_DEVCTL_READRQ_MASK);
+        if (rc != SM8250_PCIE_OK) return rc;
+
+        uint32_t lnkctl = 0;
+        rc = sm8250_pcie_cfg_read32(pcie, bdf, (uint16_t)(exp_off + PCI_EXP_LNKCTL_OFF), &lnkctl);
+        if (rc != SM8250_PCIE_OK) return rc;
+        rc = sm8250_pcie_cfg_write32(pcie, bdf, (uint16_t)(exp_off + PCI_EXP_LNKCTL_OFF),
+                                     lnkctl & ~PCI_EXP_LNKCTL_ASPM_CLKREQ_MASK);
+        if (rc != SM8250_PCIE_OK) return rc;
+    }
+
+    {
+        uint16_t ecap = 0x100u;
+        for (unsigned step = 0u; step < 48u && ecap >= 0x100u && ecap <= 0xFF4u; ++step) {
+            uint32_t ehdr = 0;
+            rc = sm8250_pcie_cfg_read32(pcie, bdf, ecap, &ehdr);
+            if (rc != SM8250_PCIE_OK || ehdr == 0u || ehdr == 0xFFFFFFFFu) break;
+            if ((uint16_t)(ehdr & 0xFFFFu) == PCI_EXT_CAP_ID_L1SS) {
+                uint32_t l1ss_ctl1 = 0;
+                rc = sm8250_pcie_cfg_read32(pcie, bdf, (uint16_t)(ecap + PCI_L1SS_CTL1_OFF), &l1ss_ctl1);
+                if (rc != SM8250_PCIE_OK) return rc;
+                rc = sm8250_pcie_cfg_write32(pcie, bdf, (uint16_t)(ecap + PCI_L1SS_CTL1_OFF),
+                                             l1ss_ctl1 & ~PCI_L1SS_CTL1_EN_MASK);
+                if (rc != SM8250_PCIE_OK) return rc;
+                break;
+            }
+            uint16_t next = (uint16_t)((ehdr >> 20) & 0xFFCu);
+            if (next == 0u || next == ecap) break;
+            ecap = next;
+        }
     }
 
     return SM8250_PCIE_OK;

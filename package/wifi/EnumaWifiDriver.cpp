@@ -78,6 +78,11 @@ static uint8_t g_ce_rx_buf[QCA6390_CE_RX_BUF_SIZE] = {};
 static struct qca6390_scan_cache g_scan_cache = {};
 static struct qca6390_wpa2_ctx g_wpa2 = {};
 static uint32_t g_scan_id = 1u;
+static bool g_scan_in_progress = false;
+static uint32_t g_active_scan_id = 0u;
+static uint32_t g_scan_ticks = 0u;
+static bool g_scan_pending = false;
+static constexpr uint32_t kScanTimeoutTicks = 800u; // 800 x 10ms = 8s
 static bool g_wmi_init_sent = false;
 static bool g_wmi_vdev_sent = false;
 static IOLock *g_wifi_lock = nullptr;
@@ -739,8 +744,13 @@ static void wifi_step_wmi_vdev_and_scan(struct qca6390_wifi *dev, const uint8_t 
     } else {
         // Step 2 (C1 + A8): DP init (HAL SRNGs + HTT) + WMI_START_SCAN_CMDID
         (void)qca6390_dp_init(dev);
-        if (qca6390_wmi_tlv_encode_start_scan(wmi_cmd, sizeof(wmi_cmd), &wmi_len, g_scan_id++, 0u, 0u) == QCA6390_OK) {
-            (void)wifi_send_wmi_cmd(dev, wmi_cmd, wmi_len);
+        const uint32_t sid = g_scan_id++;
+        if (qca6390_wmi_tlv_encode_start_scan(wmi_cmd, sizeof(wmi_cmd), &wmi_len, sid, 0u, 0u) == QCA6390_OK) {
+            if (wifi_send_wmi_cmd(dev, wmi_cmd, wmi_len) == QCA6390_OK) {
+                g_scan_in_progress = true;
+                g_active_scan_id = sid;
+                g_scan_ticks = 0u;
+            }
         }
         g_wmi_vdev_sent = true;
     }
@@ -1459,6 +1469,7 @@ static void wifi_worker(void *, wait_result_t)
 
             for (;;) {
                 bool scan_completed = false;
+                bool scan_timed_out = false;
                 bool assoc_link_up = false;
                 int assoc_fail_reason = 0;
                 int32_t assoc_rssi = -55;
@@ -1467,6 +1478,31 @@ static void wifi_worker(void *, wait_result_t)
                 uint32_t scan_snap_cnt = 0u;
 
                 wifi_lock();
+
+                // Poll MHI ER0 every tick (up to 4 events) so autonomous M1 wakes immediately and SYS_ERR is observed.
+                for (unsigned er0_burst = 0u; er0_burst < 4u; ++er0_burst) {
+                    struct mhi_ring_elem ev0;
+                    if (qca6390_mhi_poll_event(&g_wifi, 0u, &ev0) != QCA6390_OK) {
+                        break;
+                    }
+                    const uint32_t ev_type = (ev0.dword[1] >> 16) & 0xFFu;
+                    const uint32_t code = (ev0.dword[0] >> 24) & 0xFFu;
+                    if (ev_type == MHI_EV_TYPE_MHI_STATE) {
+                        g_wifi.mhi_state = static_cast<enum mhi_state>(code);
+                        enuma_wifi_diag[6] = code;
+                        if (code == static_cast<uint32_t>(MHI_STATE_M0)) {
+                            g_wifi.m0_ev_seen = 1u;
+                        }
+                    } else if (ev_type == MHI_EV_TYPE_EE) {
+                        g_wifi.exec_env = static_cast<enum mhi_ee>(code);
+                        g_wifi.ee_ev_seen = 1u;
+                        enuma_wifi_diag[5] = code;
+                    }
+                }
+                const bool link_alive = (qca6390_pci_check_link_alive(&g_wifi) != 0);
+                if (!link_alive) {
+                    enuma_wifi_diag[6] = static_cast<uint32_t>(g_wifi.mhi_state);
+                }
 
                 // Bounded CE1 (HTC / HTT RX) poll — ALWAYS run qca6390_htc_process_rx() for credit trailers!
                 for (unsigned burst = 0u; burst < 8u; ++burst) {
@@ -1527,20 +1563,37 @@ static void wifi_worker(void *, wait_result_t)
                     }
                 }
 
-                if (g_wifi.htc.ready && g_wifi.htc.wmi_tx_credits == 0u && g_wifi.ce_hw_ready &&
+                if (link_alive && g_wifi.htc.ready && g_wifi.htc.wmi_tx_credits == 0u && g_wifi.ce_hw_ready &&
                     g_wifi.ce_wmi_tx.hp_reg_off != 0u && g_wifi.ce_wmi_tx.tp_reg_off != 0u) {
                     const uint32_t hw_hp = qca6390_bar0_remap_read32(&g_wifi, g_wifi.ce_wmi_tx.hp_reg_off);
                     const uint32_t hw_tp = qca6390_bar0_remap_read32(&g_wifi, g_wifi.ce_wmi_tx.tp_reg_off);
-                    if (hw_hp == hw_tp) {
-                        static uint32_t s_ce3_idle_ticks = 0u;
+                    static uint32_t s_ce3_idle_ticks = 0u;
+                    if (hw_hp != 0xFFFFFFFFu && hw_tp != 0xFFFFFFFFu && hw_hp == hw_tp) {
                         if (++s_ce3_idle_ticks >= 5u) {
                             g_wifi.htc.wmi_tx_credits = 1u;
                             s_ce3_idle_ticks = 0u;
                         }
+                    } else {
+                        s_ce3_idle_ticks = 0u;
                     }
                 }
-                if (g_wifi.htc.ready && g_wifi.wmi_tx_q_count > 0u && g_wifi.htc.wmi_tx_credits > 0u) {
+                if (link_alive && g_wifi.htc.ready && g_wifi.wmi_tx_q_count > 0u && g_wifi.htc.wmi_tx_credits > 0u) {
                     (void)qca6390_htc_drain_wmi_tx(&g_wifi);
+                }
+
+                if (scan_completed) {
+                    g_scan_in_progress = false;
+                    g_scan_ticks = 0u;
+                } else if (g_scan_in_progress) {
+                    if (++g_scan_ticks >= kScanTimeoutTicks) {
+                        if (link_alive && g_wifi.htc.ready) {
+                            (void)qca6390_wmi_stop_scan(&g_wifi, g_active_scan_id, 0u);
+                        }
+                        g_scan_in_progress = false;
+                        g_scan_ticks = 0u;
+                        scan_timed_out = true;
+                        wifi_update_htc_diag(&g_wifi);
+                    }
                 }
 
                 // Drive WMI_SERVICE_READY(+EXT2) -> WMI_INIT_CMDID -> WMI_READY -> VDEV_CREATE + START_SCAN.
@@ -1560,6 +1613,13 @@ static void wifi_worker(void *, wait_result_t)
                 // Drain queued ioctl control requests serialized on wifi_worker() (zero BAR0/CE3 races).
                 if (g_req_power_off) {
                     g_req_power_off = false;
+                    if (g_scan_in_progress && link_alive && g_wifi.htc.ready) {
+                        (void)qca6390_wmi_stop_scan(&g_wifi, g_active_scan_id, 0u);
+                    }
+                    g_scan_in_progress = false;
+                    g_scan_ticks = 0u;
+                    g_scan_pending = false;
+                    g_req_scan = false;
                     g_scan_cache.count = 0u;
                     scan_dirty = false;
                     scan_debounce_ticks = 0u;
@@ -1575,20 +1635,35 @@ static void wifi_worker(void *, wait_result_t)
                 }
                 if (g_req_power_on) {
                     g_req_power_on = false;
-                    if (g_wifi.htc.ready && g_wifi.wmi_ready >= 2u && g_wmi_vdev_sent) {
-                        (void)qca6390_wmi_trigger_scan(&g_wifi, g_scan_id++, 0u);
-                        wifi_update_htc_diag(&g_wifi);
-                    }
+                    g_scan_pending = true;
                 }
-                if (g_req_scan && g_wifi.htc.ready && g_wifi.wmi_ready >= 2u && g_wmi_vdev_sent) {
+                if (g_req_scan) {
                     g_req_scan = false;
-                    (void)qca6390_wmi_trigger_scan(&g_wifi, g_scan_id++, 0u);
-                    wifi_update_htc_diag(&g_wifi);
+                    g_scan_pending = true;
                 }
                 if (g_req_assoc && g_wifi.htc.ready && g_wifi.wmi_ready >= 2u && g_wmi_vdev_sent) {
                     struct enuma_wifi_assoc_req areq = g_req_assoc_data;
                     g_req_assoc = false;
+                    g_scan_pending = false;
+                    if (g_scan_in_progress && link_alive) {
+                        (void)qca6390_wmi_stop_scan(&g_wifi, g_active_scan_id, 0u);
+                        g_scan_in_progress = false;
+                        g_scan_ticks = 0u;
+                    }
                     wifi_start_assoc_mlme_locked(&g_wifi, &areq);
+                }
+                if (!g_scan_in_progress && g_scan_pending && link_alive &&
+                    g_wifi.htc.ready && g_wifi.wmi_ready >= 2u && g_wmi_vdev_sent &&
+                    g_mlme.state == MLME_IDLE &&
+                    g_wifi.htc.wmi_tx_credits > 0u && g_wifi.wmi_tx_q_count == 0u) {
+                    g_scan_pending = false;
+                    const uint32_t sid = g_scan_id++;
+                    if (qca6390_wmi_trigger_scan(&g_wifi, sid, 0u) == QCA6390_OK) {
+                        g_scan_in_progress = true;
+                        g_active_scan_id = sid;
+                        g_scan_ticks = 0u;
+                    }
+                    wifi_update_htc_diag(&g_wifi);
                 }
                 if (g_wifi.htc.ready && g_wifi.wmi_ready >= 2u && g_wmi_vdev_sent &&
                     g_mlme.state != MLME_IDLE && g_mlme.state != MLME_CONNECTED) {
@@ -1597,11 +1672,12 @@ static void wifi_worker(void *, wait_result_t)
                 }
 
                 // Publish scan results on WMI_SCAN_EVENT_COMPLETED (always, even if count==0 so
-                // kEvScanDone is never dropped) or 500ms beacon debounce when new BSSes arrived.
+                // kEvScanDone is never dropped), on scan timeout (republishing non-empty bss_cache
+                // so WIFI_BSS never drops to cnt=0), or 500ms beacon debounce when new BSSes arrived.
                 if (scan_dirty) {
                     scan_debounce_ticks++;
                 }
-                if (scan_completed || (scan_dirty && scan_debounce_ticks >= 50u)) {
+                if (scan_completed || scan_timed_out || (scan_dirty && scan_debounce_ticks >= 50u)) {
                     scan_dirty = false;
                     scan_debounce_ticks = 0u;
                     if (g_scan_cache.count > 0u) {
@@ -1691,4 +1767,11 @@ extern "C" void enuma_wifi_start(void)
 extern "C" int enuma_wifi_is_ready(void)
 {
     return (enuma_wifi_diag[7] != 0u) ? 1 : 0;
+}
+
+extern "C" void enuma_wifi_trigger_scan(void)
+{
+    wifi_lock();
+    g_req_scan = true;
+    wifi_unlock();
 }
