@@ -97,7 +97,7 @@ extern "C" uint32_t enuma_gpu_accelerator_publish(void)
         "GradientPosterExtension,EmojiPosterExtension,PridePosterExtension,"
         "UnityPosterExtension,ExtragalacticPoster,"
         "WidgetRenderer_Default,WidgetRenderer_System,"
-        "WeatherWidget,CalendarWidgetExtension,ClockWidget,NotesWidget,PhotosWidget,"
+        "WeatherWidget,CalendarWidgetExtension,ClockWidget,ClockWidgetExtension,NotesWidget,PhotosWidget,"
         "FilesWidget,BatteriesWidget,TipsWidget,StocksWidget,SiriSuggestionsWidget,"
         "NewsToday2,RemindersWidgetExtension,ShortcutsWidgetExtension,ContactsWidget");
     accel->registerService();

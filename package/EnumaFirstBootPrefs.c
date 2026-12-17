@@ -524,6 +524,101 @@ enuma_restore_rtc_offset(proc_t p, uint64_t scratch)
     printf("enuma rtc: restored offset=%lld\n", (long long)val);
 }
 
+static void
+enuma_clear_stale_widgets_and_poster_cache(proc_t p, uint64_t scratch)
+{
+    static const char sb_dir[] = "/private/var/mobile/Library/SpringBoard";
+    static const char marker[] = "/private/var/mobile/Library/SpringBoard/.enuma-widgets-v1";
+    static const struct {
+        const char *src;
+        const char *dst;
+    } moves[] = {
+        {
+            "/private/var/db/lsd/com.apple.LaunchServices-05028-v2.csstore",
+            "/private/var/db/lsd/com.apple.LaunchServices-05028-v2.csstore.stale-w1",
+        },
+        {
+            "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache/Library/Caches/com.apple.IconsCache",
+            "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache/Library/Caches/com.apple.IconsCache.stale-w1",
+        },
+        {
+            "/private/var/mobile/Library/Caches/com.apple.IconsCache",
+            "/private/var/mobile/Library/Caches/com.apple.IconsCache.stale-w1",
+        },
+        {
+            "/private/var/mobile/Library/Caches/com.apple.chronod",
+            "/private/var/mobile/Library/Caches/com.apple.chronod.stale-w1",
+        },
+        {
+            "/private/var/mobile/Library/PosterBoard",
+            "/private/var/mobile/Library/PosterBoard.stale-w1",
+        },
+    };
+    unsigned cleared = 0, skipped = 0, failed = 0;
+
+    if (copyout(sb_dir, scratch, sizeof(sb_dir)) != 0) {
+        ++failed;
+        printf("enuma widgets/poster cache: cleared=%u skipped=%u failed=%u\n", cleared, skipped, failed);
+        return;
+    }
+    struct open_args dir_oa = {.path = scratch, .flags = O_RDONLY | O_DIRECTORY, .mode = 0};
+    int32_t dfd = -1;
+    if (open(p, &dir_oa, &dfd) != 0 || dfd < 0) {
+        ++skipped;
+        printf("enuma widgets/poster cache: cleared=%u skipped=%u failed=%u\n", cleared, skipped, failed);
+        return;
+    }
+    struct close_args dcl = {.fd = dfd};
+    int32_t dres = 0;
+    (void)sys_close(p, &dcl, &dres);
+
+    if (copyout(marker, scratch, sizeof(marker)) != 0) {
+        ++failed;
+        printf("enuma widgets/poster cache: cleared=%u skipped=%u failed=%u\n", cleared, skipped, failed);
+        return;
+    }
+    struct open_args check_oa = {.path = scratch, .flags = O_RDONLY | O_NOFOLLOW, .mode = 0};
+    int32_t fd = -1;
+    if (open(p, &check_oa, &fd) == 0 && fd >= 0) {
+        struct close_args cla = {.fd = fd};
+        int32_t cres = 0;
+        (void)sys_close(p, &cla, &cres);
+        ++skipped;
+        printf("enuma widgets/poster cache: cleared=%u skipped=%u failed=%u\n", cleared, skipped, failed);
+        return;
+    }
+
+    for (size_t i = 0; i < sizeof(moves) / sizeof(moves[0]); ++i) {
+        if (copyout(moves[i].src, scratch, strlen(moves[i].src) + 1) == 0 &&
+            copyout(moves[i].dst, scratch + 0x200, strlen(moves[i].dst) + 1) == 0) {
+            struct rename_args ra = {.from = scratch, .to = scratch + 0x200};
+            int32_t rres = 0;
+            if (rename(p, &ra, &rres) == 0) {
+                ++cleared;
+            }
+        }
+    }
+
+    if (copyout(marker, scratch, sizeof(marker)) == 0) {
+        struct open_args moa = {
+            .path = scratch,
+            .flags = O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW,
+            .mode = 0644,
+        };
+        int32_t mfd = -1;
+        if (open(p, &moa, &mfd) == 0 && mfd >= 0) {
+            int32_t cres = 0;
+            struct fchown_args ca = {.fd = mfd, .uid = 501, .gid = 501};
+            (void)fchown(p, &ca, &cres);
+            struct close_args cla = {.fd = mfd};
+            (void)sys_close(p, &cla, &cres);
+        } else {
+            ++failed;
+        }
+    }
+    printf("enuma widgets/poster cache: cleared=%u skipped=%u failed=%u\n", cleared, skipped, failed);
+}
+
 void enuma_first_boot_prefs_prepare(void *process, uint64_t scratch);
 
 void
@@ -531,6 +626,7 @@ enuma_first_boot_prefs_prepare(void *process, uint64_t scratch)
 {
     proc_t p = process;
     enuma_clear_stale_icons_cache(p, scratch);
+    enuma_clear_stale_widgets_and_poster_cache(p, scratch);
     enuma_clear_stale_mg_cache(p, scratch);
     enuma_ensure_ls_dirs(p, scratch);
     enuma_ensure_skip_setup_plists(p, scratch);
