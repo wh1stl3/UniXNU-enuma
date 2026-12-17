@@ -54,6 +54,8 @@ extern "C" volatile uint32_t enuma_audio_hal_diag[6] __attribute__((weak_import)
 extern "C" int enuma_audio_retry_lpass(void) __attribute__((weak_import));
 extern "C" int enuma_audio_play_test_tone(uint32_t freq_hz, uint32_t duration_ms) __attribute__((weak_import));
 extern "C" void enuma_audio_get_pil_diag(uint32_t out_pil[4]) __attribute__((weak_import));
+extern "C" void enuma_audio_get_apr_diag(uint32_t out_apr[6]) __attribute__((weak_import));
+extern "C" void enuma_audio_get_glink_diag(uint32_t out_glink[11]) __attribute__((weak_import));
 extern "C" char enuma_audio_adsp_crash[128] __attribute__((weak_import));
 extern "C" void enuma_rtc_get_diag(struct enuma_rtc_diag_snap *out) __attribute__((weak_import));
 extern "C" int enuma_rtc_set_utc(long new_secs) __attribute__((weak_import));
@@ -1688,6 +1690,23 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
                          pil[0], pil[1], pil[2], pil[3]);
                 tx_enqueue_str(c, line);
             }
+            if (&enuma_audio_get_apr_diag) {
+                uint32_t apr[6] = {0u, 0u, 0u, 0u, 0u, 0u};
+                enuma_audio_get_apr_diag(apr);
+                snprintf(line, sizeof(line),
+                         "AUDIO_APR rx=%u op=0x%x st=0x%x map=0x%x copp=%u rcid=%u riids=%u\r\n",
+                         apr[0], apr[1], apr[2], apr[3], (apr[4] >> 16) & 0xFFFFu, apr[4] & 0xFFFFu, apr[5]);
+                tx_enqueue_str(c, line);
+            }
+            if (&enuma_audio_get_glink_diag) {
+                uint32_t gl[11] = {};
+                enuma_audio_get_glink_diag(gl);
+                snprintf(line, sizeof(line),
+                         "AUDIO_GLINK ring=[%u,%u,%u,%u] reuse=%u txd=%u txo=%u perr=%u derr=%u core=%u smp2p=0x%x fatal=%u\r\n",
+                         gl[0], gl[1], gl[2], gl[3], gl[4], gl[5], gl[6], gl[7], gl[8], gl[9],
+                         gl[10], (gl[10] & 1u) ? 1u : 0u);
+                tx_enqueue_str(c, line);
+            }
             if (&enuma_audio_adsp_crash && enuma_audio_adsp_crash[0] != '\0') {
                 snprintf(line, sizeof(line), "AUDIO_CRASH %.127s\r\n", enuma_audio_adsp_crash);
                 tx_enqueue_str(c, line);
@@ -1764,6 +1783,17 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
                              enuma_wifi_bar0_dump[4] & 0xFFFFu,
                              enuma_wifi_bar0_dump[5]);
                     tx_enqueue_str(c, line);
+                    if (enuma_wifi_bar0_dump[5] == 12u) {
+                        snprintf(line, sizeof(line),
+                                 "WIFI WMI rx=%u last=0x%04x ce3_hp=%u ce3_tp=%u ce2_tp=%u eid=%u\r\n",
+                                 (enuma_wifi_bar0_dump[0] >> 16) & 0xFFFFu,
+                                 enuma_wifi_bar0_dump[0] & 0xFFFFu,
+                                 (enuma_wifi_bar0_dump[1] >> 24) & 0xFFu,
+                                 (enuma_wifi_bar0_dump[1] >> 16) & 0xFFu,
+                                 (enuma_wifi_bar0_dump[1] >> 8) & 0xFFu,
+                                 enuma_wifi_bar0_dump[1] & 0xFFu);
+                        tx_enqueue_str(c, line);
+                    }
                 }
             }
         } else {
