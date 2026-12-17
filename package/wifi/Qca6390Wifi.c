@@ -3117,11 +3117,14 @@ static int qca6390_wmi_extract_mgmt_rx(const uint8_t *wmi_payload, size_t len,
             uint16_t tag = (uint16_t)(tlv >> 16);
             uint16_t tlen = (uint16_t)(tlv & 0xFFFFu);
             pos += 4u;
-            if ((size_t)tlen > len - pos) return QCA6390_ERR_PROTO;
-            const uint8_t *val = wmi_payload + pos;
-
             // Linux 6.18.54 ath11k/wmi.h:4894-4911 struct wmi_mgmt_rx_hdr:
             // +0=channel, +4=snr, +16=buf_len, +44=rssi (tlen>=48), +64=chan_freq (tlen>=68).
+            if ((size_t)tlen > len - pos) {
+                if (saw_hdr && frame_ptr) break;
+                return QCA6390_ERR_PROTO;
+            }
+            const uint8_t *val = wmi_payload + pos;
+
             if (tag == WMITLV_TAG_STRUCT_MGMT_RX_HDR && tlen >= 20u) {
                 saw_hdr = 1;
                 freq_or_chan = get_le32(val + 0u);
@@ -3139,15 +3142,18 @@ static int qca6390_wmi_extract_mgmt_rx(const uint8_t *wmi_payload, size_t len,
                     if (chan_freq >= 2400u && chan_freq <= 6000u) freq_or_chan = chan_freq;
                 }
             } else if (tag == WMITLV_TAG_ARRAY_BYTE && tlen > 0u) {
-                frame_ptr = val;
-                frame_len = (hdr_buf_len > 0u && (size_t)hdr_buf_len <= (size_t)tlen)
-                                ? (size_t)hdr_buf_len
-                                : (size_t)tlen;
+                // Linux 6.18.54 ath11k/wmi.c:5892-5897: only capture the FIRST WMI_TAG_ARRAY_BYTE
+                // (frame_buf_done); trailing ARRAY_BYTE TLVs must not overwrite frame_ptr!
+                if (!frame_ptr) {
+                    frame_ptr = val;
+                    frame_len = (hdr_buf_len > 0u && (size_t)hdr_buf_len <= (size_t)tlen)
+                                    ? (size_t)hdr_buf_len
+                                    : (size_t)tlen;
+                }
             }
 
-            size_t padded = ((size_t)tlen + 3u) & ~(size_t)3u;
-            if (padded > len - pos) break;
-            pos += padded;
+            // Linux 6.18.54 ath11k/wmi.c:223-224: advance by exact tlv_len (wire TLV len is exact).
+            pos += (size_t)tlen;
         }
         if (!saw_hdr || !frame_ptr || frame_len == 0u) return QCA6390_ERR_PROTO;
 
@@ -3211,6 +3217,7 @@ int qca6390_wmi_handle_event(struct qca6390_wifi *dev, const uint8_t *wmi_buf, s
     if (!dev || !wmi_buf || wmi_len < 4u) return QCA6390_ERR_PARAM;
 
     uint32_t evt_id = get_le32(wmi_buf + 0u) & 0x00FFFFFFu;
+    dev->wmi_evt_hist[dev->wmi_evt_count & 15u] = evt_id;
     dev->wmi_evt_count++;
     dev->last_wmi_evt_id = evt_id;
 
@@ -3247,6 +3254,7 @@ int qca6390_wmi_handle_event(struct qca6390_wifi *dev, const uint8_t *wmi_buf, s
         return QCA6390_OK;
     }
     if (evt_id == WMI_MGMT_RX_EVENTID || evt_id == WMI_TLV_MGMT_RX_EVENTID) {
+        dev->wmi_mgmt_rx_count++;
         uint16_t freq_mhz = 0u;
         int16_t rssi_dbm = -70;
         const uint8_t *frame = NULL;
@@ -3285,11 +3293,17 @@ int qca6390_wmi_handle_event(struct qca6390_wifi *dev, const uint8_t *wmi_buf, s
     if (evt_id == WMI_SCAN_EVENTID) {
         dev->wmi_scan_evt_count++;
         uint32_t event_type = 0u;
-        if (wmi_len >= 12u && (get_le32(wmi_buf + 4u) >> 16) == WMITLV_TAG_STRUCT_SCAN_EVENT) {
+        uint32_t reason = 0u;
+        if (wmi_len >= 16u && (get_le32(wmi_buf + 4u) >> 16) == WMITLV_TAG_STRUCT_SCAN_EVENT) {
+            event_type = get_le32(wmi_buf + 8u);
+            reason = get_le32(wmi_buf + 12u);
+        } else if (wmi_len >= 12u && (get_le32(wmi_buf + 4u) >> 16) == WMITLV_TAG_STRUCT_SCAN_EVENT) {
             event_type = get_le32(wmi_buf + 8u);
         } else if (wmi_len >= 8u) {
             event_type = get_le32(wmi_buf + 4u);
         }
+        dev->last_scan_evt_type = event_type;
+        dev->last_scan_evt_reason = reason;
         if (scan_updated) {
             if ((event_type & WMI_SCAN_EVENT_COMPLETED) != 0u) {
                 *scan_updated = 2; // WMI_SCAN_EVENT_COMPLETED

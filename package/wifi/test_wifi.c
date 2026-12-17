@@ -2305,6 +2305,38 @@ static void test_phase_abc_full_stack_equivalence(void) {
     assert(qca6390_wmi_handle_event(&dev, mgmt_ev, sizeof(mgmt_ev), &sc, &upd) == QCA6390_OK);
     assert(dev.mlme.assoc_resp_rx == 1u && dev.mlme.assoc_status == 0u && dev.mlme.assoc_id == 42u);
 
+    // 2b. Verify WMI_TLV_MGMT_RX_EVENTID (0x7001) keeps the FIRST WMI_TAG_ARRAY_BYTE
+    // even when trailing WMI_TAG_ARRAY_BYTE TLVs follow (matching Linux ath11k/wmi.c:5893).
+    {
+        uint8_t tlv_ev[256];
+        memset(tlv_ev, 0, sizeof(tlv_ev));
+        size_t p = 0u;
+        put_u32_le_test(tlv_ev + p, WMI_TLV_MGMT_RX_EVENTID); p += 4u;
+        put_u32_le_test(tlv_ev + p, ((uint32_t)WMITLV_TAG_STRUCT_MGMT_RX_HDR << 16) | 68u); p += 4u;
+        put_u32_le_test(tlv_ev + p + 0u, 6u);           // channel
+        put_u32_le_test(tlv_ev + p + 4u, 35u);          // snr
+        put_u32_le_test(tlv_ev + p + 16u, 48u);         // buf_len
+        put_u32_le_test(tlv_ev + p + 44u, (uint32_t)(int32_t)-58); // rssi
+        put_u32_le_test(tlv_ev + p + 64u, 2437u);       // chan_freq
+        p += 68u;
+        // First ARRAY_BYTE: 48-byte Beacon frame for SSID "EnumaLab5G"
+        put_u32_le_test(tlv_ev + p, ((uint32_t)WMITLV_TAG_ARRAY_BYTE << 16) | 48u); p += 4u;
+        tlv_ev[p + 0u] = 0x80u; tlv_ev[p + 1u] = 0x00u; // Beacon
+        memcpy(tlv_ev + p + 16u, bssid, 6u);
+        tlv_ev[p + 36u] = 0u; tlv_ev[p + 37u] = 10u;
+        memcpy(tlv_ev + p + 38u, "EnumaLab5G", 10u);
+        p += 48u;
+        // Second (trailing) ARRAY_BYTE: non-beacon vendor/ext metadata that must NOT overwrite frame_ptr!
+        put_u32_le_test(tlv_ev + p, ((uint32_t)WMITLV_TAG_ARRAY_BYTE << 16) | 16u); p += 4u;
+        memset(tlv_ev + p, 0xEE, 16u);
+        p += 16u;
+        upd = 0;
+        assert(qca6390_wmi_handle_event(&dev, tlv_ev, p, &sc, &upd) == QCA6390_OK);
+        assert(upd == 1 && sc.count == 1u);
+        assert(sc.entries[0].freq_mhz == 2437u && sc.entries[0].rssi_dbm == -58);
+        assert(sc.entries[0].ssid_len == 10u && memcmp(sc.entries[0].ssid, "EnumaLab5G", 10u) == 0);
+    }
+
     // 3. RFC 3394 Section 4.1 official AES-128 Key Unwrap test vector (B5)!
     static const uint8_t rfc_kek[16] = {
         0x00,0x01,0x02,0x03,0x04,0x05,0x06,0x07,0x08,0x09,0x0A,0x0B,0x0C,0x0D,0x0E,0x0F

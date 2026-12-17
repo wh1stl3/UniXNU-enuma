@@ -31,6 +31,8 @@ extern const uint8_t g_qca6390_m3_fw_end[];
 // [4]=mhi_ver, [5]=exec_env, [6]=mhi_state, [7]=ready_flag
 volatile uint32_t enuma_wifi_diag[8] = {};
 volatile uint32_t enuma_wifi_bar0_dump[8] = {};
+volatile uint32_t enuma_wifi_wmi_hist[16] = {};
+volatile uint32_t enuma_wifi_scan_diag[4] = {};
 }
 
 namespace {
@@ -659,6 +661,13 @@ static void wifi_update_htc_diag(struct qca6390_wifi *dev)
     if (dev->qmi.state == QMI_WLFW_STATE_READY) {
         enuma_wifi_bar0_dump[0] = ((dev->wmi_evt_count & 0xFFFFu) << 16) |
                                   (dev->last_wmi_evt_id & 0xFFFFu);
+        for (unsigned hi = 0u; hi < 16u; ++hi) {
+            enuma_wifi_wmi_hist[hi] = dev->wmi_evt_hist[hi];
+        }
+        enuma_wifi_scan_diag[0] = dev->wmi_scan_evt_count;
+        enuma_wifi_scan_diag[1] = dev->last_scan_evt_type;
+        enuma_wifi_scan_diag[2] = dev->last_scan_evt_reason;
+        enuma_wifi_scan_diag[3] = dev->wmi_mgmt_rx_count;
         uint32_t ce3_tp_words = 0u;
         if (dev->ce_wmi_tx.tp_shadow_cpu) {
             dma_cache_clean_inval(const_cast<uint32_t *>(dev->ce_wmi_tx.tp_shadow_cpu), 64u);
@@ -1505,22 +1514,20 @@ static void wifi_worker(void *, wait_result_t)
                     }
                 }
 
-                if (g_wifi.htc.ready && g_wifi.wmi_tx_q_count > 0u) {
-                    if (g_wifi.htc.wmi_tx_credits == 0u && g_wifi.ce_hw_ready &&
-                        g_wifi.ce_wmi_tx.hp_reg_off != 0u && g_wifi.ce_wmi_tx.tp_reg_off != 0u) {
-                        const uint32_t hw_hp = qca6390_bar0_remap_read32(&g_wifi, g_wifi.ce_wmi_tx.hp_reg_off);
-                        const uint32_t hw_tp = qca6390_bar0_remap_read32(&g_wifi, g_wifi.ce_wmi_tx.tp_reg_off);
-                        if (hw_hp == hw_tp) {
-                            static uint32_t s_ce3_idle_ticks = 0u;
-                            if (++s_ce3_idle_ticks >= 5u) {
-                                g_wifi.htc.wmi_tx_credits = 1u;
-                                s_ce3_idle_ticks = 0u;
-                            }
+                if (g_wifi.htc.ready && g_wifi.htc.wmi_tx_credits == 0u && g_wifi.ce_hw_ready &&
+                    g_wifi.ce_wmi_tx.hp_reg_off != 0u && g_wifi.ce_wmi_tx.tp_reg_off != 0u) {
+                    const uint32_t hw_hp = qca6390_bar0_remap_read32(&g_wifi, g_wifi.ce_wmi_tx.hp_reg_off);
+                    const uint32_t hw_tp = qca6390_bar0_remap_read32(&g_wifi, g_wifi.ce_wmi_tx.tp_reg_off);
+                    if (hw_hp == hw_tp) {
+                        static uint32_t s_ce3_idle_ticks = 0u;
+                        if (++s_ce3_idle_ticks >= 5u) {
+                            g_wifi.htc.wmi_tx_credits = 1u;
+                            s_ce3_idle_ticks = 0u;
                         }
                     }
-                    if (g_wifi.htc.wmi_tx_credits > 0u) {
-                        (void)qca6390_htc_drain_wmi_tx(&g_wifi);
-                    }
+                }
+                if (g_wifi.htc.ready && g_wifi.wmi_tx_q_count > 0u && g_wifi.htc.wmi_tx_credits > 0u) {
+                    (void)qca6390_htc_drain_wmi_tx(&g_wifi);
                 }
 
                 // Drive WMI_SERVICE_READY(+EXT2) -> WMI_INIT_CMDID -> WMI_READY -> VDEV_CREATE + START_SCAN.
