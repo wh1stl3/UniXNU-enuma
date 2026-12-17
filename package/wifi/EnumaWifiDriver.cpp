@@ -909,8 +909,12 @@ static void wifi_start_assoc_mlme_locked(struct qca6390_wifi *dev,
         g_wpa2.rsn_ie_len = g_mlme.rsn_ie_len;
     }
     if (g_mlme.is_wpa2 && req->key_len > 0u) {
-        qca6390_wpa2_derive_pmk(reinterpret_cast<const char *>(req->key), req->key_len,
-                                g_mlme.ssid, g_mlme.ssid_len, g_wpa2.pmk);
+        if (req->key_cipher == 6u && req->key_len == 32u) {
+            memcpy(g_wpa2.pmk, req->key, 32u);
+        } else {
+            qca6390_wpa2_derive_pmk(reinterpret_cast<const char *>(req->key), req->key_len,
+                                    g_mlme.ssid, g_mlme.ssid_len, g_wpa2.pmk);
+        }
     }
 
     memset(&dev->mlme, 0, sizeof(dev->mlme));
@@ -936,8 +940,11 @@ static int wifi_send_mgmt_frame_locked(struct qca6390_wifi *dev, const uint8_t *
     return wifi_send_wmi_cmd(dev, cmd, cmd_len);
 }
 
+static void wifi_exec_vdev_down_locked(struct qca6390_wifi *dev);
+
 static bool wifi_step_assoc_mlme_locked(struct qca6390_wifi *dev,
-                                        int32_t *out_rssi, uint32_t *out_rate_mbps)
+                                        int32_t *out_rssi, uint32_t *out_rate_mbps,
+                                        int *out_fail_reason)
 {
     if (!dev || !dev->htc.ready || g_mlme.state == MLME_IDLE || g_mlme.state == MLME_CONNECTED) {
         return false;
@@ -991,11 +998,13 @@ static bool wifi_step_assoc_mlme_locked(struct qca6390_wifi *dev,
         if (dev->mlme.auth_resp_rx) {
             if (dev->mlme.auth_status != 0u) {
                 g_mlme.state = MLME_IDLE;
+                if (out_fail_reason) *out_fail_reason = 2; // kAssocFailed
                 return false;
             }
             g_mlme.state = MLME_SEND_ASSOC_REQ;
         } else if (g_mlme.wait_ticks >= 200u) {
             g_mlme.state = MLME_IDLE;
+            if (out_fail_reason) *out_fail_reason = 9; // kAssocTimeout
         }
         return false;
 
@@ -1019,12 +1028,14 @@ static bool wifi_step_assoc_mlme_locked(struct qca6390_wifi *dev,
         if (dev->mlme.assoc_resp_rx) {
             if (dev->mlme.assoc_status != 0u) {
                 g_mlme.state = MLME_IDLE;
+                if (out_fail_reason) *out_fail_reason = 2; // kAssocFailed
                 return false;
             }
             g_mlme.assoc_id = (dev->mlme.assoc_id != 0u) ? dev->mlme.assoc_id : 1u;
             g_mlme.state = MLME_SEND_PEER_ASSOC;
         } else if (g_mlme.wait_ticks >= 200u) {
             g_mlme.state = MLME_IDLE;
+            if (out_fail_reason) *out_fail_reason = 9; // kAssocTimeout
         }
         return false;
 
@@ -1062,7 +1073,8 @@ static bool wifi_step_assoc_mlme_locked(struct qca6390_wifi *dev,
         if (g_wpa2.ptk_installed) {
             g_mlme.state = MLME_SEND_PEER_AUTHORIZE;
         } else if (g_mlme.wait_ticks >= 1000u) {
-            g_mlme.state = MLME_IDLE;
+            wifi_exec_vdev_down_locked(dev);
+            if (out_fail_reason) *out_fail_reason = 21; // kAssocBadKey
         }
         return false;
 
@@ -1448,6 +1460,7 @@ static void wifi_worker(void *, wait_result_t)
             for (;;) {
                 bool scan_completed = false;
                 bool assoc_link_up = false;
+                int assoc_fail_reason = 0;
                 int32_t assoc_rssi = -55;
                 uint32_t assoc_rate = 144u;
                 bool publish_scan = false;
@@ -1550,11 +1563,15 @@ static void wifi_worker(void *, wait_result_t)
                     g_scan_cache.count = 0u;
                     scan_dirty = false;
                     scan_debounce_ticks = 0u;
-                    wifi_exec_vdev_down_locked(&g_wifi);
+                    if (g_mlme.state != MLME_IDLE) {
+                        wifi_exec_vdev_down_locked(&g_wifi);
+                    }
                 }
                 if (g_req_disassoc) {
                     g_req_disassoc = false;
-                    wifi_exec_vdev_down_locked(&g_wifi);
+                    if (g_mlme.state != MLME_IDLE) {
+                        wifi_exec_vdev_down_locked(&g_wifi);
+                    }
                 }
                 if (g_req_power_on) {
                     g_req_power_on = false;
@@ -1575,10 +1592,12 @@ static void wifi_worker(void *, wait_result_t)
                 }
                 if (g_wifi.htc.ready && g_wifi.wmi_ready >= 2u && g_wmi_vdev_sent &&
                     g_mlme.state != MLME_IDLE && g_mlme.state != MLME_CONNECTED) {
-                    assoc_link_up = wifi_step_assoc_mlme_locked(&g_wifi, &assoc_rssi, &assoc_rate);
+                    assoc_link_up = wifi_step_assoc_mlme_locked(&g_wifi, &assoc_rssi, &assoc_rate,
+                                                                &assoc_fail_reason);
                 }
 
-                // Publish scan results only on WMI_SCAN_EVENT_COMPLETED or 500ms beacon debounce.
+                // Publish scan results on WMI_SCAN_EVENT_COMPLETED (always, even if count==0 so
+                // kEvScanDone is never dropped) or 500ms beacon debounce when new BSSes arrived.
                 if (scan_dirty) {
                     scan_debounce_ticks++;
                 }
@@ -1591,6 +1610,9 @@ static void wifi_worker(void *, wait_result_t)
                                             : g_scan_cache.count;
                         memcpy(scan_snap, g_scan_cache.entries,
                                static_cast<size_t>(scan_snap_cnt) * sizeof(scan_snap[0]));
+                        publish_scan = true;
+                    } else if (scan_completed) {
+                        scan_snap_cnt = 0u;
                         publish_scan = true;
                     }
                 }
@@ -1629,9 +1651,12 @@ static void wifi_worker(void *, wait_result_t)
 
                 if (assoc_link_up) {
                     enuma_wifi_net_link(1, assoc_rssi, assoc_rate);
+                } else if (assoc_fail_reason != 0) {
+                    enuma_wifi_net_assoc_failed(assoc_fail_reason);
                 }
                 if (publish_scan) {
-                    enuma_wifi_net_update_scan_results(scan_snap, scan_snap_cnt);
+                    enuma_wifi_net_update_scan_results(scan_snap_cnt > 0u ? scan_snap : nullptr,
+                                                       scan_snap_cnt);
                 }
 
                 IOSleep(10u);

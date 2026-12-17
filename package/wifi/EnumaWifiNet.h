@@ -25,11 +25,13 @@ struct enuma_wifi_assoc_req {
     uint8_t key[64];
     uint8_t key_len;
     uint8_t is_wpa2;
+    uint32_t key_cipher;
 };
 
 void enuma_wifi_net_start(const uint8_t mac[6]);
 void enuma_wifi_net_set_power(int on);
 void enuma_wifi_net_link(int up, int32_t rssi, uint32_t rate_mbps);
+void enuma_wifi_net_assoc_failed(int reason);
 void enuma_wifi_net_rx(const uint8_t *eth_frame, size_t len);
 void enuma_wifi_net_set_scan_cb(void (*cb)(void *ctx), void *ctx);
 void enuma_wifi_net_set_assoc_cb(void (*assoc_cb)(void *ctx, const struct enuma_wifi_assoc_req *req),
