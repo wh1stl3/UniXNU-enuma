@@ -123,6 +123,10 @@ extern volatile uint32_t native_adreno_table_switches[8] __attribute__((weak_imp
 extern volatile uint32_t native_adreno_cp_aperture[4] __attribute__((weak_import));
 extern volatile uint32_t native_adreno_recovery[8] __attribute__((weak_import));
 extern volatile uint32_t native_adreno_recovery_fault[5] __attribute__((weak_import));
+extern volatile uint32_t native_adreno_pool_state[12] __attribute__((weak_import));
+extern volatile uint32_t native_adreno_pool_fallbacks[8] __attribute__((weak_import));
+extern volatile uint32_t native_adreno_pool_views[5] __attribute__((weak_import));
+extern volatile uint32_t enuma_adreno_lf_diag[3] __attribute__((weak_import));
 }
 
 // Exported USB diagnostic counters: [0]=stage, [1]=gsnpsid, [2]=dsts, [3]=events, [4]=tx_bytes, [5]=rx_bytes
@@ -1976,6 +1980,27 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
                      native_adreno_recovery_fault[0], native_adreno_recovery_fault[1],
                      native_adreno_recovery_fault[2], native_adreno_recovery_fault[3],
                      native_adreno_recovery_fault[4]);
+            tx_enqueue_str(c, line);
+        }
+        if (&native_adreno_pool_state && &native_adreno_pool_views && &native_adreno_pool_fallbacks) {
+            snprintf(line, sizeof(line),
+                     "GPU_POOL mode=%u rng=%u tot=%uK free=%uK low=%uK alive=%u(%uK) ret=%u(%uK) | views=%u/%u/%u/%u/h%u | fb=%u,%u,%u\r\n",
+                     native_adreno_pool_state[10], native_adreno_pool_state[0],
+                     native_adreno_pool_state[1], native_adreno_pool_state[2],
+                     native_adreno_pool_state[3], native_adreno_pool_state[4],
+                     native_adreno_pool_state[5], native_adreno_pool_state[8],
+                     native_adreno_pool_state[9],
+                     native_adreno_pool_views[0], native_adreno_pool_views[1],
+                     native_adreno_pool_views[2], native_adreno_pool_views[3],
+                     native_adreno_pool_views[4],
+                     native_adreno_pool_fallbacks[0], native_adreno_pool_fallbacks[2],
+                     native_adreno_pool_fallbacks[3]);
+            tx_enqueue_str(c, line);
+        }
+        if (&enuma_adreno_lf_diag) {
+            snprintf(line, sizeof(line),
+                     "GPU_LF calls=%u hits=%u ep_retry=%u\r\n",
+                     enuma_adreno_lf_diag[0], enuma_adreno_lf_diag[1], enuma_adreno_lf_diag[2]);
             tx_enqueue_str(c, line);
         }
         tx_enqueue_str(c, "=== END GPU ===\r\n");

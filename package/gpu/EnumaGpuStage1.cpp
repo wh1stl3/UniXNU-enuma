@@ -72,8 +72,11 @@ extern "C" __attribute__((weak)) void sheng_display_standby_notify(bool) {}
 extern "C" __attribute__((weak)) void sheng_display_standby_wait_awake(void) {}
 extern "C" __attribute__((weak)) kern_return_t iokit_physical_descriptor_close_notify(
     void *, void (*)(void *), void *) { return KERN_NOT_SUPPORTED; }
-extern "C" __attribute__((weak)) bool native_adreno_ring_done_lockfree(
-    uint32_t [2], uint32_t *) { return false; }
+// Strong board implementation overriding ArmCpu@d606344 weak stub so PSCI idle
+// will not power down cores while GPU renders are actively inflight.
+extern "C" bool sheng_sched_has_active_gpu_render(void) {
+    return __atomic_load_n(&native_adreno_metal_diag.inflight, __ATOMIC_RELAXED) > 0u;
+}
 extern "C" volatile uint32_t enuma_gpu_coherent_diag = 0u;
 extern "C" volatile uint32_t native_gpu_dcvs[15];
 extern "C" volatile uint64_t enuma_last_touch_ns;

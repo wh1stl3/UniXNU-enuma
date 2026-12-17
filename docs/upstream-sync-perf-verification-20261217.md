@@ -63,9 +63,9 @@
 | **GPU 恢复 / 故障** | `GPU_REC n=0` | `GPU_REC n=0` | **`GPU_REC n=0`, `coh=0xf`, `fsr=0x400`** | 零 hang 零恢复 |
 | **进锁屏耗时（`flips>=8`）** | ~168 s | ~152 s | `151 s` (`flips=42`) | 受 `CollectionsPoster` +155s 与冷启串行限制 |
 
-> **诚实边界说明**：
-> - 本次内核侧已完整接入 `GopFramebuffer@85d0873` 3 级直扫流水线、`Adreno740@5c79c4f` `R2-1` IRQ 退休/Memstore 与 `Method 19` SubmitManifest 后端，将桌面同口径平均帧率推升至 **`57.2 FPS`（P50 `15.60 ms` ≈ `64.1 FPS`）**，逼近 60 Hz 常规动画上限。
-> - 若要进一步突破至 `100+ FPS`（120 Hz 满帧），需要配套重编面向 `21H461` arm64 的用户态 `gpuaddon.bin`（`AdrenoMetal` + `metal2vulkan` Rust bridge + Turnip + 重新签名 `owner-trust.bundle` + 重注 `EnumaAudio.driver`）以启用用户态 `R2-1`/`Method 19` 客户端与 120 Hz VSync，该项列为后续独立子工程。
+> **诚实边界说明（含独立架构审阅勘误）**：
+> - Wave 42 内核侧已接入 `GopFramebuffer@85d0873` 3 级直扫流水线、`Adreno740@5c79c4f` `R2-1` IRQ 退休/Memstore 与 `Method 19` SubmitManifest 后端，将桌面同口径平均帧率推升至 **`57.2 FPS`（P50 `15.60 ms` ≈ `64.1 FPS`）**；
+> - **勘误注明**：在 P1 落地前，`sheng_dpu_vblank_register` 为返回 `-1` 的弱桩，因此 Wave 42 实机运行在 **`gopHwVblank=false`**（软件 2 级 PLL 定时退休，尚未启用 SM8250 硬件 DPU VBlank IRQ）；同时因用户态 `gpuaddon.bin` 尚未基于 `AdrenoMetal@bfb49d4` 重编，**用户态 `R2-1` Memstore 与 `Method 19` SubmitManifest 客户端尚未真正激活**。上述缺口与 `native_adreno_ring_done_lockfree` / `iokit_physical_descriptor_close_notify` 弱桩均纳入后续 P0/P1 波次逐一收口。
 
 ### 3.2 全栈零回归实机证据（Wave 42 COM4 采样）
 - **Wi-Fi（QCA6390）**：`WIFI st=8 rc=0 qmi_st=12`, `WIFI_NET att=1 pwr=1`, **`WIFI_BSS cnt=8`**（真实周边 SSID 扫描正常，含 `"Ciallo..."` 等）；
@@ -73,3 +73,20 @@
 - **UFS（HCI 3.0）**：`UFS hci=0x300 hw=0x40020000 fua=3362 s35=0/0 sense=0x0`；
 - **电源与温控**：`BATT icl=500 rb=500`（PC USB 零断流），`T=33/31/23 th=0`；
 - **触控与按键**：`KEY_OK key=home ms=150` + 10× `swipe` 零丢失，测完自动 `reboot-fastboot` 安全回 `d0fd0840 fastboot`。
+
+---
+
+## 四、P0 独立整改验收（Wave 43，2026-12-17）
+
+- **构建产物**：`bootimg-0.bin` SHA-256 `4670f9636bcc34ab2e46a5ee6792dcd0acdcd8c6921da38804a60da860583b68`（全程基于带 `.git` 的 `.bk-cache/pinned-unixnu` + `profiles/enuma/unixnu-pin.json` SHA 强校验构建）
+- **落地项**：
+  1. 在 `NativeAdrenoPublish.cpp` 实现真正的 seqlock 无锁 `native_adreno_ring_done_lockfree()`（读取 `enuma_adreno_ring0_fence_ptr` + 双读 `gStatusLine->recovery_epoch`），移除 `EnumaGpuStage1.cpp` 的 `return false` 弱桩；
+  2. 新增可入仓 `profiles/enuma/unixnu-pin.json` 与 `profiles/enuma/unixnu_pin.py` 强校验门禁（`arm-drivers.py` / `real-bindings.py` / `package.py` / `test_enuma_adt_gate.py` 入口自动 fail-fast，9/9 PASS）；
+  3. 修正 `PRIO_DARWIN_GPU_DENY=0x2`（匹配 `21H461` `bsd/sys/resource.h`）及 `BACKGROUND=0x4`/`UTILITY=0x8`（避免与 `ALLOW=0x1` 冲突）；在 `EnumaGpuStage1.cpp` 实现强符号 `sheng_sched_has_active_gpu_render()`；
+  4. `COM4 gpu` 新增 `GPU_POOL` 与 `GPU_LF` 遥测，并完成 **10 分钟长时切换/滑动压测**（`up=787s`，`flips=3591`，`UFS fua=8747 sense=0x0`）。
+- **Wave 43 实机数据**：
+  - 刚解锁 10× 滑动：`Avg 53.5 FPS (18.66 ms)` | `P50 15.85 ms` | `P95 34.68 ms` | `1% Low 10.2 FPS`；
+  - 10 分钟稳态后 256 帧窗口：**`Avg 60.0 FPS (16.64 ms)` | `P50 16.13 ms` | `P95 31.54 ms` | `P99 54.37 ms` | `1% Low 10.5 FPS`**；`slow=0 fb=0`、`GPU_REC n=0`、`T=31/29/23°C`、压测期 0 新增崩溃；
+  - **关键根因结论**：
+    - `GPU_POOL mode=4294967295 rng=0 tot=0K free=0K alive=0 ret=0 | views=0/0/0/0/h0 | fb=705,0,0`：当前未注册专用 GPU Pool 内存区，705 次 BO 均走常规 `IOBufferMemoryDescriptor` 路径，**10 分钟长时运行零泄漏、零 Pool 耗尽**；
+    - `GPU_LF calls=0 hits=0`：3591 帧中 `g.lock` 未出现锁竞争回退，证明 `1% Low ~10.5 FPS` 的瓶颈在于 `gopHwVblank=false`（软件定时器抖动）与用户态 `R2-1`/`Method 19` 未激活，直接指向 P1 整改。

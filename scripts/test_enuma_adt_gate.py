@@ -227,6 +227,25 @@ class EnumaAdtGateTests(unittest.TestCase):
         if real_tc.is_file():
             gate.validate_trust_caches(real_tc.read_bytes())
 
+    def test_unixnu_pin_verification(self) -> None:
+        import tempfile
+        sys.path.insert(0, str(DEVICE / "profiles/enuma"))
+        import unixnu_pin
+
+        # Real resolved base must pass strict SHA pin verification
+        resolved = unixnu_pin.resolve_and_verify_unixnu_base(DEVICE)
+        self.assertTrue(resolved.is_dir())
+
+        # Tampered manifest must fail-fast
+        with tempfile.TemporaryDirectory() as td:
+            fake_base = Path(td)
+            (fake_base / "PINNED_MANIFEST.txt").write_text(
+                "UniXNU=0000000000000000000000000000000000000000\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(RuntimeError, r"SHA pin mismatch"):
+                unixnu_pin.verify_unixnu_base(fake_base)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

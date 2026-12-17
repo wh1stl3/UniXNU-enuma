@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "verified_wave": "Wave 42 (2026-12-17, d0fd0840 57.2 FPS)",
+  "pins": {
+    "UniXNU": "693f5d9cae8a408dd18b39f3f9fdc4228c934241",
+    "kits/ArmSmmu4K": "07cc0d00fde56a0c7623f32204ad83d7123d2ad8",
+    "kits/XnuPrelink": "f1d80d37528a33e24643583787123c652b70a268",
+    "drivers/ArmCpu": "d60634489d2e9d03c9dd9b6ed3f86b78716769ca",
+    "drivers/GopFramebuffer": "85d08736a8c1015dfd031723e4c70ed682d20f7d",
+    "drivers/RamBlock": "4be2d7eb05ef5a98126c91e0302c149140c0e3e1",
+    "drivers/Adreno740": "5c79c4f4097b2acf7f0cf0d93f774d39a4fa677e",
+    "drivers/AdrenoMetal": "bfb49d4e7230e03898a51dea0d51c2ba79e69645"
+  }
+}

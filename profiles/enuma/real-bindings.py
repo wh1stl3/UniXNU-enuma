@@ -15,9 +15,12 @@ import tarfile
 from types import SimpleNamespace
 
 
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from unixnu_pin import resolve_and_verify_unixnu_base
+
 DEVICE = Path(__file__).resolve().parents[2]
-_PINNED_UNIXNU = DEVICE.parent / ".bk-cache/pinned-unixnu"
-BASE = _PINNED_UNIXNU if _PINNED_UNIXNU.is_dir() else DEVICE.parent.parent / "UniXNU"
+BASE = resolve_and_verify_unixnu_base(DEVICE)
 EXTERNAL = DEVICE.parent / "external/enuma-full-ext"
 DISPLAY_SOURCE = EXTERNAL / "display-legacy-20261208"
 HID_SOURCE = EXTERNAL / "hid-71a40e76"
@@ -998,9 +1001,11 @@ def build_gpu(output, record, diag_level=2):
     adreno_record = dict(record)
     adreno_flags = [
         "-Dtask_get_gpu_role(t)=0",
-        "-DPRIO_DARWIN_GPU_BACKGROUND=1",
-        "-DPRIO_DARWIN_GPU_UTILITY=2",
-        "-DPRIO_DARWIN_GPU_DENY=3",
+        # 21H461 bsd/sys/resource.h defines PRIO_DARWIN_GPU_ALLOW=0x1, PRIO_DARWIN_GPU_DENY=0x2.
+        # Keep BACKGROUND/UTILITY distinct from ALLOW (0x1) so foreground tasks are never misclassified.
+        "-DPRIO_DARWIN_GPU_DENY=0x2",
+        "-DPRIO_DARWIN_GPU_BACKGROUND=0x4",
+        "-DPRIO_DARWIN_GPU_UTILITY=0x8",
     ]
     diag_flag = f"-DENUMA_DIAG_LEVEL={diag_level}"
     if diag_flag not in record["arguments"]:
@@ -1111,6 +1116,39 @@ def build_gpu(output, record, diag_level=2):
                 '#if ENUMA_DIAG_LEVEL >= 1\n'
                 '        native_adreno_view_diag[2]=native_adreno_view_diag[2]+1;\n'
                 '#endif\n',
+            )
+            pub_src = one(
+                pub_src,
+                '    IOLockUnlock(g.lock);\n'
+                '    return known;\n'
+                '}\n'
+                '/* Publishes the service once.',
+                '    IOLockUnlock(g.lock);\n'
+                '    return known;\n'
+                '}\n'
+                '/* Lock-free GPU ring0 fence query for GopFramebuffer when g.lock is contended. */\n'
+                'extern "C" volatile uint32_t *enuma_adreno_ring0_fence_ptr;\n'
+                'extern "C" volatile uint32_t enuma_adreno_lf_diag[3] = {0u, 0u, 0u};\n'
+                'extern "C" bool native_adreno_ring_done_lockfree(uint32_t done[2], uint32_t *epoch)\n'
+                '{\n'
+                '    __atomic_fetch_add(&enuma_adreno_lf_diag[0], 1u, __ATOMIC_RELAXED);\n'
+                '    if (!done || !epoch || !g.published || !gStatusLine) return false;\n'
+                '    volatile uint32_t *fp = __atomic_load_n(&enuma_adreno_ring0_fence_ptr, __ATOMIC_ACQUIRE);\n'
+                '    if (!fp) return false;\n'
+                '    const uint32_t ep1 = __atomic_load_n(&gStatusLine->recovery_epoch, __ATOMIC_ACQUIRE);\n'
+                '    const uint32_t d0  = __atomic_load_n(fp, __ATOMIC_ACQUIRE);\n'
+                '    const uint32_t ep2 = __atomic_load_n(&gStatusLine->recovery_epoch, __ATOMIC_ACQUIRE);\n'
+                '    if (ep1 != ep2) {\n'
+                '        __atomic_fetch_add(&enuma_adreno_lf_diag[2], 1u, __ATOMIC_RELAXED);\n'
+                '        return false;\n'
+                '    }\n'
+                '    done[0] = d0;\n'
+                '    done[1] = 0u;\n'
+                '    *epoch = ep1;\n'
+                '    __atomic_fetch_add(&enuma_adreno_lf_diag[1], 1u, __ATOMIC_RELAXED);\n'
+                '    return true;\n'
+                '}\n'
+                '/* Publishes the service once.',
             )
             # Gate hot-path mach_absolute_time() in lockTimed/unlockTimed/microseconds.
             pub_src = one(

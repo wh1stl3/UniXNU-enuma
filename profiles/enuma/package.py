@@ -12,9 +12,11 @@ import sys
 from types import SimpleNamespace
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from unixnu_pin import resolve_and_verify_unixnu_base
+
 DEVICE = Path(__file__).resolve().parents[2]
-_PINNED_UNIXNU = DEVICE.parent / ".bk-cache/pinned-unixnu"
-BASE = _PINNED_UNIXNU if _PINNED_UNIXNU.is_dir() else DEVICE.parent.parent / "UniXNU"
+BASE = resolve_and_verify_unixnu_base(DEVICE)
 SOC = DEVICE.parent / "UniXNU-sm8250-common"
 UEFI = DEVICE.parent / "uefi-enuma"
 BOARD = DEVICE / "configs/enuma_ufs_boot.toml"
