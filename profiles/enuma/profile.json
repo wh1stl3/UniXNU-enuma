@@ -1288,6 +1288,55 @@
       "relocatable": true,
       "object_cache": true
     },
+    "kern-descrip-object": {
+      "command": [
+        "python3",
+        "-B",
+        "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/profiles/enuma/kern-descrip-object.py",
+        "--headers",
+        "{node:headers}",
+        "--output",
+        "{out}/result"
+      ],
+      "inputs": [
+        {
+          "node": "headers",
+          "kind": "generated"
+        },
+        {
+          "path": "profiles/enuma/kern-descrip-object.py",
+          "kind": "source"
+        },
+        {
+          "path": "profiles/enuma/kdebug-object.py",
+          "kind": "source"
+        },
+        {
+          "path": "scripts/enuma-core-node-20261202.py",
+          "sha256": "cb492b3018e6a013ba668313331ab4c500de939dfe059d19806214e7c41c4923",
+          "kind": "source"
+        },
+        {
+          "path": "scripts/rebuild-kernel-objects-20261202.py",
+          "sha256": "f1ce58badf51c069b507add744952f05be3ab38a8a2a9e636b8d83e16dc6e7be",
+          "kind": "source"
+        },
+        {
+          "path": "scripts/rebuild-sheng-ufs-generated-20261202.py",
+          "sha256": "18a68eddcf5454937e4a56cb627f9d644de1892c97752244a6b7cd1748d2fc75",
+          "kind": "source"
+        },
+        {
+          "tree": "xnu",
+          "path": "bsd/kern/kern_descrip.c"
+        }
+      ],
+      "outputs": [
+        "{out}/result/kern_descrip.o"
+      ],
+      "relocatable": true,
+      "object_cache": true
+    },
     "vm-unix-object": {
       "command": [
         "python3",
@@ -2003,7 +2052,9 @@
         "--pe-init",
         "{node:pe-init-object}",
         "--sys-ulock",
-        "{node:sys-ulock-object}"
+        "{node:sys-ulock-object}",
+        "--kern-descrip",
+        "{node:kern-descrip-object}"
       ],
       "inputs": [
         {
@@ -2079,8 +2130,12 @@
           "kind": "generated"
         },
         {
+          "node": "kern-descrip-object",
+          "kind": "generated"
+        },
+        {
           "path": "profiles/enuma/link-support.py",
-          "sha256": "9c6fecb4a875aadc05a2c27bcdbd889656ff208c1785f88d6cd48beecbca74fc",
+          "sha256": "564929a588f21d1f70894b4eedc2d42b2737724040916833fbc4f4cb0cded219",
           "kind": "source"
         }
       ],
@@ -2112,6 +2167,7 @@
         "{out}/result/IOKitBSDInit.cpo",
         "{out}/result/pe_init.o",
         "{out}/result/sys_ulock.o",
+        "{out}/result/kern_descrip.o",
         "{out}/result/components.json"
       ]
     },

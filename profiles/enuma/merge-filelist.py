@@ -25,6 +25,7 @@ REPLACEMENTS = {
     "osfmk/DEVELOPMENT/video_console.o": "video_console.o",
     "bsd/DEVELOPMENT/kern_exec.o": "kern_exec.o",
     "bsd/DEVELOPMENT/sys_ulock.o": "sys_ulock.o",
+    "bsd/DEVELOPMENT/kern_descrip.o": "kern_descrip.o",
 }
 INSERT_AFTER = "bsd/DEVELOPMENT/kern_exec.o"
 INSERTIONS = ("EnumaDataArkv.o", "EnumaDataArk.o", "EnumaDataArkMetadata.o")

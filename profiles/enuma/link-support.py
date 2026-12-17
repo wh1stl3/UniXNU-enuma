@@ -28,6 +28,7 @@ GROUPS = {
     "iokit-bsd-init": ("IOKitBSDInit.cpo",),
     "pe-init": ("pe_init.o",),
     "sys-ulock": ("sys_ulock.o",),
+    "kern-descrip": ("kern_descrip.o",),
 }
 
 

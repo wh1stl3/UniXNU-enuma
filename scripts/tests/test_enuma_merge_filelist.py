@@ -95,7 +95,7 @@ class MergeFilelistTests(unittest.TestCase):
         manifest = json.loads((output / "filelist.json").read_text())
         self.assertFalse(manifest["link_closure_complete"])
         self.assertEqual(manifest["object_count"], len(original) + 3)
-        self.assertEqual(len(manifest["replacements"]), 16)
+        self.assertEqual(len(manifest["replacements"]), 17)
         self.assertEqual([item["after"] for item in manifest["insertions"]],
                          ["candidate/kern_exec.o", "candidate/EnumaDataArkv.o", "candidate/EnumaDataArk.o"])
         combined = self.root / "combined"
