@@ -444,7 +444,7 @@ enum {
 #define ENUMA_CHANNELS           2u
 #define ENUMA_ZERO_TS_PERIOD     512u
 #define ENUMA_SAFETY_OFFSET      64u
-#define ENUMA_VOLUME_MIN_DB      (-64.0f)
+#define ENUMA_VOLUME_MIN_DB      (-36.0f)
 #define ENUMA_VOLUME_MAX_DB      (0.0f)
 #define ENUMA_DEVICE_UID         "EnumaSpeaker_UID"
 #define ENUMA_MODEL_UID          "EnumaSpeaker_ModelUID"
@@ -602,13 +602,15 @@ static void kernel_notify_io_locked(Boolean active)
     }
 }
 
+static Float32 scalar_to_db(Float32 s);
+
 static void kernel_sync_volume_locked(Float32 scalar)
 {
     io_service_t svc = get_kernel_audio_service_locked();
     if (svc == 0) {
         return;
     }
-    Float32 db = ENUMA_VOLUME_MIN_DB + scalar * (ENUMA_VOLUME_MAX_DB - ENUMA_VOLUME_MIN_DB);
+    Float32 db = scalar_to_db(scalar);
     SInt32 db_q8 = (SInt32)(db * 256.0f);
     CFMutableDictionaryRef dict = CFDictionaryCreateMutable(
         kCFAllocatorDefault, 1,
@@ -658,14 +660,21 @@ static Float32 scalar_to_db(Float32 s)
 {
     if (s < 0.0f) s = 0.0f;
     if (s > 1.0f) s = 1.0f;
-    return ENUMA_VOLUME_MIN_DB + s * (ENUMA_VOLUME_MAX_DB - ENUMA_VOLUME_MIN_DB);
+    Float32 r = 1.0f - s;
+    return ENUMA_VOLUME_MIN_DB * r * r;
 }
 
 static Float32 db_to_scalar(Float32 db)
 {
     if (db <= ENUMA_VOLUME_MIN_DB) return 0.0f;
     if (db >= ENUMA_VOLUME_MAX_DB) return 1.0f;
-    return (db - ENUMA_VOLUME_MIN_DB) / (ENUMA_VOLUME_MAX_DB - ENUMA_VOLUME_MIN_DB);
+    Float32 ratio = db / ENUMA_VOLUME_MIN_DB;
+    // Newton-Raphson sqrtf(ratio) without requiring libm linkage
+    Float32 x = ratio > 0.0f ? 0.5f * (ratio + 1.0f) : 0.0f;
+    for (int i = 0; i < 6 && x > 0.0f; ++i) {
+        x = 0.5f * (x + ratio / x);
+    }
+    return 1.0f - x;
 }
 
 static AudioStreamBasicDescription make_float32_stereo_asbd(void)
