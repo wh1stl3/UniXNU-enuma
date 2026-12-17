@@ -16,7 +16,8 @@ import unittest
 
 DEVICE = Path(__file__).resolve().parents[1]
 SOC = DEVICE.parent / "UniXNU-sm8250-common"
-BASE = DEVICE.parent.parent / "UniXNU"
+_PINNED_UNIXNU = DEVICE.parent / ".bk-cache/pinned-unixnu"
+BASE = _PINNED_UNIXNU if _PINNED_UNIXNU.is_dir() else DEVICE.parent.parent / "UniXNU"
 GATE_SCRIPT = DEVICE / "scripts/validate_enuma_adt_gate.py"
 DTS = DEVICE / "dts/enuma.dts"
 BOARD_TOML = DEVICE / "configs/enuma_ufs_boot.toml"

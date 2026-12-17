@@ -14,7 +14,8 @@ import tarfile
 
 
 DEVICE = Path(__file__).resolve().parents[2]
-BASE = DEVICE.parent.parent / "UniXNU"
+_PINNED_UNIXNU = DEVICE.parent / ".bk-cache/pinned-unixnu"
+BASE = _PINNED_UNIXNU if _PINNED_UNIXNU.is_dir() else DEVICE.parent.parent / "UniXNU"
 SOURCE = DEVICE.parent / "external/enuma-full-ext/display-legacy-20261208"
 DONOR_SHA = "f18b4df865405f2a287b84977d7aca745e056d656d9fc9df1662970ce2969de7"
 ENTRYPOINTS = ("_native_legacy_display_probe", "_native_legacy_display_late_probe",

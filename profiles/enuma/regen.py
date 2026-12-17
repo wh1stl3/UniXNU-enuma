@@ -9,7 +9,8 @@ import subprocess
 import time
 
 ROOT = Path(__file__).resolve().parent
-BASE = Path("/mnt/d/Code/PortingiOS/UniXNU")
+_PINNED_UNIXNU = Path("/mnt/d/Code/PortingiOS/enuma/.bk-cache/pinned-unixnu")
+BASE = _PINNED_UNIXNU if _PINNED_UNIXNU.is_dir() else Path("/mnt/d/Code/PortingiOS/UniXNU")
 DEVICE = Path("/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma")
 SOC = Path("/mnt/d/Code/PortingiOS/enuma/UniXNU-sm8250-common")
 OLD = Path("/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree")

@@ -11,7 +11,8 @@ from types import SimpleNamespace
 
 
 DEVICE = Path(__file__).resolve().parents[1]
-BASE = DEVICE.parent.parent / "UniXNU"
+_PINNED_UNIXNU = DEVICE.parent / ".bk-cache/pinned-unixnu"
+BASE = _PINNED_UNIXNU if _PINNED_UNIXNU.is_dir() else DEVICE.parent.parent / "UniXNU"
 sys.path.insert(0, str(BASE / "scripts"))
 from kernel_target import check_object
 from unixnu.kernel import linux_env

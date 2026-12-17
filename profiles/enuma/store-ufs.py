@@ -12,7 +12,8 @@ import sys
 
 DEVICE = Path(__file__).resolve().parents[2]
 STORE = DEVICE / "candidates/enuma-data-store-20261201"
-BASE = DEVICE.parent.parent / "UniXNU"
+_PINNED_UNIXNU = DEVICE.parent / ".bk-cache/pinned-unixnu"
+BASE = _PINNED_UNIXNU if _PINNED_UNIXNU.is_dir() else DEVICE.parent.parent / "UniXNU"
 SOURCE = DEVICE / "candidates/shengufs-r64-source-20261129/Source"
 
 

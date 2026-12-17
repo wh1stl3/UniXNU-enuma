@@ -16,7 +16,8 @@ import tomllib
 
 
 DEVICE = Path(__file__).resolve().parents[1]
-BASE = DEVICE.parent.parent / "UniXNU"
+_PINNED_UNIXNU = DEVICE.parent / ".bk-cache/pinned-unixnu"
+BASE = _PINNED_UNIXNU if _PINNED_UNIXNU.is_dir() else DEVICE.parent.parent / "UniXNU"
 SOC = DEVICE.parent / "UniXNU-sm8250-common"
 FEEDS = DEVICE.parent / "external/enuma-full-ext/feeds"
 CORECRYPTO = DEVICE.parent / "external/enuma-full-ext/corecrypto"

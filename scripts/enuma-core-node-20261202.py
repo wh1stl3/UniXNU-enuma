@@ -15,7 +15,8 @@ import tarfile
 
 
 DEVICE = Path(__file__).resolve().parent.parent
-BASE = DEVICE.parent.parent / "UniXNU"
+_PINNED_UNIXNU = DEVICE.parent / ".bk-cache/pinned-unixnu"
+BASE = _PINNED_UNIXNU if _PINNED_UNIXNU.is_dir() else DEVICE.parent.parent / "UniXNU"
 OFFLINE = Path(os.environ.get("UNIXNU_OFFLINE_SOURCES", "/opt/unixnu-sources"))
 XNU_SOURCE = Path(os.environ.get("BK_SOURCE_TREE_XNU", str(OFFLINE / "xnu-b7545ced")))
 OLD_TREE = Path("/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree")

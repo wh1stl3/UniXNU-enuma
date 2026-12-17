@@ -12,7 +12,8 @@ import tarfile
 
 
 DEVICE = Path(__file__).resolve().parents[2]
-BASE = DEVICE.parent.parent / "UniXNU"
+_PINNED_UNIXNU = DEVICE.parent / ".bk-cache/pinned-unixnu"
+BASE = _PINNED_UNIXNU if _PINNED_UNIXNU.is_dir() else DEVICE.parent.parent / "UniXNU"
 SOURCE = Path(os.environ.get("BK_SOURCE_TREE_LIBDISPATCH", "/opt/unixnu-sources/libdispatch-d8f167ce"))
 REVISION = "30fe6a7d945340ce69cef121132f049e810089a5"
 

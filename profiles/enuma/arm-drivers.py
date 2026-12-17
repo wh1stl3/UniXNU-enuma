@@ -13,7 +13,8 @@ import tarfile
 
 
 DEVICE = Path(__file__).resolve().parents[2]
-BASE = DEVICE.parent.parent / "UniXNU"
+_PINNED_UNIXNU = DEVICE.parent / ".bk-cache/pinned-unixnu"
+BASE = _PINNED_UNIXNU if _PINNED_UNIXNU.is_dir() else DEVICE.parent.parent / "UniXNU"
 COMPONENTS = (
     ("ArmDTPlatform", "armdt-platform", "417ff95d6a6e8607ddea9309ec45c3bfd4a67c60", "ArmDTPlatform"),
     ("ArmCpu", "armcpu", "93a5030c5d983d0ef90f0fca93879d6e36ad1ba8", "ArmCpu"),

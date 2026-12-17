@@ -14,7 +14,8 @@ import uuid
 
 
 DEVICE = Path(__file__).resolve().parents[2]
-BASE = DEVICE.parent.parent / "UniXNU"
+_PINNED_UNIXNU = DEVICE.parent / ".bk-cache/pinned-unixnu"
+BASE = _PINNED_UNIXNU if _PINNED_UNIXNU.is_dir() else DEVICE.parent.parent / "UniXNU"
 OWNER = DEVICE.parent / "external/enuma-full-ext/owner-verified-block-20261203"
 VERIFIED = BASE / "kits/VerifiedRoot"
 PIN = "693f5d9cae8a408dd18b39f3f9fdc4228c934241"

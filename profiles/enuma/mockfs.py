@@ -12,7 +12,8 @@ import tarfile
 
 
 DEVICE = Path(__file__).resolve().parents[2]
-BASE = DEVICE.parent.parent / "UniXNU"
+_PINNED_UNIXNU = DEVICE.parent / ".bk-cache/pinned-unixnu"
+BASE = _PINNED_UNIXNU if _PINNED_UNIXNU.is_dir() else DEVICE.parent.parent / "UniXNU"
 SOURCE = Path(os.environ.get("BK_SOURCE_TREE_XNU", "/opt/unixnu-sources/xnu-b7545ced")) / "bsd/miscfs/mockfs"
 SERIES = BASE / "profiles/arch/arm64/patches/xnu/series"
 PATCHES = ("mockfs-intermediate-lookup.patch", "mockfs-memory-device-width.patch",

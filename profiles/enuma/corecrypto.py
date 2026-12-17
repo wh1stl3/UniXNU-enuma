@@ -13,7 +13,8 @@ import tarfile
 
 
 DEVICE = Path(__file__).resolve().parents[2]
-BASE = DEVICE.parent.parent / "UniXNU"
+_PINNED_UNIXNU = DEVICE.parent / ".bk-cache/pinned-unixnu"
+BASE = _PINNED_UNIXNU if _PINNED_UNIXNU.is_dir() else DEVICE.parent.parent / "UniXNU"
 SOURCE = DEVICE.parent / "external/enuma-full-ext/corecrypto"
 REVISION = "11fba65b12d8830630e248dfa8344caf8b065f26"
 OBJROOT = Path("build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837")

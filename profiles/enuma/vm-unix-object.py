@@ -9,7 +9,8 @@ import shutil
 
 
 DEVICE = Path(__file__).resolve().parents[2]
-BASE = DEVICE.parent.parent / "UniXNU"
+_PINNED_UNIXNU = DEVICE.parent / ".bk-cache/pinned-unixnu"
+BASE = _PINNED_UNIXNU if _PINNED_UNIXNU.is_dir() else DEVICE.parent.parent / "UniXNU"
 SOURCE = Path(os.environ.get("BK_SOURCE_TREE_XNU", "/opt/unixnu-sources/xnu-b7545ced")) / "bsd/vm/vm_unix.c"
 REPORT = DEVICE / "candidates/once-panel-20261128/once-report.h"
 PATCHES = (BASE / "patches/xnu/offline-owner-cache-carrier.patch",

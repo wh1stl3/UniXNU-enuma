@@ -13,7 +13,8 @@ import tarfile
 
 
 DEVICE = Path(__file__).resolve().parents[2]
-BASE = DEVICE.parent.parent / "UniXNU"
+_PINNED_UNIXNU = DEVICE.parent / ".bk-cache/pinned-unixnu"
+BASE = _PINNED_UNIXNU if _PINNED_UNIXNU.is_dir() else DEVICE.parent.parent / "UniXNU"
 SOURCE = DEVICE.parent / "external/enuma-full-ext/feeds/libpthread-9e5201bd"
 REVISION = "c0e60fb5ecfc54cf379c261d3f9572cc22ded891"
 MEMBERS = ("kern_init.o", "kern_support.o", "kern_synch.o", "source_pthread_bootstrap.o")

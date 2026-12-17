@@ -11,7 +11,8 @@ import tomllib
 
 
 DEVICE = Path(__file__).resolve().parents[2]
-BASE = DEVICE.parent.parent / "UniXNU"
+_PINNED_UNIXNU = DEVICE.parent / ".bk-cache/pinned-unixnu"
+BASE = _PINNED_UNIXNU if _PINNED_UNIXNU.is_dir() else DEVICE.parent.parent / "UniXNU"
 PROFILE = BASE / "profiles/os/ipados-17.7.11-21H461/profile.toml"
 DONOR = DEVICE / "out/apple-inputs/kernelcache.decompressed"
 

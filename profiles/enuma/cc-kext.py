@@ -13,7 +13,8 @@ import tarfile
 
 
 DEVICE = Path(__file__).resolve().parents[2]
-BASE = DEVICE.parent.parent / "UniXNU"
+_PINNED_UNIXNU = DEVICE.parent / ".bk-cache/pinned-unixnu"
+BASE = _PINNED_UNIXNU if _PINNED_UNIXNU.is_dir() else DEVICE.parent.parent / "UniXNU"
 GETHOSTUUID = Path(os.environ.get("BK_SOURCE_TREE_XNU", "/opt/unixnu-sources/xnu-b7545ced")) / "libsyscall/wrappers/gethostuuid.h"
 MEMBERS = ("InstrProfiling.o", "InstrProfilingBuffer.o", "InstrProfilingPlatformDarwin.o",
            "InstrProfilingWriter.o", "InstrProfilingInternal.o", "InstrProfilingVersionVar.o")
