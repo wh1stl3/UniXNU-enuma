@@ -3375,7 +3375,7 @@
         {
           "path": "profiles/enuma/real-bindings.py",
           "kind": "source",
-          "sha256": "edaac5aede48b124f4d68030f38d236a3b06a75765fa9b0b02f09093d2359a81"
+          "sha256": "0f6bce1000dcd6e5038ee7654247f95c97313b0f9c540ceace392049506a5263"
         },
         {
           "path": "profiles/enuma/direct-board.py",
@@ -3515,7 +3515,7 @@
         {
           "path": "profiles/enuma/real-bindings.py",
           "kind": "source",
-          "sha256": "edaac5aede48b124f4d68030f38d236a3b06a75765fa9b0b02f09093d2359a81"
+          "sha256": "0f6bce1000dcd6e5038ee7654247f95c97313b0f9c540ceace392049506a5263"
         },
         {
           "path": "profiles/enuma/direct-board.py",
@@ -3647,7 +3647,7 @@
         {
           "path": "profiles/enuma/real-bindings.py",
           "kind": "source",
-          "sha256": "edaac5aede48b124f4d68030f38d236a3b06a75765fa9b0b02f09093d2359a81"
+          "sha256": "0f6bce1000dcd6e5038ee7654247f95c97313b0f9c540ceace392049506a5263"
         },
         {
           "path": "profiles/enuma/direct-board.py",
@@ -4149,7 +4149,7 @@
         {
           "path": "profiles/enuma/real-bindings.py",
           "kind": "source",
-          "sha256": "edaac5aede48b124f4d68030f38d236a3b06a75765fa9b0b02f09093d2359a81"
+          "sha256": "0f6bce1000dcd6e5038ee7654247f95c97313b0f9c540ceace392049506a5263"
         },
         {
           "path": "profiles/enuma/direct-board.py",
@@ -4416,7 +4416,7 @@
         {
           "path": "profiles/enuma/real-bindings.py",
           "kind": "source",
-          "sha256": "edaac5aede48b124f4d68030f38d236a3b06a75765fa9b0b02f09093d2359a81"
+          "sha256": "0f6bce1000dcd6e5038ee7654247f95c97313b0f9c540ceace392049506a5263"
         },
         {
           "path": "profiles/enuma/direct-board.py",
@@ -4471,7 +4471,7 @@
         {
           "path": "package/power/EnumaCpuFreq.cpp",
           "kind": "source",
-          "sha256": "81eed6eb0d1fc9daf8a0bebd4c437641889efac159bb28b3fd2f24225ce6dbbf"
+          "sha256": "e733d486dc12a48563f4e844782e3dbf03287293f96dfc466f0e6385f4a1db37"
         },
         {
           "path": "package/usb/Sm8250Dwc3.h",
@@ -4503,7 +4503,7 @@
         },
         {
           "path": "package/display/EnumaDpuSmmu.cpp",
-          "sha256": "60b13b0aec8c6dcc498e4f144f5dba8714143fbf4beaba7a10d7ce566aa44e30",
+          "sha256": "e5d1df0f4a01dd8570405f06cfc70237835e7055e99a7b02ab9fd8784154dce6",
           "kind": "source"
         },
         {
@@ -4593,6 +4593,10 @@
         },
         {
           "path": "package/camera/EnumaCameraDriver.cpp",
+          "kind": "source"
+        },
+        {
+          "path": "package/power/EnumaPowerControl.cpp",
           "kind": "source"
         }
       ],

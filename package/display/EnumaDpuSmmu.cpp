@@ -25,6 +25,9 @@ extern "C" volatile uint32_t native_ufs_dpu_state = 0u;
 extern "C" volatile uint32_t enuma_dpu_smmu_diag[6] = {0u, 0u, 0u, 0u, 0u, 0u};
 // [0]=registered, [1]=armed, [2]=vblank_irqs, [3]=stray_masked, [4]=init_en, [5]=init_st, [6]=cur_en, [7]=attach_rc
 extern "C" volatile uint32_t enuma_dpu_vblank_diag[8] = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
+// [0]=standby_active, [1]=enter_cnt, [2]=exit_cnt, [3]=dsi0_ver, [4]=dsi0_ctrl, [5]=dsi1_ctrl, [6]=dsi_rc, [7]=dsi_sleep_en
+extern "C" volatile uint32_t enuma_standby_diag[8] = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
+extern "C" volatile uint32_t native_legacy_panel_off __attribute__((weak_import));
 
 extern "C" boolean_t ml_set_interrupts_enabled(boolean_t enable);
 extern "C" IOReturn armcpu_spi_attach(
@@ -502,4 +505,183 @@ extern "C" void sheng_dpu_vblank_arm(bool enable) {
 
 extern "C" uint64_t sheng_dpu_vblank_last_abs(void) {
     return __atomic_load_n(&g_vb_last_abs, __ATOMIC_ACQUIRE);
+}
+
+namespace {
+// Qualcomm SM8250 DSI v2.4 controller registers (ref: Denis0x00-UniXNU-j716f/package/display/J716fBacklightDsi.h).
+constexpr uint64_t kDsi0Phys = 0x0AE94000ULL;
+constexpr uint64_t kDsi1Phys = 0x0AE96000ULL;
+constexpr size_t   kDsiSize  = 0x00000400u;
+
+constexpr uint32_t kDsiHwVer          = 0x0000u;
+constexpr uint32_t kDsiCtrl           = 0x0004u;
+constexpr uint32_t kDsiStatus         = 0x0008u;
+constexpr uint32_t kDsiCmdDmaCtrl     = 0x003Cu;
+constexpr uint32_t kDsiDmaCmdLen      = 0x004Cu;
+constexpr uint32_t kDsiTrigCtrl       = 0x0084u;
+constexpr uint32_t kDsiCmdSwTrig      = 0x0090u;
+constexpr uint32_t kDsiIntCtrl        = 0x0110u;
+constexpr uint32_t kDsiClkCtrl        = 0x011Cu;
+constexpr uint32_t kDsiTpgCtrl        = 0x015Cu;
+constexpr uint32_t kDsiTpgDmaVal      = 0x017Cu;
+constexpr uint32_t kDsiTpgFifoReset   = 0x01ECu;
+
+constexpr uint32_t kDsiCtrlEn         = (1u << 0);
+constexpr uint32_t kDsiCtrlVideoEn    = (1u << 1);
+constexpr uint32_t kDsiCtrlCmdEn      = (1u << 2);
+constexpr uint32_t kDsiClkForceOn     = 0x00200B3Fu;
+constexpr uint32_t kDsiTpgFifoCfg     = (1u << 1) | (1u << 2) | (3u << 16);
+
+struct DsiCtrlMap {
+    IOMemoryDescriptor *desc = nullptr;
+    IOMemoryMap *map = nullptr;
+    volatile uint8_t *base = nullptr;
+    uint32_t saved_ctrl = 0u;
+    bool active = false;
+
+    void init(uint64_t phys) {
+        if (base) return;
+        desc = IOMemoryDescriptor::withPhysicalAddress(phys, kDsiSize, kIODirectionInOut);
+        if (!desc) return;
+        map = desc->map(kIOMapAnywhere | kIOMapInhibitCache);
+        if (!map) {
+            OSSafeReleaseNULL(desc);
+            return;
+        }
+        base = reinterpret_cast<volatile uint8_t *>(map->getVirtualAddress());
+        uint32_t ctrl = rd(kDsiCtrl);
+        saved_ctrl = ctrl;
+        active = (ctrl & kDsiCtrlEn) != 0u;
+    }
+    uint32_t rd(uint32_t off) const {
+        return *reinterpret_cast<volatile uint32_t *>(base + off);
+    }
+    void wr(uint32_t off, uint32_t val) const {
+        *reinterpret_cast<volatile uint32_t *>(base + off) = val;
+        __asm__ volatile("dsb sy" ::: "memory");
+    }
+};
+
+DsiCtrlMap g_dsi0, g_dsi1;
+bool g_standby_inited = false;
+bool g_standby_active = false;
+bool g_dsi_sleep_enabled = true;
+
+int dsi_send_dcs_short0(DsiCtrlMap &dsi, uint8_t cmd) {
+    if (!dsi.base || !dsi.active) return 0;
+    const uint32_t prev_clk = dsi.rd(kDsiClkCtrl);
+    const uint32_t prev_dma = dsi.rd(kDsiCmdDmaCtrl);
+    const uint32_t prev_trig = dsi.rd(kDsiTrigCtrl);
+    const uint32_t prev_tpg = dsi.rd(kDsiTpgCtrl);
+    const uint32_t prev_ctrl = dsi.rd(kDsiCtrl);
+
+    dsi.wr(kDsiClkCtrl, prev_clk | kDsiClkForceOn);
+    if ((prev_ctrl & kDsiCtrlCmdEn) == 0u) {
+        dsi.wr(kDsiCtrl, prev_ctrl | kDsiCtrlCmdEn);
+    }
+    // Wait briefly for command engine idle
+    for (unsigned i = 0u; i < 200u; ++i) {
+        if ((dsi.rd(kDsiStatus) & 0x6u) == 0u) break;
+        IODelay(50u);
+    }
+    // Reset TPG DMA FIFO & push 4-byte DCS Short Write (0 params): DT=0x05, LAST=BIT(7)
+    dsi.wr(kDsiTpgFifoReset, 1u);
+    IODelay(10u);
+    dsi.wr(kDsiTpgFifoReset, 0u);
+    dsi.wr(kDsiTpgCtrl, kDsiTpgFifoCfg);
+    const uint32_t word0 = 0x80050000u | static_cast<uint32_t>(cmd);
+    dsi.wr(kDsiTpgDmaVal, word0);
+    dsi.wr(kDsiDmaCmdLen, 4u);
+    dsi.wr(kDsiCmdDmaCtrl, (1u << 30) | (1u << 28) | (1u << 26)); // MASTER | EMBEDDED | LPM
+    dsi.wr(kDsiTrigCtrl, (prev_trig & ~0x7u) | 0x4u);             // SW trigger
+    dsi.wr(kDsiIntCtrl, dsi.rd(kDsiIntCtrl) | 1u);                // W1C CMD_DMA_DONE
+    dsi.wr(kDsiCmdSwTrig, 1u);
+
+    int rc = -5;
+    for (unsigned i = 0u; i < 400u; ++i) {
+        if ((dsi.rd(kDsiIntCtrl) & 1u) != 0u) {
+            dsi.wr(kDsiIntCtrl, dsi.rd(kDsiIntCtrl) | 1u);
+            rc = 0;
+            break;
+        }
+        IODelay(50u);
+    }
+    dsi.wr(kDsiTpgCtrl, prev_tpg);
+    dsi.wr(kDsiTrigCtrl, prev_trig);
+    dsi.wr(kDsiCmdDmaCtrl, prev_dma);
+    dsi.wr(kDsiClkCtrl, prev_clk);
+    return rc;
+}
+
+void ensure_dsi_init() {
+    if (g_standby_inited) return;
+    g_standby_inited = true;
+    uint32_t arg = 1u;
+    PE_parse_boot_argn("enuma-dsi-sleep", &arg, sizeof(arg));
+    g_dsi_sleep_enabled = (arg != 0u);
+    g_dsi0.init(kDsi0Phys);
+    g_dsi1.init(kDsi1Phys);
+    enuma_standby_diag[3] = g_dsi0.base ? g_dsi0.rd(kDsiHwVer) : 0u;
+    enuma_standby_diag[4] = g_dsi0.saved_ctrl;
+    enuma_standby_diag[5] = g_dsi1.saved_ctrl;
+    enuma_standby_diag[7] = g_dsi_sleep_enabled ? 1u : 0u;
+}
+
+} // namespace
+
+// Strong board implementation overriding EnumaGpuStage1 weak stub:
+// Stops DPU VBlank IRQ, sets native_legacy_panel_off=1 (enabling ArmCpu PSCI idle),
+// and issues MIPI DCS 0x28 (DISPLAY_OFF) + 0x10 (ENTER_SLEEP_MODE) on active DSI links.
+extern "C" void sheng_display_standby_notify(bool standby) {
+    if (!g_vb.registered) return;
+    ensure_dsi_init();
+    if (standby == g_standby_active) return;
+    g_standby_active = standby;
+    enuma_standby_diag[0] = standby ? 1u : 0u;
+
+    if (standby) {
+        __atomic_fetch_add(&enuma_standby_diag[1], 1u, __ATOMIC_RELAXED);
+        if (&native_legacy_panel_off) {
+            __atomic_store_n(&native_legacy_panel_off, 1u, __ATOMIC_RELEASE);
+        }
+        sheng_dpu_vblank_arm(false);
+        if (g_dsi_sleep_enabled) {
+            // Video-mode DSI (0x77): pause VIDEO_MODE_EN before LP DCS short writes so TPG DMA FIFO completes cleanly.
+            if (g_dsi0.base && g_dsi0.active) {
+                g_dsi0.wr(kDsiCtrl, (g_dsi0.saved_ctrl & ~kDsiCtrlVideoEn) | kDsiCtrlCmdEn);
+            }
+            if (g_dsi1.base && g_dsi1.active) {
+                g_dsi1.wr(kDsiCtrl, (g_dsi1.saved_ctrl & ~kDsiCtrlVideoEn) | kDsiCtrlCmdEn);
+            }
+            IODelay(1000u);
+            int rc0 = dsi_send_dcs_short0(g_dsi0, 0x28u);
+            int rc1 = dsi_send_dcs_short0(g_dsi1, 0x28u);
+            IOSleep(20u);
+            int rc2 = dsi_send_dcs_short0(g_dsi0, 0x10u);
+            int rc3 = dsi_send_dcs_short0(g_dsi1, 0x10u);
+            IOSleep(120u);
+            enuma_standby_diag[6] = static_cast<uint32_t>((rc0 | rc1 | rc2 | rc3) ? 1u : 0u);
+        }
+    } else {
+        __atomic_fetch_add(&enuma_standby_diag[2], 1u, __ATOMIC_RELAXED);
+        if (g_dsi_sleep_enabled) {
+            int rc0 = dsi_send_dcs_short0(g_dsi0, 0x11u);
+            int rc1 = dsi_send_dcs_short0(g_dsi1, 0x11u);
+            IOSleep(120u);
+            int rc2 = dsi_send_dcs_short0(g_dsi0, 0x29u);
+            int rc3 = dsi_send_dcs_short0(g_dsi1, 0x29u);
+            IOSleep(20u);
+            if (g_dsi0.base && g_dsi0.active) {
+                g_dsi0.wr(kDsiCtrl, g_dsi0.saved_ctrl);
+            }
+            if (g_dsi1.base && g_dsi1.active) {
+                g_dsi1.wr(kDsiCtrl, g_dsi1.saved_ctrl);
+            }
+            enuma_standby_diag[6] = static_cast<uint32_t>((rc0 | rc1 | rc2 | rc3) ? 2u : 0u);
+        }
+        if (&native_legacy_panel_off) {
+            __atomic_store_n(&native_legacy_panel_off, 0u, __ATOMIC_RELEASE);
+        }
+        sheng_dpu_vblank_arm(true);
+    }
 }

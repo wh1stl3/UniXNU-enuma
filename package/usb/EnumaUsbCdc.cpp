@@ -88,6 +88,9 @@ extern "C" int enuma_dpu_snapshot_get_pages(uint64_t *out_pas, uint32_t max_page
 extern "C" unsigned armcpu_stats_row(unsigned index, char *row, unsigned size) __attribute__((weak_import));
 extern "C" int armcpu_psci_idle_control(int set, int value) __attribute__((weak_import));
 extern "C" volatile uint32_t native_legacy_panel_off __attribute__((weak_import));
+extern "C" volatile uint32_t enuma_pwrctl_diag[8] __attribute__((weak_import));
+extern "C" volatile uint32_t enuma_standby_diag[8] __attribute__((weak_import));
+extern "C" void sheng_display_standby_notify(bool standby) __attribute__((weak_import));
 extern "C" struct msgbuf *msgbufp __attribute__((weak_import));
 extern "C" errno_t VNOP_READDIR(vnode_t, struct uio *, int, int *, int *, vfs_context_t);
 
@@ -2277,6 +2280,39 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
             }
         }
         tx_enqueue_str(c, "=== END PSCI ===\r\n");
+    } else if (strcmp(cmd, "pwr") == 0) {
+        char line[256];
+        if (&enuma_pwrctl_diag) {
+            snprintf(line, sizeof(line),
+                     "PWRCTL ready=%u pon_apid=%u psci_off=%u psci_rst=%u sleep_reg=%u pdc=0x%x pe_hook=%u wake=%u\r\n",
+                     enuma_pwrctl_diag[0], enuma_pwrctl_diag[1], enuma_pwrctl_diag[2],
+                     enuma_pwrctl_diag[3], enuma_pwrctl_diag[4], enuma_pwrctl_diag[5],
+                     enuma_pwrctl_diag[6], enuma_pwrctl_diag[7]);
+            tx_enqueue_str(c, line);
+        }
+        if (&enuma_standby_diag) {
+            snprintf(line, sizeof(line),
+                     "STANDBY act=%u enter=%u exit=%u dsi0_ver=0x%x dsi0_ctrl=0x%x dsi1_ctrl=0x%x dsi_rc=%u en=%u\r\n",
+                     enuma_standby_diag[0], enuma_standby_diag[1], enuma_standby_diag[2],
+                     enuma_standby_diag[3], enuma_standby_diag[4], enuma_standby_diag[5],
+                     enuma_standby_diag[6], enuma_standby_diag[7]);
+            tx_enqueue_str(c, line);
+        }
+        tx_enqueue_str(c, "=== END PWR ===\r\n");
+    } else if (strncmp(cmd, "standby ", 8) == 0) {
+        char line[128];
+        int on = (cmd[8] == '1') ? 1 : 0;
+        if (&sheng_display_standby_notify) {
+            sheng_display_standby_notify(on != 0);
+            snprintf(line, sizeof(line), "STANDBY set=%d act=%u dsi_rc=%u\r\n",
+                     on,
+                     (&enuma_standby_diag) ? enuma_standby_diag[0] : 0u,
+                     (&enuma_standby_diag) ? enuma_standby_diag[6] : 99u);
+            tx_enqueue_str(c, line);
+        } else {
+            tx_enqueue_str(c, "STANDBY unavailable\r\n");
+        }
+        tx_enqueue_str(c, "=== END STANDBY ===\r\n");
     } else if (strcmp(cmd, "help") == 0) {
         tx_enqueue_str(c, "commands: ping | status | batt | psci [0..4] | dpu | fps | fps-reset | gpu | wifi | bb | audio | audio-retry | audio-tone | rtc | rtc-set <epoch> | tap | swipe | key | snap [preview|full] | ls | cat | klog | trace-start | trace-stop | trace-dump | fw-open | fw-hex | fw-close | temp | crash | fastboot | reboot-fastboot | reboot | help\r\n");
     } else if (cmd[0] != '\0') {

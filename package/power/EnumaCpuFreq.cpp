@@ -502,6 +502,8 @@ extern "C" void enuma_cpufreq_kick(void)
     thread_wakeup_one((event_t)&g_cpufreq_wait_evt);
 }
 
+extern "C" void enuma_power_control_start(void) __attribute__((weak_import));
+
 extern "C" void enuma_cpufreq_start(void)
 {
     static bool started = false;
@@ -509,6 +511,8 @@ extern "C" void enuma_cpufreq_start(void)
         return;
     started = true;
     enuma_thermal_start();
+    if (&enuma_power_control_start)
+        enuma_power_control_start();
 
     thread_t thread = THREAD_NULL;
     if (kernel_thread_start(cpufreq_worker, nullptr, &thread) == KERN_SUCCESS && thread)

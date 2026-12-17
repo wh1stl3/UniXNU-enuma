@@ -48,6 +48,7 @@ extern "C" volatile uint32_t enuma_bl_diag[8] = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u}
 // [0]=wake_cnt, [1]=last_uptime_ms, [2]=last_goal, [3]=last_ms
 extern "C" volatile uint32_t enuma_bl_wake_diag[4] = {0u, 0u, 0u, 0u};
 extern "C" void native_legacy_blank_display(void) __attribute__((weak_import));
+extern "C" void sheng_display_standby_notify(bool standby) __attribute__((weak_import));
 
 static uint32_t bl_uptime_ms()
 {
@@ -370,13 +371,19 @@ void EnumaBacklight::stepFade()
     }
     if (next != m_hwLevel || !m_hwSynced) {
         const uint32_t prev = m_hwLevel;
+        if (prev == 0u && next > 0u && &sheng_display_standby_notify)
+            sheng_display_standby_notify(false);
         hwSetBrightness(next);
         __atomic_store_n(&m_hwLevel, next, __ATOMIC_RELEASE);
         m_hwSynced = true;
         if (next > 0u)
             __atomic_store_n(&m_lastNonZeroLevel, next, __ATOMIC_RELEASE);
-        if (next == 0u && prev != 0u && &native_legacy_blank_display)
-            native_legacy_blank_display();
+        if (next == 0u && prev != 0u) {
+            if (&native_legacy_blank_display)
+                native_legacy_blank_display();
+            if (&sheng_display_standby_notify)
+                sheng_display_standby_notify(true);
+        }
         if ((next == 0u && prev != 0u) || (prev == 0u && next > 0u)) {
 #if !defined(ENUMA_DIAG_LEVEL) || ENUMA_DIAG_LEVEL >= 2
             printf("enuma backlight: level %u -> %u (bl_en=%d)\n",
