@@ -28,3 +28,4 @@ __pycache__/
 # Accidental output from a packaging command run in the repository root.
 /commands.json
 /read-before-unixnu.toml.log
+/profiles/enuma/tree/

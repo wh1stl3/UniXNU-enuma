@@ -19,6 +19,7 @@ extern "C" {
 #include "Sm8250Pcie2Modem.h"
 #include "Sdx55Mhi.h"
 #include "Sdx55Rmtfs.h"
+#include "../AppsSmmuLock.h"
 #include "QcomBaseband.h"
 }
 
@@ -724,8 +725,13 @@ static void bb_qrtr_announce_rmtfs(void)
 
 static void baseband_worker(void *, wait_result_t)
 {
-    // Never delay early boot, lockscreen, or USB CDC-ACM.
-    IOSleep(15000u);
+    // Stage 3 (post-lockscreen): defer SDX55M baseband bringup until flips >= 15 (fallback 180s).
+    if (&enuma_wait_lockscreen_flips) {
+        enuma_wait_lockscreen_flips(15u, 180000u);
+    } else {
+        IOSleep(15000u);
+    }
+    AppsSmmuLock smmuGuard;
 
     enuma_baseband_diag[0] = 1u;
     g_win.parf_map       = map_phys_window(SM8250_PCIE2_PARF_PHYS, SM8250_PCIE2_PARF_SIZE, &g_win.parf);
@@ -991,7 +997,8 @@ static void baseband_worker(void *, wait_result_t)
           g_pcie.ep_vendor_device, g_mhi.mhi_ver,
           static_cast<unsigned>(g_mhi.exec_env), static_cast<unsigned>(g_mhi.mhi_state));
 
-    // Steady-state QRTR <-> QcomBaseband + RAM-backed RMTFS pump.
+    // Release AppsSmmuLock before entering steady-state QRTR <-> QcomBaseband + RMTFS pump.
+    smmuGuard.unlock();
     for (;;) {
         bool did_work = false;
         for (unsigned burst = 0u; burst < 16u; ++burst) {

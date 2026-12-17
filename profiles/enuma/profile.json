@@ -4503,12 +4503,12 @@
         },
         {
           "path": "package/display/EnumaDpuSmmu.cpp",
-          "sha256": "e5d1df0f4a01dd8570405f06cfc70237835e7055e99a7b02ab9fd8784154dce6",
+          "sha256": "7ad1553a45df149d942950038f1c82f57f5570fcc688f7694259820684836b10",
           "kind": "source"
         },
         {
           "path": "package/wifi/EnumaWifiDriver.cpp",
-          "sha256": "1420de9543def9f7f6834e3a8fd9f4d2ee89515a25ed764c3187e8f9313e0966",
+          "sha256": "c2fc521cbe4d630045e53704a0969f61c8332b2fc262b2e356598dab03d285d9",
           "kind": "source"
         },
         {
@@ -4597,6 +4597,10 @@
         },
         {
           "path": "package/power/EnumaPowerControl.cpp",
+          "kind": "source"
+        },
+        {
+          "path": "package/AppsSmmuLock.h",
           "kind": "source"
         }
       ],

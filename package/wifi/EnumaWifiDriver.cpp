@@ -14,6 +14,7 @@ extern "C" {
 #include "Sm8250Pcie.h"
 #include "Qca6390Wifi.h"
 #include "EnumaWifiNet.h"
+#include "../AppsSmmuLock.h"
 }
 
 #define ENUMA_WIFI_BAR0_MAP_SIZE  0x00100000ULL
@@ -1183,8 +1184,9 @@ static void wifi_update_er_diag(const struct qca6390_wifi *dev)
 
 static void wifi_worker(void *, wait_result_t)
 {
-    // Let early boot & USB CDC-ACM initialize first.
-    IOSleep(12000u);
+    // Stage 2 (early async): yield past USB CDC-ACM & GPU RSC bringup (~10s), then serialize under AppsSmmuLock.
+    IOSleep(10000u);
+    AppsSmmuLock smmuGuard;
     enuma_wifi_diag[0] = 1u;
     g_win.parf_map       = map_phys_window(SM8250_PCIE0_PARF_PHYS, SM8250_PCIE0_PARF_SIZE, &g_win.parf);
     g_win.phy_map        = map_phys_window(SM8250_PCIE0_PHY_PHYS, SM8250_PCIE0_PHY_SIZE, &g_win.phy);
@@ -1513,6 +1515,8 @@ static void wifi_worker(void *, wait_result_t)
             static struct qca6390_bss_entry scan_snap[QCA6390_SCAN_CACHE_MAX];
             static uint8_t dp_rx_copy[QCA6390_DP_FRAME_MAX];
 
+            // Release AppsSmmuLock before entering steady-state Wi-Fi pump loop.
+            smmuGuard.unlock();
             for (;;) {
                 bool scan_completed = false;
                 bool scan_timed_out = false;

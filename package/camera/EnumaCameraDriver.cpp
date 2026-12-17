@@ -17,6 +17,7 @@ extern "C" {
 #include "EnumaGeniI2c.h"
 #include "Pm8008Regulator.h"
 #include "Sm8250Camss.h"
+#include "../AppsSmmuLock.h"
 #include "EnumaCameraSensor.h"
 }
 
@@ -382,8 +383,13 @@ static int cam_probe_gcc_camcc_and_camss(const struct enuma_geni_io *gcc_io)
 
 static void camera_probe_worker(void *, wait_result_t)
 {
-    // Delay probe until well after boot & lockscreen so early boot is never affected.
-    IOSleep(ENUMA_CAM_BOOT_DELAY_MS);
+    // Stage 3 (post-lockscreen): defer camera sensor/CAMSS probe until flips >= 15 (fallback 180s).
+    if (&enuma_wait_lockscreen_flips) {
+        enuma_wait_lockscreen_flips(15u, 180000u);
+    } else {
+        IOSleep(ENUMA_CAM_BOOT_DELAY_MS);
+    }
+    AppsSmmuLock smmuGuard;
 
     if (!map_all_windows()) {
         enuma_cam_diag[1] = static_cast<uint32_t>(ENUMA_CAM_ERR_IO);

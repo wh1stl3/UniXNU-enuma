@@ -28,6 +28,44 @@ extern "C" volatile uint32_t enuma_dpu_vblank_diag[8] = {0u, 0u, 0u, 0u, 0u, 0u,
 // [0]=standby_active, [1]=enter_cnt, [2]=exit_cnt, [3]=dsi0_ver, [4]=dsi0_ctrl, [5]=dsi1_ctrl, [6]=dsi_rc, [7]=dsi_sleep_en
 extern "C" volatile uint32_t enuma_standby_diag[8] = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
 extern "C" volatile uint32_t native_legacy_panel_off __attribute__((weak_import));
+extern "C" volatile uint32_t native_legacy_swapstat[16] __attribute__((weak_import));
+
+static IOLock *volatile g_apps_smmu_lock = nullptr;
+
+extern "C" bool enuma_apps_smmu_lock(void) {
+    IOLock *l = __atomic_load_n(&g_apps_smmu_lock, __ATOMIC_ACQUIRE);
+    if (!l) {
+        IOLock *fresh = IOLockAlloc();
+        if (!fresh) return false;
+        IOLock *expected = nullptr;
+        if (!__atomic_compare_exchange_n(&g_apps_smmu_lock, &expected, fresh, false,
+                                         __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            IOLockFree(fresh);
+            l = expected;
+        } else {
+            l = fresh;
+        }
+    }
+    IOLockLock(l);
+    return true;
+}
+
+extern "C" void enuma_apps_smmu_unlock(void) {
+    IOLock *l = __atomic_load_n(&g_apps_smmu_lock, __ATOMIC_ACQUIRE);
+    if (l) IOLockUnlock(l);
+}
+
+extern "C" void enuma_wait_lockscreen_flips(uint32_t target_flips, uint32_t max_wait_ms) {
+    uint32_t waited = 0u;
+    while (waited < max_wait_ms) {
+        if (&native_legacy_swapstat &&
+            __atomic_load_n(&native_legacy_swapstat[9], __ATOMIC_ACQUIRE) >= target_flips) {
+            return;
+        }
+        IOSleep(500u);
+        waited += 500u;
+    }
+}
 
 extern "C" boolean_t ml_set_interrupts_enabled(boolean_t enable);
 extern "C" IOReturn armcpu_spi_attach(
@@ -616,7 +654,10 @@ int dsi_send_dcs_short0(DsiCtrlMap &dsi, uint8_t cmd) {
 void ensure_dsi_init() {
     if (g_standby_inited) return;
     g_standby_inited = true;
-    uint32_t arg = 1u;
+    // Default 0 so video-mode dual-DSI LCD retains 120 Hz across wake (DCS 0x11 resets panel to 60 Hz);
+    // DPU VBlank disarm + native_legacy_panel_off=1 (PSCI idle) remain active unconditionally.
+    // Pass enuma-dsi-sleep=1 to enable full DCS 0x28+0x10 sleep.
+    uint32_t arg = 0u;
     PE_parse_boot_argn("enuma-dsi-sleep", &arg, sizeof(arg));
     g_dsi_sleep_enabled = (arg != 0u);
     g_dsi0.init(kDsi0Phys);

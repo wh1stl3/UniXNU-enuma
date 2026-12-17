@@ -33,6 +33,7 @@ extern "C" {
 #include "Cs35l41Amp.h"
 #include "Sm8250LpassAudio.h"
 }
+#include "../AppsSmmuLock.h"
 
 #define ENUMA_AUDIO_I2C_SOUTH_PHYS  0x00984000ULL  // qup1: wrap0 SE1
 #define ENUMA_AUDIO_I2C_NORTH_PHYS  0x0098C000ULL  // qup3: wrap0 SE3
@@ -1909,8 +1910,8 @@ extern "C" void enuma_audio_hal_publish(void)
 
 static void audio_start_worker(void *, wait_result_t)
 {
-    // Let early boot & USB CDC-ACM initialize first.
-    IOSleep(5000u);
+    // Stage 1 (pre-lockscreen): brief yield for USB CDC-ACM, then bring up 8xCS35L41 & HAL early.
+    IOSleep(4000u);
     IOService *resource = IOService::getResourceService();
     if (resource) {
         EnumaAudioDriver *drv = OSTypeAlloc(EnumaAudioDriver);
@@ -1935,16 +1936,22 @@ static void audio_start_worker(void *, wait_result_t)
     uint32_t adsp_auto = 1u;
     (void)PE_parse_boot_argn("enuma-adsp-auto", &adsp_auto, sizeof(adsp_auto));
     if (adsp_auto != 0u && g_enumaAudioInstance) {
-        IOSleep(35000u);
+        // Stage 1b: bring up ADSP/LPASS early (~15s) so audio is ready before lockscreen,
+        // serialized under AppsSmmuLock to avoid SMMU/PAS contention with Wi-Fi.
+        IOSleep(15000u);
         for (unsigned attempt = 0u;
-             attempt < 8u && g_enumaAudioInstance &&
+             attempt < 12u && g_enumaAudioInstance &&
              static_cast<int32_t>(enuma_audio_diag[4]) == LPASS_ERR_NOENT;
              ++attempt) {
-            int rc = g_enumaAudioInstance->tryBringupLpass();
+            int rc = LPASS_ERR_NOENT;
+            {
+                AppsSmmuLock smmuGuard;
+                rc = g_enumaAudioInstance->tryBringupLpass();
+            }
             if (rc == LPASS_OK || rc != LPASS_ERR_NOENT) {
                 break;
             }
-            IOSleep(5000u);
+            IOSleep(4000u);
         }
     }
 }
