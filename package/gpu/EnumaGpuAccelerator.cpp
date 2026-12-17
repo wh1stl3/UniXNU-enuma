@@ -93,14 +93,18 @@ extern "C" uint32_t enuma_gpu_accelerator_publish(void)
     const bool p_grant = accel->setProperty(
         "NativeSandboxGrantProcess",
         "backboardd,SpringBoard,InputUI,MobileSafari,com.apple.WebKit.WebContent,com.apple.WebKit.GPU,"
-        "iconservicesagent,Preferences,mediaserverd,chronod,"
+        "iconservicesagent,Preferences,chronod,MTLCompilerServi,UserEventAgent,CARenderServer,"
+        "Spotlight,PhotosUIService,MobileNotes,MobileSlideShow,"
         "PosterBoard,CollectionsPoster,LegacyPoster,AegirPoster,PhotosPosterProvider,"
         "GradientPosterExtension,EmojiPosterExtension,PridePosterExtension,"
         "UnityPosterExtension,ExtragalacticPoster,"
         "WidgetRenderer_Default,WidgetRenderer_System,"
         "WeatherWidget,CalendarWidgetExtension,ClockWidget,ClockWidgetExtension,NotesWidget,PhotosWidget,"
-        "FilesWidget,BatteriesWidget,TipsWidget,StocksWidget,SiriSuggestionsWidget,"
+        "FilesWidget,BatteriesWidget,TipsWidget,StocksWidget,SiriSuggestionsWidget,FitnessWidget,"
         "NewsToday2,RemindersWidgetExtension,ShortcutsWidgetExtension,ContactsWidget");
+    (void)accel->setProperty(
+        "NativeSandboxGrantEntitlement",
+        "com.apple.security.ts.opengl-or-metal,com.apple.posterkit.provider");
     accel->registerService();
     published_rc = 1u;
     printf("enuma gpu: AGXAccelerator published size=%u plugin=%d class=%d dbg=%d wh=%d grant=%d\n",

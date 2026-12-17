@@ -121,12 +121,12 @@ static uint32_t batt_uptime_ms()
 
 #define ENUMA_BAT_DESIGN_EACH_MAH   4300u
 #define ENUMA_BAT_DESIGN_TOTAL_MAH  8600u
-#define ENUMA_BAT_POLL_MS           3000u
+#define ENUMA_BAT_POLL_MS           10000u // Peer alignment (j716f/gts7xlwifi): 10s main poll; fastchgThread handles 500ms hotplug
 #define ENUMA_BAT_FAST_RESTORE_MS   10u    // < 20 ms Buck restore after PPS fault/taper exit
 #define ENUMA_FASTCHG_ACTIVE_MS     250u   // 250 ms WDT + safety monitor cadence while PPS active
 #define ENUMA_FASTCHG_IDLE_MS       500u   // 500 ms idle cadence when PPS inactive
-#define ENUMA_BAT_ADAPTER_DEBOUNCE  3u     // 3 consecutive ticks (9s) before AdapterDetails update
-#define ENUMA_BAT_SCREENOFF_TICKS   10u    // 10 * 3s = 30s updateStatus() interval when screen off & unchanged
+#define ENUMA_BAT_ADAPTER_DEBOUNCE  1u     // 1 tick (10s) before AdapterDetails update
+#define ENUMA_BAT_SCREENOFF_TICKS   3u     // 3 * 10s = 30s updateStatus() interval when screen off & unchanged
 
 // SM8250 SPMI Arbiter v5 for PM8150B USBIN / Type-C / DCDC detection (pm8150b@2).
 #define ENUMA_SPMI_CORE_PHYS        0x0C440000ULL

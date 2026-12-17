@@ -27,6 +27,7 @@ REPLACEMENTS = {
     "bsd/DEVELOPMENT/kern_exec.o": "kern_exec.o",
     "bsd/DEVELOPMENT/sys_ulock.o": "sys_ulock.o",
     "bsd/DEVELOPMENT/kern_descrip.o": "kern_descrip.o",
+    "bsd/DEVELOPMENT/bind_vfsops.o": "bind_vfsops.o",
 }
 INSERT_AFTER = "bsd/DEVELOPMENT/kern_exec.o"
 INSERTIONS = ("EnumaDataArkv.o", "EnumaDataArk.o", "EnumaDataArkMetadata.o")

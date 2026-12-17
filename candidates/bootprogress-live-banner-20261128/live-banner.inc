@@ -755,7 +755,11 @@ enuma_live_copy_done(int completed __unused)
 static void
 panel_sample_msgbuf_tail(struct panel_page *page, unsigned start_row, unsigned max_rows)
 {
+#if defined(ENUMA_DIAG_LEVEL) && ENUMA_DIAG_LEVEL == 0
+	enum { BP_LOG_BYTES = 16384, BP_LOG_MAX_ROWS = 76 };
+#else
 	enum { BP_LOG_BYTES = 2048, BP_LOG_MAX_ROWS = 24 };
+#endif
 	static char bp_log_buf[BP_LOG_BYTES + 1];
 	const char *ring_lines[BP_LOG_MAX_ROWS];
 	unsigned count = 0u;
@@ -821,8 +825,15 @@ panel_sample_msgbuf_tail(struct panel_page *page, unsigned start_row, unsigned m
 			--len;
 		}
 		if (len > 0u) {
-			ring_lines[total_lines % max_rows] = bp_log_buf + begin;
-			++total_lines;
+			const unsigned wrap_w = (unsigned)(PANEL_COLS - 1);
+			unsigned off = 0u;
+			while (off < len) {
+				ring_lines[total_lines % max_rows] = bp_log_buf + begin + off;
+				++total_lines;
+				if (len - off <= wrap_w)
+					break;
+				off += wrap_w;
+			}
 		}
 		begin = pos + 1u;
 	}
@@ -844,7 +855,11 @@ panel_sample_msgbuf_tail(struct panel_page *page, unsigned start_row, unsigned m
 static void
 panel_sample(struct panel_page *page)
 {
+#if defined(ENUMA_DIAG_LEVEL) && ENUMA_DIAG_LEVEL == 0
+	enum { BAR_WIDTH = 64, LOG_START_ROW = 13, LOG_ROWS = 76 };
+#else
 	enum { BAR_WIDTH = 36, LOG_START_ROW = 13, LOG_ROWS = 24 };
+#endif
 	extern unsigned int real_ncpus;
 	extern uint32_t avenrun[3];
 	extern volatile uint32_t enuma_cpufreq_mhz[4];

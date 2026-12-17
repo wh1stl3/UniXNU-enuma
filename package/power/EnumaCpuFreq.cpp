@@ -56,6 +56,7 @@ extern "C" volatile uint32_t enuma_cpufreq_mhz[4] = {0u, 0u, 0u, 0u};
 
 #define EPSS_REG_ENABLE         0x000u
 #define EPSS_REG_DOMAIN_STATE   0x020u
+#define EPSS_REG_DCVS_CTRL      0x0B0u
 #define EPSS_REG_FREQ_LUT       0x100u
 #define EPSS_REG_PERF_STATE     0x320u
 
@@ -168,6 +169,13 @@ static void epss_set_perf_idx(struct epss_domain *dom, uint32_t idx, uint32_t ta
     if (target == dom->cur_idx)
         return;
     epss_wr32(dom->base, EPSS_REG_PERF_STATE, target);
+    // Peer alignment (j716f/gts7xlwifi): when per-core DCVS_CTRL bit 0 is set, write all cores in cluster.
+    if (idx < EPSS_DOM_L3 && (epss_rd32(dom->base, EPSS_REG_DCVS_CTRL) & 1u)) {
+        const uint32_t ncores = (idx == EPSS_DOM_SILVER) ? 4u : ((idx == EPSS_DOM_GOLD) ? 3u : 1u);
+        for (uint32_t c = 1u; c < ncores; ++c) {
+            epss_wr32(dom->base, EPSS_REG_PERF_STATE + c * 4u, target);
+        }
+    }
     dom->cur_idx = target;
     if (idx < EPSS_NUM_DOMAINS) {
         enuma_cpufreq_mhz[idx] = dom->freq_khz[dom->cur_idx] / 1000u;
@@ -406,7 +414,8 @@ static void cpufreq_worker(void *, wait_result_t)
             want2 = apply_pct_floor(want2, doms[EPSS_DOM_PRIME].rows,  75u);
         }
         if (touch_boost && thermal_boost_ok) {
-            want0 = apply_pct_floor(want0, doms[EPSS_DOM_SILVER].rows, 85u);
+            // Peer alignment (j716f): boost Silver E-cores (display/touch/fencePass loops) to 100% during touch.
+            want0 = apply_pct_floor(want0, doms[EPSS_DOM_SILVER].rows, 100u);
         }
 
         // Apply closed-loop TSENS thermal ceiling per cluster (if active).

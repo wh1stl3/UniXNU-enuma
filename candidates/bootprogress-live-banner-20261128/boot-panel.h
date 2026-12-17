@@ -3,7 +3,11 @@
 #define ENUMA_BOOT_PANEL_H
 #include "Font.h"
 
+#if defined(ENUMA_DIAG_LEVEL) && ENUMA_DIAG_LEVEL == 0
+enum { PANEL_COLS = 132, PANEL_ROWS = 90 };
+#else
 enum { PANEL_COLS = 120, PANEL_ROWS = 48 };
+#endif
 enum { PANEL_WHITE = 0xffffff, PANEL_GREY = 0xaaaaaa,
 	PANEL_CYAN = 0x00ffff, PANEL_YELLOW = 0xffff00 };
 struct panel_line {

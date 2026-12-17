@@ -20,7 +20,41 @@ def load(name, path):
 
 
 def stage(text, recipe):
-    return recipe.chain_iokit(recipe.iokit(text))
+    out = recipe.chain_iokit(recipe.iokit(text))
+    anchor = (
+        "static bool\n"
+        "native_sandbox_grant(IOService * service)\n"
+        "{\n"
+        '\tOSString * list = OSDynamicCast(OSString, service->getProperty("NativeSandboxGrantProcess"));\n'
+    )
+    if out.count(anchor) == 1:
+        ent_check = (
+            "static bool\n"
+            "native_sandbox_grant(IOService * service)\n"
+            "{\n"
+            '\t/* gts7xlwifi: also grant any task carrying a listed entitlement (e.g. posterkit/metal). */\n'
+            '\tOSString * entitlements = OSDynamicCast(OSString, service->getProperty("NativeSandboxGrantEntitlement"));\n'
+            "\tif (entitlements) {\n"
+            "\t\tchar one[96];\n"
+            "\t\tfor (const char * at = entitlements->getCStringNoCopy(); *at;) {\n"
+            "\t\t\tsize_t length = 0;\n"
+            "\t\t\twhile (at[length] && at[length] != ',') {\n"
+            "\t\t\t\t++length;\n"
+            "\t\t\t}\n"
+            "\t\t\tif (length && length < sizeof(one)) {\n"
+            "\t\t\t\tmemcpy(one, at, length);\n"
+            "\t\t\t\tone[length] = 0;\n"
+            "\t\t\t\tif (IOCurrentTaskHasEntitlement(one)) {\n"
+            "\t\t\t\t\treturn true;\n"
+            "\t\t\t\t}\n"
+            "\t\t\t}\n"
+            "\t\t\tat += length + (at[length] == ',' ? 1 : 0);\n"
+            "\t\t}\n"
+            "\t}\n"
+            '\tOSString * list = OSDynamicCast(OSString, service->getProperty("NativeSandboxGrantProcess"));\n'
+        )
+        out = out.replace(anchor, ent_check, 1)
+    return out
 
 
 def command(headers, source, output):
