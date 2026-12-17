@@ -11,8 +11,8 @@ import subprocess
 import sys
 
 
-EXPECTED_SOURCE = "d8fc8fc54d382fca49a6ee05c01e702032b1c8bd88b906701258f25c031f12b9"
-EXPECTED_OBJECT = "6fb29075ca9a0a5b51ad5ad30a2908d2fce288bc53d023f7eb0410aba6de3f9a"
+EXPECTED_SOURCE = "50454596f785dacb1c64bbe811dec77abbcef9d7373c4471c02bce804ca5a697"
+EXPECTED_OBJECT = "d5c3254d6837d4b8d90fe315a7b6932c77e9d12fda2ed039af44f29a3120d849"
 FILES = ("NativeRamBlock.cpp", "DirectDisk.h", "PersistOverlay.h",
          "SeedDisk.h", "SparseDisk.h")
 

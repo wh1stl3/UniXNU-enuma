@@ -112,3 +112,20 @@
     - **P50 帧时间再创历史新低：`12.08 ms`（≈ 82.8 FPS！）**（`Avg 54.0 FPS`，`DPU_VB reg=1 irqs=461 stray=0`，`GPU_REC n=0`）；
     - 全栈零回归：Wi-Fi `WIFI_BSS cnt=8`、Audio `amps=8/8 lpass=5 apr_tx=11 rx=11`、UFS `hci=0x300 fua=1699 sense=0x0`、PC-USB `icl=500`。
   - **诚实边界**：因 `21H461` 版 `NativeAdrenoMetal` 前端未调 `Method 19`（`sub19=0`），若需同时激活用户态 `Method 19` 需后续排查 `AdrenoMetal@bfb49d4` 在 `21H461` 拒绝建设备的原因（`mk=6 rm=6`）。
+
+---
+
+## 六、P2 独立整改验收：`RamBlock@847e720` (+15) 同步与 `DirectPageCache` 决策表（Wave 47，2026-12-17）
+
+- **构建产物**：`bootimg-0.bin` SHA-256 `54e987b600ce374bd1574b274228464cac6fd968531dea644ea52a251fa3f211`
+- **同步与锁定**：`UniXNU/drivers/RamBlock` 由 `4be2d7e` fast-forward 至 `847e7207056bd9d2b93543b43cc272fdf6ebf57d`，`.bk-cache/pinned-unixnu` 与 `profiles/enuma/unixnu-pin.json` 已同步更新。
+- **主机验证**：上游 `drivers/RamBlock/Test/{concurrent,direct,persist,writeback}.cpp` 4/4 ASan+UBSan PASS + 9/9 本地 C 单测（66/66）+ 9/9 ADT/SHA 门禁 + 88/88 `porting.toml` 100% PASS。
+- **Wave 47 双启持久化实机验收**：
+  - **Boot #1（连续读写 + 10× 滑动）**：`t=179s` 进锁屏（较 Wave 46 `196s` 缩短 `-17s`），**`1% Low 14.6 FPS (68.10 ms)` / `0.1% Low 14.4 FPS (68.97 ms)`（双创历史新高！）**，`P99 55.34 ms`、`P95 30.70 ms`、`Avg 53.4 FPS`、`jank33=9`；`UFS hci=0x300 hw=0x40020000 fua=4613 s35=0/0 sense=0x0`、`DPU_VB reg=1 irqs=494 stray=0`、`GPU_METH sub5=546 wait6=1651 stat8=4`、`GPU_REC n=0`、`WIFI_BSS cnt=10`、`AUDIO amps=8/8 lpass=5 apr_tx=11 rx=11`、`BATT icl=500`。
+  - **Boot #2（二次重启持久化）**：正常重进锁屏（`flips=9`, `DPU_VB irqs=9`, `UFS hci=0x300 fua=1162 s35=0/0 sense=0x0`, `sa=5/0/0/0`, `GPU_REC n=0`, `CRASH total=2` 零新增崩溃），验证结束自动回落 `d0fd0840 fastboot`。
+
+### `DirectPageCache` vs 上游并发 `directIO()` 决策表
+| 方案 | 实现机制 | 实机对比数据 | 决策 | 理由 |
+| --- | --- | --- | --- | --- |
+| **本地 `DirectPageCache`（旧 `4be2d7e`）** | 单线程 `kStagePages=128` + 4 MiB 软件页缓存；若强行适配 `847e720` 需加全局锁串行化 `directIO()` | Wave 46：`t=196s` 进锁屏，`1% Low 10.3 FPS`，`P99 94.89 ms`，`jank33=28` | **废弃并清理本地 `DirectPageCache`** | 加全局锁会抹杀上游多核并发直连优势，且额外占 4 MiB 内存与双份拷贝 |
+| **上游 `RamBlock@847e720` 原生并发 `directReadWrite()`** | `kStagePages=64` × `kStagePool=16`（4 MiB 并发池）、`kRanges=32` 范围锁、4 MiB 传输上限、`MNTK_SSD`、多阶段读；保留 `sheng-data-reset`/`sheng-data-auto-init` 与 `enuma_ds_*` 原子遥测 | Wave 47 Boot1+Boot2：`t=179s` 进锁屏，**`1% Low 14.6 FPS` / `0.1% Low 14.4 FPS` / `P99 55.34 ms` / `jank33=9`**，`UFS fua=4613+1162 sense=0x0` 双启零故障 | **切到上游（已落地）** | 消除基座分叉、长尾卡顿（`1% Low` / `P99`）与进锁屏耗时全面占优，双启持久化 0 回归 |

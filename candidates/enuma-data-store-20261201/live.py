@@ -120,98 +120,82 @@ static unsigned dsOpenReason (const char *reason)
 
 def stage_ram(text, one):
     text = one(text, '#include "PersistOverlay.h"\n',
-               '#include "PersistOverlay.h"\n#include "DirectPageCache.h"\n#include "store-report.h"\n')
-    text = one(text, "  static constexpr uint32_t kStagePages = 32;\n",
-               "  static constexpr uint32_t kStagePages = 128;\n"
-               "  DirectPageCache<> *pageCache = nullptr;\n"
-               "  uint8_t *pageCachePool = nullptr;\n")
+               '#include "PersistOverlay.h"\n#include "store-report.h"\n')
+    # Static kernel link (bootstrap-native) cannot resolve Mach-O weak_import symbols to 0.
+    # Stub the 3 optional upstream symbols absent from enuma's XNU/ShengUfs r64 snapshot.
+    text = one(text,
+               "bool ml_static_mfree_prepare(vm_offset_t, vm_size_t) __attribute__((weak_import));\n",
+               "static bool (*const ml_static_mfree_prepare)(vm_offset_t, vm_size_t) = nullptr;\n")
+    text = one(text,
+               "int native_ufs_store_readv(const NativeUfsStoreRun *, uint32_t) __attribute__((weak_import));\n",
+               "")
+    text = one(text,
+               "int native_ufs_store_write_cached(uint64_t, uint32_t, const void *) __attribute__((weak_import));\n",
+               "")
+    text = one(text, """  struct StoreOps {
+    bool cached = false;
+    bool read(uint64_t b, uint32_t n, void *d) { __atomic_fetch_add(&native_data_persist_loaded, n, __ATOMIC_RELAXED); return native_ufs_store_read(b, n, d); }
+    bool readv(const DirectRun *runs, unsigned count) {
+      if (!&native_ufs_store_readv || count > 1 + kDirectMaxExtra) {
+        for (unsigned k = 0; k < count; ++k) if (!read(runs[k].block, runs[k].count, runs[k].dst)) return false;
+        return true;
+      }
+      NativeUfsStoreRun out[1 + kDirectMaxExtra];
+      uint32_t blocks = 0;
+      for (unsigned k = 0; k < count; ++k) { out[k] = {runs[k].block, runs[k].count, runs[k].dst}; blocks += runs[k].count; }
+      __atomic_fetch_add(&native_data_persist_loaded, blocks, __ATOMIC_RELAXED);
+      return native_ufs_store_readv(out, count) != 0;
+    }
+    bool write(uint64_t b, uint32_t n, const void *s) { return cached ? native_ufs_store_write_cached(b, n, s) : native_ufs_store_write(b, n, s); }
+    bool sync() { return native_ufs_store_sync(); }
+  };
+""", """  struct StoreOps {
+    bool cached = false, failed = false, readOK = false;
+    bool track(bool ok) { failed |= !ok; return ok; }
+    bool read(uint64_t b, uint32_t n, void *d) {
+      __atomic_fetch_add(&native_data_persist_loaded, n, __ATOMIC_RELAXED);
+      const bool ok = track(native_ufs_store_read(b, n, d));
+      readOK |= ok;
+      return ok;
+    }
+    bool readv(const DirectRun *runs, unsigned count) {
+      for (unsigned k = 0; k < count; ++k) if (!read(runs[k].block, runs[k].count, runs[k].dst)) return false;
+      return true;
+    }
+    bool write(uint64_t b, uint32_t n, const void *s) {
+      (void)cached;
+      return track(native_ufs_store_write(b, n, s));
+    }
+    bool sync() { return track(native_ufs_store_sync()); }
+  };
+""")
+    text = one(text,
+               "        if (direct && overlay.active && !overlay.readOnly && &native_ufs_store_write_cached && !fuaRequested()) {\n",
+               "        if (false && direct && overlay.active && !overlay.readOnly && !fuaRequested()) {\n")
+    text = one(text, """      if (!ok) {
+        __atomic_store_n(&directFailed, true, __ATOMIC_RELEASE);""", """      if (!ok) {
+        enuma_ds_reason(DS_IO);
+        __atomic_store_n(&directFailed, true, __ATOMIC_RELEASE);""")
+    text = one(text,
+               '  static bool discardRequested() { uint32_t v = 0; return PE_parse_boot_argn("data-reset", &v, sizeof v) && (v == 1 || v == 2); }\n',
+               """  static bool discardRequested() {
+    uint32_t v = 0;
+    if (PE_parse_boot_argn("data-reset", &v, sizeof v) && (v == 1 || v == 2)) return true;
+    v = 0;
+    return PE_parse_boot_argn("sheng-data-reset", &v, sizeof v) && (v == 1 || v == 2);
+  }
+""")
     text = one(text, "    // A big seed (SeedDisk.h)",
                "    enuma_ds_begin(mode);\n    // A big seed (SeedDisk.h)")
     text = one(text, "    if (isBig && mode == 1) {\n",
                "    if (!mode) enuma_ds_reason(DS_OFF);\n"
                "    if (isBig && mode == 1) {\n"
                "      enuma_ds_reason(DS_UNSUPPORTED);\n")
-    text = one(text, """  struct StoreOps {
-    bool read(uint64_t b, uint32_t n, void *d) { __atomic_fetch_add(&native_data_persist_loaded, n, __ATOMIC_RELAXED); return native_ufs_store_read(b, n, d); }
-    bool write(uint64_t b, uint32_t n, const void *s) { return native_ufs_store_write(b, n, s); }
-    bool sync() { return native_ufs_store_sync(); }
-  };
-""", """  struct StoreOps {
-    bool failed = false, readOK = false;
-    DirectPageCache<> *cache = nullptr;
-    uint64_t pageBase = 0, lastWriteBlock = 0;
-    uint32_t lastWriteCount = 0;
-    bool track(bool ok) { failed |= !ok; return ok; }
-    bool read(uint64_t b, uint32_t n, void *d) {
-      if (cache && b >= pageBase) {
-        uint32_t i = 0;
-        uint8_t *dst = static_cast<uint8_t *>(d);
-        while (i < n) {
-          if (const uint8_t *hit = cache->lookup(b + i)) {
-            memcpy(dst + size_t(i) * 4096, hit, 4096);
-            readOK = true;
-            ++i;
-            continue;
-          }
-          uint32_t run = 1;
-          bool trailingHit = false;
-          while (i + run < n) {
-            if (const uint8_t *hit = cache->lookup(b + i + run)) {
-              memcpy(dst + size_t(i + run) * 4096, hit, 4096);
-              readOK = true;
-              trailingHit = true;
-              break;
-            }
-            ++run;
-          }
-          __atomic_fetch_add(&native_data_persist_loaded, run, __ATOMIC_RELAXED);
-          const bool ok = track(native_ufs_store_read(b + i, run, dst + size_t(i) * 4096));
-          readOK |= ok;
-          if (!ok) return false;
-          cache->putRange(b + i, run, dst + size_t(i) * 4096);
-          i += run + (trailingHit ? 1 : 0);
-        }
-        return true;
-      }
-      __atomic_fetch_add(&native_data_persist_loaded, n, __ATOMIC_RELAXED);
-      const bool ok = track(native_ufs_store_read(b, n, d));
-      readOK |= ok;
-      return ok;
-    }
-    bool write(uint64_t b, uint32_t n, const void *s) {
-      if (cache && b >= pageBase) {
-        lastWriteBlock = b;
-        lastWriteCount = n;
-        const bool ok = track(native_ufs_store_write(b, n, s));
-        if (ok) {
-          cache->putRange(b, n, s);
-        } else {
-          cache->invalidateRange(b, n);
-          lastWriteCount = 0;
-        }
-        return ok;
-      }
-      const bool ok = track(native_ufs_store_write(b, n, s));
-      if (!ok && cache && lastWriteCount) {
-        cache->invalidateRange(lastWriteBlock, lastWriteCount);
-        lastWriteCount = 0;
-      }
-      return ok;
-    }
-    bool sync() {
-      const bool ok = track(native_ufs_store_sync());
-      if (!ok && cache && lastWriteCount) {
-        cache->invalidateRange(lastWriteBlock, lastWriteCount);
-        lastWriteCount = 0;
-      }
-      return ok;
-    }
-  };
-""")
     text = one(text, "        native_data_persist_header = static_cast<uint32_t>(overlay.header);\n",
                """        if (result == persist::Open::Kept && mode == 2 && !ops.failed) {
           uint32_t autoInit = 0;
-          PE_parse_boot_argn("sheng-data-auto-init", &autoInit, sizeof(autoInit));
+          if (!PE_parse_boot_argn("data-auto-init", &autoInit, sizeof(autoInit)))
+            PE_parse_boot_argn("sheng-data-auto-init", &autoInit, sizeof(autoInit));
           if ((autoInit >= 1 && overlay.header == 1) || (autoInit == 2 && overlay.header == 3)) {
             IOLog("NativeRamBlock: auto-initializing persistent store (header=%d, mode=%u)\\n",
                   overlay.header, autoInit);
@@ -236,33 +220,16 @@ def stage_ram(text, one):
         else if (overlay.header == 2) enuma_ds_overlay(DS_BAD, DS_FMT);
         else if (result == persist::Open::Kept) enuma_ds_overlay(DS_KEPT, DS_CLEAR);
         native_data_persist_gpt_after = native_ufs_store_gpt_check();
-        if (direct && !pageCache) {
-          pageCache = static_cast<DirectPageCache<> *>(IOMallocZero(sizeof(DirectPageCache<>)));
-          pageCachePool = pageCache ? static_cast<uint8_t *>(IOMalloc(DirectPageCache<>::kPoolBytes)) : nullptr;
-          if (pageCache && pageCachePool) {
-            pageCache->init(pageCachePool);
-          } else {
-            if (pageCachePool) { IOFree(pageCachePool, DirectPageCache<>::kPoolBytes); pageCachePool = nullptr; }
-            if (pageCache) { IOFree(pageCache, sizeof(DirectPageCache<>)); pageCache = nullptr; }
-          }
-        }
 """)
-    text = one(text, "      if(storeError){\n", """      if(storeError){
-        enuma_ds_reason(DS_IO);
+    text = one(text, "  if (storeError) {\n", """  if (storeError) {
+    enuma_ds_reason(DS_IO);
 """)
-    text = one(text, "      if(write && actual){", """      if (write && actual == bytes && !storeError) enuma_ds_pages(overlay.present);
-      if (!write && actual == bytes && store.readOK && !directFailed && !native_data_persist_writes)
-        enuma_ds_set(1u << DS_READ, 1u << DS_READ);
-      if(write && actual){""")
-    text = one(text, "      StoreOps store;bool storeError=false;\n",
-               "      StoreOps store;\n"
-               "      store.cache = pageCache;\n"
-               "      store.pageBase = 1 + persist::bitmapBlocks(overlay.pages);\n"
-               "      bool storeError = false;\n")
-    text = one(text, "  if (stage) { IOFree(stage, kStagePages * persist::kBlock); stage = nullptr; }\n",
-               "  if (stage) { IOFree(stage, kStagePages * persist::kBlock); stage = nullptr; }\n"
-               "  if (pageCachePool) { IOFree(pageCachePool, DirectPageCache<>::kPoolBytes); pageCachePool = nullptr; }\n"
-               "  if (pageCache) { IOFree(pageCache, sizeof(DirectPageCache<>)); pageCache = nullptr; }\n")
+    text = one(text, "  if (write && *actual) {\n", """  if (write && *actual == bytes && !storeError) enuma_ds_pages(overlay.present);
+  if (!write && *actual == bytes && store.readOK && !__atomic_load_n(&directFailed, __ATOMIC_ACQUIRE) &&
+      !__atomic_load_n(&native_data_persist_writes, __ATOMIC_RELAXED))
+    enuma_ds_set(1u << DS_READ, 1u << DS_READ);
+  if (write && *actual) {
+""")
     return text
 
 

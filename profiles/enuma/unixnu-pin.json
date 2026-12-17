@@ -7,7 +7,7 @@
     "kits/XnuPrelink": "f1d80d37528a33e24643583787123c652b70a268",
     "drivers/ArmCpu": "d60634489d2e9d03c9dd9b6ed3f86b78716769ca",
     "drivers/GopFramebuffer": "85d08736a8c1015dfd031723e4c70ed682d20f7d",
-    "drivers/RamBlock": "4be2d7eb05ef5a98126c91e0302c149140c0e3e1",
+    "drivers/RamBlock": "847e7207056bd9d2b93543b43cc272fdf6ebf57d",
     "drivers/Adreno740": "5c79c4f4097b2acf7f0cf0d93f774d39a4fa677e",
     "drivers/AdrenoMetal": "bfb49d4e7230e03898a51dea0d51c2ba79e69645"
   }
