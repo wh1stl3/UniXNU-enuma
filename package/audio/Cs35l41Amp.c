@@ -170,6 +170,18 @@ int cs35l41_probe(struct cs35l41_amp *amp)
         return rc;
     }
 
+    // Verify factory OTP calibration status (ref: pdx203 Cs35l41Otp.h; non-fatal read).
+    uint32_t otp0 = 0u;
+    uint32_t trim_osc = 0u;
+    amp->otp_id = 0u;
+    amp->otp_trimmed = 0u;
+    if (cs35l41_reg_read32(amp, CS35L41_REG_OTP_MEM0, &otp0) == CS35L41_OK) {
+        amp->otp_id = (uint8_t)(otp0 & 0xFFu);
+    }
+    if (cs35l41_reg_read32(amp, CS35L41_REG_TRIM_OSC, &trim_osc) == CS35L41_OK) {
+        amp->otp_trimmed = ((trim_osc & CS35L41_TRIM_OSC_DONE_BIT) != 0u) ? 1u : 0u;
+    }
+
     amp->dev_id = devid;
     amp->rev_id = revid;
     amp->probed = 1u;
@@ -490,9 +502,26 @@ int cs35l41_set_power(struct cs35l41_amp *amp, int enable)
         }
         amp->powered = 1u;
     } else {
+        uint32_t cur_pwr1 = 0u;
+        rc = cs35l41_reg_read32(amp, CS35L41_REG_PWR_CTRL1, &cur_pwr1);
+        if (rc != CS35L41_OK) return rc;
         rc = cs35l41_reg_update_bits(amp, CS35L41_REG_PWR_CTRL1,
                                      CS35L41_GLOBAL_EN_MASK, 0u);
         if (rc != CS35L41_OK) return rc;
+        // Pop-free shutdown: poll IRQ1_STATUS1 & PDN_DONE (BIT 23) and W1C when powering down from active.
+        if ((cur_pwr1 & CS35L41_GLOBAL_EN_MASK) != 0u) {
+            for (unsigned i = 0u; i < 30u; ++i) {
+                uint32_t st1 = 0u;
+                if (cs35l41_reg_read32(amp, CS35L41_REG_IRQ1_STATUS1, &st1) == CS35L41_OK &&
+                    (st1 & CS35L41_IRQ1_PDN_DONE) != 0u) {
+                    (void)cs35l41_reg_write32(amp, CS35L41_REG_IRQ1_STATUS1, CS35L41_IRQ1_PDN_DONE);
+                    break;
+                }
+                if (amp->bus->delay_us) {
+                    amp->bus->delay_us(amp->bus->ctx, 1000u);
+                }
+            }
+        }
         rc = cs35l41_reg_update_bits(amp, CS35L41_REG_PWR_CTRL2,
                                      CS35L41_BST_EN_MASK | CS35L41_AMP_EN_MASK, 0u);
         if (rc != CS35L41_OK) return rc;
@@ -598,4 +627,22 @@ int cs35l41_array_set_power(struct cs35l41_amp amps[ENUMA_CS35L41_COUNT], int en
         if (rc != CS35L41_OK) return rc;
     }
     return CS35L41_OK;
+}
+
+unsigned cs35l41_array_otp_summary(const struct cs35l41_amp amps[ENUMA_CS35L41_COUNT],
+                                   uint8_t *out_first_otp_id)
+{
+    if (out_first_otp_id) *out_first_otp_id = 0u;
+    if (!amps) return 0u;
+    unsigned ok = 0u;
+    for (unsigned i = 0u; i < ENUMA_CS35L41_COUNT; ++i) {
+        if (!amps[i].probed) continue;
+        if (out_first_otp_id && *out_first_otp_id == 0u && amps[i].otp_id != 0u) {
+            *out_first_otp_id = amps[i].otp_id;
+        }
+        if (amps[i].otp_trimmed || amps[i].otp_id != 0u) {
+            ok++;
+        }
+    }
+    return ok;
 }

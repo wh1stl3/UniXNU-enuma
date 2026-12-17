@@ -67,6 +67,9 @@ enum cs35l41_tlmm_tile {
 #define CS35L41_REG_IRQ1_STATUS4        0x0001001Cu
 #define CS35L41_REG_IRQ1_MASK1          0x00010110u
 #define CS35L41_REG_GPIO2_CTRL1         0x0001100Cu
+#define CS35L41_REG_OTP_MEM0            0x00017000u
+#define CS35L41_REG_TRIM_OSC            0x00002030u
+#define CS35L41_TRIM_OSC_DONE_BIT       (1u << 7)
 #define CS35L41_REG_DSP1_CCM_CORE_CTRL  0x02BC1000u
 
 #define CS35L41_DEVID_MASK              0x00FFFFFFu
@@ -176,6 +179,8 @@ struct cs35l41_amp {
     uint8_t muted;
     uint8_t powered;
     uint8_t stereo_mode;            // 0 = discrete 8-slot TDM (0..7), 1 = stereo L/R slot binding
+    uint8_t otp_id;                 // Factory OTP map ID from OTP_MEM0[7:0] (expected 0x01 or 0x08)
+    uint8_t otp_trimmed;            // 1 if TRIM_OSC_TRIM_DONE (0x2030 bit 7) is set
     int16_t vol_db_q8;              // signed Q8.8 dB
 };
 
@@ -219,6 +224,8 @@ int cs35l41_array_set_volume_db_q8(struct cs35l41_amp amps[ENUMA_CS35L41_COUNT],
                                    int16_t db_q8);
 int cs35l41_array_set_mute(struct cs35l41_amp amps[ENUMA_CS35L41_COUNT], int mute);
 int cs35l41_array_set_power(struct cs35l41_amp amps[ENUMA_CS35L41_COUNT], int enable);
+unsigned cs35l41_array_otp_summary(const struct cs35l41_amp amps[ENUMA_CS35L41_COUNT],
+                                   uint8_t *out_first_otp_id);
 
 #ifdef __cplusplus
 }

@@ -4471,7 +4471,7 @@
         {
           "path": "package/power/EnumaCpuFreq.cpp",
           "kind": "source",
-          "sha256": "882d95ac66600eabd3cd7fdf31462aee2a77c28aecfa825a52d1427c6a16be3e"
+          "sha256": "81eed6eb0d1fc9daf8a0bebd4c437641889efac159bb28b3fd2f24225ce6dbbf"
         },
         {
           "path": "package/usb/Sm8250Dwc3.h",

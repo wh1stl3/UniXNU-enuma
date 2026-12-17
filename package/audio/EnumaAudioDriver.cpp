@@ -71,6 +71,8 @@ volatile uint32_t enuma_audio_diag[8] = {};
 //   [4] = uc_frames
 //   [5] = uc_clock_patches
 volatile uint32_t enuma_audio_uc_diag[6] = {};
+// [0] = otp_ok_count, [1] = first_otp_id, [2] = amps_powered (0/1), [3] = io_active_count
+volatile uint32_t enuma_audio_otp_diag[4] = {};
 char enuma_audio_adsp_crash[128] = {};
 vm_offset_t phystokv(uint64_t pa);
 uint64_t pmap_find_pa(void *pmap, uint64_t va);
@@ -1348,6 +1350,14 @@ bool EnumaAudioDriver::start(IOService *provider)
         int rc = cs35l41_array_init_and_probe(m_amps, &m_csBusOps, &m_probedCount);
         enuma_audio_diag[1] = m_probedCount;
         enuma_audio_diag[2] = static_cast<uint32_t>(rc);
+        {
+            uint8_t otpId = 0u;
+            unsigned otpOk = cs35l41_array_otp_summary(m_amps, &otpId);
+            enuma_audio_otp_diag[0] = otpOk;
+            enuma_audio_otp_diag[1] = otpId;
+            enuma_audio_otp_diag[2] = m_ampsPowered ? 1u : 0u;
+            enuma_audio_otp_diag[3] = m_ioActiveCount;
+        }
         if (m_probedCount > 0u) {
             enuma_audio_diag[0] = 2u;
             if (rc == CS35L41_OK) {
@@ -1519,6 +1529,8 @@ void EnumaAudioDriver::setIoActive(bool active)
             m_ampsPowered = false;
         }
     }
+    enuma_audio_otp_diag[2] = m_ampsPowered ? 1u : 0u;
+    enuma_audio_otp_diag[3] = m_ioActiveCount;
     IOLockUnlock(m_lock);
 
     if (spawnBringup) {
@@ -1612,6 +1624,11 @@ int EnumaAudioDriver::playTestTone(uint32_t freq_hz, uint32_t duration_ms)
                 }
             }
             (void)cs35l41_array_set_mute(m_amps, m_muted ? 1 : 0);
+            if (m_ioActiveCount == 0u && m_ampsPowered) {
+                (void)cs35l41_array_set_mute(m_amps, 1);
+                (void)cs35l41_array_set_power(m_amps, 0);
+                m_ampsPowered = false;
+            }
             enuma_audio_diag[0] = 6u;
             enuma_audio_diag[7] = m_lpass.apr_tx_count;
         }

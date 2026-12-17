@@ -1664,8 +1664,10 @@ void gpu_stage1_thread(void *, wait_result_t) {
                             }
                             return (static_cast<uint64_t>(hi2) << 32) | static_cast<uint64_t>(lo);
                         };
-                        unsigned gpu_boost_ms = 1800u;
+                        unsigned gpu_boost_ms = 600u;
                         PE_parse_boot_argn("enuma-gpu-dcvs-boost-ms", &gpu_boost_ms, sizeof(gpu_boost_ms));
+                        unsigned gpu_idle_drop_ms = 250u;
+                        PE_parse_boot_argn("enuma-idle-drop-ms", &gpu_idle_drop_ms, sizeof(gpu_idle_drop_ms));
                         unsigned dcvs_min = 1u;
                         PE_parse_boot_argn("enuma-gpu-dcvs-min", &dcvs_min, sizeof(dcvs_min));
                         if (dcvs_min < 1u) dcvs_min = 1u;
@@ -1773,7 +1775,16 @@ void gpu_stage1_thread(void *, wait_result_t) {
                                 const bool wake_boost_active = gpu_thermal_boost_ok && (cur_ns < wake_boost_until_ns);
 
                                 unsigned target_perf = cur_perf;
-                                if (boot_boost_active || touch_boost_active || miss_boost_active ||
+                                const uint64_t gpu_idle_drop_ns = static_cast<uint64_t>(gpu_idle_drop_ms) * 1000000ULL;
+                                const bool gpu_deep_idle =
+                                    ui_ready && !boot_boost_active && !touch_boost_active && !miss_boost_active &&
+                                    (inflight == 0u) && (busy_permille < 20u) && (gpu_idle_drop_ms > 0u) &&
+                                    (last_active_ns == 0ULL || (cur_ns > last_active_ns && (cur_ns - last_active_ns) >= gpu_idle_drop_ns));
+                                if (gpu_deep_idle) {
+                                    effective_min = dcvs_min;
+                                    target_perf = dcvs_min;
+                                    low_ns = 0ULL;
+                                } else if (boot_boost_active || touch_boost_active || miss_boost_active ||
                                     busy_permille >= 650u || inflight > 0u) {
                                     target_perf = 7u;
                                     low_ns = 0ULL;
@@ -1854,7 +1865,7 @@ void gpu_stage1_thread(void *, wait_result_t) {
                             native_gpu_dcvs[2] = busy_permille;
                             native_gpu_dcvs[3] = switches_ok;
                             native_gpu_dcvs[4] = switches_err;
-                            sleep_ms = (cur_perf > effective_min || busy_permille >= 20u || inflight > 0u) ? 8u : 25u;
+                            sleep_ms = (cur_perf > effective_min || busy_permille >= 20u || inflight > 0u) ? 8u : 50u;
 
                             if (cur_ns <= last_diag_ns || (cur_ns - last_diag_ns) < 1000000000ULL) continue;
                             last_diag_ns = cur_ns;
