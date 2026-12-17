@@ -954,14 +954,6 @@ errno_t handle_a80211_set(struct apple80211req *req)
         state_unlock();
         return 0;
     }
-    case APPLE80211_IOC_ABORT_SCAN:
-    case APPLE80211_IOC_VIRTUAL_IF_STATE:
-    case APPLE80211_IOC_PROTOCOL_CLEANUP_COMPLETE:
-    case 383:
-    case 470:
-    case 471:
-        // Benign stub-accept for iPadOS 17.7.11 (21H461) wifid housekeeping types.
-        return 0;
     default:
         return EOPNOTSUPP;
     }
