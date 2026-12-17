@@ -52,6 +52,8 @@
 - **实机硬件边界记录（Wave 36 → Wave 37，`ff93832`）**：SM8250 A650 开启 `native_adreno_owned_coherent=1`（`coh=0x1f`）会导致 CP 环挂死（`rptr!=wptr`, `GPU_REC n=31`），已回退默认 `enuma-gpu-owned-coherent=0`（保持 imported `native_adreno_io_coherent=1` / `coh=0xf` 零故障）。
 
 ## 4. 并行项（小组件与 SDX55M 基带）及全量主机单测
-- **桌面小组件**：`eebe15f` + `4a07be0` 移植 `UniXNU-uke` `bindfs` 联合挂载 `/Applications`（`sa=5/0/0/0`，29 个系统 App 全部可见），`d396da6` 完成一次性 `.csstore`/`chronod`/`IconsCache`/`PosterBoard` 缓存刷新与 `ClockWidgetExtension` GPU 授权；`wave38_home.jpg` 显示桌面图标完好但小组件仍白框，跨仓已锁定下一层根因为未加密 APFS 卷上 `F_SETPROTECTIONCLASS` 返回 `ENOTSUP` 触发 `MIContainerManagerErrorDomain Code 72`（待补 XNU `kern_descrip.c` 兼容垫片）。
-- **SDX55M 基带 Phase 2B（`daf1945`）**：已实现 BHI、只读 VFS Sahara 流与纯内存 `Sdx55Rmtfs`（严禁写真实 UFS `modemst1/2/fsg`），`test_baseband` 7/7 PASS，待只读投放 `sbl1.mbn`/Sahara 固件测试。
-- **全量主机单测**：9/9 组 C ASan+UBSan（66/66 PASS：`test_wifi` 13、`test_audio` 14、`test_fastchg` 10、`test_thermal` 2、`test_rtc` 4、`test_baseband` 7、`test_autotest` 8、`test_nvt36523` 3、`test_camera` 5）+ `test_enuma_adt_gate.py` 8/8 PASS + `porting-record.py check` 88/88 PASS。
+- **并行项（小组件与 SDX55M 基带）及全量主机单测**
+  - **桌面小组件**：`eebe15f` + `4a07be0` 移植 `UniXNU-uke` `bindfs` 联合挂载 `/Applications`（`sa=5/0/0/0`，29 个系统 App 全部可见），`d396da6` 完成一次性 `.csstore`/`chronod`/`IconsCache`/`PosterBoard` 缓存刷新与 `ClockWidgetExtension` GPU 授权，`6a20047` 新增独立单目标 `kern-descrip-object` 实现非 `MNT_CPROTECT` APFS `F_GET/SETPROTECTIONCLASS` 兼容垫片；Wave 40 DPU `snap` PNG（`wave40_home.png`）证实图标完好、小组件仍白框，待后续排查 `setattrlist(ATTR_CMN_DATA_PROTECT_FLAGS)` / `WidgetRenderer`。
+  - **COM4 全自动测试基础设施闭环**：`4887fc7` 打通 `key home` 解锁，`dbdd7ec` 修复 `enuma_touch_inject_point` 1-based `id=1` 后 Wave 41 成功点击桌面 Settings 图标并经 `COM4 snap preview` 直采 400×640 CRC32 校验 DPU PNG。
+  - **SDX55M 基带 Phase 2B（`daf1945`）**：已实现 BHI、只读 VFS Sahara 流与纯内存 `Sdx55Rmtfs`（严禁写真实 UFS `modemst1/2/fsg`），`test_baseband` 7/7 PASS，待只读投放 `sbl1.mbn`/Sahara 固件测试。
+  - **全量主机单测**：9/9 组 C ASan+UBSan（66/66 PASS：`test_wifi` 13、`test_audio` 14、`test_fastchg` 10、`test_thermal` 2、`test_rtc` 4、`test_baseband` 7、`test_autotest` 8、`test_nvt36523` 3、`test_camera` 5）+ `test_enuma_adt_gate.py` 8/8 PASS + `test_enuma_kern_descrip_object`/`link_support` PASS + `porting-record.py check` 88/88 PASS。
