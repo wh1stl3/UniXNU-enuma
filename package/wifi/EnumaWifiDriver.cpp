@@ -2,6 +2,7 @@
 // Real QCA6390 PCIe Wi-Fi driver entry for enuma (Xiaomi Pad 5 Pro 5G, SM8250-AC).
 // Connects SM8250 PCIe0 (cmd-db/RSC/GCC/TLMM/QMP-PHY/SMMU/RC) + Qca6390Wifi (BHI/MHI/QRTR/QMI/CE/HTC/WMI) to XNU IOKit.
 #include <IOKit/IOLib.h>
+#include <IOKit/IOLocks.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <kern/thread.h>
@@ -77,7 +78,24 @@ static struct qca6390_wpa2_ctx g_wpa2 = {};
 static uint32_t g_scan_id = 1u;
 static bool g_wmi_init_sent = false;
 static bool g_wmi_vdev_sent = false;
+static IOLock *g_wifi_lock = nullptr;
+static bool g_req_scan = false;
+static bool g_req_assoc = false;
+static struct enuma_wifi_assoc_req g_req_assoc_data = {};
+static bool g_req_disassoc = false;
+static bool g_req_power_off = false;
+static bool g_req_power_on = false;
 static const uint8_t kFallbackMac[6] = {0x02u, 0x82u, 0x50u, 0x63u, 0x90u, 0x01u};
+
+static inline void wifi_lock(void)
+{
+    if (g_wifi_lock) IOLockLock(g_wifi_lock);
+}
+
+static inline void wifi_unlock(void)
+{
+    if (g_wifi_lock) IOLockUnlock(g_wifi_lock);
+}
 
 static IOMemoryMap *map_phys_window(uint64_t phys, uint64_t size, volatile uint32_t **out_ptr)
 {
@@ -632,39 +650,41 @@ static int qca_load_amss_bhie(struct qca6390_wifi *dev, const uint8_t *fw, size_
 
 static int wifi_send_wmi_cmd(struct qca6390_wifi *dev, const uint8_t *wmi_cmd, size_t wmi_len)
 {
-    if (!dev || !wmi_cmd || wmi_len == 0u || wmi_len > (QCA6390_CE_TX_SLOT_SIZE - 8u)) return QCA6390_ERR_PARAM;
-    if (!dev->htc.ready || !dev->ce_wmi_tx.ring.cpu) return QCA6390_ERR_IO;
-    const size_t slot_sz = QCA6390_CE_TX_SLOT_SIZE;
-    const size_t pool_bytes = static_cast<size_t>(QCA6390_CE_SRC_RING_NELEM) * slot_sz;
-    if (!dev->wmi_tx_buf.cpu) {
-        int rc = qca_dma_alloc(nullptr, pool_bytes, &dev->wmi_tx_buf);
-        if (rc != QCA6390_OK || !dev->wmi_tx_buf.cpu) return QCA6390_ERR_NOMEM;
-    }
-
-    uint8_t pkt[QCA6390_CE_TX_SLOT_SIZE];
-    memset(pkt, 0, sizeof(pkt));
-    pkt[0] = dev->htc.wmi_eid;
-    pkt[1] = 0u;
-    pkt[2] = static_cast<uint8_t>(wmi_len & 0xFFu);
-    pkt[3] = static_cast<uint8_t>((wmi_len >> 8) & 0xFFu);
-    memcpy(pkt + 8u, wmi_cmd, wmi_len);
-
-    const size_t total_len = 8u + wmi_len;
-    size_t slot_off = 0u;
-    if (dev->ce_wmi_tx.nentries > 0u &&
-        dev->wmi_tx_buf.size >= static_cast<size_t>(dev->ce_wmi_tx.nentries) * slot_sz) {
-        slot_off = static_cast<size_t>(dev->ce_wmi_tx.hp & (dev->ce_wmi_tx.nentries - 1u)) * slot_sz;
-    }
-    uint8_t *slot_cpu = static_cast<uint8_t *>(dev->wmi_tx_buf.cpu) + slot_off;
-    memcpy(slot_cpu, pkt, total_len);
-    dma_cache_clean_inval(slot_cpu, total_len);
-    return qca6390_ce_send(dev, &dev->ce_wmi_tx, dev->wmi_tx_buf.iova + slot_off,
-                           static_cast<uint16_t>(total_len), dev->htc.wmi_eid);
+    return qca6390_htc_send_wmi(dev, wmi_cmd, wmi_len);
 }
 
-static void wifi_update_htc_diag(const struct qca6390_wifi *dev)
+static void wifi_update_htc_diag(struct qca6390_wifi *dev)
 {
     if (!dev) return;
+    if (dev->qmi.state == QMI_WLFW_STATE_READY) {
+        enuma_wifi_bar0_dump[0] = ((dev->wmi_evt_count & 0xFFFFu) << 16) |
+                                  (dev->last_wmi_evt_id & 0xFFFFu);
+        uint32_t ce3_tp_words = 0u;
+        if (dev->ce_wmi_tx.tp_shadow_cpu) {
+            dma_cache_clean_inval(const_cast<uint32_t *>(dev->ce_wmi_tx.tp_shadow_cpu), 64u);
+            ce3_tp_words = *dev->ce_wmi_tx.tp_shadow_cpu;
+        }
+        if (ce3_tp_words == 0u && dev->ce_hw_ready && dev->ce_wmi_tx.tp_reg_off != 0u) {
+            ce3_tp_words = qca6390_bar0_remap_read32(dev, dev->ce_wmi_tx.tp_reg_off);
+        }
+        uint32_t ce3_tp = (dev->ce_wmi_tx.entry_words != 0u)
+                              ? (ce3_tp_words / dev->ce_wmi_tx.entry_words)
+                              : ce3_tp_words;
+        enuma_wifi_bar0_dump[1] = ((dev->ce_wmi_tx.hp & 0xFFu) << 24) |
+                                  ((ce3_tp & 0xFFu) << 16) |
+                                  ((dev->ce_wmi_rx.status_tp & 0xFFu) << 8) |
+                                  (dev->htc.wmi_eid & 0xFFu);
+        if (dev->ce_hw_ready && dev->ce_wmi_tx.r0_base != 0u) {
+            const uint32_t ce3_hw_hp = qca6390_bar0_remap_read32(dev, dev->ce_wmi_tx.hp_reg_off);
+            const uint32_t ce3_hw_tp = qca6390_bar0_remap_read32(dev, dev->ce_wmi_tx.tp_reg_off);
+            const uint32_t ce3_hw_misc = qca6390_bar0_remap_read32(dev, dev->ce_wmi_tx.r0_base + HAL_SRNG_REG_MISC);
+            const uint32_t ce3_hw_stat = qca6390_bar0_remap_read32(dev, dev->ce_wmi_tx.r0_base + HAL_SRNG_REG_STATUS);
+            enuma_wifi_bar0_dump[2] = ((ce3_hw_hp & 0xFFu) << 24) |
+                                      ((ce3_hw_tp & 0xFFu) << 16) |
+                                      ((ce3_hw_misc & 0xFFu) << 8) |
+                                      (ce3_hw_stat & 0xFFu);
+        }
+    }
     enuma_wifi_bar0_dump[3] = (static_cast<uint32_t>(dev->qmi.mem_seg_count) << 24) |
                               ((dev->qmi.ind_count & 0xFFu) << 16) |
                               (static_cast<uint32_t>(dev->qmi.fail_state) << 8) |
@@ -685,19 +705,36 @@ static void wifi_send_wmi_init(struct qca6390_wifi *dev)
     g_wmi_init_sent = true;
 }
 
-static void wifi_send_wmi_vdev_and_scan(struct qca6390_wifi *dev, const uint8_t mac[6])
+static uint8_t g_wmi_post_ready_step = 0u;
+
+static void wifi_step_wmi_vdev_and_scan(struct qca6390_wifi *dev, const uint8_t mac[6])
 {
     if (!dev || !dev->htc.ready || g_wmi_vdev_sent) return;
-    uint8_t wmi_cmd[160];
+    // Credit-gated: wait until at least 1 WMI TX credit is available and TX queue is drained.
+    if (dev->htc.wmi_tx_credits == 0u || dev->wmi_tx_q_count > 0u) return;
+
+    uint8_t wmi_cmd[512];
     size_t wmi_len = 0u;
-    if (qca6390_wmi_tlv_encode_vdev_create(wmi_cmd, sizeof(wmi_cmd), &wmi_len, 0u, mac) == QCA6390_OK) {
-        (void)wifi_send_wmi_cmd(dev, wmi_cmd, wmi_len);
+    if (g_wmi_post_ready_step == 0u) {
+        // Step 0 (A6): WMI_SCAN_CHAN_LIST_CMDID (pdev_id=0 on QCA6390 single_pdev_only)
+        if (qca6390_wmi_tlv_encode_scan_chan_list(wmi_cmd, sizeof(wmi_cmd), &wmi_len, 0u) == QCA6390_OK) {
+            (void)wifi_send_wmi_cmd(dev, wmi_cmd, wmi_len);
+        }
+        g_wmi_post_ready_step = 1u;
+    } else if (g_wmi_post_ready_step == 1u) {
+        // Step 1 (A7): WMI_VDEV_CREATE_CMDID with 2G/5G txrx_streams
+        if (qca6390_wmi_tlv_encode_vdev_create(wmi_cmd, sizeof(wmi_cmd), &wmi_len, 0u, mac) == QCA6390_OK) {
+            (void)wifi_send_wmi_cmd(dev, wmi_cmd, wmi_len);
+        }
+        g_wmi_post_ready_step = 2u;
+    } else {
+        // Step 2 (C1 + A8): DP init (HAL SRNGs + HTT) + WMI_START_SCAN_CMDID
+        (void)qca6390_dp_init(dev);
+        if (qca6390_wmi_tlv_encode_start_scan(wmi_cmd, sizeof(wmi_cmd), &wmi_len, g_scan_id++, 0u, 0u) == QCA6390_OK) {
+            (void)wifi_send_wmi_cmd(dev, wmi_cmd, wmi_len);
+        }
+        g_wmi_vdev_sent = true;
     }
-    (void)qca6390_dp_init(dev);
-    if (qca6390_wmi_tlv_encode_start_scan(wmi_cmd, sizeof(wmi_cmd), &wmi_len, g_scan_id++, 0u, 0u) == QCA6390_OK) {
-        (void)wifi_send_wmi_cmd(dev, wmi_cmd, wmi_len);
-    }
-    g_wmi_vdev_sent = true;
 }
 
 static void wifi_post_qmi_wmi_bringup(struct qca6390_wifi *dev)
@@ -720,60 +757,333 @@ static void wifi_post_qmi_wmi_bringup(struct qca6390_wifi *dev)
 static int wifi_tx_cb(void *ctx, const uint8_t *frame, size_t len)
 {
     struct qca6390_wifi *dev = static_cast<struct qca6390_wifi *>(ctx);
-    if (!dev || !dev->dp.initialized) return QCA6390_ERR_IO;
-    return qca6390_dp_tx_submit(dev, frame, len, 0u);
+    if (!dev) return QCA6390_ERR_IO;
+    wifi_lock();
+    int rc = dev->dp.initialized ? qca6390_dp_tx_submit(dev, frame, len, 0u) : QCA6390_ERR_IO;
+    wifi_unlock();
+    return rc;
 }
 
 static void wifi_scan_cb(void *ctx)
 {
-    struct qca6390_wifi *dev = static_cast<struct qca6390_wifi *>(ctx);
-    if (!dev || !dev->htc.ready) return;
-    (void)qca6390_wmi_trigger_scan(dev, g_scan_id++, 0u);
+    if (!ctx) return;
+    wifi_lock();
+    g_req_scan = true;
+    wifi_unlock();
 }
 
 static void wifi_assoc_cb(void *ctx, const struct enuma_wifi_assoc_req *req)
 {
-    struct qca6390_wifi *dev = static_cast<struct qca6390_wifi *>(ctx);
-    if (!dev || !req) return;
-
-    memset(&g_wpa2, 0, sizeof(g_wpa2));
-    memcpy(g_wpa2.aa, req->bssid, 6u);
-    memcpy(g_wpa2.spa, kFallbackMac, 6u);
-    if (req->is_wpa2 && req->key_len > 0u) {
-        qca6390_wpa2_derive_pmk(reinterpret_cast<const char *>(req->key), req->key_len,
-                                req->ssid, req->ssid_len, g_wpa2.pmk);
-    }
-
-    if (!dev->htc.ready) return;
-
-    uint8_t cmd[96];
-    size_t cmd_len = 0u;
-    if (qca6390_wmi_encode_peer_create(cmd, sizeof(cmd), &cmd_len, 0u, req->bssid) == QCA6390_OK) {
-        (void)wifi_send_wmi_cmd(dev, cmd, cmd_len);
-    }
-    if (qca6390_wmi_encode_vdev_start(cmd, sizeof(cmd), &cmd_len, 0u, 2412u,
-                                      req->ssid, req->ssid_len) == QCA6390_OK) {
-        (void)wifi_send_wmi_cmd(dev, cmd, cmd_len);
-    }
-    if (qca6390_wmi_encode_peer_assoc(cmd, sizeof(cmd), &cmd_len, 0u, req->bssid,
-                                      1u, 2412u, req->is_wpa2 ? 1 : 0) == QCA6390_OK) {
-        (void)wifi_send_wmi_cmd(dev, cmd, cmd_len);
-    }
-    if (qca6390_wmi_encode_vdev_up(cmd, sizeof(cmd), &cmd_len, 0u, 1u, req->bssid) == QCA6390_OK) {
-        (void)wifi_send_wmi_cmd(dev, cmd, cmd_len);
-    }
+    if (!ctx || !req) return;
+    wifi_lock();
+    g_req_assoc_data = *req;
+    g_req_assoc = true;
+    g_req_disassoc = false;
+    wifi_unlock();
 }
 
 static void wifi_disassoc_cb(void *ctx)
 {
-    struct qca6390_wifi *dev = static_cast<struct qca6390_wifi *>(ctx);
-    memset(&g_wpa2, 0, sizeof(g_wpa2));
-    if (!dev || !dev->htc.ready) return;
+    if (!ctx) return;
+    wifi_lock();
+    g_req_disassoc = true;
+    g_req_assoc = false;
+    wifi_unlock();
+}
 
+static void wifi_power_cb(void *ctx, int on)
+{
+    if (!ctx) return;
+    wifi_lock();
+    if (!on) {
+        g_req_power_off = true;
+        g_req_power_on = false;
+        g_req_assoc = false;
+        g_req_scan = false;
+    } else {
+        g_req_power_on = true;
+        g_req_power_off = false;
+    }
+    wifi_unlock();
+}
+
+enum WifiMlmeState : uint8_t {
+    MLME_IDLE = 0,
+    MLME_SEND_VDEV_START,
+    MLME_WAIT_VDEV_START_RESP,
+    MLME_SEND_PEER_CREATE,
+    MLME_SEND_AUTH_REQ,
+    MLME_WAIT_AUTH_RESP,
+    MLME_SEND_ASSOC_REQ,
+    MLME_WAIT_ASSOC_RESP,
+    MLME_SEND_PEER_ASSOC,
+    MLME_WAIT_PEER_ASSOC_CONF,
+    MLME_SEND_VDEV_UP,
+    MLME_WAIT_WPA2_4WAY,
+    MLME_SEND_PEER_AUTHORIZE,
+    MLME_CONNECTED,
+};
+
+struct WifiMlmeCtx {
+    WifiMlmeState state;
+    uint32_t wait_ticks;
+    uint32_t freq_mhz;
+    int32_t rssi_dbm;
+    uint32_t rate_mbps;
+    uint16_t assoc_id;
+    uint16_t mgmt_seq;
+    uint32_t mgmt_desc_id;
+    uint8_t bssid[6];
+    uint8_t ssid[32];
+    uint8_t ssid_len;
+    uint8_t is_wpa2;
+    uint8_t rsn_ie[64];
+    uint8_t rsn_ie_len;
+};
+
+static WifiMlmeCtx g_mlme = {};
+
+static void wifi_start_assoc_mlme_locked(struct qca6390_wifi *dev,
+                                         const struct enuma_wifi_assoc_req *req)
+{
+    if (!dev || !req || !dev->htc.ready) return;
+
+    memset(&g_mlme, 0, sizeof(g_mlme));
+    g_mlme.freq_mhz = 2412u;
+    g_mlme.rssi_dbm = -55;
+    g_mlme.assoc_id = 1u;
+    g_mlme.is_wpa2 = req->is_wpa2 ? 1u : 0u;
+    g_mlme.ssid_len = (req->ssid_len <= sizeof(g_mlme.ssid)) ? req->ssid_len : static_cast<uint8_t>(sizeof(g_mlme.ssid));
+    if (g_mlme.ssid_len > 0u) memcpy(g_mlme.ssid, req->ssid, g_mlme.ssid_len);
+    memcpy(g_mlme.bssid, req->bssid, 6u);
+
+    uint8_t bssid_or = 0u;
+    for (unsigned i = 0u; i < 6u; ++i) bssid_or |= g_mlme.bssid[i];
+
+    for (uint32_t i = 0u; i < g_scan_cache.count && i < QCA6390_SCAN_CACHE_MAX; ++i) {
+        const struct qca6390_bss_entry *e = &g_scan_cache.entries[i];
+        bool match = false;
+        if (bssid_or != 0u) {
+            match = (memcmp(e->bssid, g_mlme.bssid, 6u) == 0);
+        } else if (g_mlme.ssid_len > 0u && e->ssid_len == g_mlme.ssid_len) {
+            match = (memcmp(e->ssid, g_mlme.ssid, g_mlme.ssid_len) == 0);
+        }
+        if (match) {
+            if (e->freq_mhz != 0u) g_mlme.freq_mhz = e->freq_mhz;
+            g_mlme.rssi_dbm = e->rssi_dbm;
+            if (bssid_or == 0u) memcpy(g_mlme.bssid, e->bssid, 6u);
+            if (e->rsn_ie_len > 0u && e->rsn_ie_len <= sizeof(g_mlme.rsn_ie)) {
+                memcpy(g_mlme.rsn_ie, e->rsn_ie, e->rsn_ie_len);
+                g_mlme.rsn_ie_len = e->rsn_ie_len;
+            }
+            break;
+        }
+    }
+
+    if (g_mlme.is_wpa2 && g_mlme.rsn_ie_len == 0u) {
+        static const uint8_t kDefaultRsnIe[22] = {
+            0x30, 0x14, 0x01, 0x00, 0x00, 0x0F, 0xAC, 0x04,
+            0x01, 0x00, 0x00, 0x0F, 0xAC, 0x04, 0x01, 0x00,
+            0x00, 0x0F, 0xAC, 0x02, 0x00, 0x00
+        };
+        memcpy(g_mlme.rsn_ie, kDefaultRsnIe, sizeof(kDefaultRsnIe));
+        g_mlme.rsn_ie_len = sizeof(kDefaultRsnIe);
+    }
+
+    g_mlme.rate_mbps = (g_mlme.freq_mhz >= 5000u) ? 433u : 144u;
+
+    memset(&g_wpa2, 0, sizeof(g_wpa2));
+    memcpy(g_wpa2.aa, g_mlme.bssid, 6u);
+    memcpy(g_wpa2.spa, kFallbackMac, 6u);
+    if (g_mlme.rsn_ie_len > 0u) {
+        memcpy(g_wpa2.rsn_ie, g_mlme.rsn_ie, g_mlme.rsn_ie_len);
+        g_wpa2.rsn_ie_len = g_mlme.rsn_ie_len;
+    }
+    if (g_mlme.is_wpa2 && req->key_len > 0u) {
+        qca6390_wpa2_derive_pmk(reinterpret_cast<const char *>(req->key), req->key_len,
+                                g_mlme.ssid, g_mlme.ssid_len, g_wpa2.pmk);
+    }
+
+    memset(&dev->mlme, 0, sizeof(dev->mlme));
+    g_mlme.state = MLME_SEND_VDEV_START;
+}
+
+static int wifi_send_mgmt_frame_locked(struct qca6390_wifi *dev, const uint8_t *frame, size_t frame_len)
+{
+    if (!dev || !frame || frame_len == 0u || frame_len > 512u) return QCA6390_ERR_PARAM;
+    if (!dev->mgmt_tx_buf.cpu) {
+        int rc = qca_dma_alloc(nullptr, 4096u, &dev->mgmt_tx_buf);
+        if (rc != QCA6390_OK || !dev->mgmt_tx_buf.cpu) return QCA6390_ERR_NOMEM;
+    }
+    memcpy(dev->mgmt_tx_buf.cpu, frame, frame_len);
+    dma_cache_clean_inval(dev->mgmt_tx_buf.cpu, frame_len);
+
+    uint8_t cmd[256];
+    size_t cmd_len = 0u;
+    int rc = qca6390_wmi_tlv_encode_mgmt_tx_send(cmd, sizeof(cmd), &cmd_len, 0u,
+                                                 g_mlme.mgmt_desc_id++, g_mlme.freq_mhz,
+                                                 dev->mgmt_tx_buf.iova, frame, frame_len);
+    if (rc != QCA6390_OK) return rc;
+    return wifi_send_wmi_cmd(dev, cmd, cmd_len);
+}
+
+static bool wifi_step_assoc_mlme_locked(struct qca6390_wifi *dev,
+                                        int32_t *out_rssi, uint32_t *out_rate_mbps)
+{
+    if (!dev || !dev->htc.ready || g_mlme.state == MLME_IDLE || g_mlme.state == MLME_CONNECTED) {
+        return false;
+    }
+
+    uint8_t cmd[320];
+    size_t cmd_len = 0u;
+    uint8_t frame[256];
+    size_t frame_len = 0u;
+
+    switch (g_mlme.state) {
+    case MLME_SEND_VDEV_START:
+        if (dev->htc.wmi_tx_credits == 0u || dev->wmi_tx_q_count > 0u) return false;
+        dev->mlme.vdev_start_resp_rx = 0u;
+        if (qca6390_wmi_tlv_encode_vdev_start(cmd, sizeof(cmd), &cmd_len, 0u, g_mlme.freq_mhz,
+                                              g_mlme.ssid, g_mlme.ssid_len) == QCA6390_OK) {
+            (void)wifi_send_wmi_cmd(dev, cmd, cmd_len);
+        }
+        g_mlme.wait_ticks = 0u;
+        g_mlme.state = MLME_WAIT_VDEV_START_RESP;
+        return false;
+
+    case MLME_WAIT_VDEV_START_RESP:
+        g_mlme.wait_ticks++;
+        if (dev->mlme.vdev_start_resp_rx || g_mlme.wait_ticks >= 30u) {
+            g_mlme.state = MLME_SEND_PEER_CREATE;
+        }
+        return false;
+
+    case MLME_SEND_PEER_CREATE:
+        if (dev->htc.wmi_tx_credits == 0u || dev->wmi_tx_q_count > 0u) return false;
+        if (qca6390_wmi_tlv_encode_peer_create(cmd, sizeof(cmd), &cmd_len, 0u, g_mlme.bssid) == QCA6390_OK) {
+            (void)wifi_send_wmi_cmd(dev, cmd, cmd_len);
+        }
+        g_mlme.state = MLME_SEND_AUTH_REQ;
+        return false;
+
+    case MLME_SEND_AUTH_REQ:
+        if (dev->htc.wmi_tx_credits == 0u || dev->wmi_tx_q_count > 0u) return false;
+        dev->mlme.auth_resp_rx = 0u;
+        if (qca6390_build_auth_req(frame, sizeof(frame), &frame_len,
+                                   g_mlme.bssid, kFallbackMac, g_mlme.mgmt_seq++) == QCA6390_OK) {
+            (void)wifi_send_mgmt_frame_locked(dev, frame, frame_len);
+        }
+        g_mlme.wait_ticks = 0u;
+        g_mlme.state = MLME_WAIT_AUTH_RESP;
+        return false;
+
+    case MLME_WAIT_AUTH_RESP:
+        g_mlme.wait_ticks++;
+        if (dev->mlme.auth_resp_rx) {
+            if (dev->mlme.auth_status != 0u) {
+                g_mlme.state = MLME_IDLE;
+                return false;
+            }
+            g_mlme.state = MLME_SEND_ASSOC_REQ;
+        } else if (g_mlme.wait_ticks >= 200u) {
+            g_mlme.state = MLME_IDLE;
+        }
+        return false;
+
+    case MLME_SEND_ASSOC_REQ:
+        if (dev->htc.wmi_tx_credits == 0u || dev->wmi_tx_q_count > 0u) return false;
+        dev->mlme.assoc_resp_rx = 0u;
+        if (qca6390_build_assoc_req(frame, sizeof(frame), &frame_len,
+                                    g_mlme.bssid, kFallbackMac,
+                                    g_mlme.ssid, g_mlme.ssid_len,
+                                    g_mlme.is_wpa2 ? g_mlme.rsn_ie : nullptr,
+                                    g_mlme.is_wpa2 ? g_mlme.rsn_ie_len : 0u,
+                                    g_mlme.mgmt_seq++) == QCA6390_OK) {
+            (void)wifi_send_mgmt_frame_locked(dev, frame, frame_len);
+        }
+        g_mlme.wait_ticks = 0u;
+        g_mlme.state = MLME_WAIT_ASSOC_RESP;
+        return false;
+
+    case MLME_WAIT_ASSOC_RESP:
+        g_mlme.wait_ticks++;
+        if (dev->mlme.assoc_resp_rx) {
+            if (dev->mlme.assoc_status != 0u) {
+                g_mlme.state = MLME_IDLE;
+                return false;
+            }
+            g_mlme.assoc_id = (dev->mlme.assoc_id != 0u) ? dev->mlme.assoc_id : 1u;
+            g_mlme.state = MLME_SEND_PEER_ASSOC;
+        } else if (g_mlme.wait_ticks >= 200u) {
+            g_mlme.state = MLME_IDLE;
+        }
+        return false;
+
+    case MLME_SEND_PEER_ASSOC:
+        if (dev->htc.wmi_tx_credits == 0u || dev->wmi_tx_q_count > 0u) return false;
+        dev->mlme.peer_assoc_conf_rx = 0u;
+        if (qca6390_wmi_tlv_encode_peer_assoc(cmd, sizeof(cmd), &cmd_len, 0u, g_mlme.bssid,
+                                              g_mlme.assoc_id, g_mlme.freq_mhz,
+                                              g_mlme.is_wpa2 ? 1 : 0) == QCA6390_OK) {
+            (void)wifi_send_wmi_cmd(dev, cmd, cmd_len);
+        }
+        g_mlme.wait_ticks = 0u;
+        g_mlme.state = MLME_WAIT_PEER_ASSOC_CONF;
+        return false;
+
+    case MLME_WAIT_PEER_ASSOC_CONF:
+        g_mlme.wait_ticks++;
+        if (dev->mlme.peer_assoc_conf_rx || g_mlme.wait_ticks >= 50u) {
+            g_mlme.state = MLME_SEND_VDEV_UP;
+        }
+        return false;
+
+    case MLME_SEND_VDEV_UP:
+        if (dev->htc.wmi_tx_credits == 0u || dev->wmi_tx_q_count > 0u) return false;
+        if (qca6390_wmi_tlv_encode_vdev_up(cmd, sizeof(cmd), &cmd_len, 0u,
+                                           g_mlme.assoc_id, g_mlme.bssid) == QCA6390_OK) {
+            (void)wifi_send_wmi_cmd(dev, cmd, cmd_len);
+        }
+        g_mlme.wait_ticks = 0u;
+        g_mlme.state = g_mlme.is_wpa2 ? MLME_WAIT_WPA2_4WAY : MLME_SEND_PEER_AUTHORIZE;
+        return false;
+
+    case MLME_WAIT_WPA2_4WAY:
+        g_mlme.wait_ticks++;
+        if (g_wpa2.ptk_installed) {
+            g_mlme.state = MLME_SEND_PEER_AUTHORIZE;
+        } else if (g_mlme.wait_ticks >= 1000u) {
+            g_mlme.state = MLME_IDLE;
+        }
+        return false;
+
+    case MLME_SEND_PEER_AUTHORIZE:
+        if (dev->htc.wmi_tx_credits == 0u || dev->wmi_tx_q_count > 0u) return false;
+        if (qca6390_wmi_tlv_encode_peer_set_param(cmd, sizeof(cmd), &cmd_len, 0u,
+                                                  g_mlme.bssid, WMI_PEER_AUTHORIZE, 1u) == QCA6390_OK) {
+            (void)wifi_send_wmi_cmd(dev, cmd, cmd_len);
+        }
+        g_mlme.state = MLME_CONNECTED;
+        wifi_update_htc_diag(dev);
+        if (out_rssi) *out_rssi = g_mlme.rssi_dbm;
+        if (out_rate_mbps) *out_rate_mbps = g_mlme.rate_mbps;
+        return true;
+
+    default:
+        return false;
+    }
+}
+
+static void wifi_exec_vdev_down_locked(struct qca6390_wifi *dev)
+{
+    memset(&g_wpa2, 0, sizeof(g_wpa2));
+    g_mlme.state = MLME_IDLE;
+    if (!dev || !dev->htc.ready) return;
     uint8_t cmd[32];
     size_t cmd_len = 0u;
-    if (qca6390_wmi_encode_vdev_down(cmd, sizeof(cmd), &cmd_len, 0u) == QCA6390_OK) {
+    if (qca6390_wmi_tlv_encode_vdev_down(cmd, sizeof(cmd), &cmd_len, 0u) == QCA6390_OK) {
         (void)wifi_send_wmi_cmd(dev, cmd, cmd_len);
+        wifi_update_htc_diag(dev);
     }
 }
 
@@ -1092,6 +1402,9 @@ static void wifi_worker(void *, wait_result_t)
     }
     enuma_wifi_diag[1] = static_cast<uint32_t>(rc);
     if (rc == QCA6390_OK) {
+        if (!g_wifi_lock) {
+            g_wifi_lock = IOLockAlloc();
+        }
         if (g_wifi.qmi.state == QMI_WLFW_STATE_READY) {
             wifi_post_qmi_wmi_bringup(&g_wifi);
             wifi_update_htc_diag(&g_wifi);
@@ -1099,6 +1412,7 @@ static void wifi_worker(void *, wait_result_t)
         enuma_wifi_net_set_scan_cb(wifi_scan_cb, &g_wifi);
         enuma_wifi_net_set_assoc_cb(wifi_assoc_cb, wifi_disassoc_cb, &g_wifi);
         enuma_wifi_net_set_tx_cb(wifi_tx_cb, &g_wifi);
+        enuma_wifi_net_set_power_cb(wifi_power_cb, &g_wifi);
         enuma_wifi_diag[7] = 1u;
         uint32_t net_force = 0u;
         PE_parse_boot_argn("enuma-wifi-net", &net_force, sizeof(net_force));
@@ -1114,10 +1428,25 @@ static void wifi_worker(void *, wait_result_t)
         if (g_wifi.ce_hw_ready) {
             uint8_t last_stage = g_wifi.htc.stage;
             uint8_t last_wmi_rdy = g_wifi.wmi_ready;
-            for (;;) {
-                int any_scan_update = 0;
+            uint32_t last_wmi_evts = g_wifi.wmi_evt_count;
+            uint32_t wmi_init_wait_ms = 0u;
+            uint32_t diag_tick = 0u;
+            bool scan_dirty = false;
+            uint32_t scan_debounce_ticks = 0u;
+            static struct qca6390_bss_entry scan_snap[QCA6390_SCAN_CACHE_MAX];
+            static uint8_t dp_rx_copy[QCA6390_DP_FRAME_MAX];
 
-                // Bounded CE1 (HTC / HTT RX) poll.
+            for (;;) {
+                bool scan_completed = false;
+                bool assoc_link_up = false;
+                int32_t assoc_rssi = -55;
+                uint32_t assoc_rate = 144u;
+                bool publish_scan = false;
+                uint32_t scan_snap_cnt = 0u;
+
+                wifi_lock();
+
+                // Bounded CE1 (HTC / HTT RX) poll — ALWAYS run qca6390_htc_process_rx() for credit trailers!
                 for (unsigned burst = 0u; burst < 8u; ++burst) {
                     size_t rx_len = 0u;
                     if (qca6390_ce_poll_rx(&g_wifi, &g_wifi.ce_htc_rx,
@@ -1126,20 +1455,27 @@ static void wifi_worker(void *, wait_result_t)
                     }
                     if (!g_wifi.htc.ready) {
                         (void)qca6390_htc_step_rx(&g_wifi, g_ce_rx_buf, rx_len);
-                    } else if (rx_len > 8u && g_ce_rx_buf[0] == g_wifi.htc.wmi_eid) {
-                        const uint16_t payload_len =
-                            static_cast<uint16_t>(g_ce_rx_buf[2]) |
-                            (static_cast<uint16_t>(g_ce_rx_buf[3]) << 8);
-                        if (payload_len != 0u && (8u + static_cast<size_t>(payload_len)) <= rx_len) {
-                            int updated = 0;
-                            (void)qca6390_wmi_handle_event(&g_wifi, g_ce_rx_buf + 8u, payload_len,
-                                                           &g_scan_cache, &updated);
-                            if (updated) any_scan_update = 1;
+                    } else {
+                        uint8_t eid = 0u;
+                        const uint8_t *payload = nullptr;
+                        size_t payload_len = 0u;
+                        if (qca6390_htc_process_rx(&g_wifi, g_ce_rx_buf, rx_len,
+                                                   &eid, &payload, &payload_len) == QCA6390_OK &&
+                            payload && payload_len > 0u) {
+                            if (eid == g_wifi.htc.wmi_eid) {
+                                int updated = 0;
+                                (void)qca6390_wmi_handle_event(&g_wifi, payload, payload_len,
+                                                               &g_scan_cache, &updated);
+                                if (updated == 2) scan_completed = true;
+                                else if (updated == 1) scan_dirty = true;
+                            } else if (eid == g_wifi.htc.htt_eid) {
+                                g_wifi.htc.htt_ver_rx = 1u;
+                            }
                         }
                     }
                 }
 
-                // Bounded CE2 (WMI RX) poll.
+                // Bounded CE2 (WMI RX) poll — ALWAYS run qca6390_htc_process_rx() for credit trailers!
                 for (unsigned burst = 0u; burst < 8u; ++burst) {
                     size_t rx_len = 0u;
                     if (qca6390_ce_poll_rx(&g_wifi, &g_wifi.ce_wmi_rx,
@@ -1149,29 +1485,107 @@ static void wifi_worker(void *, wait_result_t)
                     if (!g_wifi.htc.ready) {
                         // Belt-and-suspenders fallback in case target delivers HTC control on CE2.
                         (void)qca6390_htc_step_rx(&g_wifi, g_ce_rx_buf, rx_len);
-                    } else if (rx_len > 8u) {
-                        const uint16_t payload_len =
-                            static_cast<uint16_t>(g_ce_rx_buf[2]) |
-                            (static_cast<uint16_t>(g_ce_rx_buf[3]) << 8);
-                        if (payload_len != 0u && (8u + static_cast<size_t>(payload_len)) <= rx_len) {
-                            int updated = 0;
-                            (void)qca6390_wmi_handle_event(&g_wifi, g_ce_rx_buf + 8u, payload_len,
-                                                           &g_scan_cache, &updated);
-                            if (updated) any_scan_update = 1;
+                    } else {
+                        uint8_t eid = 0u;
+                        const uint8_t *payload = nullptr;
+                        size_t payload_len = 0u;
+                        if (qca6390_htc_process_rx(&g_wifi, g_ce_rx_buf, rx_len,
+                                                   &eid, &payload, &payload_len) == QCA6390_OK &&
+                            payload && payload_len > 0u) {
+                            if (eid == g_wifi.htc.wmi_eid || eid != g_wifi.htc.htt_eid) {
+                                int updated = 0;
+                                (void)qca6390_wmi_handle_event(&g_wifi, payload, payload_len,
+                                                               &g_scan_cache, &updated);
+                                if (updated == 2) scan_completed = true;
+                                else if (updated == 1) scan_dirty = true;
+                            } else {
+                                g_wifi.htc.htt_ver_rx = 1u;
+                            }
                         }
                     }
                 }
 
-                // Drive WMI_SERVICE_READY -> WMI_INIT_CMDID -> WMI_READY -> VDEV_CREATE + START_SCAN.
-                if (g_wifi.htc.ready && g_wifi.wmi_ready >= 1u && !g_wmi_init_sent) {
-                    wifi_send_wmi_init(&g_wifi);
-                }
-                if (g_wifi.htc.ready && g_wifi.wmi_ready >= 2u && !g_wmi_vdev_sent) {
-                    wifi_send_wmi_vdev_and_scan(&g_wifi, kFallbackMac);
+                if (g_wifi.htc.ready && g_wifi.wmi_tx_q_count > 0u) {
+                    if (g_wifi.htc.wmi_tx_credits == 0u && g_wifi.ce_hw_ready &&
+                        g_wifi.ce_wmi_tx.hp_reg_off != 0u && g_wifi.ce_wmi_tx.tp_reg_off != 0u) {
+                        const uint32_t hw_hp = qca6390_bar0_remap_read32(&g_wifi, g_wifi.ce_wmi_tx.hp_reg_off);
+                        const uint32_t hw_tp = qca6390_bar0_remap_read32(&g_wifi, g_wifi.ce_wmi_tx.tp_reg_off);
+                        if (hw_hp == hw_tp) {
+                            static uint32_t s_ce3_idle_ticks = 0u;
+                            if (++s_ce3_idle_ticks >= 5u) {
+                                g_wifi.htc.wmi_tx_credits = 1u;
+                                s_ce3_idle_ticks = 0u;
+                            }
+                        }
+                    }
+                    if (g_wifi.htc.wmi_tx_credits > 0u) {
+                        (void)qca6390_htc_drain_wmi_tx(&g_wifi);
+                    }
                 }
 
-                if (any_scan_update && g_scan_cache.count > 0u) {
-                    enuma_wifi_net_update_scan_results(g_scan_cache.entries, g_scan_cache.count);
+                // Drive WMI_SERVICE_READY(+EXT2) -> WMI_INIT_CMDID -> WMI_READY -> VDEV_CREATE + START_SCAN.
+                if (g_wifi.htc.ready && g_wifi.wmi_ready >= 1u && !g_wmi_init_sent) {
+                    if ((g_wifi.wmi_svc_ext_rx & 2u) != 0u || wmi_init_wait_ms >= 300u) {
+                        wifi_send_wmi_init(&g_wifi);
+                        wifi_update_htc_diag(&g_wifi);
+                    } else {
+                        wmi_init_wait_ms += 10u;
+                    }
+                }
+                if (g_wifi.htc.ready && g_wifi.wmi_ready >= 2u && !g_wmi_vdev_sent) {
+                    wifi_step_wmi_vdev_and_scan(&g_wifi, kFallbackMac);
+                    wifi_update_htc_diag(&g_wifi);
+                }
+
+                // Drain queued ioctl control requests serialized on wifi_worker() (zero BAR0/CE3 races).
+                if (g_req_power_off) {
+                    g_req_power_off = false;
+                    g_scan_cache.count = 0u;
+                    scan_dirty = false;
+                    scan_debounce_ticks = 0u;
+                    wifi_exec_vdev_down_locked(&g_wifi);
+                }
+                if (g_req_disassoc) {
+                    g_req_disassoc = false;
+                    wifi_exec_vdev_down_locked(&g_wifi);
+                }
+                if (g_req_power_on) {
+                    g_req_power_on = false;
+                    if (g_wifi.htc.ready && g_wifi.wmi_ready >= 2u && g_wmi_vdev_sent) {
+                        (void)qca6390_wmi_trigger_scan(&g_wifi, g_scan_id++, 0u);
+                        wifi_update_htc_diag(&g_wifi);
+                    }
+                }
+                if (g_req_scan && g_wifi.htc.ready && g_wifi.wmi_ready >= 2u && g_wmi_vdev_sent) {
+                    g_req_scan = false;
+                    (void)qca6390_wmi_trigger_scan(&g_wifi, g_scan_id++, 0u);
+                    wifi_update_htc_diag(&g_wifi);
+                }
+                if (g_req_assoc && g_wifi.htc.ready && g_wifi.wmi_ready >= 2u && g_wmi_vdev_sent) {
+                    struct enuma_wifi_assoc_req areq = g_req_assoc_data;
+                    g_req_assoc = false;
+                    wifi_start_assoc_mlme_locked(&g_wifi, &areq);
+                }
+                if (g_wifi.htc.ready && g_wifi.wmi_ready >= 2u && g_wmi_vdev_sent &&
+                    g_mlme.state != MLME_IDLE && g_mlme.state != MLME_CONNECTED) {
+                    assoc_link_up = wifi_step_assoc_mlme_locked(&g_wifi, &assoc_rssi, &assoc_rate);
+                }
+
+                // Publish scan results only on WMI_SCAN_EVENT_COMPLETED or 500ms beacon debounce.
+                if (scan_dirty) {
+                    scan_debounce_ticks++;
+                }
+                if (scan_completed || (scan_dirty && scan_debounce_ticks >= 50u)) {
+                    scan_dirty = false;
+                    scan_debounce_ticks = 0u;
+                    if (g_scan_cache.count > 0u) {
+                        scan_snap_cnt = (g_scan_cache.count > QCA6390_SCAN_CACHE_MAX)
+                                            ? QCA6390_SCAN_CACHE_MAX
+                                            : g_scan_cache.count;
+                        memcpy(scan_snap, g_scan_cache.entries,
+                               static_cast<size_t>(scan_snap_cnt) * sizeof(scan_snap[0]));
+                        publish_scan = true;
+                    }
                 }
 
                 // Bounded DP RX poll (Ethernet / EAPOL frames once data path is initialized).
@@ -1181,17 +1595,36 @@ static void wifi_worker(void *, wait_result_t)
                         if (qca6390_dp_rx_poll(&g_wifi, g_ce_rx_buf, sizeof(g_ce_rx_buf), &rx_len) != QCA6390_OK) {
                             break;
                         }
-                        if (rx_len >= QCA6390_DP_FRAME_MIN) {
-                            (void)qca6390_dp_dispatch_rx(&g_wifi, g_ce_rx_buf, rx_len, &g_wpa2);
-                            enuma_wifi_net_rx(g_ce_rx_buf, rx_len);
+                        if (rx_len >= QCA6390_DP_FRAME_MIN && rx_len <= QCA6390_DP_FRAME_MAX) {
+                            if (qca6390_dp_dispatch_rx(&g_wifi, g_ce_rx_buf, rx_len, &g_wpa2) == 1) {
+                                memcpy(dp_rx_copy, g_ce_rx_buf, rx_len);
+                                wifi_unlock();
+                                enuma_wifi_net_rx(dp_rx_copy, rx_len);
+                                wifi_lock();
+                            }
                         }
                     }
                 }
 
-                if (g_wifi.htc.stage != last_stage || g_wifi.wmi_ready != last_wmi_rdy) {
+                // Periodic live diagnostics refresh (every 10 ticks while wmi_ready < 2, or on state change).
+                diag_tick++;
+                if (g_wifi.htc.stage != last_stage ||
+                    g_wifi.wmi_ready != last_wmi_rdy ||
+                    g_wifi.wmi_evt_count != last_wmi_evts ||
+                    (g_wifi.wmi_ready < 2u && (diag_tick % 10u) == 0u)) {
                     last_stage = g_wifi.htc.stage;
                     last_wmi_rdy = g_wifi.wmi_ready;
+                    last_wmi_evts = g_wifi.wmi_evt_count;
                     wifi_update_htc_diag(&g_wifi);
+                }
+
+                wifi_unlock();
+
+                if (assoc_link_up) {
+                    enuma_wifi_net_link(1, assoc_rssi, assoc_rate);
+                }
+                if (publish_scan) {
+                    enuma_wifi_net_update_scan_results(scan_snap, scan_snap_cnt);
                 }
 
                 IOSleep(10u);

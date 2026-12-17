@@ -183,6 +183,7 @@ enum qca6390_qmi_state {
 #define QCA6390_CE_HTT_RX_PIPE          1u
 #define QCA6390_CE_WMI_RX_PIPE          2u
 #define QCA6390_CE_WMI_TX_PIPE          3u
+#define QCA6390_CE_HTT_TX_PIPE          4u
 #define QCA6390_CE_SRC_STRIDE           0x00002000u
 #define QCA6390_CE_DST_OFFSET           0x00001000u
 #define QCA6390_CE_DST_STATUS_R0_OFF    0x00000058u
@@ -206,6 +207,7 @@ enum qca6390_qmi_state {
 #define QCA6390_CE_RX_BUF_COUNT         16u
 #define QCA6390_CE_RX_BUF_SIZE          2048u
 #define QCA6390_CE_TX_SLOT_SIZE         512u
+#define QCA6390_CE_SHADOW_STRIDE_U32    16u  // 64B cache-line spacing per SRNG shadow slot
 
 // MHI control segment layout (32 KiB total; every ring is 4 KiB-aligned >= rlen).
 #define QCA6390_CTRL_SEG_CHAN_OFF       0x0000u   // 128 x 44B = 0x1600 (4 KiB aligned)
@@ -259,6 +261,10 @@ enum qca6390_qmi_state {
 #define HTC_MSG_READY_EXT_ID            0x0006u
 #define HTC_SVC_WMI_CONTROL             0x0100u
 #define HTC_SVC_HTT_DATA_MSG            0x0300u
+#define HTC_FLAG_NEED_CREDIT_UPDATE     0x01u
+#define HTC_FLAG_TRAILER_PRESENT        0x02u
+#define HTC_RECORD_CREDITS              0x01u
+#define HTC_CONN_FLAG_DISABLE_CREDIT    0x08u
 
 #define WMI_GRP_SCAN                    0x0003u
 #define WMI_GRP_MGMT                    0x0004u
@@ -267,34 +273,72 @@ enum qca6390_qmi_state {
 
 #define WMI_INIT_CMDID                  0x0001u
 #define WMI_TLV_INIT_CMDID              0x1001u
+#define WMI_TLV_SERVICE_READY_EVENTID   0x0001u
+#define WMI_TLV_READY_EVENTID           0x0002u
+#define WMI_TLV_SERVICE_READY_EXT_EVENTID  0x4009u
+#define WMI_TLV_SERVICE_READY_EXT2_EVENTID 0x4022u
 #define WMI_SERVICE_READY_EVENTID       0x1001u
 #define WMI_READY_EVENTID               0x1002u
 #define WMI_SERVICE_READY_EXT_EVENTID   0x1003u
 #define WMI_START_SCAN_CMDID            0x3000u
 #define WMI_TLV_START_SCAN_CMDID        0x3001u
+#define WMI_TLV_STOP_SCAN_CMDID         0x3002u
+#define WMI_TLV_SCAN_CHAN_LIST_CMDID    0x3003u
 #define WMI_SCAN_EVENTID                0x3001u
 #define WMI_MGMT_RX_EVENTID             0x4001u
 #define WMI_TLV_MGMT_RX_EVENTID         0x7001u
+#define WMI_MGMT_TX_SEND_CMDID          0x7008u
 #define WMI_VDEV_CREATE_CMDID           0x5001u
+#define WMI_VDEV_START_RESP_EVENTID     0x5001u
 #define WMI_VDEV_START_REQUEST_CMDID    0x5003u
 #define WMI_VDEV_UP_CMDID               0x5005u
 #define WMI_VDEV_DOWN_CMDID             0x5007u
 #define WMI_VDEV_INSTALL_KEY_CMDID      0x5008u
+#define WMI_TLV_VDEV_INSTALL_KEY_CMDID  0x5009u
 #define WMI_PEER_CREATE_CMDID           0x6001u
 #define WMI_PEER_DELETE_CMDID           0x6002u
+#define WMI_PEER_SET_PARAM_CMDID        0x6004u
+#define WMI_TLV_PEER_ASSOC_CMDID        0x6005u
+#define WMI_PEER_ASSOC_CONF_EVENTID     0x6006u
 #define WMI_PEER_ASSOC_CMDID            0x600Cu
 
+#define WMI_VDEV_TYPE_AP                1u
+#define WMI_VDEV_TYPE_STA               2u
+#define WMI_SCAN_EVENT_COMPLETED        (1u << 1)
+#define WMI_SCAN_FILTER_PROBE_REQ       0x20u
+#define WMI_RSRC_CFG_FLAG2_CALC_NEXT_DTIM_COUNT_SET (1u << 9)
+#define WMI_PEER_AUTH                   0x00000001u
+#define WMI_PEER_QOS                    0x00000002u
+#define WMI_PEER_NEED_PTK_4_WAY         0x00000004u
+#define WMI_PEER_AUTHORIZE              0x3u
+#define WMI_KEY_PAIRWISE                0x00u
+#define WMI_KEY_GROUP                   0x01u
+
 // ath11k WMI-TLV tags (drivers/net/wireless/ath/ath11k/wmi.h, enum wmi_tlv_tag).
-#define WMITLV_TAG_ARRAY_UINT32           0x0010u
-#define WMITLV_TAG_ARRAY_BYTE             0x0011u
-#define WMITLV_TAG_ARRAY_STRUC            0x0012u
-#define WMITLV_TAG_STRUCT_MGMT_RX_HDR     0x002Cu
-#define WMITLV_TAG_STRUCT_READY_EVENT     0x0031u
-#define WMITLV_TAG_STRUCT_SCAN_EVENT      0x0032u
-#define WMITLV_TAG_STRUCT_INIT_CMD        0x004Cu
-#define WMITLV_TAG_STRUCT_RESOURCE_CONFIG 0x004Du
-#define WMITLV_TAG_STRUCT_START_SCAN_CMD  0x004Fu
-#define WMITLV_TAG_STRUCT_VDEV_CREATE_CMD 0x0058u
+#define WMITLV_TAG_ARRAY_UINT32                 0x0010u
+#define WMITLV_TAG_ARRAY_BYTE                   0x0011u
+#define WMITLV_TAG_ARRAY_STRUC                  0x0012u
+#define WMITLV_TAG_ARRAY_FIXED_STRUCT           0x0013u
+#define WMITLV_TAG_STRUCT_READY_EVENT           0x0023u
+#define WMITLV_TAG_STRUCT_SCAN_EVENT            0x0024u
+#define WMITLV_TAG_STRUCT_MGMT_RX_HDR           0x002Cu
+#define WMITLV_TAG_STRUCT_INIT_CMD              0x004Au
+#define WMITLV_TAG_STRUCT_RESOURCE_CONFIG       0x004Bu
+#define WMITLV_TAG_STRUCT_START_SCAN_CMD        0x004Du
+#define WMITLV_TAG_STRUCT_SCAN_CHAN_LIST_CMD    0x004Fu
+#define WMITLV_TAG_STRUCT_CHANNEL               0x0050u
+#define WMITLV_TAG_STRUCT_VDEV_CREATE_CMD       0x0056u
+#define WMITLV_TAG_STRUCT_VDEV_START_REQUEST_CMD 0x0058u
+#define WMITLV_TAG_STRUCT_VDEV_UP_CMD           0x005Cu
+#define WMITLV_TAG_STRUCT_VDEV_DOWN_CMD         0x005Eu
+#define WMITLV_TAG_STRUCT_VDEV_INSTALL_KEY_CMD  0x0060u
+#define WMITLV_TAG_STRUCT_PEER_CREATE_CMD       0x0061u
+#define WMITLV_TAG_STRUCT_PEER_DELETE_CMD       0x0062u
+#define WMITLV_TAG_STRUCT_PEER_SET_PARAM_CMD    0x0064u
+#define WMITLV_TAG_STRUCT_PEER_ASSOC_COMPLETE_CMD 0x0065u
+#define WMITLV_TAG_STRUCT_VHT_RATE_SET          0x0066u
+#define WMITLV_TAG_STRUCT_VDEV_TXRX_STREAMS     0x019Bu
+#define WMITLV_TAG_STRUCT_MGMT_TX_SEND_CMD      0x01A6u
 
 #define QCA6390_WMI_CIPHER_NONE         0u
 #define QCA6390_WMI_CIPHER_CCMP_128     4u
@@ -304,18 +348,53 @@ enum qca6390_qmi_state {
 #define QCA6390_BSS_RSN_IE_MAX          64u
 #define QCA6390_BSS_RAW_IES_MAX         192u
 
-// QCA6390 Data Path (TCL TX / REO RX SRNG) constants.
+// QCA6390 Data Path (HTT + TCL1 + WBM2SW + REO1 + RXDMA) constants (Linux 6.18.54 ath11k hw.c/hal.h/dp.h).
 #define QCA6390_DP_TX_RING_SIZE         64u
 #define QCA6390_DP_RX_RING_SIZE         64u
+#define QCA6390_DP_AUX_RING_SIZE        32u
 #define QCA6390_DP_BUF_SIZE             2048u
 #define QCA6390_DP_FRAME_MIN            14u
 #define QCA6390_DP_FRAME_MAX            1518u
-#define QCA6390_DP_ENCAP_ETHERNET       1u
+#define QCA6390_DP_ENCAP_ETHERNET       2u  // HAL_TCL_ENCAP_TYPE_ETHERNET
 #define QCA6390_ETH_P_EAPOL             0x888Eu
-#define QCA6390_DP_TCL1_DATA_RING_HP_OFF 0x00A44400u
-#define QCA6390_DP_TCL1_DATA_RING_TP_OFF 0x00A44404u
-#define QCA6390_DP_RXDMA_REFILL_HP_OFF  0x00A50400u
-#define QCA6390_DP_REO1_DST_RING_TP_OFF 0x00A38404u
+#define QCA6390_HAL_TCL_DATA_CMD_TAG    0x144u
+#define QCA6390_HAL_RX_DESC_SIZE        384u // sizeof(struct hal_rx_desc_ipq8074)
+#define QCA6390_HAL_RBM_SW0_BM          3u   // HAL_RX_BUF_RBM_SW0_BM (TX comp)
+#define QCA6390_HAL_RBM_SW1_BM          4u   // HAL_RX_BUF_RBM_SW1_BM (QCA6390 RX buf)
+
+// Exact QCA6390 HAL UMAC bases & R0/R2 register offsets (ath11k/hw.c qca6390_regs + hal.h).
+#define QCA6390_HAL_WBM_REG_BASE        0x00A34000u
+#define QCA6390_HAL_REO_REG_BASE        0x00A38000u
+#define QCA6390_HAL_TCL_REG_BASE        0x00A44000u
+
+#define QCA6390_DP_WBM_IDLE_LINK_R0     (QCA6390_HAL_WBM_REG_BASE + 0x0860u)
+#define QCA6390_DP_WBM_IDLE_LINK_HP     (QCA6390_HAL_WBM_REG_BASE + 0x30B0u)
+#define QCA6390_DP_SW2WBM_REL_R0        (QCA6390_HAL_WBM_REG_BASE + 0x01D8u)
+#define QCA6390_DP_SW2WBM_REL_HP        (QCA6390_HAL_WBM_REG_BASE + 0x3018u)
+#define QCA6390_DP_WBM2SW0_REL_R0       (QCA6390_HAL_WBM_REG_BASE + 0x0910u)
+#define QCA6390_DP_WBM2SW0_REL_HP_OFF   (QCA6390_HAL_WBM_REG_BASE + 0x30C0u)
+#define QCA6390_DP_WBM2SW0_REL_TP_OFF   (QCA6390_HAL_WBM_REG_BASE + 0x30C4u)
+
+#define QCA6390_DP_REO_CMD_R0           (QCA6390_HAL_REO_REG_BASE + 0x0194u)
+#define QCA6390_DP_REO_CMD_HP           (QCA6390_HAL_REO_REG_BASE + 0x3020u)
+#define QCA6390_DP_REO1_DST_R0          (QCA6390_HAL_REO_REG_BASE + 0x0244u)
+#define QCA6390_DP_REO1_DST_RING_HP_OFF (QCA6390_HAL_REO_REG_BASE + 0x3030u)
+#define QCA6390_DP_REO1_DST_RING_TP_OFF (QCA6390_HAL_REO_REG_BASE + 0x3034u)
+#define QCA6390_DP_REO_STATUS_R0        (QCA6390_HAL_REO_REG_BASE + 0x04ACu)
+#define QCA6390_DP_REO_STATUS_HP        (QCA6390_HAL_REO_REG_BASE + 0x3068u)
+
+#define QCA6390_DP_TCL1_DATA_R0         (QCA6390_HAL_TCL_REG_BASE + 0x0684u)
+#define QCA6390_DP_TCL1_DATA_RING_HP_OFF (QCA6390_HAL_TCL_REG_BASE + 0x2000u)
+#define QCA6390_DP_TCL1_DATA_RING_TP_OFF (QCA6390_HAL_TCL_REG_BASE + 0x2004u)
+
+// HTT H2T constants (ath11k/dp.h).
+#define HTT_H2T_MSG_TYPE_VERSION_REQ    0x00u
+#define HTT_H2T_MSG_TYPE_SRING_SETUP    0x0Bu
+#define HTT_HW_TO_SW_RING               0u
+#define HTT_SW_TO_HW_RING               1u
+#define HTT_RXDMA_HOST_BUF_RING         0u
+
+#define QCA6390_WMI_TX_QUEUE_DEPTH      8u
 #define QCA6390_WLFW_TX_STAGING_SIZE    (32u + 2304u)
 
 // Error codes.
@@ -393,18 +472,46 @@ struct hal_ce_srng_dst_status_desc {
     uint32_t info3;
 };
 
-struct qca6390_dp_tcl_desc {
-    uint32_t buf_addr_lo;
-    uint32_t buf_addr_hi;
+// Linux 6.18.54 ath11k HAL data-path descriptors (hal_desc.h).
+struct qca6390_buffer_addr {
     uint32_t info0;
     uint32_t info1;
 };
 
-struct qca6390_dp_reo_desc {
-    uint32_t buf_addr_lo;
-    uint32_t buf_addr_hi;
+// SW2TCL1 entry: hal_tlv_hdr(4B) + hal_tcl_data_cmd(28B) = 32B (8 words, hal.c/hal_tx.c).
+struct qca6390_dp_tcl_desc {
+    uint32_t tlv_hdr;
+    struct qca6390_buffer_addr buf_addr_info;
     uint32_t info0;
     uint32_t info1;
+    uint32_t info2;
+    uint32_t info3;
+    uint32_t info4;
+};
+
+// WBM2SW0_RELEASE / SW2WBM_RELEASE entry: 32B (8 words, hal_desc.h struct hal_wbm_release_ring).
+struct qca6390_hal_wbm_release_ring {
+    struct qca6390_buffer_addr buf_addr_info;
+    uint32_t info0;
+    uint32_t info1;
+    uint32_t info2;
+    uint32_t rate_stats_info0;
+    uint32_t rate_stats_tsf;
+    uint32_t info3;
+};
+
+// REO2SW1 entry: 64B (16 words, hal_desc.h struct hal_reo_dest_ring).
+struct qca6390_dp_reo_desc {
+    struct qca6390_buffer_addr buf_addr_info;
+    uint32_t rx_mpdu_info0;
+    uint32_t rx_mpdu_meta;
+    uint32_t rx_msdu_info0;
+    uint32_t rx_msdu_rsvd0;
+    uint32_t queue_addr_lo;
+    uint32_t info0;
+    uint32_t info1;
+    uint32_t rsvd[6];
+    uint32_t info2;
 };
 
 struct qca6390_dma_buf {
@@ -505,8 +612,27 @@ struct qca6390_htc_state {
     int ready;
     uint16_t target_credits;
     uint16_t credit_size;
+    uint16_t wmi_tx_credits;
     uint8_t ready_rx;
+    uint8_t wmi_connected;
+    uint8_t htt_connected;
+    uint8_t htt_ver_rx;
     uint8_t stage;
+};
+
+struct qca6390_wmi_tx_slot {
+    uint16_t len;
+    uint8_t data[QCA6390_CE_TX_SLOT_SIZE];
+};
+
+struct qca6390_mlme_rx_events {
+    uint8_t vdev_start_resp_rx;
+    uint8_t auth_resp_rx;
+    uint8_t assoc_resp_rx;
+    uint8_t peer_assoc_conf_rx;
+    uint16_t auth_status;
+    uint16_t assoc_status;
+    uint16_t assoc_id;
 };
 
 struct qca6390_bss_entry {
@@ -534,6 +660,7 @@ struct qca6390_scan_cache {
 struct qca6390_wpa2_ctx {
     uint8_t pmk[32];
     uint8_t ptk[48];
+    uint8_t gtk[16];
     uint8_t aa[6];
     uint8_t spa[6];
     uint8_t anonce[32];
@@ -542,21 +669,37 @@ struct qca6390_wpa2_ctx {
     uint8_t rsn_ie_len;
     uint8_t ptk_derived;
     uint8_t ptk_installed;
+    uint8_t gtk_idx;
+    uint8_t gtk_installed;
 };
 
 struct qca6390_dp_ring {
     uint32_t nentries;
+    uint32_t entry_words;
     uint32_t hp;
     uint32_t tp;
+    uint32_t r0_base;
     uint32_t hp_reg_off;
     uint32_t tp_reg_off;
+    volatile uint32_t *hp_shadow_cpu;
+    uint64_t hp_shadow_iova;
+    volatile uint32_t *tp_shadow_cpu;
+    uint64_t tp_shadow_iova;
     struct qca6390_dma_buf ring;
 };
 
 struct qca6390_dp_state {
     int initialized;
-    struct qca6390_dp_ring tx_ring;
-    struct qca6390_dp_ring rx_ring;
+    struct qca6390_dma_buf shadow_mem;
+    struct qca6390_dp_ring tx_ring;          // SW2TCL1 (32B)
+    struct qca6390_dp_ring tx_comp_ring;     // WBM2SW0_RELEASE (32B)
+    struct qca6390_dp_ring rx_ring;          // REO2SW1 (64B)
+    struct qca6390_dp_ring rxdma_refill_ring;// RXDMA_BUF (8B)
+    struct qca6390_dp_ring wbm_idle_ring;    // WBM_IDLE_LINK (8B)
+    struct qca6390_dp_ring sw2wbm_rel_ring;  // SW2WBM_RELEASE (32B)
+    struct qca6390_dp_ring reo_cmd_ring;     // REO_CMD (40B)
+    struct qca6390_dp_ring reo_status_ring;  // REO_STATUS (64B)
+    struct qca6390_dma_buf wbm_link_pool;
     struct qca6390_dma_buf tx_pool;
     struct qca6390_dma_buf rx_pool;
     struct qca6390_dma_buf tx_bufs[QCA6390_DP_TX_RING_SIZE];
@@ -565,6 +708,8 @@ struct qca6390_dp_state {
     uint32_t rx_packets;
     uint32_t tx_drops;
     uint32_t rx_drops;
+    uint32_t tx_completions;
+    uint8_t htt_setup_sent;
 };
 
 struct qca6390_wifi {
@@ -613,11 +758,21 @@ struct qca6390_wifi {
     struct qca6390_ce_pipe ce_htc_rx;
     struct qca6390_ce_pipe ce_wmi_tx;
     struct qca6390_ce_pipe ce_wmi_rx;
+    struct qca6390_ce_pipe ce_htt_tx;
     struct qca6390_dma_buf htc_tx_buf;
     struct qca6390_dma_buf wmi_tx_buf;
+    struct qca6390_dma_buf htt_tx_buf;
+    struct qca6390_dma_buf mgmt_tx_buf;
     struct qca6390_htc_state htc;
+    struct qca6390_wmi_tx_slot wmi_tx_q[QCA6390_WMI_TX_QUEUE_DEPTH];
+    uint8_t wmi_tx_q_head;
+    uint8_t wmi_tx_q_tail;
+    uint8_t wmi_tx_q_count;
+    struct qca6390_mlme_rx_events mlme;
     uint8_t ce_hw_ready;
     uint8_t wmi_ready;
+    uint8_t wmi_svc_ext_rx; // bit0=EXT (0x4009), bit1=EXT2 (0x4022)
+    uint8_t htc_tx_seq;
     uint32_t wmi_evt_count;
     uint32_t last_wmi_evt_id;
     uint32_t wmi_scan_evt_count;
@@ -675,8 +830,18 @@ int qca6390_htc_encode_connect_svc(uint16_t service_id, uint8_t *buf, size_t cap
 int qca6390_htc_parse_connect_resp(struct qca6390_htc_state *htc, uint16_t service_id,
                                    const uint8_t *buf, size_t len);
 int qca6390_htc_encode_setup_complete(uint8_t *buf, size_t cap, size_t *out_len);
+int qca6390_htc_process_rx(struct qca6390_wifi *dev, const uint8_t *buf, size_t len,
+                           uint8_t *out_eid, const uint8_t **out_payload, size_t *out_payload_len);
+int qca6390_htc_send_wmi(struct qca6390_wifi *dev, const uint8_t *wmi_cmd, size_t wmi_len);
+int qca6390_htc_drain_wmi_tx(struct qca6390_wifi *dev);
 int qca6390_htc_step_rx(struct qca6390_wifi *dev, const uint8_t *buf, size_t len);
 int qca6390_htc_handshake(struct qca6390_wifi *dev, unsigned max_polls);
+
+int qca6390_htt_send_ver_req(struct qca6390_wifi *dev);
+int qca6390_htt_send_sring_setup(struct qca6390_wifi *dev, uint8_t pdev_id,
+                                 uint8_t ring_type, uint8_t ring_id,
+                                 uint64_t ring_iova, uint32_t nentries,
+                                 uint32_t entry_words, uint64_t hp_iova, uint64_t tp_iova);
 
 int qca6390_wmi_encode_init(uint8_t *buf, size_t cap, size_t *out_len, uint32_t abi_ver);
 int qca6390_wmi_tlv_encode_init(uint8_t *buf, size_t cap, size_t *out_len, uint32_t abi_ver);
@@ -690,22 +855,57 @@ int qca6390_wmi_tlv_encode_vdev_create(uint8_t *buf, size_t cap, size_t *out_len
                                        uint32_t vdev_id, const uint8_t mac[6]);
 int qca6390_wmi_encode_peer_create(uint8_t *buf, size_t cap, size_t *out_len,
                                    uint32_t vdev_id, const uint8_t peer_mac[6]);
+int qca6390_wmi_tlv_encode_peer_create(uint8_t *buf, size_t cap, size_t *out_len,
+                                       uint32_t vdev_id, const uint8_t peer_mac[6]);
 int qca6390_wmi_encode_vdev_start(uint8_t *buf, size_t cap, size_t *out_len,
                                   uint32_t vdev_id, uint32_t freq_mhz,
                                   const uint8_t *ssid, size_t ssid_len);
+int qca6390_wmi_tlv_encode_vdev_start(uint8_t *buf, size_t cap, size_t *out_len,
+                                      uint32_t vdev_id, uint32_t freq_mhz,
+                                      const uint8_t *ssid, size_t ssid_len);
 int qca6390_wmi_encode_peer_assoc(uint8_t *buf, size_t cap, size_t *out_len,
                                   uint32_t vdev_id, const uint8_t peer_mac[6],
                                   uint32_t assoc_id, uint32_t freq_mhz, int is_wpa2);
+int qca6390_wmi_tlv_encode_peer_assoc(uint8_t *buf, size_t cap, size_t *out_len,
+                                      uint32_t vdev_id, const uint8_t peer_mac[6],
+                                      uint32_t assoc_id, uint32_t freq_mhz, int is_wpa2);
 int qca6390_wmi_encode_vdev_up(uint8_t *buf, size_t cap, size_t *out_len,
                                uint32_t vdev_id, uint32_t assoc_id,
                                const uint8_t bssid[6]);
+int qca6390_wmi_tlv_encode_vdev_up(uint8_t *buf, size_t cap, size_t *out_len,
+                                   uint32_t vdev_id, uint32_t assoc_id,
+                                   const uint8_t bssid[6]);
 int qca6390_wmi_encode_vdev_down(uint8_t *buf, size_t cap, size_t *out_len,
                                  uint32_t vdev_id);
+int qca6390_wmi_tlv_encode_vdev_down(uint8_t *buf, size_t cap, size_t *out_len,
+                                     uint32_t vdev_id);
 int qca6390_wmi_encode_install_key(uint8_t *buf, size_t cap, size_t *out_len,
                                    uint32_t vdev_id, const uint8_t peer_mac[6],
                                    uint32_t key_idx, uint32_t cipher,
                                    const uint8_t *key, size_t key_len);
+int qca6390_wmi_tlv_encode_install_key(uint8_t *buf, size_t cap, size_t *out_len,
+                                       uint32_t vdev_id, const uint8_t peer_mac[6],
+                                       uint32_t key_idx, uint32_t cipher,
+                                       const uint8_t *key, size_t key_len);
+int qca6390_wmi_tlv_encode_scan_chan_list(uint8_t *buf, size_t cap, size_t *out_len,
+                                          uint32_t pdev_id);
+int qca6390_wmi_tlv_encode_mgmt_tx_send(uint8_t *buf, size_t cap, size_t *out_len,
+                                        uint32_t vdev_id, uint32_t desc_id,
+                                        uint32_t chanfreq, uint64_t frame_paddr,
+                                        const uint8_t *frame, size_t frame_len);
+int qca6390_wmi_tlv_encode_peer_set_param(uint8_t *buf, size_t cap, size_t *out_len,
+                                          uint32_t vdev_id, const uint8_t peer_mac[6],
+                                          uint32_t param_id, uint32_t param_val);
+int qca6390_build_auth_req(uint8_t *buf, size_t cap, size_t *out_len,
+                           const uint8_t bssid[6], const uint8_t sta_mac[6], uint16_t seq);
+int qca6390_build_assoc_req(uint8_t *buf, size_t cap, size_t *out_len,
+                            const uint8_t bssid[6], const uint8_t sta_mac[6],
+                            const uint8_t *ssid, size_t ssid_len,
+                            const uint8_t *rsn_ie, size_t rsn_ie_len, uint16_t seq);
 int qca6390_wmi_trigger_scan(struct qca6390_wifi *dev, uint32_t scan_id, uint32_t vdev_id);
+
+int qca6390_aes_unwrap(const uint8_t kek[16], const uint8_t *cipher, size_t cipher_len,
+                       uint8_t *plain, size_t plain_cap, size_t *out_plain_len);
 
 void qca6390_wpa2_derive_pmk(const char *passphrase, size_t pass_len,
                              const uint8_t *ssid, size_t ssid_len,
@@ -733,6 +933,7 @@ int qca6390_wmi_handle_event(struct qca6390_wifi *dev, const uint8_t *wmi_buf, s
                              struct qca6390_scan_cache *cache, int *scan_updated);
 
 int qca6390_dp_init(struct qca6390_wifi *dev);
+uint32_t qca6390_dp_tx_reclaim(struct qca6390_wifi *dev);
 int qca6390_dp_tx_submit(struct qca6390_wifi *dev, const uint8_t *eth_frame, size_t len, uint8_t vdev_id);
 int qca6390_dp_rx_poll(struct qca6390_wifi *dev, uint8_t *out_frame, size_t cap, size_t *out_len);
 int qca6390_dp_dispatch_rx(struct qca6390_wifi *dev, const uint8_t *eth_frame, size_t len,

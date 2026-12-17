@@ -256,11 +256,14 @@ void *gScanCbCtx = nullptr;
 typedef void (*enuma_wifi_assoc_cb_t)(void *ctx, const struct enuma_wifi_assoc_req *req);
 typedef void (*enuma_wifi_disassoc_cb_t)(void *ctx);
 typedef int  (*enuma_wifi_tx_cb_t)(void *ctx, const uint8_t *frame, size_t len);
+typedef void (*enuma_wifi_power_cb_t)(void *ctx, int on);
 enuma_wifi_assoc_cb_t gAssocCb = nullptr;
 enuma_wifi_disassoc_cb_t gDisassocCb = nullptr;
 void *gAssocCbCtx = nullptr;
 enuma_wifi_tx_cb_t gTxCb = nullptr;
 void *gTxCbCtx = nullptr;
+enuma_wifi_power_cb_t gPowerCb = nullptr;
+void *gPowerCbCtx = nullptr;
 IOLock *gStateLock = nullptr;
 IOLock *gTxLock = nullptr;
 uint8_t gTxLinear[1536] = {};
@@ -1232,8 +1235,25 @@ extern "C" void enuma_wifi_net_set_power(int on)
 {
     gPower = (on != 0);
     enuma_wifi_net_diag[1] = gPower ? 1u : 0u;
-    if (!gPower && gLink) {
-        enuma_wifi_net_link(0, -100, 0u);
+    if (!gPower) {
+        if (gLink) {
+            enuma_wifi_net_link(0, -100, 0u);
+        }
+        state_lock();
+        gState = APPLE80211_S_INIT;
+        gScanResultCount = 0u;
+        gScanResultCursor = 0u;
+        update_state_diag();
+        state_unlock();
+    } else {
+        state_lock();
+        update_state_diag();
+        state_unlock();
+    }
+    enuma_wifi_power_cb_t cb = gPowerCb;
+    void *ctx = gPowerCbCtx;
+    if (cb) {
+        cb(ctx, gPower ? 1 : 0);
     }
 }
 
@@ -1248,6 +1268,7 @@ extern "C" void enuma_wifi_net_link(int up, int32_t rssi, uint32_t rate_mbps)
     if (gLink && rate_mbps > 0u) {
         ifnet_set_baudrate(gIf, static_cast<uint64_t>(rate_mbps) * 1000000ULL);
     }
+    ifnet_set_link_quality(gIf, gLink ? IFNET_LQM_THRESH_GOOD : IFNET_LQM_THRESH_OFF);
     publish_link_properties();
     post_link(gLink);
 }
@@ -1317,6 +1338,12 @@ extern "C" void enuma_wifi_net_set_tx_cb(
 {
     gTxCb = tx_cb;
     gTxCbCtx = ctx;
+}
+
+extern "C" void enuma_wifi_net_set_power_cb(void (*cb)(void *ctx, int on), void *ctx)
+{
+    gPowerCb = cb;
+    gPowerCbCtx = ctx;
 }
 
 extern "C" void enuma_wifi_net_update_scan_results(const struct qca6390_bss_entry *entries, uint32_t count)

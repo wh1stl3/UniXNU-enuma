@@ -35,6 +35,7 @@ void enuma_wifi_net_set_scan_cb(void (*cb)(void *ctx), void *ctx);
 void enuma_wifi_net_set_assoc_cb(void (*assoc_cb)(void *ctx, const struct enuma_wifi_assoc_req *req),
                                  void (*disassoc_cb)(void *ctx), void *ctx);
 void enuma_wifi_net_set_tx_cb(int (*tx_cb)(void *ctx, const uint8_t *frame, size_t len), void *ctx);
+void enuma_wifi_net_set_power_cb(void (*cb)(void *ctx, int on), void *ctx);
 void enuma_wifi_net_update_scan_results(const struct qca6390_bss_entry *entries, uint32_t count);
 
 #ifdef __cplusplus

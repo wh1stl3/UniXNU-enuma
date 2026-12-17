@@ -189,8 +189,16 @@ void qca6390_wifi_deinit(struct qca6390_wifi *dev) {
     if (dev->ops && dev->ops->dma_free) {
         if (dev->dp.rx_pool.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->dp.rx_pool);
         if (dev->dp.tx_pool.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->dp.tx_pool);
+        if (dev->dp.wbm_link_pool.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->dp.wbm_link_pool);
+        if (dev->dp.reo_status_ring.ring.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->dp.reo_status_ring.ring);
+        if (dev->dp.reo_cmd_ring.ring.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->dp.reo_cmd_ring.ring);
+        if (dev->dp.sw2wbm_rel_ring.ring.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->dp.sw2wbm_rel_ring.ring);
+        if (dev->dp.wbm_idle_ring.ring.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->dp.wbm_idle_ring.ring);
+        if (dev->dp.rxdma_refill_ring.ring.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->dp.rxdma_refill_ring.ring);
         if (dev->dp.rx_ring.ring.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->dp.rx_ring.ring);
+        if (dev->dp.tx_comp_ring.ring.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->dp.tx_comp_ring.ring);
         if (dev->dp.tx_ring.ring.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->dp.tx_ring.ring);
+        if (dev->dp.shadow_mem.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->dp.shadow_mem);
         for (uint32_t i = 0u; i < QCA6390_IPCR_RX_BUF_COUNT; ++i) {
             if (dev->ipcr_rx_bufs[i].cpu) dev->ops->dma_free(dev->ops->ctx, &dev->ipcr_rx_bufs[i]);
         }
@@ -198,8 +206,11 @@ void qca6390_wifi_deinit(struct qca6390_wifi *dev) {
             if (dev->qmi_mem_bufs[i].cpu) dev->ops->dma_free(dev->ops->ctx, &dev->qmi_mem_bufs[i]);
         }
         if (dev->ipcr_tx_pkt.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->ipcr_tx_pkt);
+        if (dev->mgmt_tx_buf.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->mgmt_tx_buf);
+        if (dev->htt_tx_buf.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->htt_tx_buf);
         if (dev->htc_tx_buf.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->htc_tx_buf);
         if (dev->wmi_tx_buf.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->wmi_tx_buf);
+        ce_free_pipe(dev, &dev->ce_htt_tx);
         ce_free_pipe(dev, &dev->ce_wmi_rx);
         ce_free_pipe(dev, &dev->ce_wmi_tx);
         ce_free_pipe(dev, &dev->ce_htc_rx);
@@ -227,12 +238,20 @@ void qca6390_wifi_deinit(struct qca6390_wifi *dev) {
     memset(&dev->ipcr_tx_pkt, 0, sizeof(dev->ipcr_tx_pkt));
     memset(&dev->htc_tx_buf, 0, sizeof(dev->htc_tx_buf));
     memset(&dev->wmi_tx_buf, 0, sizeof(dev->wmi_tx_buf));
+    memset(&dev->htt_tx_buf, 0, sizeof(dev->htt_tx_buf));
+    memset(&dev->mgmt_tx_buf, 0, sizeof(dev->mgmt_tx_buf));
     memset(&dev->ce_htc_tx, 0, sizeof(dev->ce_htc_tx));
     memset(&dev->ce_htc_rx, 0, sizeof(dev->ce_htc_rx));
     memset(&dev->ce_wmi_rx, 0, sizeof(dev->ce_wmi_rx));
     memset(&dev->ce_wmi_tx, 0, sizeof(dev->ce_wmi_tx));
+    memset(&dev->ce_htt_tx, 0, sizeof(dev->ce_htt_tx));
     memset(&dev->ce_shadow_mem, 0, sizeof(dev->ce_shadow_mem));
     memset(&dev->htc, 0, sizeof(dev->htc));
+    memset(dev->wmi_tx_q, 0, sizeof(dev->wmi_tx_q));
+    dev->wmi_tx_q_head = 0u;
+    dev->wmi_tx_q_tail = 0u;
+    dev->wmi_tx_q_count = 0u;
+    memset(&dev->mlme, 0, sizeof(dev->mlme));
     memset(&dev->bhie_vec_buf, 0, sizeof(dev->bhie_vec_buf));
     memset(&dev->fw_buf, 0, sizeof(dev->fw_buf));
     memset(&dev->ipcr_rx_ring, 0, sizeof(dev->ipcr_rx_ring));
@@ -243,7 +262,10 @@ void qca6390_wifi_deinit(struct qca6390_wifi *dev) {
     dev->ipcr_rx_posted = 0u;
     dev->ce_hw_ready = 0u;
     dev->wmi_ready = 0u;
+    dev->wmi_svc_ext_rx = 0u;
+    dev->htc_tx_seq = 0u;
     dev->wmi_evt_count = 0u;
+    dev->last_wmi_evt_id = 0u;
     dev->wmi_scan_evt_count = 0u;
     dev->initialized = 0;
     dev->ipcr_ready = 0;
@@ -1565,10 +1587,12 @@ int qca6390_wlfw_step_rx(struct qca6390_wifi *dev, const uint8_t *pkt, size_t pk
 static void ce_srng_hw_init_src(struct qca6390_wifi *dev, uint32_t r0_base, uint32_t r2_base,
                                 uint32_t ring_id, uint64_t ring_iova, uint32_t nentries,
                                 uint32_t entry_words, uint64_t tp_shadow_iova) {
+    (void)ring_id;
     uint32_t ring_size_words = nentries * entry_words;
     uint32_t base_msb = ((uint32_t)(ring_iova >> 32) & 0xFFu) |
                         ((ring_size_words & 0xFFFFFu) << 8);
-    uint32_t id_val = (entry_words & 0xFFu) | ((ring_id & 0xFFu) << 8);
+    // Matches mainline Linux ath11k/hal.c:385 (`FIELD_PREP(HAL_REO1_RING_ID_ENTRY_SIZE, srng->entry_size)`).
+    uint32_t id_val = (entry_words & 0xFFu);
 
     // Disable ring before reprogramming R0 registers (matches ath11k_hal_srng_src_hw_init).
     qca6390_bar0_remap_write32(dev, r0_base + HAL_SRNG_REG_MISC, 0u);
@@ -1642,10 +1666,11 @@ static int ce_init_tx_pipe_hw(struct qca6390_wifi *dev, struct qca6390_ce_pipe *
 
     pipe->r0_base = r0_base;
     pipe->entry_words = (uint32_t)(sizeof(struct ath11k_ce_srng_src_desc) / sizeof(uint32_t));
-    pipe->tp_shadow_cpu = &((volatile uint32_t *)dev->ce_shadow_mem.cpu)[shadow_slot];
-    pipe->tp_shadow_iova = dev->ce_shadow_mem.iova + (uint64_t)shadow_slot * sizeof(uint32_t);
+    uint32_t slot_u32 = shadow_slot * QCA6390_CE_SHADOW_STRIDE_U32;
+    pipe->tp_shadow_cpu = &((volatile uint32_t *)dev->ce_shadow_mem.cpu)[slot_u32];
+    pipe->tp_shadow_iova = dev->ce_shadow_mem.iova + (uint64_t)slot_u32 * sizeof(uint32_t);
     *pipe->tp_shadow_cpu = 0u;
-    dma_clean_inval((const void *)pipe->tp_shadow_cpu, sizeof(uint32_t));
+    dma_clean_inval((const void *)pipe->tp_shadow_cpu, 64u);
 
     ce_srng_hw_init_src(dev, r0_base, r2_base, pipe_id, pipe->ring.iova,
                         nentries, pipe->entry_words, pipe->tp_shadow_iova);
@@ -1688,18 +1713,21 @@ static int ce_init_rx_pipe_hw(struct qca6390_wifi *dev, struct qca6390_ce_pipe *
     pipe->hp_reg_off = dst_r2 + 0x00u;
     pipe->tp_reg_off = dst_r2 + 0x04u;
     pipe->entry_words = (uint32_t)(sizeof(struct hal_ce_srng_dest_desc) / sizeof(uint32_t));
-    pipe->tp_shadow_cpu = &((volatile uint32_t *)dev->ce_shadow_mem.cpu)[dst_shadow_slot];
-    pipe->tp_shadow_iova = dev->ce_shadow_mem.iova + (uint64_t)dst_shadow_slot * sizeof(uint32_t);
+    uint32_t dst_slot_u32 = dst_shadow_slot * QCA6390_CE_SHADOW_STRIDE_U32;
+    pipe->tp_shadow_cpu = &((volatile uint32_t *)dev->ce_shadow_mem.cpu)[dst_slot_u32];
+    pipe->tp_shadow_iova = dev->ce_shadow_mem.iova + (uint64_t)dst_slot_u32 * sizeof(uint32_t);
     *pipe->tp_shadow_cpu = 0u;
+    dma_clean_inval((const void *)pipe->tp_shadow_cpu, 64u);
 
     pipe->status_r0_base = st_r0;
     pipe->status_hp_reg_off = st_r2 + 0x00u;
     pipe->status_tp_reg_off = st_r2 + 0x04u;
     pipe->status_entry_words = (uint32_t)(sizeof(struct hal_ce_srng_dst_status_desc) / sizeof(uint32_t));
-    pipe->status_hp_shadow_cpu = &((volatile uint32_t *)dev->ce_shadow_mem.cpu)[status_shadow_slot];
-    pipe->status_hp_shadow_iova = dev->ce_shadow_mem.iova + (uint64_t)status_shadow_slot * sizeof(uint32_t);
+    uint32_t st_slot_u32 = status_shadow_slot * QCA6390_CE_SHADOW_STRIDE_U32;
+    pipe->status_hp_shadow_cpu = &((volatile uint32_t *)dev->ce_shadow_mem.cpu)[st_slot_u32];
+    pipe->status_hp_shadow_iova = dev->ce_shadow_mem.iova + (uint64_t)st_slot_u32 * sizeof(uint32_t);
     *pipe->status_hp_shadow_cpu = 0u;
-    dma_clean_inval((const void *)dev->ce_shadow_mem.cpu, 64u);
+    dma_clean_inval((const void *)pipe->status_hp_shadow_cpu, 64u);
 
     pipe->rx_buf_count = QCA6390_CE_RX_BUF_COUNT;
     pipe->rx_buf_size = QCA6390_CE_RX_BUF_SIZE;
@@ -1740,6 +1768,11 @@ int qca6390_ce_setup_pipes(struct qca6390_wifi *dev) {
         dma_zero(dev->ce_shadow_mem.cpu, 4096u);
     }
 
+    // Assert PCIE_SOC_WAKE_PCIE_LOCAL_REG (0x3004) so QCA6390 stays awake for CE SRNG setup
+    // (matches mainline Linux ath11k_pci_force_wake).
+    bar0_wr32(dev, 0x3004u, 1u);
+    delay_ms(dev, 5u);
+
     // CE0: host->target HTC control (SRC)
     rc = ce_init_tx_pipe_hw(dev, &dev->ce_htc_tx, QCA6390_CE_HTC_TX_PIPE,
                             QCA6390_CE_SRC_RING_NELEM, 0u);
@@ -1760,6 +1793,11 @@ int qca6390_ce_setup_pipes(struct qca6390_wifi *dev) {
                             QCA6390_CE_SRC_RING_NELEM, 5u);
     if (rc != QCA6390_OK) return rc;
 
+    // CE4: host->target HTT TX (SRC)
+    rc = ce_init_tx_pipe_hw(dev, &dev->ce_htt_tx, QCA6390_CE_HTT_TX_PIPE,
+                            QCA6390_CE_SRC_RING_NELEM, 6u);
+    if (rc != QCA6390_OK) return rc;
+
     if (!dev->htc_tx_buf.cpu) {
         rc = dev->ops->dma_alloc(dev->ops->ctx, 4096u, &dev->htc_tx_buf);
         if (rc != 0 || !dev->htc_tx_buf.cpu) return QCA6390_ERR_NOMEM;
@@ -1770,6 +1808,16 @@ int qca6390_ce_setup_pipes(struct qca6390_wifi *dev) {
         rc = dev->ops->dma_alloc(dev->ops->ctx, wmi_pool, &dev->wmi_tx_buf);
         if (rc != 0 || !dev->wmi_tx_buf.cpu) return QCA6390_ERR_NOMEM;
         dma_zero(dev->wmi_tx_buf.cpu, wmi_pool);
+    }
+    if (!dev->htt_tx_buf.cpu) {
+        rc = dev->ops->dma_alloc(dev->ops->ctx, 4096u, &dev->htt_tx_buf);
+        if (rc != 0 || !dev->htt_tx_buf.cpu) return QCA6390_ERR_NOMEM;
+        dma_zero(dev->htt_tx_buf.cpu, 4096u);
+    }
+    if (!dev->mgmt_tx_buf.cpu) {
+        rc = dev->ops->dma_alloc(dev->ops->ctx, 4096u, &dev->mgmt_tx_buf);
+        if (rc != 0 || !dev->mgmt_tx_buf.cpu) return QCA6390_ERR_NOMEM;
+        dma_zero(dev->mgmt_tx_buf.cpu, 4096u);
     }
 
     dev->ce_hw_ready = 1u;
@@ -1809,6 +1857,10 @@ int qca6390_ce_send(struct qca6390_wifi *dev, struct qca6390_ce_pipe *pipe,
 
     pipe->hp = next_hp;
     dma_wmb();
+    // Keep QCA6390 SOC awake before ringing CE SRC HP doorbell (matches ath11k_pci_force_wake).
+    if (pipe->entry_words != 0u) {
+        bar0_wr32(dev, 0x3004u, 1u);
+    }
     uint32_t hp_hw = (pipe->entry_words != 0u) ? (pipe->hp * pipe->entry_words) : pipe->hp;
     qca6390_bar0_remap_write32(dev, pipe->hp_reg_off, hp_hw);
     return QCA6390_OK;
@@ -1846,6 +1898,10 @@ int qca6390_ce_recv_submit(struct qca6390_wifi *dev, struct qca6390_ce_pipe *pip
 
     pipe->hp = next_hp;
     dma_wmb();
+    // Keep QCA6390 SOC awake before ringing CE SRC HP doorbell (matches ath11k_pci_force_wake).
+    if (pipe->entry_words != 0u) {
+        bar0_wr32(dev, 0x3004u, 1u);
+    }
     uint32_t hp_hw = (pipe->entry_words != 0u) ? (pipe->hp * pipe->entry_words) : pipe->hp;
     qca6390_bar0_remap_write32(dev, pipe->hp_reg_off, hp_hw);
     return QCA6390_OK;
@@ -1945,8 +2001,15 @@ int qca6390_htc_parse_connect_resp(struct qca6390_htc_state *htc, uint16_t servi
     uint16_t max_msg = get_le16(buf + 14u);
     if (svc != service_id || status != 0u) return QCA6390_ERR_IO;
 
-    if (service_id == HTC_SVC_WMI_CONTROL) htc->wmi_eid = eid;
-    if (service_id == HTC_SVC_HTT_DATA_MSG) htc->htt_eid = eid;
+    if (service_id == HTC_SVC_WMI_CONTROL) {
+        htc->wmi_eid = eid;
+        htc->wmi_connected = 1u;
+        htc->wmi_tx_credits = (htc->target_credits >= 2u) ? 2u : 1u;
+    }
+    if (service_id == HTC_SVC_HTT_DATA_MSG) {
+        htc->htt_eid = eid;
+        htc->htt_connected = 1u;
+    }
     htc->max_msg_size = max_msg;
     if (htc->stage < 3u) htc->stage = 3u;
     return QCA6390_OK;
@@ -1954,13 +2017,11 @@ int qca6390_htc_parse_connect_resp(struct qca6390_htc_state *htc, uint16_t servi
 
 int qca6390_htc_encode_setup_complete(uint8_t *buf, size_t cap, size_t *out_len) {
     if (!buf || !out_len || cap < 16u) return QCA6390_ERR_PARAM;
+    // Linux ath11k/htc.c:780-788: flags=0 (credit_flow=true on QCA6390), max_msgs_per_bundled_recv=0.
     size_t total = (cap >= 20u) ? 20u : 16u;
     memset(buf, 0, total);
     put_le16(buf + 2u, (uint16_t)(total - 8u));
     put_le16(buf + 8u, HTC_MSG_SETUP_COMPLETE_EX_ID);
-    if (total >= 20u) {
-        buf[16] = 1u; // max_msgs_per_bundled_recv
-    }
     *out_len = total;
     return QCA6390_OK;
 }
@@ -1976,6 +2037,136 @@ static int htc_send_ctrl_msg(struct qca6390_wifi *dev, const uint8_t *msg, size_
                            (uint16_t)msg_len, 0u);
 }
 
+static int htc_send_wmi_now(struct qca6390_wifi *dev, const uint8_t *wmi_cmd, size_t wmi_len) {
+    if (!dev || !wmi_cmd || wmi_len == 0u || wmi_len > (QCA6390_CE_TX_SLOT_SIZE - 8u)) {
+        return QCA6390_ERR_PARAM;
+    }
+    if (!dev->htc.ready || !dev->ce_wmi_tx.ring.cpu) return QCA6390_ERR_IO;
+
+    size_t slot_sz = (dev->ce_wmi_tx.entry_words != 0u) ? QCA6390_CE_TX_SLOT_SIZE : 256u;
+    if (!dev->wmi_tx_buf.cpu) {
+        if (!dev->ops || !dev->ops->dma_alloc) return QCA6390_ERR_PARAM;
+        size_t alloc_sz = (dev->ce_wmi_tx.entry_words != 0u)
+                              ? ((size_t)QCA6390_CE_SRC_RING_NELEM * slot_sz)
+                              : slot_sz;
+        int rc = dev->ops->dma_alloc(dev->ops->ctx, alloc_sz, &dev->wmi_tx_buf);
+        if (rc != 0 || !dev->wmi_tx_buf.cpu) return QCA6390_ERR_NOMEM;
+    }
+
+    uint8_t pkt[QCA6390_CE_TX_SLOT_SIZE];
+    memset(pkt, 0, 8u + wmi_len);
+    pkt[0] = dev->htc.wmi_eid;
+    pkt[1] = (dev->ce_wmi_tx.entry_words != 0u) ? HTC_FLAG_NEED_CREDIT_UPDATE : 0u;
+    put_le16(pkt + 2u, (uint16_t)wmi_len);
+    pkt[5] = dev->htc_tx_seq++;
+    memcpy(pkt + 8u, wmi_cmd, wmi_len);
+
+    size_t total_len = 8u + wmi_len;
+    size_t slot_off = 0u;
+    if (dev->ce_wmi_tx.nentries > 0u &&
+        dev->wmi_tx_buf.size >= (size_t)dev->ce_wmi_tx.nentries * slot_sz) {
+        slot_off = (size_t)(dev->ce_wmi_tx.hp & (dev->ce_wmi_tx.nentries - 1u)) * slot_sz;
+    }
+    dma_copy_to((uint8_t *)dev->wmi_tx_buf.cpu + slot_off, pkt, total_len);
+    int rc = qca6390_ce_send(dev, &dev->ce_wmi_tx, dev->wmi_tx_buf.iova + slot_off,
+                             (uint16_t)total_len, dev->htc.wmi_eid);
+    if (rc == QCA6390_OK && dev->ce_wmi_tx.entry_words != 0u && dev->htc.wmi_tx_credits > 0u) {
+        dev->htc.wmi_tx_credits--;
+    }
+    return rc;
+}
+
+int qca6390_htc_drain_wmi_tx(struct qca6390_wifi *dev) {
+    if (!dev || !dev->htc.ready) return QCA6390_ERR_PARAM;
+    int sent = 0;
+    while (dev->wmi_tx_q_count > 0u &&
+           (dev->ce_wmi_tx.entry_words == 0u || dev->htc.wmi_tx_credits > 0u)) {
+        struct qca6390_wmi_tx_slot *slot = &dev->wmi_tx_q[dev->wmi_tx_q_head];
+        int rc = htc_send_wmi_now(dev, slot->data, slot->len);
+        if (rc != QCA6390_OK) return rc;
+        dev->wmi_tx_q_head = (uint8_t)((dev->wmi_tx_q_head + 1u) % QCA6390_WMI_TX_QUEUE_DEPTH);
+        dev->wmi_tx_q_count--;
+        sent++;
+    }
+    return sent;
+}
+
+int qca6390_htc_send_wmi(struct qca6390_wifi *dev, const uint8_t *wmi_cmd, size_t wmi_len) {
+    if (!dev || !wmi_cmd || wmi_len == 0u || wmi_len > (QCA6390_CE_TX_SLOT_SIZE - 8u)) {
+        return QCA6390_ERR_PARAM;
+    }
+    if (!dev->htc.ready || !dev->ce_wmi_tx.ring.cpu) return QCA6390_ERR_IO;
+
+    // On real HW (entry_words != 0), enforce strict HTC credit flow so CE3 never exhausts target RX buffers.
+    if (dev->ce_wmi_tx.entry_words != 0u && (dev->htc.wmi_tx_credits == 0u || dev->wmi_tx_q_count > 0u)) {
+        if (dev->wmi_tx_q_count >= QCA6390_WMI_TX_QUEUE_DEPTH) {
+            return QCA6390_ERR_NOMEM;
+        }
+        struct qca6390_wmi_tx_slot *slot = &dev->wmi_tx_q[dev->wmi_tx_q_tail];
+        slot->len = (uint16_t)wmi_len;
+        memcpy(slot->data, wmi_cmd, wmi_len);
+        dev->wmi_tx_q_tail = (uint8_t)((dev->wmi_tx_q_tail + 1u) % QCA6390_WMI_TX_QUEUE_DEPTH);
+        dev->wmi_tx_q_count++;
+        if (dev->htc.wmi_tx_credits > 0u) {
+            (void)qca6390_htc_drain_wmi_tx(dev);
+        }
+        return QCA6390_OK;
+    }
+    return htc_send_wmi_now(dev, wmi_cmd, wmi_len);
+}
+
+int qca6390_htc_process_rx(struct qca6390_wifi *dev, const uint8_t *buf, size_t len,
+                           uint8_t *out_eid, const uint8_t **out_payload, size_t *out_payload_len) {
+    if (!dev || !buf || len < 8u || !out_eid || !out_payload || !out_payload_len) {
+        return QCA6390_ERR_PARAM;
+    }
+    uint8_t eid = buf[0];
+    uint8_t flags = buf[1];
+    uint16_t payload_len = get_le16(buf + 2u);
+    if ((size_t)payload_len > len - 8u) return QCA6390_ERR_PROTO;
+
+    if ((flags & HTC_FLAG_TRAILER_PRESENT) != 0u) {
+        uint8_t trailer_len = buf[4];
+        if (trailer_len > payload_len) return QCA6390_ERR_PROTO;
+        const uint8_t *tr = buf + 8u + (payload_len - trailer_len);
+        size_t pos = 0u;
+        int credits_added = 0;
+        while (pos + 2u <= (size_t)trailer_len) {
+            uint8_t rec_id = tr[pos];
+            uint8_t rec_len = tr[pos + 1u];
+            pos += 2u;
+            if ((size_t)rec_len > (size_t)trailer_len - pos) break;
+            if (rec_id == HTC_RECORD_CREDITS) {
+                size_t rpos = 0u;
+                while (rpos + 4u <= (size_t)rec_len) {
+                    uint8_t rec_eid = tr[pos + rpos];
+                    uint8_t credits = tr[pos + rpos + 1u];
+                    if (rec_eid == dev->htc.wmi_eid && credits > 0u) {
+                        dev->htc.wmi_tx_credits = (uint16_t)(dev->htc.wmi_tx_credits + credits);
+                        credits_added = 1;
+                    }
+                    rpos += 4u;
+                }
+            }
+            pos += rec_len;
+        }
+        payload_len = (uint16_t)(payload_len - trailer_len);
+        if (credits_added && dev->htc.ready && dev->wmi_tx_q_count > 0u) {
+            (void)qca6390_htc_drain_wmi_tx(dev);
+        }
+    }
+
+    *out_eid = eid;
+    if (payload_len == 0u) {
+        *out_payload = NULL;
+        *out_payload_len = 0u;
+        return QCA6390_OK;
+    }
+    *out_payload = buf + 8u;
+    *out_payload_len = (size_t)payload_len;
+    return QCA6390_OK;
+}
+
 int qca6390_htc_step_rx(struct qca6390_wifi *dev, const uint8_t *buf, size_t len) {
     int rc = validate_dev(dev);
     if (rc != QCA6390_OK || !buf || len < 16u) return QCA6390_ERR_PARAM;
@@ -1988,22 +2179,95 @@ int qca6390_htc_step_rx(struct qca6390_wifi *dev, const uint8_t *buf, size_t len
         size_t conn_len = 0u;
         rc = qca6390_htc_encode_connect_svc(HTC_SVC_WMI_CONTROL, conn, sizeof(conn), &conn_len);
         if (rc != QCA6390_OK) return rc;
+        // Allocate up to 2 credits for WMI_CONTROL (matching Wave 21 live-verified CE3 RX pool).
+        uint8_t tx_alloc = (dev->htc.target_credits >= 2u) ? 2u : 1u;
+        uint16_t conn_flags = (uint16_t)((uint16_t)tx_alloc << 8);
+        put_le16(conn + 12u, conn_flags);
         return htc_send_ctrl_msg(dev, conn, conn_len);
     }
     if (msg_id == HTC_MSG_CONNECT_SERVICE_RESP_ID) {
-        rc = qca6390_htc_parse_connect_resp(&dev->htc, HTC_SVC_WMI_CONTROL, buf, len);
-        if (rc != QCA6390_OK) return rc;
-        uint8_t done[32];
-        size_t done_len = 0u;
-        rc = qca6390_htc_encode_setup_complete(done, sizeof(done), &done_len);
-        if (rc != QCA6390_OK) return rc;
-        rc = htc_send_ctrl_msg(dev, done, done_len);
-        if (rc != QCA6390_OK) return rc;
-        dev->htc.stage = 4u;
-        dev->htc.ready = 1;
-        return QCA6390_OK;
+        uint16_t svc = get_le16(buf + 10u);
+        if (svc == HTC_SVC_WMI_CONTROL) {
+            rc = qca6390_htc_parse_connect_resp(&dev->htc, HTC_SVC_WMI_CONTROL, buf, len);
+            if (rc != QCA6390_OK) return rc;
+            // Connect HTC_SVC_HTT_DATA_MSG (0x0300) with DISABLE_CREDIT_FLOW_CTRL (0x08), tx_alloc=0
+            // BEFORE sending HTC_MSG_SETUP_COMPLETE_EX_ID.
+            uint8_t conn_htt[32];
+            size_t conn_htt_len = 0u;
+            rc = qca6390_htc_encode_connect_svc(HTC_SVC_HTT_DATA_MSG, conn_htt, sizeof(conn_htt), &conn_htt_len);
+            if (rc != QCA6390_OK) return rc;
+            put_le16(conn_htt + 12u, HTC_CONN_FLAG_DISABLE_CREDIT);
+            return htc_send_ctrl_msg(dev, conn_htt, conn_htt_len);
+        }
+        if (svc == HTC_SVC_HTT_DATA_MSG) {
+            rc = qca6390_htc_parse_connect_resp(&dev->htc, HTC_SVC_HTT_DATA_MSG, buf, len);
+            if (rc != QCA6390_OK) return rc;
+            uint8_t done[32];
+            size_t done_len = 0u;
+            rc = qca6390_htc_encode_setup_complete(done, sizeof(done), &done_len);
+            if (rc != QCA6390_OK) return rc;
+            rc = htc_send_ctrl_msg(dev, done, done_len);
+            if (rc != QCA6390_OK) return rc;
+            dev->htc.stage = 4u;
+            dev->htc.ready = 1;
+            return QCA6390_OK;
+        }
+        return QCA6390_ERR_PROTO;
     }
     return QCA6390_ERR_PROTO;
+}
+
+static int htt_send_msg(struct qca6390_wifi *dev, const uint8_t *payload, size_t payload_len) {
+    if (!dev || !payload || payload_len == 0u || payload_len > 120u) return QCA6390_ERR_PARAM;
+    if (!dev->htc.ready || !dev->ce_htt_tx.ring.cpu || !dev->htt_tx_buf.cpu || dev->htc.htt_eid == 0u) {
+        return QCA6390_ERR_IO;
+    }
+    uint8_t pkt[128];
+    memset(pkt, 0, 8u + payload_len);
+    pkt[0] = dev->htc.htt_eid;
+    pkt[1] = 0u; // HTT has DISABLE_CREDIT_FLOW_CTRL
+    put_le16(pkt + 2u, (uint16_t)payload_len);
+    pkt[5] = dev->htc_tx_seq++;
+    memcpy(pkt + 8u, payload, payload_len);
+
+    size_t total_len = 8u + payload_len;
+    size_t slot = (size_t)(dev->ce_htt_tx.hp & (dev->ce_htt_tx.nentries - 1u));
+    size_t slot_off = (slot * 128u + total_len <= dev->htt_tx_buf.size) ? (slot * 128u) : 0u;
+    dma_copy_to((uint8_t *)dev->htt_tx_buf.cpu + slot_off, pkt, total_len);
+    return qca6390_ce_send(dev, &dev->ce_htt_tx, dev->htt_tx_buf.iova + slot_off,
+                           (uint16_t)total_len, dev->htc.htt_eid);
+}
+
+int qca6390_htt_send_ver_req(struct qca6390_wifi *dev) {
+    uint8_t msg[4];
+    put_le32(msg, HTT_H2T_MSG_TYPE_VERSION_REQ);
+    return htt_send_msg(dev, msg, sizeof(msg));
+}
+
+int qca6390_htt_send_sring_setup(struct qca6390_wifi *dev, uint8_t pdev_id,
+                                 uint8_t ring_type, uint8_t ring_id,
+                                 uint64_t ring_iova, uint32_t nentries,
+                                 uint32_t entry_words, uint64_t hp_iova, uint64_t tp_iova) {
+    // Matches Linux 6.18.54 ath11k_dp_tx_htt_srng_setup (dp_tx.c:880-980, struct htt_srng_setup_cmd = 52B).
+    uint8_t msg[52];
+    memset(msg, 0, sizeof(msg));
+    uint32_t info0 = (HTT_H2T_MSG_TYPE_SRING_SETUP & 0xFFu) |
+                     (((uint32_t)pdev_id & 0xFFu) << 8) |
+                     (((uint32_t)ring_id & 0xFFu) << 16) |
+                     (((uint32_t)ring_type & 0xFFu) << 24);
+    uint32_t ring_size_words = nentries * entry_words;
+    uint32_t info1 = (ring_size_words & 0xFFFFu) |
+                     ((entry_words & 0xFFu) << 16) |
+                     ((ring_type == HTT_SW_TO_HW_RING) ? (1u << 25) : 0u); // RING_LOOP_CNT_DIS
+    put_le32(msg + 0u,  info0);
+    put_le32(msg + 4u,  (uint32_t)(ring_iova & 0xFFFFFFFFu));
+    put_le32(msg + 8u,  (uint32_t)(ring_iova >> 32));
+    put_le32(msg + 12u, info1);
+    put_le32(msg + 16u, (uint32_t)(hp_iova & 0xFFFFFFFFu));
+    put_le32(msg + 20u, (uint32_t)(hp_iova >> 32));
+    put_le32(msg + 24u, (uint32_t)(tp_iova & 0xFFFFFFFFu));
+    put_le32(msg + 28u, (uint32_t)(tp_iova >> 32));
+    return htt_send_msg(dev, msg, sizeof(msg));
 }
 
 int qca6390_htc_handshake(struct qca6390_wifi *dev, unsigned max_polls) {
@@ -2055,7 +2319,7 @@ int qca6390_wmi_tlv_encode_init(uint8_t *buf, size_t cap, size_t *out_len, uint3
     // WMITLV_TAG_STRUCT_RESOURCE_CONFIG (288B payload, ath11k_init_wmi_config_qca6390() defaults)
     wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_STRUCT_RESOURCE_CONFIG, 288u);
     pos += 4u;
-    put_le32(buf + pos + 0u,   16u);    // num_vdevs
+    put_le32(buf + pos + 0u,   3u);     // num_vdevs (core.c:267: 2 + 1)
     put_le32(buf + pos + 4u,   16u);    // num_peers
     put_le32(buf + pos + 8u,   3u);     // num_offload_peers
     put_le32(buf + pos + 12u,  3u);     // num_offload_reorder_buffs
@@ -2068,11 +2332,12 @@ int qca6390_wmi_tlv_encode_init(uint8_t *buf, size_t cap, size_t *out_len, uint3
     put_le32(buf + pos + 40u,  40u);    // rx_timeout_pri[1]
     put_le32(buf + pos + 44u,  40u);    // rx_timeout_pri[2]
     put_le32(buf + pos + 48u,  100u);   // rx_timeout_pri[3]
-    put_le32(buf + pos + 52u,  1u);     // rx_decap_mode
+    put_le32(buf + pos + 52u,  2u);     // rx_decap_mode = TARGET_DECAP_MODE_ETH (2)
     put_le32(buf + pos + 56u,  4u);     // scan_max_pending_req
     put_le32(buf + pos + 60u,  3u);     // bmiss_offload_max_vdev
     put_le32(buf + pos + 64u,  3u);     // roam_offload_max_vdev
     put_le32(buf + pos + 68u,  32u);    // roam_offload_max_ap_profiles
+    put_le32(buf + pos + 84u,  1024u);  // tx_dbg_log_size
     put_le32(buf + pos + 108u, 2u);     // gtk_offload_max_vdev
     put_le32(buf + pos + 112u, 0x400u); // num_msdu_desc
     put_le32(buf + pos + 116u, 0xAu);   // max_frag_entries
@@ -2081,8 +2346,9 @@ int qca6390_wmi_tlv_encode_init(uint8_t *buf, size_t cap, size_t *out_len, uint3
     put_le32(buf + pos + 128u, 2u);     // beacon_tx_offload_max_vdev
     put_le32(buf + pos + 132u, 0x20u);  // num_multicast_filter_entries
     put_le32(buf + pos + 136u, 0x16u);  // num_wow_filters
-    put_le32(buf + pos + 168u, 0x20u);  // flag1 = BIT(5)
-    put_le32(buf + pos + 208u, 1u);     // use_pdev_id
+    put_le32(buf + pos + 172u, 0x20u);  // flag1 = WMI_RSRC_CFG_FLAG1_BSS_CHANNEL_INFO_64 (BIT(5))
+    put_le32(buf + pos + 212u, 1u);     // use_pdev_id
+    put_le32(buf + pos + 268u, WMI_RSRC_CFG_FLAG2_CALC_NEXT_DTIM_COUNT_SET); // flags2 (BIT(9))
     pos += 288u;
 
     // WMITLV_TAG_ARRAY_STRUC (0 host_mem_chunks)
@@ -2106,18 +2372,64 @@ int qca6390_wmi_encode_start_scan(uint8_t *buf, size_t cap, size_t *out_len,
     return QCA6390_OK;
 }
 
+static const uint32_t kDefaultScan2gFreqs[13] = {
+    2412u, 2417u, 2422u, 2427u, 2432u, 2437u, 2442u,
+    2447u, 2452u, 2457u, 2462u, 2467u, 2472u,
+};
+
+int qca6390_wmi_tlv_encode_scan_chan_list(uint8_t *buf, size_t cap, size_t *out_len,
+                                          uint32_t pdev_id) {
+    // Matches mainline Linux ath11k_wmi_send_scan_chan_list_cmd (ath11k/wmi.c:2555).
+    // WMI_CMD_HDR(4) + wmi_scan_chan_list_cmd(16) + ARRAY_STRUCT_HDR(4) + 13 * wmi_channel(28) = 388B.
+    const uint32_t nch = 13u;
+    const size_t arr_bytes = (size_t)nch * 28u;
+    const size_t total = 4u + 16u + 4u + arr_bytes;
+    if (!buf || !out_len || cap < total) return QCA6390_ERR_PARAM;
+    memset(buf, 0, total);
+    size_t pos = 0u;
+    put_le32(buf + pos, WMI_TLV_SCAN_CHAN_LIST_CMDID);
+    pos += 4u;
+
+    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_STRUCT_SCAN_CHAN_LIST_CMD, 12u);
+    pos += 4u;
+    put_le32(buf + pos + 0u, nch);     // num_scan_chans
+    put_le32(buf + pos + 4u, 0u);      // flags
+    put_le32(buf + pos + 8u, pdev_id); // pdev_id (0 on QCA6390 single_pdev_only)
+    pos += 12u;
+
+    // Linux ath11k wmi.c:2602 quirk: WMI_TAG_ARRAY_STRUCT len is (arr_bytes - TLV_HDR_SIZE)!
+    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_ARRAY_STRUC, (uint16_t)(arr_bytes - 4u));
+    pos += 4u;
+    for (uint32_t i = 0u; i < nch; ++i) {
+        wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_STRUCT_CHANNEL, 24u);
+        put_le32(buf + pos + 4u, kDefaultScan2gFreqs[i]);  // mhz
+        put_le32(buf + pos + 8u, kDefaultScan2gFreqs[i]);  // band_center_freq1
+        put_le32(buf + pos + 12u, 0u);                     // band_center_freq2
+        put_le32(buf + pos + 16u, 0x00000001u);            // info: MODE_11G (20MHz)
+        put_le32(buf + pos + 20u, (20u << 0) | (20u << 8) | (20u << 16)); // reg_info_1 (txpower)
+        put_le32(buf + pos + 24u, (20u << 8));             // reg_info_2 (max_reg_power=20dBm)
+        pos += 28u;
+    }
+    *out_len = pos;
+    return QCA6390_OK;
+}
+
 int qca6390_wmi_tlv_encode_start_scan(uint8_t *buf, size_t cap, size_t *out_len,
                                       uint32_t scan_id, uint32_t vdev_id, uint32_t freq_mhz) {
-    uint32_t num_chan = (freq_mhz != 0u) ? 1u : 0u;
+    uint32_t num_chan = (freq_mhz != 0u) ? 1u : 13u;
     size_t chan_bytes = (size_t)num_chan * 4u;
-    size_t total = 4u + (4u + 84u) + (4u + chan_bytes) + 4u + 4u + 4u;
+    // Linux ath11k/wmi.c:2144-2375:
+    // WMI_CMD_HDR(4) + wmi_start_scan_cmd(4+156) + chan_list(4+chan_bytes)
+    // + ssid_list(4+0, ARRAY_FIXED_STRUCT) + bssid_list(4+8, ARRAY_FIXED_STRUCT, broadcast FF..FF)
+    // + extra_ie(4+0, ARRAY_BYTE).
+    size_t total = 4u + (4u + 156u) + (4u + chan_bytes) + 4u + (4u + 8u) + 4u;
     if (!buf || !out_len || cap < total) return QCA6390_ERR_PARAM;
     memset(buf, 0, total);
     size_t pos = 0u;
     put_le32(buf + pos, WMI_TLV_START_SCAN_CMDID);
     pos += 4u;
 
-    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_STRUCT_START_SCAN_CMD, 84u);
+    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_STRUCT_START_SCAN_CMD, 156u);
     pos += 4u;
     put_le32(buf + pos + 0u, scan_id);
     put_le32(buf + pos + 4u, scan_id);     // scan_req_id
@@ -2129,22 +2441,41 @@ int qca6390_wmi_tlv_encode_start_scan(uint8_t *buf, size_t cap, size_t *out_len,
     put_le32(buf + pos + 28u, 50u);        // min_rest_time (ms)
     put_le32(buf + pos + 32u, 500u);       // max_rest_time (ms)
     put_le32(buf + pos + 48u, 20000u);     // max_scan_time (ms)
-    put_le32(buf + pos + 56u, 0x03u);      // scan_ctrl_flags (PASSIVE | ACTIVE)
+    put_le32(buf + pos + 52u, 5u);         // probe_delay (ms)
+    // WMI_SCAN_ADD_BCAST_PROBE_REQ | ADD_CCK_RATES | ADD_OFDM_RATES | CHAN_STAT_EVENT | FILTER_PROBE_REQ (0x3E)
+    put_le32(buf + pos + 56u, 0x1Eu | WMI_SCAN_FILTER_PROBE_REQ); // scan_ctrl_flags = 0x3E
     put_le32(buf + pos + 64u, num_chan);   // num_chan
+    put_le32(buf + pos + 68u, 1u);         // num_bssid = 1 (broadcast)
+    put_le32(buf + pos + 72u, 0u);         // num_ssids = 0
     put_le32(buf + pos + 80u, 2u);         // n_probes
-    pos += 84u;
+    put_le32(buf + pos + 140u, 0u);        // dwell_time_active_2g = 0 (use default)
+    pos += 156u;
 
     // Channel list TLV
     wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_ARRAY_UINT32, (uint16_t)chan_bytes);
     pos += 4u;
-    if (num_chan != 0u) {
+    if (freq_mhz != 0u) {
         put_le32(buf + pos, freq_mhz);
         pos += 4u;
+    } else {
+        for (uint32_t i = 0u; i < 13u; ++i) {
+            put_le32(buf + pos, kDefaultScan2gFreqs[i]);
+            pos += 4u;
+        }
     }
-    // Empty BSSID list, SSID list, IE data TLVs
-    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_ARRAY_STRUC, 0u); pos += 4u;
-    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_ARRAY_STRUC, 0u); pos += 4u;
-    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_ARRAY_BYTE, 0u);  pos += 4u;
+    // SSID list TLV: WMI_TAG_ARRAY_FIXED_STRUCT (0x0013), len=0
+    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_ARRAY_FIXED_STRUCT, 0u);
+    pos += 4u;
+    // BSSID list TLV: WMI_TAG_ARRAY_FIXED_STRUCT (0x0013), 1 x 8B broadcast wmi_mac_addr
+    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_ARRAY_FIXED_STRUCT, 8u);
+    pos += 4u;
+    memset(buf + pos, 0xFF, 6u);
+    buf[pos + 6u] = 0u;
+    buf[pos + 7u] = 0u;
+    pos += 8u;
+    // Extra IE TLV: WMI_TAG_ARRAY_BYTE (0x0011), len=0
+    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_ARRAY_BYTE, 0u);
+    pos += 4u;
 
     *out_len = pos;
     return QCA6390_OK;
@@ -2156,7 +2487,7 @@ int qca6390_wmi_encode_vdev_create(uint8_t *buf, size_t cap, size_t *out_len,
     memset(buf, 0, 28u);
     put_le32(buf + 0u, WMI_VDEV_CREATE_CMDID);
     put_le32(buf + 4u, vdev_id);
-    put_le32(buf + 8u, 1u); // WMI_VDEV_TYPE_STA
+    put_le32(buf + 8u, WMI_VDEV_TYPE_STA); // 2 = WMI_VDEV_TYPE_STA
     put_le32(buf + 12u, 0u); // vdev_subtype
     memcpy(buf + 16u, mac, 6u); // ath11k wmi_mac_addr (mac_addr31to0 + mac_addr47to32)
     put_le32(buf + 24u, 1u); // pdev_id
@@ -2166,25 +2497,41 @@ int qca6390_wmi_encode_vdev_create(uint8_t *buf, size_t cap, size_t *out_len,
 
 int qca6390_wmi_tlv_encode_vdev_create(uint8_t *buf, size_t cap, size_t *out_len,
                                        uint32_t vdev_id, const uint8_t mac[6]) {
-    const size_t total = 4u + (4u + 32u) + 4u;
+    // Linux ath11k/wmi.c:729-775:
+    // WMI_CMD_HDR(4) + wmi_vdev_create_cmd(4+36) + ARRAY_STRUCT(4 + 2 * wmi_vdev_txrx_streams(16)) = 80 bytes.
+    const size_t total = 4u + (4u + 36u) + (4u + 2u * 16u); // 80 bytes
     if (!buf || !out_len || !mac || cap < total) return QCA6390_ERR_PARAM;
     memset(buf, 0, total);
     size_t pos = 0u;
     put_le32(buf + pos, WMI_VDEV_CREATE_CMDID);
     pos += 4u;
 
-    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_STRUCT_VDEV_CREATE_CMD, 32u);
+    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_STRUCT_VDEV_CREATE_CMD, 36u);
     pos += 4u;
     put_le32(buf + pos + 0u, vdev_id);
-    put_le32(buf + pos + 4u, 1u);  // WMI_VDEV_TYPE_STA
+    put_le32(buf + pos + 4u, WMI_VDEV_TYPE_STA); // 2 = WMI_VDEV_TYPE_STA
     put_le32(buf + pos + 8u, 0u);  // vdev_subtype
     memcpy(buf + pos + 12u, mac, 6u);
-    put_le32(buf + pos + 20u, 0u); // num_cfg_txrx_streams
-    put_le32(buf + pos + 24u, 1u); // pdev_id
-    pos += 32u;
+    put_le32(buf + pos + 20u, 2u); // num_cfg_txrx_streams = WMI_NUM_SUPPORTED_BAND_MAX (2)
+    put_le32(buf + pos + 24u, 1u); // pdev_id = WMI_PDEV_ID_1ST
+    put_le32(buf + pos + 28u, 0u); // mbssid_flags
+    put_le32(buf + pos + 32u, 0u); // mbssid_tx_vdev_id
+    pos += 36u;
 
-    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_ARRAY_STRUC, 0u);
+    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_ARRAY_STRUC, 32u);
     pos += 4u;
+    // Band 0 (2G): tx=2, rx=2
+    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_STRUCT_VDEV_TXRX_STREAMS, 12u);
+    put_le32(buf + pos + 4u,  0u); // WMI_TPC_CHAINMASK_CONFIG_BAND_2G
+    put_le32(buf + pos + 8u,  2u); // supported_tx_streams
+    put_le32(buf + pos + 12u, 2u); // supported_rx_streams
+    pos += 16u;
+    // Band 1 (5G): tx=2, rx=2
+    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_STRUCT_VDEV_TXRX_STREAMS, 12u);
+    put_le32(buf + pos + 4u,  1u); // WMI_TPC_CHAINMASK_CONFIG_BAND_5G
+    put_le32(buf + pos + 8u,  2u); // supported_tx_streams
+    put_le32(buf + pos + 12u, 2u); // supported_rx_streams
+    pos += 16u;
 
     *out_len = pos;
     return QCA6390_OK;
@@ -2199,6 +2546,27 @@ int qca6390_wmi_encode_peer_create(uint8_t *buf, size_t cap, size_t *out_len,
     memcpy(buf + 8u, peer_mac, 6u);
     put_le32(buf + 16u, 0u); // WMI_PEER_TYPE_DEFAULT
     *out_len = 20u;
+    return QCA6390_OK;
+}
+
+int qca6390_wmi_tlv_encode_peer_create(uint8_t *buf, size_t cap, size_t *out_len,
+                                       uint32_t vdev_id, const uint8_t peer_mac[6]) {
+    // ath11k struct wmi_peer_create_cmd: tlv_header + vdev_id(4) + peer_macaddr(8) + peer_type(4)
+    const size_t total = 4u + (4u + 16u); // 24 bytes
+    if (!buf || !out_len || !peer_mac || cap < total) return QCA6390_ERR_PARAM;
+    memset(buf, 0, total);
+    size_t pos = 0u;
+    put_le32(buf + pos, WMI_PEER_CREATE_CMDID);
+    pos += 4u;
+
+    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_STRUCT_PEER_CREATE_CMD, 16u);
+    pos += 4u;
+    put_le32(buf + pos + 0u, vdev_id);
+    memcpy(buf + pos + 4u, peer_mac, 6u);
+    put_le32(buf + pos + 12u, 0u); // WMI_PEER_TYPE_DEFAULT
+    pos += 16u;
+
+    *out_len = pos;
     return QCA6390_OK;
 }
 
@@ -2222,6 +2590,51 @@ int qca6390_wmi_encode_vdev_start(uint8_t *buf, size_t cap, size_t *out_len,
     return QCA6390_OK;
 }
 
+int qca6390_wmi_tlv_encode_vdev_start(uint8_t *buf, size_t cap, size_t *out_len,
+                                      uint32_t vdev_id, uint32_t freq_mhz,
+                                      const uint8_t *ssid, size_t ssid_len) {
+    // ath11k_wmi_vdev_start(): WMI_CMD_HDR(4) + wmi_vdev_start_request_cmd(4+104)
+    //                        + wmi_channel(4+24) + empty p2p_noa_descriptor ARRAY_STRUCT(4) = 144B
+    const size_t total = 4u + (4u + 104u) + (4u + 24u) + 4u;
+    if (!buf || !out_len || (!ssid && ssid_len > 0u) || ssid_len > 32u || cap < total) {
+        return QCA6390_ERR_PARAM;
+    }
+    memset(buf, 0, total);
+    size_t pos = 0u;
+    put_le32(buf + pos, WMI_VDEV_START_REQUEST_CMDID);
+    pos += 4u;
+
+    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_STRUCT_VDEV_START_REQUEST_CMD, 104u);
+    pos += 4u;
+    put_le32(buf + pos + 0u, vdev_id);
+    put_le32(buf + pos + 8u, 100u);        // beacon_interval (TU)
+    put_le32(buf + pos + 12u, 1u);         // dtim_period
+    put_le32(buf + pos + 16u, (1u << 3));  // WMI_VDEV_START_LDPC_RX_ENABLED
+    put_le32(buf + pos + 20u, (uint32_t)ssid_len);
+    if (ssid_len > 0u) {
+        memcpy(buf + pos + 24u, ssid, ssid_len);
+    }
+    put_le32(buf + pos + 72u, 2u);         // preferred_tx_streams
+    put_le32(buf + pos + 76u, 2u);         // preferred_rx_streams
+    pos += 104u;
+
+    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_STRUCT_CHANNEL, 24u);
+    pos += 4u;
+    put_le32(buf + pos + 0u, freq_mhz);
+    put_le32(buf + pos + 4u, freq_mhz);                       // band_center_freq1
+    put_le32(buf + pos + 8u, 0u);                             // band_center_freq2
+    put_le32(buf + pos + 12u, (freq_mhz >= 5000u) ? 10u : 7u); // 11AC_VHT20 / 11NG_HT20
+    put_le32(buf + pos + 16u, 20u << 16);                     // max_regpower = 20 dBm
+    put_le32(buf + pos + 20u, 20u);                           // max_txpower = 20 dBm
+    pos += 24u;
+
+    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_ARRAY_STRUC, 0u);
+    pos += 4u;
+
+    *out_len = pos;
+    return QCA6390_OK;
+}
+
 int qca6390_wmi_encode_peer_assoc(uint8_t *buf, size_t cap, size_t *out_len,
                                   uint32_t vdev_id, const uint8_t peer_mac[6],
                                   uint32_t assoc_id, uint32_t freq_mhz, int is_wpa2) {
@@ -2239,6 +2652,47 @@ int qca6390_wmi_encode_peer_assoc(uint8_t *buf, size_t cap, size_t *out_len,
     return QCA6390_OK;
 }
 
+int qca6390_wmi_tlv_encode_peer_assoc(uint8_t *buf, size_t cap, size_t *out_len,
+                                      uint32_t vdev_id, const uint8_t peer_mac[6],
+                                      uint32_t assoc_id, uint32_t freq_mhz, int is_wpa2) {
+    // ath11k_wmi_send_peer_assoc_cmd(): WMI_CMD_HDR(4) + wmi_peer_assoc_complete_cmd(4+160)
+    // + legacy_rates ARRAY_BYTE(4+8) + ht_rates ARRAY_BYTE(4+8) + wmi_vht_rate_set(4+20) + he_rates ARRAY_STRUCT(4) = 220B
+    static const uint8_t kLegacyRates[8] = { 0x82u, 0x84u, 0x8Bu, 0x96u, 0x0Cu, 0x18u, 0x30u, 0x6Cu };
+    static const uint8_t kHtRates[8]     = { 0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u };
+    const size_t total = 4u + (4u + 160u) + (4u + 8u) + (4u + 8u) + (4u + 20u) + 4u; // 220B
+    if (!buf || !out_len || !peer_mac || cap < total) return QCA6390_ERR_PARAM;
+    memset(buf, 0, total);
+    size_t pos = 0u;
+    put_le32(buf + pos, WMI_TLV_PEER_ASSOC_CMDID);
+    pos += 4u;
+
+    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_STRUCT_PEER_ASSOC_COMPLETE_CMD, 160u);
+    pos += 4u;
+    memcpy(buf + pos + 0u, peer_mac, 6u);                                  // peer_macaddr (8B)
+    put_le32(buf + pos + 8u, vdev_id);                                     // vdev_id
+    put_le32(buf + pos + 12u, 1u);                                         // peer_new_assoc
+    put_le32(buf + pos + 16u, assoc_id);                                   // peer_associd
+    put_le32(buf + pos + 20u, WMI_PEER_AUTH | WMI_PEER_QOS |
+             (is_wpa2 ? WMI_PEER_NEED_PTK_4_WAY : 0u));                    // peer_flags (0x7 / 0x3)
+    put_le32(buf + pos + 28u, 10u);                                        // peer_listen_intval
+    put_le32(buf + pos + 48u, 2u);                                         // peer_nss
+    put_le32(buf + pos + 56u, (freq_mhz >= 5000u) ? 10u : 7u);             // peer_phymode
+    put_le32(buf + pos + 68u, 8u);                                         // num_peer_legacy_rates
+    put_le32(buf + pos + 72u, 8u);                                         // num_peer_ht_rates
+    pos += 160u;
+
+    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_ARRAY_BYTE, 8u); pos += 4u;      // peer_legacy_rates
+    memcpy(buf + pos, kLegacyRates, sizeof(kLegacyRates)); pos += 8u;
+    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_ARRAY_BYTE, 8u); pos += 4u;      // peer_ht_rates
+    memcpy(buf + pos, kHtRates, sizeof(kHtRates)); pos += 8u;
+    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_STRUCT_VHT_RATE_SET, 20u);
+    pos += 4u + 20u;
+    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_ARRAY_STRUC, 0u); pos += 4u;     // peer_he_mcs
+
+    *out_len = pos;
+    return QCA6390_OK;
+}
+
 int qca6390_wmi_encode_vdev_up(uint8_t *buf, size_t cap, size_t *out_len,
                                uint32_t vdev_id, uint32_t assoc_id,
                                const uint8_t bssid[6]) {
@@ -2252,6 +2706,28 @@ int qca6390_wmi_encode_vdev_up(uint8_t *buf, size_t cap, size_t *out_len,
     return QCA6390_OK;
 }
 
+int qca6390_wmi_tlv_encode_vdev_up(uint8_t *buf, size_t cap, size_t *out_len,
+                                   uint32_t vdev_id, uint32_t assoc_id,
+                                   const uint8_t bssid[6]) {
+    // ath11k struct wmi_vdev_up_cmd: tlv_header + vdev_id + assoc_id + bssid(8) + tx_bssid(8) + nontx_idx + nontx_cnt
+    const size_t total = 4u + (4u + 32u); // 40 bytes
+    if (!buf || !out_len || !bssid || cap < total) return QCA6390_ERR_PARAM;
+    memset(buf, 0, total);
+    size_t pos = 0u;
+    put_le32(buf + pos, WMI_VDEV_UP_CMDID);
+    pos += 4u;
+
+    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_STRUCT_VDEV_UP_CMD, 32u);
+    pos += 4u;
+    put_le32(buf + pos + 0u, vdev_id);
+    put_le32(buf + pos + 4u, assoc_id);
+    memcpy(buf + pos + 8u, bssid, 6u);
+    pos += 32u;
+
+    *out_len = pos;
+    return QCA6390_OK;
+}
+
 int qca6390_wmi_encode_vdev_down(uint8_t *buf, size_t cap, size_t *out_len,
                                  uint32_t vdev_id) {
     if (!buf || !out_len || cap < 8u) return QCA6390_ERR_PARAM;
@@ -2259,6 +2735,25 @@ int qca6390_wmi_encode_vdev_down(uint8_t *buf, size_t cap, size_t *out_len,
     put_le32(buf + 0u, WMI_VDEV_DOWN_CMDID);
     put_le32(buf + 4u, vdev_id);
     *out_len = 8u;
+    return QCA6390_OK;
+}
+
+int qca6390_wmi_tlv_encode_vdev_down(uint8_t *buf, size_t cap, size_t *out_len,
+                                     uint32_t vdev_id) {
+    // ath11k struct wmi_vdev_down_cmd: tlv_header + vdev_id(4)
+    const size_t total = 4u + (4u + 4u); // 12 bytes
+    if (!buf || !out_len || cap < total) return QCA6390_ERR_PARAM;
+    memset(buf, 0, total);
+    size_t pos = 0u;
+    put_le32(buf + pos, WMI_VDEV_DOWN_CMDID);
+    pos += 4u;
+
+    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_STRUCT_VDEV_DOWN_CMD, 4u);
+    pos += 4u;
+    put_le32(buf + pos, vdev_id);
+    pos += 4u;
+
+    *out_len = pos;
     return QCA6390_OK;
 }
 
@@ -2284,44 +2779,181 @@ int qca6390_wmi_encode_install_key(uint8_t *buf, size_t cap, size_t *out_len,
     return QCA6390_OK;
 }
 
+int qca6390_wmi_tlv_encode_install_key(uint8_t *buf, size_t cap, size_t *out_len,
+                                       uint32_t vdev_id, const uint8_t peer_mac[6],
+                                       uint32_t key_idx, uint32_t cipher,
+                                       const uint8_t *key, size_t key_len) {
+    if (!buf || !out_len || !peer_mac || (!key && key_len > 0u) || key_len > 32u) {
+        return QCA6390_ERR_PARAM;
+    }
+    size_t key_len_aligned = (key_len + 3u) & ~3u;
+    // ath11k_wmi_vdev_install_key(): WMI_CMD_HDR(4) + wmi_vdev_install_key_cmd(4+100) + ARRAY_BYTE(4+key_len_aligned)
+    size_t total = 4u + (4u + 100u) + (4u + key_len_aligned);
+    if (cap < total) return QCA6390_ERR_PARAM;
+    memset(buf, 0, total);
+    size_t pos = 0u;
+    put_le32(buf + pos, WMI_TLV_VDEV_INSTALL_KEY_CMDID);
+    pos += 4u;
+
+    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_STRUCT_VDEV_INSTALL_KEY_CMD, 100u);
+    pos += 4u;
+    put_le32(buf + pos + 0u, vdev_id);
+    memcpy(buf + pos + 4u, peer_mac, 6u);
+    put_le32(buf + pos + 12u, key_idx);
+    put_le32(buf + pos + 16u, (key_idx == 0u) ? WMI_KEY_PAIRWISE : WMI_KEY_GROUP); // 0x00 pairwise, 0x01 group
+    put_le32(buf + pos + 20u, cipher);
+    put_le32(buf + pos + 80u, (uint32_t)key_len);
+    pos += 100u;
+
+    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_ARRAY_BYTE, (uint16_t)key_len_aligned);
+    pos += 4u;
+    if (key_len > 0u) {
+        memcpy(buf + pos, key, key_len);
+    }
+    pos += key_len_aligned;
+
+    *out_len = pos;
+    return QCA6390_OK;
+}
+
+int qca6390_wmi_tlv_encode_mgmt_tx_send(uint8_t *buf, size_t cap, size_t *out_len,
+                                        uint32_t vdev_id, uint32_t desc_id,
+                                        uint32_t chanfreq, uint64_t frame_paddr,
+                                        const uint8_t *frame, size_t frame_len) {
+    // Linux ath11k_wmi_mgmt_send() (wmi.c:663-702):
+    // WMI_CMD_HDR(4) + wmi_mgmt_send_cmd(4+32) + ARRAY_BYTE(4 + roundup(min(frame_len, 64), 4)).
+    if (!buf || !out_len || !frame || frame_len == 0u) return QCA6390_ERR_PARAM;
+    size_t buf_len = (frame_len < 64u) ? frame_len : 64u;
+    size_t buf_aligned = (buf_len + 3u) & ~(size_t)3u;
+    size_t total = 4u + (4u + 32u) + (4u + buf_aligned);
+    if (cap < total) return QCA6390_ERR_PARAM;
+
+    memset(buf, 0, total);
+    size_t pos = 0u;
+    put_le32(buf + pos, WMI_MGMT_TX_SEND_CMDID);
+    pos += 4u;
+
+    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_STRUCT_MGMT_TX_SEND_CMD, 32u);
+    pos += 4u;
+    put_le32(buf + pos + 0u,  vdev_id);
+    put_le32(buf + pos + 4u,  desc_id);
+    put_le32(buf + pos + 8u,  chanfreq);
+    put_le32(buf + pos + 12u, (uint32_t)(frame_paddr & 0xFFFFFFFFu));
+    put_le32(buf + pos + 16u, (uint32_t)(frame_paddr >> 32));
+    put_le32(buf + pos + 20u, (uint32_t)frame_len);
+    put_le32(buf + pos + 24u, (uint32_t)buf_len);
+    put_le32(buf + pos + 28u, 0u); // tx_params_valid = 0
+    pos += 32u;
+
+    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_ARRAY_BYTE, (uint16_t)buf_len);
+    pos += 4u;
+    memcpy(buf + pos, frame, buf_len);
+    pos += buf_aligned;
+
+    *out_len = pos;
+    return QCA6390_OK;
+}
+
+int qca6390_wmi_tlv_encode_peer_set_param(uint8_t *buf, size_t cap, size_t *out_len,
+                                          uint32_t vdev_id, const uint8_t peer_mac[6],
+                                          uint32_t param_id, uint32_t param_val) {
+    // Linux struct wmi_peer_set_param_cmd: tlv_header(4) + vdev_id(4) + peer_macaddr(8) + param_id(4) + param_value(4) = 24B.
+    const size_t total = 4u + (4u + 20u); // 28 bytes
+    if (!buf || !out_len || !peer_mac || cap < total) return QCA6390_ERR_PARAM;
+    memset(buf, 0, total);
+    size_t pos = 0u;
+    put_le32(buf + pos, WMI_PEER_SET_PARAM_CMDID);
+    pos += 4u;
+
+    wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_STRUCT_PEER_SET_PARAM_CMD, 20u);
+    pos += 4u;
+    put_le32(buf + pos + 0u,  vdev_id);
+    memcpy(buf + pos + 4u, peer_mac, 6u);
+    put_le32(buf + pos + 12u, param_id);
+    put_le32(buf + pos + 16u, param_val);
+    pos += 20u;
+
+    *out_len = pos;
+    return QCA6390_OK;
+}
+
+int qca6390_build_auth_req(uint8_t *buf, size_t cap, size_t *out_len,
+                           const uint8_t bssid[6], const uint8_t sta_mac[6], uint16_t seq) {
+    if (!buf || !out_len || !bssid || !sta_mac || cap < 30u) return QCA6390_ERR_PARAM;
+    memset(buf, 0, 30u);
+    // 802.11 Auth frame (type=0 mgmt, subtype=0xB): FC = 0x00B0
+    put_le16(buf + 0u, 0x00B0u);
+    put_le16(buf + 2u, 0x0000u); // duration
+    memcpy(buf + 4u,  bssid,   6u); // DA
+    memcpy(buf + 10u, sta_mac, 6u); // SA
+    memcpy(buf + 16u, bssid,   6u); // BSSID
+    put_le16(buf + 22u, (uint16_t)((seq & 0x0FFFu) << 4));
+    put_le16(buf + 24u, 0u); // Open System Auth (alg = 0)
+    put_le16(buf + 26u, 1u); // Auth seq = 1
+    put_le16(buf + 28u, 0u); // Status = 0
+    *out_len = 30u;
+    return QCA6390_OK;
+}
+
+int qca6390_build_assoc_req(uint8_t *buf, size_t cap, size_t *out_len,
+                            const uint8_t bssid[6], const uint8_t sta_mac[6],
+                            const uint8_t *ssid, size_t ssid_len,
+                            const uint8_t *rsn_ie, size_t rsn_ie_len, uint16_t seq) {
+    if (!buf || !out_len || !bssid || !sta_mac || ssid_len > 32u ||
+        (ssid_len > 0u && !ssid) || (rsn_ie_len > 0u && !rsn_ie)) {
+        return QCA6390_ERR_PARAM;
+    }
+    static const uint8_t kSuppRates[10] = { 0x01u, 0x08u, 0x82u, 0x84u, 0x8Bu, 0x96u, 0x0Cu, 0x12u, 0x18u, 0x24u };
+    static const uint8_t kExtRates[6]   = { 0x32u, 0x04u, 0x30u, 0x48u, 0x60u, 0x6Cu };
+    size_t total = 24u + 4u + (2u + ssid_len) + sizeof(kSuppRates) + sizeof(kExtRates) + rsn_ie_len;
+    if (cap < total) return QCA6390_ERR_PARAM;
+
+    memset(buf, 0, total);
+    put_le16(buf + 0u, 0x0000u); // Assoc Req (type=0, subtype=0)
+    put_le16(buf + 2u, 0x0000u);
+    memcpy(buf + 4u,  bssid,   6u);
+    memcpy(buf + 10u, sta_mac, 6u);
+    memcpy(buf + 16u, bssid,   6u);
+    put_le16(buf + 22u, (uint16_t)((seq & 0x0FFFu) << 4));
+    // Cap Info: ESS (0x0001) | Short Preamble (0x0020) | Short Slot (0x0400) | Privacy (0x0010 if RSN)
+    uint16_t cap_info = 0x0421u | ((rsn_ie_len > 0u) ? 0x0010u : 0u);
+    put_le16(buf + 24u, cap_info);
+    put_le16(buf + 26u, 10u); // Listen interval
+    size_t pos = 28u;
+    buf[pos++] = 0u; // SSID tag
+    buf[pos++] = (uint8_t)ssid_len;
+    if (ssid_len > 0u) {
+        memcpy(buf + pos, ssid, ssid_len);
+        pos += ssid_len;
+    }
+    memcpy(buf + pos, kSuppRates, sizeof(kSuppRates));
+    pos += sizeof(kSuppRates);
+    memcpy(buf + pos, kExtRates, sizeof(kExtRates));
+    pos += sizeof(kExtRates);
+    if (rsn_ie_len > 0u) {
+        memcpy(buf + pos, rsn_ie, rsn_ie_len);
+        pos += rsn_ie_len;
+    }
+    *out_len = pos;
+    return QCA6390_OK;
+}
+
 int qca6390_wmi_trigger_scan(struct qca6390_wifi *dev, uint32_t scan_id, uint32_t vdev_id) {
     int rc = validate_dev(dev);
     if (rc != QCA6390_OK) return rc;
     if (!dev->htc.ready || !dev->ce_wmi_tx.ring.cpu) return QCA6390_ERR_IO;
 
-    size_t slot_sz = (dev->ce_wmi_tx.entry_words != 0u) ? QCA6390_CE_TX_SLOT_SIZE : 256u;
-    if (!dev->wmi_tx_buf.cpu) {
-        if (!dev->ops->dma_alloc) return QCA6390_ERR_PARAM;
-        rc = dev->ops->dma_alloc(dev->ops->ctx, slot_sz, &dev->wmi_tx_buf);
-        if (rc != 0 || !dev->wmi_tx_buf.cpu) return QCA6390_ERR_NOMEM;
-    }
-
-    uint8_t pkt[256];
-    memset(pkt, 0, sizeof(pkt));
+    uint8_t wmi_cmd[QCA6390_CE_TX_SLOT_SIZE - 8u];
     size_t wmi_len = 0u;
     if (dev->ce_wmi_tx.entry_words != 0u) {
-        rc = qca6390_wmi_tlv_encode_start_scan(pkt + 8u, sizeof(pkt) - 8u, &wmi_len,
+        rc = qca6390_wmi_tlv_encode_start_scan(wmi_cmd, sizeof(wmi_cmd), &wmi_len,
                                                scan_id, vdev_id, 0u);
     } else {
-        rc = qca6390_wmi_encode_start_scan(pkt + 8u, sizeof(pkt) - 8u, &wmi_len,
+        rc = qca6390_wmi_encode_start_scan(wmi_cmd, sizeof(wmi_cmd), &wmi_len,
                                            scan_id, vdev_id, 0u);
     }
     if (rc != QCA6390_OK) return rc;
-
-    // HTC header (8 bytes): eid, flags=0, payload_len, ctrl[4]=0
-    pkt[0] = dev->htc.wmi_eid;
-    pkt[1] = 0u;
-    put_le16(pkt + 2u, (uint16_t)wmi_len);
-
-    size_t total_len = 8u + wmi_len;
-    size_t slot_off = 0u;
-    if (dev->ce_wmi_tx.nentries > 0u &&
-        dev->wmi_tx_buf.size >= (size_t)dev->ce_wmi_tx.nentries * slot_sz) {
-        slot_off = (size_t)(dev->ce_wmi_tx.hp & (dev->ce_wmi_tx.nentries - 1u)) * slot_sz;
-    }
-    dma_copy_to((uint8_t *)dev->wmi_tx_buf.cpu + slot_off, pkt, total_len);
-    return qca6390_ce_send(dev, &dev->ce_wmi_tx, dev->wmi_tx_buf.iova + slot_off,
-                           (uint16_t)total_len, dev->htc.wmi_eid);
+    return qca6390_htc_send_wmi(dev, wmi_cmd, wmi_len);
 }
 
 // --- 802.11 Beacon / Probe-Response parser & BSS scan cache ---
@@ -2456,9 +3088,11 @@ static int16_t qca6390_normalize_rssi(int32_t rssi_raw) {
     return (int16_t)rssi_raw;
 }
 
-int qca6390_wmi_parse_mgmt_rx(const uint8_t *wmi_payload, size_t len,
-                              struct qca6390_scan_cache *cache) {
-    if (!wmi_payload || !cache || len < QCA6390_WMI_MGMT_RX_HDR_SIZE) {
+static int qca6390_wmi_extract_mgmt_rx(const uint8_t *wmi_payload, size_t len,
+                                       uint16_t *out_freq_mhz, int16_t *out_rssi_dbm,
+                                       const uint8_t **out_frame, size_t *out_frame_len) {
+    if (!wmi_payload || !out_freq_mhz || !out_rssi_dbm || !out_frame || !out_frame_len ||
+        len < QCA6390_WMI_MGMT_RX_HDR_SIZE) {
         return QCA6390_ERR_PARAM;
     }
 
@@ -2469,7 +3103,9 @@ int qca6390_wmi_parse_mgmt_rx(const uint8_t *wmi_payload, size_t len,
     if (evt_id == WMI_TLV_MGMT_RX_EVENTID ||
         (evt_id == WMI_MGMT_RX_EVENTID && first_tag == WMITLV_TAG_STRUCT_MGMT_RX_HDR)) {
         uint32_t freq_or_chan = 0u;
-        int32_t rssi_raw = -70;
+        int32_t snr_raw = 25;
+        int32_t rssi_raw = 0;
+        int has_rssi = 0;
         uint32_t hdr_buf_len = 0u;
         const uint8_t *frame_ptr = NULL;
         size_t frame_len = 0u;
@@ -2484,17 +3120,22 @@ int qca6390_wmi_parse_mgmt_rx(const uint8_t *wmi_payload, size_t len,
             if ((size_t)tlen > len - pos) return QCA6390_ERR_PROTO;
             const uint8_t *val = wmi_payload + pos;
 
+            // Linux 6.18.54 ath11k/wmi.h:4894-4911 struct wmi_mgmt_rx_hdr:
+            // +0=channel, +4=snr, +16=buf_len, +44=rssi (tlen>=48), +64=chan_freq (tlen>=68).
             if (tag == WMITLV_TAG_STRUCT_MGMT_RX_HDR && tlen >= 20u) {
                 saw_hdr = 1;
-                freq_or_chan = get_le32(val + 0u); // channel or freq
-                rssi_raw = (int32_t)get_le32(val + 4u); // snr or rssi
+                freq_or_chan = get_le32(val + 0u);
+                snr_raw = (int32_t)get_le32(val + 4u);
                 hdr_buf_len = get_le32(val + 16u);
-                if (tlen >= 32u) {
-                    int32_t rssi_field = (int32_t)get_le32(val + 28u);
-                    if (rssi_field < 0 && rssi_field >= -128) rssi_raw = rssi_field;
+                if (tlen >= 48u) {
+                    int32_t rssi_field = (int32_t)get_le32(val + 44u);
+                    if (rssi_field < 0 && rssi_field >= -128) {
+                        rssi_raw = rssi_field;
+                        has_rssi = 1;
+                    }
                 }
-                if (tlen >= 60u) {
-                    uint32_t chan_freq = get_le32(val + 56u);
+                if (tlen >= 68u) {
+                    uint32_t chan_freq = get_le32(val + 64u);
                     if (chan_freq >= 2400u && chan_freq <= 6000u) freq_or_chan = chan_freq;
                 }
             } else if (tag == WMITLV_TAG_ARRAY_BYTE && tlen > 0u) {
@@ -2516,11 +3157,11 @@ int qca6390_wmi_parse_mgmt_rx(const uint8_t *wmi_payload, size_t len,
         } else if (freq_or_chan <= 255u) {
             freq_mhz = qca6390_chan_to_freq((uint8_t)freq_or_chan);
         }
-        struct qca6390_bss_entry bss;
-        int rc = qca6390_parse_mgmt_beacon(frame_ptr, frame_len, freq_mhz,
-                                           qca6390_normalize_rssi(rssi_raw), &bss);
-        if (rc != QCA6390_OK) return rc;
-        return qca6390_scan_cache_upsert(cache, &bss);
+        *out_freq_mhz = freq_mhz;
+        *out_rssi_dbm = has_rssi ? qca6390_normalize_rssi(rssi_raw) : qca6390_normalize_rssi(snr_raw);
+        *out_frame = frame_ptr;
+        *out_frame_len = frame_len;
+        return QCA6390_OK;
     }
 
     // Path B: legacy flat WMI_MGMT_RX_EVENTID header.
@@ -2540,11 +3181,25 @@ int qca6390_wmi_parse_mgmt_rx(const uint8_t *wmi_payload, size_t len,
     } else if (freq_or_chan <= 255u) {
         freq_mhz = qca6390_chan_to_freq((uint8_t)freq_or_chan);
     }
+    *out_freq_mhz = freq_mhz;
+    *out_rssi_dbm = qca6390_normalize_rssi(rssi_raw);
+    *out_frame = wmi_payload + QCA6390_WMI_MGMT_RX_HDR_SIZE;
+    *out_frame_len = (size_t)buf_len;
+    return QCA6390_OK;
+}
+
+int qca6390_wmi_parse_mgmt_rx(const uint8_t *wmi_payload, size_t len,
+                              struct qca6390_scan_cache *cache) {
+    if (!cache) return QCA6390_ERR_PARAM;
+    uint16_t freq_mhz = 0u;
+    int16_t rssi_dbm = -70;
+    const uint8_t *frame = NULL;
+    size_t frame_len = 0u;
+    int rc = qca6390_wmi_extract_mgmt_rx(wmi_payload, len, &freq_mhz, &rssi_dbm, &frame, &frame_len);
+    if (rc != QCA6390_OK) return rc;
 
     struct qca6390_bss_entry bss;
-    int rc = qca6390_parse_mgmt_beacon(wmi_payload + QCA6390_WMI_MGMT_RX_HDR_SIZE,
-                                       (size_t)buf_len, freq_mhz,
-                                       qca6390_normalize_rssi(rssi_raw), &bss);
+    rc = qca6390_parse_mgmt_beacon(frame, frame_len, freq_mhz, rssi_dbm, &bss);
     if (rc != QCA6390_OK) return rc;
 
     return qca6390_scan_cache_upsert(cache, &bss);
@@ -2559,26 +3214,89 @@ int qca6390_wmi_handle_event(struct qca6390_wifi *dev, const uint8_t *wmi_buf, s
     dev->wmi_evt_count++;
     dev->last_wmi_evt_id = evt_id;
 
-    if (evt_id == WMI_SERVICE_READY_EVENTID || evt_id == 0x0001u ||
-        evt_id == WMI_SERVICE_READY_EXT_EVENTID || evt_id == 0x0003u) {
+    if (evt_id == WMI_TLV_SERVICE_READY_EVENTID || evt_id == WMI_SERVICE_READY_EVENTID) {
         if (dev->wmi_ready < 1u) {
             dev->wmi_ready = 1u;
         }
         return QCA6390_OK;
     }
-    if (evt_id == WMI_READY_EVENTID || evt_id == 0x0002u) {
+    if (evt_id == WMI_TLV_SERVICE_READY_EXT_EVENTID || evt_id == WMI_SERVICE_READY_EXT_EVENTID) {
+        dev->wmi_svc_ext_rx |= 1u;
+        if (dev->wmi_ready < 1u) {
+            dev->wmi_ready = 1u;
+        }
+        return QCA6390_OK;
+    }
+    if (evt_id == WMI_TLV_SERVICE_READY_EXT2_EVENTID) {
+        dev->wmi_svc_ext_rx |= 2u;
+        if (dev->wmi_ready < 1u) {
+            dev->wmi_ready = 1u;
+        }
+        return QCA6390_OK;
+    }
+    if (evt_id == WMI_TLV_READY_EVENTID || evt_id == WMI_READY_EVENTID) {
         dev->wmi_ready = 2u;
         return QCA6390_OK;
     }
+    if (evt_id == WMI_VDEV_START_RESP_EVENTID) {
+        dev->mlme.vdev_start_resp_rx = 1u;
+        return QCA6390_OK;
+    }
+    if (evt_id == WMI_PEER_ASSOC_CONF_EVENTID) {
+        dev->mlme.peer_assoc_conf_rx = 1u;
+        return QCA6390_OK;
+    }
     if (evt_id == WMI_MGMT_RX_EVENTID || evt_id == WMI_TLV_MGMT_RX_EVENTID) {
+        uint16_t freq_mhz = 0u;
+        int16_t rssi_dbm = -70;
+        const uint8_t *frame = NULL;
+        size_t frame_len = 0u;
+        int rc = qca6390_wmi_extract_mgmt_rx(wmi_buf, wmi_len, &freq_mhz, &rssi_dbm, &frame, &frame_len);
+        if (rc != QCA6390_OK) return rc;
+        if (frame_len >= 24u) {
+            uint16_t fc = get_le16(frame);
+            uint8_t type = (uint8_t)((fc >> 2) & 0x03u);
+            uint8_t subtype = (uint8_t)((fc >> 4) & 0x0Fu);
+            if (type == 0u && subtype == 0xBu && frame_len >= 30u) {
+                // 802.11 Auth Response: alg(24..25), seq(26..27), status(28..29)
+                uint16_t auth_seq = get_le16(frame + 26u);
+                if (auth_seq == 2u) {
+                    dev->mlme.auth_status = get_le16(frame + 28u);
+                    dev->mlme.auth_resp_rx = 1u;
+                }
+                return QCA6390_OK;
+            }
+            if (type == 0u && subtype == 0x1u && frame_len >= 30u) {
+                // 802.11 Assoc Response: cap(24..25), status(26..27), aid(28..29)
+                dev->mlme.assoc_status = get_le16(frame + 26u);
+                dev->mlme.assoc_id = (uint16_t)(get_le16(frame + 28u) & 0x3FFFu);
+                dev->mlme.assoc_resp_rx = 1u;
+                return QCA6390_OK;
+            }
+        }
         if (!cache) return QCA6390_ERR_PARAM;
-        int rc = qca6390_wmi_parse_mgmt_rx(wmi_buf, wmi_len, cache);
+        struct qca6390_bss_entry bss;
+        rc = qca6390_parse_mgmt_beacon(frame, frame_len, freq_mhz, rssi_dbm, &bss);
+        if (rc != QCA6390_OK) return rc;
+        rc = qca6390_scan_cache_upsert(cache, &bss);
         if (rc == QCA6390_OK && scan_updated) *scan_updated = 1;
         return rc;
     }
     if (evt_id == WMI_SCAN_EVENTID) {
         dev->wmi_scan_evt_count++;
-        if (scan_updated && cache && cache->count > 0u) *scan_updated = 1;
+        uint32_t event_type = 0u;
+        if (wmi_len >= 12u && (get_le32(wmi_buf + 4u) >> 16) == WMITLV_TAG_STRUCT_SCAN_EVENT) {
+            event_type = get_le32(wmi_buf + 8u);
+        } else if (wmi_len >= 8u) {
+            event_type = get_le32(wmi_buf + 4u);
+        }
+        if (scan_updated) {
+            if ((event_type & WMI_SCAN_EVENT_COMPLETED) != 0u) {
+                *scan_updated = 2; // WMI_SCAN_EVENT_COMPLETED
+            } else if (wmi_len < 8u && cache && cache->count > 0u) {
+                *scan_updated = 1;
+            }
+        }
         return QCA6390_OK;
     }
     return QCA6390_OK;
@@ -2856,6 +3574,146 @@ void qca6390_wpa2_compute_mic(const uint8_t kck[16], const uint8_t *eapol,
     memcpy(out_mic, digest, 16u);
 }
 
+// --- Compact FIPS-197 AES-128 Decrypt + RFC 3394 Key Unwrap (for WPA2 M3 GTK KDE) ---
+
+static const uint8_t kAesSbox[256] = {
+    0x63,0x7c,0x77,0x7b,0xf2,0x6b,0x6f,0xc5,0x30,0x01,0x67,0x2b,0xfe,0xd7,0xab,0x76,
+    0xca,0x82,0xc9,0x7d,0xfa,0x59,0x47,0xf0,0xad,0xd4,0xa2,0xaf,0x9c,0xa4,0x72,0xc0,
+    0xb7,0xfd,0x93,0x26,0x36,0x3f,0xf7,0xcc,0x34,0xa5,0xe5,0xf1,0x71,0xd8,0x31,0x15,
+    0x04,0xc7,0x23,0xc3,0x18,0x96,0x05,0x9a,0x07,0x12,0x80,0xe2,0xeb,0x27,0xb2,0x75,
+    0x09,0x83,0x2c,0x1a,0x1b,0x6e,0x5a,0xa0,0x52,0x3b,0xd6,0xb3,0x29,0xe3,0x2f,0x84,
+    0x53,0xd1,0x00,0xed,0x20,0xfc,0xb1,0x5b,0x6a,0xcb,0xbe,0x39,0x4a,0x4c,0x58,0xcf,
+    0xd0,0xef,0xaa,0xfb,0x43,0x4d,0x33,0x85,0x45,0xf9,0x02,0x7f,0x50,0x3c,0x9f,0xa8,
+    0x51,0xa3,0x40,0x8f,0x92,0x9d,0x38,0xf5,0xbc,0xb6,0xda,0x21,0x10,0xff,0xf3,0xd2,
+    0xcd,0x0c,0x13,0xec,0x5f,0x97,0x44,0x17,0xc4,0xa7,0x7e,0x3d,0x64,0x5d,0x19,0x73,
+    0x60,0x81,0x4f,0xdc,0x22,0x2a,0x90,0x88,0x46,0xee,0xb8,0x14,0xde,0x5e,0x0b,0xdb,
+    0xe0,0x32,0x3a,0x0a,0x49,0x06,0x24,0x5c,0xc2,0xd3,0xac,0x62,0x91,0x95,0xe4,0x79,
+    0xe7,0xc8,0x37,0x6d,0x8d,0xd5,0x4e,0xa9,0x6c,0x56,0xf4,0xea,0x65,0x7a,0xae,0x08,
+    0xba,0x78,0x25,0x2e,0x1c,0xa6,0xb4,0xc6,0xe8,0xdd,0x74,0x1f,0x4b,0xbd,0x8b,0x8a,
+    0x70,0x3e,0xb5,0x66,0x48,0x03,0xf6,0x0e,0x61,0x35,0x57,0xb9,0x86,0xc1,0x1d,0x9e,
+    0xe1,0xf8,0x98,0x11,0x69,0xd9,0x8e,0x94,0x9b,0x1e,0x87,0xe9,0xce,0x55,0x28,0xdf,
+    0x8c,0xa1,0x89,0x0d,0xbf,0xe6,0x42,0x68,0x41,0x99,0x2d,0x0f,0xb0,0x54,0xbb,0x16,
+};
+
+static const uint8_t kAesInvSbox[256] = {
+    0x52,0x09,0x6a,0xd5,0x30,0x36,0xa5,0x38,0xbf,0x40,0xa3,0x9e,0x81,0xf3,0xd7,0xfb,
+    0x7c,0xe3,0x39,0x82,0x9b,0x2f,0xff,0x87,0x34,0x8e,0x43,0x44,0xc4,0xde,0xe9,0xcb,
+    0x54,0x7b,0x94,0x32,0xa6,0xc2,0x23,0x3d,0xee,0x4c,0x95,0x0b,0x42,0xfa,0xc3,0x4e,
+    0x08,0x2e,0xa1,0x66,0x28,0xd9,0x24,0xb2,0x76,0x5b,0xa2,0x49,0x6d,0x8b,0xd1,0x25,
+    0x72,0xf8,0xf6,0x64,0x86,0x68,0x98,0x16,0xd4,0xa4,0x5c,0xcc,0x5d,0x65,0xb6,0x92,
+    0x6c,0x70,0x48,0x50,0xfd,0xed,0xb9,0xda,0x5e,0x15,0x46,0x57,0xa7,0x8d,0x9d,0x84,
+    0x90,0xd8,0xab,0x00,0x8c,0xbc,0xd3,0x0a,0xf7,0xe4,0x58,0x05,0xb8,0xb3,0x45,0x06,
+    0xd0,0x2c,0x1e,0x8f,0xca,0x3f,0x0f,0x02,0xc1,0xaf,0xbd,0x03,0x01,0x13,0x8a,0x6b,
+    0x3a,0x91,0x11,0x41,0x4f,0x67,0xdc,0xea,0x97,0xf2,0xcf,0xce,0xf0,0xb4,0xe6,0x73,
+    0x96,0xac,0x74,0x22,0xe7,0xad,0x35,0x85,0xe2,0xf9,0x37,0xe8,0x1c,0x75,0xdf,0x6e,
+    0x47,0xf1,0x1a,0x71,0x1d,0x29,0xc5,0x89,0x6f,0xb7,0x62,0x0e,0xaa,0x18,0xbe,0x1b,
+    0xfc,0x56,0x3e,0x4b,0xc6,0xd2,0x79,0x20,0x9a,0xdb,0xc0,0xfe,0x78,0xcd,0x5a,0xf4,
+    0x1f,0xdd,0xa8,0x33,0x88,0x07,0xc7,0x31,0xb1,0x12,0x10,0x59,0x27,0x80,0xec,0x5f,
+    0x60,0x51,0x7f,0xa9,0x19,0xb5,0x4a,0x0d,0x2d,0xe5,0x7a,0x9f,0x93,0xc9,0x9c,0xef,
+    0xa0,0xe0,0x3b,0x4d,0xae,0x2a,0xf5,0xb0,0xc8,0xeb,0xbb,0x3c,0x83,0x53,0x99,0x61,
+    0x17,0x2b,0x04,0x7e,0xba,0x77,0xd6,0x26,0xe1,0x69,0x14,0x63,0x55,0x21,0x0c,0x7d,
+};
+
+static uint8_t aes_xtime(uint8_t x) {
+    return (uint8_t)((x << 1) ^ ((x & 0x80u) ? 0x1Bu : 0u));
+}
+
+static uint8_t aes_mul(uint8_t a, uint8_t b) {
+    uint8_t res = 0u;
+    for (unsigned i = 0u; i < 8u; ++i) {
+        if (b & 1u) res ^= a;
+        a = aes_xtime(a);
+        b >>= 1;
+    }
+    return res;
+}
+
+static void aes128_expand_key(const uint8_t key[16], uint8_t rk[176]) {
+    static const uint8_t kRcon[10] = { 0x01,0x02,0x04,0x08,0x10,0x20,0x40,0x80,0x1b,0x36 };
+    memcpy(rk, key, 16u);
+    for (unsigned r = 0u; r < 10u; ++r) {
+        const uint8_t *prev = rk + r * 16u;
+        uint8_t *cur = rk + (r + 1u) * 16u;
+        cur[0] = prev[0] ^ kAesSbox[prev[13]] ^ kRcon[r];
+        cur[1] = prev[1] ^ kAesSbox[prev[14]];
+        cur[2] = prev[2] ^ kAesSbox[prev[15]];
+        cur[3] = prev[3] ^ kAesSbox[prev[12]];
+        for (unsigned i = 4u; i < 16u; ++i) {
+            cur[i] = prev[i] ^ cur[i - 4u];
+        }
+    }
+}
+
+static void aes128_decrypt_block(const uint8_t rk[176], const uint8_t in[16], uint8_t out[16]) {
+    uint8_t s[16];
+    for (unsigned i = 0u; i < 16u; ++i) s[i] = in[i] ^ rk[160u + i];
+    for (int r = 9; r >= 0; --r) {
+        // InvShiftRows
+        uint8_t t = s[13]; s[13] = s[9]; s[9] = s[5]; s[5] = s[1]; s[1] = t;
+        t = s[2]; s[2] = s[10]; s[10] = t;
+        t = s[6]; s[6] = s[14]; s[14] = t;
+        t = s[3]; s[3] = s[7]; s[7] = s[11]; s[11] = s[15]; s[15] = t;
+        // InvSubBytes + AddRoundKey
+        for (unsigned i = 0u; i < 16u; ++i) s[i] = kAesInvSbox[s[i]] ^ rk[(unsigned)r * 16u + i];
+        if (r > 0) {
+            // InvMixColumns
+            for (unsigned c = 0u; c < 4u; ++c) {
+                uint8_t a0 = s[c * 4u + 0u], a1 = s[c * 4u + 1u];
+                uint8_t a2 = s[c * 4u + 2u], a3 = s[c * 4u + 3u];
+                s[c * 4u + 0u] = aes_mul(a0, 14) ^ aes_mul(a1, 11) ^ aes_mul(a2, 13) ^ aes_mul(a3, 9);
+                s[c * 4u + 1u] = aes_mul(a0, 9)  ^ aes_mul(a1, 14) ^ aes_mul(a2, 11) ^ aes_mul(a3, 13);
+                s[c * 4u + 2u] = aes_mul(a0, 13) ^ aes_mul(a1, 9)  ^ aes_mul(a2, 14) ^ aes_mul(a3, 11);
+                s[c * 4u + 3u] = aes_mul(a0, 11) ^ aes_mul(a1, 13) ^ aes_mul(a2, 9)  ^ aes_mul(a3, 14);
+            }
+        }
+    }
+    memcpy(out, s, 16u);
+}
+
+int qca6390_aes_unwrap(const uint8_t kek[16], const uint8_t *cipher, size_t cipher_len,
+                       uint8_t *plain, size_t plain_cap, size_t *out_plain_len) {
+    if (!kek || !cipher || !plain || !out_plain_len ||
+        cipher_len < 16u || (cipher_len % 8u) != 0u) {
+        return QCA6390_ERR_PARAM;
+    }
+    size_t n = (cipher_len / 8u) - 1u;
+    size_t plain_len = n * 8u;
+    if (plain_cap < plain_len) return QCA6390_ERR_NOMEM;
+
+    uint8_t rk[176];
+    aes128_expand_key(kek, rk);
+
+    uint8_t a[8];
+    memcpy(a, cipher, 8u);
+    memcpy(plain, cipher + 8u, plain_len);
+
+    for (int j = 5; j >= 0; --j) {
+        for (size_t i = n; i >= 1u; --i) {
+            uint64_t t = (uint64_t)n * (uint64_t)j + (uint64_t)i;
+            uint8_t block[16];
+            memcpy(block, a, 8u);
+            block[4] ^= (uint8_t)((t >> 24) & 0xFFu);
+            block[5] ^= (uint8_t)((t >> 16) & 0xFFu);
+            block[6] ^= (uint8_t)((t >> 8) & 0xFFu);
+            block[7] ^= (uint8_t)(t & 0xFFu);
+            memcpy(block + 8u, plain + (i - 1u) * 8u, 8u);
+            uint8_t dec[16];
+            aes128_decrypt_block(rk, block, dec);
+            memcpy(a, dec, 8u);
+            memcpy(plain + (i - 1u) * 8u, dec + 8u, 8u);
+        }
+    }
+
+    uint8_t iv_diff = 0u;
+    for (unsigned i = 0u; i < 8u; ++i) iv_diff |= (uint8_t)(a[i] ^ 0xA6u);
+    if (iv_diff != 0u) {
+        memset(plain, 0, plain_len);
+        return QCA6390_ERR_PROTO;
+    }
+    *out_plain_len = plain_len;
+    return QCA6390_OK;
+}
+
 int qca6390_wpa2_handle_eapol_rx(struct qca6390_wpa2_ctx *ctx,
                                  const uint8_t *eapol, size_t len,
                                  uint8_t *out_reply, size_t reply_cap,
@@ -2957,6 +3815,32 @@ int qca6390_wpa2_handle_eapol_rx(struct qca6390_wpa2_ctx *ctx,
 
         ctx->ptk_installed = 1u;
 
+        // RFC 3394 AES-128 Key Unwrap GTK KDE (OUI 00-0F-AC type 1) from M3 Encrypted Key Data.
+        if ((key_info & 0x1000u) != 0u && key_data_len >= 24u &&
+            (key_data_len % 8u) == 0u && key_data_len <= 256u) {
+            uint8_t kd_plain[256];
+            size_t kd_plain_len = 0u;
+            if (qca6390_aes_unwrap(ctx->ptk + 16u, eapol + 99u, key_data_len,
+                                   kd_plain, sizeof(kd_plain), &kd_plain_len) == QCA6390_OK) {
+                size_t kpos = 0u;
+                while (kpos + 2u <= kd_plain_len) {
+                    uint8_t ktag = kd_plain[kpos];
+                    uint8_t klen = kd_plain[kpos + 1u];
+                    if (ktag == 0xDDu && klen == 0u) break;
+                    if (kpos + 2u + (size_t)klen > kd_plain_len) break;
+                    if (ktag == 0xDDu && klen >= 22u &&
+                        kd_plain[kpos + 2u] == 0x00u && kd_plain[kpos + 3u] == 0x0Fu &&
+                        kd_plain[kpos + 4u] == 0xACu && kd_plain[kpos + 5u] == 0x01u) {
+                        ctx->gtk_idx = kd_plain[kpos + 6u] & 0x03u;
+                        memcpy(ctx->gtk, kd_plain + kpos + 8u, 16u);
+                        ctx->gtk_installed = 1u;
+                        break;
+                    }
+                    kpos += 2u + (size_t)klen;
+                }
+            }
+        }
+
         memset(out_reply, 0, m4_len);
         out_reply[0] = eapol[0];
         out_reply[1] = 0x03u;
@@ -2978,7 +3862,56 @@ int qca6390_wpa2_handle_eapol_rx(struct qca6390_wpa2_ctx *ctx,
     return QCA6390_ERR_PROTO;
 }
 
-// --- Stage 3B-3: Data Path (TCL1 TX / REO1 RX SRNG Rings) ---
+// --- Stage 3B-3 / Phase C: Real Hardware Data Path (HTT + TCL1 + WBM2SW + REO1 + RXDMA) ---
+
+static int dp_alloc_ring(struct qca6390_wifi *dev, struct qca6390_dp_ring *r,
+                         uint32_t nentries, uint32_t entry_bytes,
+                         uint32_t r0_base, uint32_t hp_reg_off, uint32_t tp_reg_off,
+                         uint32_t shadow_slot, int is_src) {
+    size_t ring_bytes = (size_t)nentries * (size_t)entry_bytes;
+    int rc = dev->ops->dma_alloc(dev->ops->ctx, ring_bytes, &r->ring);
+    if (rc != 0 || !r->ring.cpu) return QCA6390_ERR_NOMEM;
+    dma_zero(r->ring.cpu, ring_bytes);
+
+    r->nentries = nentries;
+    r->entry_words = entry_bytes / 4u;
+    r->hp = 0u;
+    r->tp = 0u;
+    r->r0_base = r0_base;
+    r->hp_reg_off = hp_reg_off;
+    r->tp_reg_off = tp_reg_off;
+
+    uint32_t slot_u32 = shadow_slot * QCA6390_CE_SHADOW_STRIDE_U32;
+    volatile uint32_t *sh_cpu = &((volatile uint32_t *)dev->dp.shadow_mem.cpu)[slot_u32];
+    uint64_t sh_iova = dev->dp.shadow_mem.iova + (uint64_t)slot_u32 * sizeof(uint32_t);
+    *sh_cpu = 0u;
+    dma_clean_inval((const void *)sh_cpu, 64u);
+    if (is_src) {
+        r->tp_shadow_cpu = sh_cpu;
+        r->tp_shadow_iova = sh_iova;
+    } else {
+        r->hp_shadow_cpu = sh_cpu;
+        r->hp_shadow_iova = sh_iova;
+    }
+    return QCA6390_OK;
+}
+
+static void dp_free_all(struct qca6390_wifi *dev) {
+    if (!dev || !dev->ops || !dev->ops->dma_free) return;
+    if (dev->dp.rx_pool.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->dp.rx_pool);
+    if (dev->dp.tx_pool.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->dp.tx_pool);
+    if (dev->dp.wbm_link_pool.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->dp.wbm_link_pool);
+    if (dev->dp.reo_status_ring.ring.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->dp.reo_status_ring.ring);
+    if (dev->dp.reo_cmd_ring.ring.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->dp.reo_cmd_ring.ring);
+    if (dev->dp.sw2wbm_rel_ring.ring.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->dp.sw2wbm_rel_ring.ring);
+    if (dev->dp.wbm_idle_ring.ring.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->dp.wbm_idle_ring.ring);
+    if (dev->dp.rxdma_refill_ring.ring.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->dp.rxdma_refill_ring.ring);
+    if (dev->dp.rx_ring.ring.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->dp.rx_ring.ring);
+    if (dev->dp.tx_comp_ring.ring.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->dp.tx_comp_ring.ring);
+    if (dev->dp.tx_ring.ring.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->dp.tx_ring.ring);
+    if (dev->dp.shadow_mem.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->dp.shadow_mem);
+    memset(&dev->dp, 0, sizeof(dev->dp));
+}
 
 int qca6390_dp_init(struct qca6390_wifi *dev) {
     int rc = validate_dev(dev);
@@ -2987,70 +3920,202 @@ int qca6390_dp_init(struct qca6390_wifi *dev) {
 
     memset(&dev->dp, 0, sizeof(dev->dp));
 
-    const size_t tx_ring_bytes = (size_t)QCA6390_DP_TX_RING_SIZE * sizeof(struct qca6390_dp_tcl_desc);
-    const size_t rx_ring_bytes = (size_t)QCA6390_DP_RX_RING_SIZE * sizeof(struct qca6390_dp_reo_desc);
-    const size_t tx_pool_bytes = (size_t)QCA6390_DP_TX_RING_SIZE * QCA6390_DP_BUF_SIZE;
-    const size_t rx_pool_bytes = (size_t)QCA6390_DP_RX_RING_SIZE * QCA6390_DP_BUF_SIZE;
+    rc = dev->ops->dma_alloc(dev->ops->ctx, 4096u, &dev->dp.shadow_mem);
+    if (rc != 0 || !dev->dp.shadow_mem.cpu) goto fail;
+    dma_zero(dev->dp.shadow_mem.cpu, 4096u);
 
-    rc = dev->ops->dma_alloc(dev->ops->ctx, tx_ring_bytes, &dev->dp.tx_ring.ring);
-    if (rc != 0 || !dev->dp.tx_ring.ring.cpu) goto fail;
-    rc = dev->ops->dma_alloc(dev->ops->ctx, rx_ring_bytes, &dev->dp.rx_ring.ring);
-    if (rc != 0 || !dev->dp.rx_ring.ring.cpu) goto fail;
+    // Allocate all QCA6390 HAL DP rings with exact Linux 6.18.54 entry sizes & qca6390_regs addresses.
+    if (dp_alloc_ring(dev, &dev->dp.tx_ring, QCA6390_DP_TX_RING_SIZE,
+                      sizeof(struct qca6390_dp_tcl_desc),
+                      QCA6390_DP_TCL1_DATA_R0, QCA6390_DP_TCL1_DATA_RING_HP_OFF,
+                      QCA6390_DP_TCL1_DATA_RING_TP_OFF, 0u, 1) != QCA6390_OK) goto fail;
+
+    if (dp_alloc_ring(dev, &dev->dp.tx_comp_ring, QCA6390_DP_TX_RING_SIZE,
+                      sizeof(struct qca6390_hal_wbm_release_ring),
+                      QCA6390_DP_WBM2SW0_REL_R0, QCA6390_DP_WBM2SW0_REL_HP_OFF,
+                      QCA6390_DP_WBM2SW0_REL_TP_OFF, 1u, 0) != QCA6390_OK) goto fail;
+
+    if (dp_alloc_ring(dev, &dev->dp.rx_ring, QCA6390_DP_RX_RING_SIZE,
+                      sizeof(struct qca6390_dp_reo_desc),
+                      QCA6390_DP_REO1_DST_R0, QCA6390_DP_REO1_DST_RING_HP_OFF,
+                      QCA6390_DP_REO1_DST_RING_TP_OFF, 2u, 0) != QCA6390_OK) goto fail;
+
+    if (dp_alloc_ring(dev, &dev->dp.rxdma_refill_ring, QCA6390_DP_RX_RING_SIZE,
+                      sizeof(struct qca6390_buffer_addr),
+                      0u, 0u, 0u, 3u, 1) != QCA6390_OK) goto fail;
+    // LMAC RXDMA_BUF ring also has a DMA HP shadow slot (slot 4) for HTT_H2T_MSG_TYPE_SRING_SETUP.
+    dev->dp.rxdma_refill_ring.hp_shadow_cpu =
+        &((volatile uint32_t *)dev->dp.shadow_mem.cpu)[4u * QCA6390_CE_SHADOW_STRIDE_U32];
+    dev->dp.rxdma_refill_ring.hp_shadow_iova =
+        dev->dp.shadow_mem.iova + (uint64_t)(4u * QCA6390_CE_SHADOW_STRIDE_U32) * sizeof(uint32_t);
+    *dev->dp.rxdma_refill_ring.hp_shadow_cpu = 0u;
+    dma_clean_inval((const void *)dev->dp.rxdma_refill_ring.hp_shadow_cpu, 64u);
+
+    if (dp_alloc_ring(dev, &dev->dp.wbm_idle_ring, QCA6390_DP_RX_RING_SIZE,
+                      sizeof(struct qca6390_buffer_addr),
+                      QCA6390_DP_WBM_IDLE_LINK_R0, QCA6390_DP_WBM_IDLE_LINK_HP,
+                      QCA6390_DP_WBM_IDLE_LINK_HP + 4u, 5u, 1) != QCA6390_OK) goto fail;
+
+    if (dp_alloc_ring(dev, &dev->dp.sw2wbm_rel_ring, QCA6390_DP_AUX_RING_SIZE,
+                      sizeof(struct qca6390_hal_wbm_release_ring),
+                      QCA6390_DP_SW2WBM_REL_R0, QCA6390_DP_SW2WBM_REL_HP,
+                      QCA6390_DP_SW2WBM_REL_HP + 4u, 6u, 1) != QCA6390_OK) goto fail;
+
+    if (dp_alloc_ring(dev, &dev->dp.reo_cmd_ring, QCA6390_DP_AUX_RING_SIZE,
+                      40u, QCA6390_DP_REO_CMD_R0, QCA6390_DP_REO_CMD_HP,
+                      QCA6390_DP_REO_CMD_HP + 4u, 7u, 1) != QCA6390_OK) goto fail;
+
+    if (dp_alloc_ring(dev, &dev->dp.reo_status_ring, QCA6390_DP_AUX_RING_SIZE,
+                      64u, QCA6390_DP_REO_STATUS_R0, QCA6390_DP_REO_STATUS_HP,
+                      QCA6390_DP_REO_STATUS_HP + 4u, 8u, 0) != QCA6390_OK) goto fail;
+
+    const size_t link_pool_bytes = (size_t)QCA6390_DP_RX_RING_SIZE * 128u;
+    const size_t tx_pool_bytes   = (size_t)QCA6390_DP_TX_RING_SIZE * QCA6390_DP_BUF_SIZE;
+    const size_t rx_pool_bytes   = (size_t)QCA6390_DP_RX_RING_SIZE * QCA6390_DP_BUF_SIZE;
+
+    rc = dev->ops->dma_alloc(dev->ops->ctx, link_pool_bytes, &dev->dp.wbm_link_pool);
+    if (rc != 0 || !dev->dp.wbm_link_pool.cpu) goto fail;
     rc = dev->ops->dma_alloc(dev->ops->ctx, tx_pool_bytes, &dev->dp.tx_pool);
     if (rc != 0 || !dev->dp.tx_pool.cpu) goto fail;
     rc = dev->ops->dma_alloc(dev->ops->ctx, rx_pool_bytes, &dev->dp.rx_pool);
     if (rc != 0 || !dev->dp.rx_pool.cpu) goto fail;
 
-    dma_zero(dev->dp.tx_ring.ring.cpu, tx_ring_bytes);
-    dma_zero(dev->dp.rx_ring.ring.cpu, rx_ring_bytes);
+    dma_zero(dev->dp.wbm_link_pool.cpu, link_pool_bytes);
     dma_zero(dev->dp.tx_pool.cpu, tx_pool_bytes);
     dma_zero(dev->dp.rx_pool.cpu, rx_pool_bytes);
 
-    dev->dp.tx_ring.nentries = QCA6390_DP_TX_RING_SIZE;
-    dev->dp.tx_ring.hp = 0u;
-    dev->dp.tx_ring.tp = 0u;
-    dev->dp.tx_ring.hp_reg_off = QCA6390_DP_TCL1_DATA_RING_HP_OFF;
-    dev->dp.tx_ring.tp_reg_off = QCA6390_DP_TCL1_DATA_RING_TP_OFF;
-
-    dev->dp.rx_ring.nentries = QCA6390_DP_RX_RING_SIZE;
-    dev->dp.rx_ring.hp = 0u;
-    dev->dp.rx_ring.tp = 0u;
-    dev->dp.rx_ring.hp_reg_off = QCA6390_DP_RXDMA_REFILL_HP_OFF;
-    dev->dp.rx_ring.tp_reg_off = QCA6390_DP_REO1_DST_RING_TP_OFF;
-
+    // Pre-stamp HAL_TLV_HDR on every SW2TCL1 descriptor (hal_tx.c:153-159).
+    const uint32_t tcl_tlv = ((uint32_t)QCA6390_HAL_TCL_DATA_CMD_TAG << 1) | ((28u) << 10);
+    volatile struct qca6390_dp_tcl_desc *tx_descs =
+        (volatile struct qca6390_dp_tcl_desc *)dev->dp.tx_ring.ring.cpu;
     for (uint32_t i = 0u; i < QCA6390_DP_TX_RING_SIZE; ++i) {
         size_t off = (size_t)i * QCA6390_DP_BUF_SIZE;
         dev->dp.tx_bufs[i].cpu = (uint8_t *)dev->dp.tx_pool.cpu + off;
         dev->dp.tx_bufs[i].iova = dev->dp.tx_pool.iova + off;
         dev->dp.tx_bufs[i].size = QCA6390_DP_BUF_SIZE;
+        tx_descs[i].tlv_hdr = tcl_tlv;
     }
+    dma_clean_inval(dev->dp.tx_ring.ring.cpu, dev->dp.tx_ring.ring.size);
 
-    volatile struct qca6390_dp_reo_desc *rx_descs =
-        (volatile struct qca6390_dp_reo_desc *)dev->dp.rx_ring.ring.cpu;
+    // Populate WBM_IDLE_LINK ring with 63 link descriptors (128B each).
+    volatile struct qca6390_buffer_addr *idle_descs =
+        (volatile struct qca6390_buffer_addr *)dev->dp.wbm_idle_ring.ring.cpu;
+    for (uint32_t i = 0u; i < QCA6390_DP_RX_RING_SIZE - 1u; ++i) {
+        uint64_t ld_iova = dev->dp.wbm_link_pool.iova + (uint64_t)i * 128u;
+        idle_descs[i].info0 = (uint32_t)(ld_iova & 0xFFFFFFFFu);
+        idle_descs[i].info1 = ((uint32_t)(ld_iova >> 32) & 0xFFu) | (1u << 8); // WBM_IDLE_DESC_LIST
+    }
+    dev->dp.wbm_idle_ring.hp = QCA6390_DP_RX_RING_SIZE - 1u;
+    dma_clean_inval(dev->dp.wbm_idle_ring.ring.cpu, dev->dp.wbm_idle_ring.ring.size);
+
+    // Populate RXDMA_BUF refill ring with 63 RX buffers (sw_cookie = buf_id, RBM = SW1_BM).
+    volatile struct qca6390_buffer_addr *rxdma_descs =
+        (volatile struct qca6390_buffer_addr *)dev->dp.rxdma_refill_ring.ring.cpu;
     for (uint32_t i = 0u; i < QCA6390_DP_RX_RING_SIZE; ++i) {
         size_t off = (size_t)i * QCA6390_DP_BUF_SIZE;
         dev->dp.rx_bufs[i].cpu = (uint8_t *)dev->dp.rx_pool.cpu + off;
         dev->dp.rx_bufs[i].iova = dev->dp.rx_pool.iova + off;
         dev->dp.rx_bufs[i].size = QCA6390_DP_BUF_SIZE;
-        rx_descs[i].buf_addr_lo = (uint32_t)(dev->dp.rx_bufs[i].iova & 0xFFFFFFFFu);
-        rx_descs[i].buf_addr_hi = (uint32_t)(dev->dp.rx_bufs[i].iova >> 32);
-        rx_descs[i].info0 = QCA6390_DP_BUF_SIZE;
-        rx_descs[i].info1 = 0u;
+        if (i < QCA6390_DP_RX_RING_SIZE - 1u) {
+            rxdma_descs[i].info0 = (uint32_t)(dev->dp.rx_bufs[i].iova & 0xFFFFFFFFu);
+            rxdma_descs[i].info1 = ((uint32_t)(dev->dp.rx_bufs[i].iova >> 32) & 0xFFu) |
+                                   ((uint32_t)QCA6390_HAL_RBM_SW1_BM << 8) |
+                                   (i << 11);
+        }
     }
-    dma_clean_inval(dev->dp.rx_ring.ring.cpu, rx_ring_bytes);
+    dev->dp.rxdma_refill_ring.hp = QCA6390_DP_RX_RING_SIZE - 1u;
+    *dev->dp.rxdma_refill_ring.hp_shadow_cpu =
+        dev->dp.rxdma_refill_ring.hp * dev->dp.rxdma_refill_ring.entry_words;
+    dma_clean_inval(dev->dp.rxdma_refill_ring.ring.cpu, dev->dp.rxdma_refill_ring.ring.size);
+    dma_clean_inval((const void *)dev->dp.rxdma_refill_ring.hp_shadow_cpu, 64u);
+
+    // Program real QCA6390 HAL SRNG R0/R2 registers for all UMAC DP rings (qca6390_regs).
+    ce_srng_hw_init_src(dev, dev->dp.wbm_idle_ring.r0_base, dev->dp.wbm_idle_ring.hp_reg_off,
+                        104u, dev->dp.wbm_idle_ring.ring.iova,
+                        dev->dp.wbm_idle_ring.nentries, dev->dp.wbm_idle_ring.entry_words,
+                        dev->dp.wbm_idle_ring.tp_shadow_iova);
+    qca6390_bar0_remap_write32(dev, dev->dp.wbm_idle_ring.hp_reg_off,
+                               dev->dp.wbm_idle_ring.hp * dev->dp.wbm_idle_ring.entry_words);
+
+    ce_srng_hw_init_src(dev, dev->dp.sw2wbm_rel_ring.r0_base, dev->dp.sw2wbm_rel_ring.hp_reg_off,
+                        105u, dev->dp.sw2wbm_rel_ring.ring.iova,
+                        dev->dp.sw2wbm_rel_ring.nentries, dev->dp.sw2wbm_rel_ring.entry_words,
+                        dev->dp.sw2wbm_rel_ring.tp_shadow_iova);
+
+    ce_srng_hw_init_dst(dev, dev->dp.tx_comp_ring.r0_base, dev->dp.tx_comp_ring.hp_reg_off,
+                        106u, dev->dp.tx_comp_ring.ring.iova,
+                        dev->dp.tx_comp_ring.nentries, dev->dp.tx_comp_ring.entry_words,
+                        dev->dp.tx_comp_ring.hp_shadow_iova);
+
+    ce_srng_hw_init_src(dev, dev->dp.tx_ring.r0_base, dev->dp.tx_ring.hp_reg_off,
+                        16u, dev->dp.tx_ring.ring.iova,
+                        dev->dp.tx_ring.nentries, dev->dp.tx_ring.entry_words,
+                        dev->dp.tx_ring.tp_shadow_iova);
+
+    ce_srng_hw_init_src(dev, dev->dp.reo_cmd_ring.r0_base, dev->dp.reo_cmd_ring.hp_reg_off,
+                        8u, dev->dp.reo_cmd_ring.ring.iova,
+                        dev->dp.reo_cmd_ring.nentries, dev->dp.reo_cmd_ring.entry_words,
+                        dev->dp.reo_cmd_ring.tp_shadow_iova);
+
+    ce_srng_hw_init_dst(dev, dev->dp.rx_ring.r0_base, dev->dp.rx_ring.hp_reg_off,
+                        0u, dev->dp.rx_ring.ring.iova,
+                        dev->dp.rx_ring.nentries, dev->dp.rx_ring.entry_words,
+                        dev->dp.rx_ring.hp_shadow_iova);
+
+    ce_srng_hw_init_dst(dev, dev->dp.reo_status_ring.r0_base, dev->dp.reo_status_ring.hp_reg_off,
+                        9u, dev->dp.reo_status_ring.ring.iova,
+                        dev->dp.reo_status_ring.nentries, dev->dp.reo_status_ring.entry_words,
+                        dev->dp.reo_status_ring.hp_shadow_iova);
+
+    // Send HTT_H2T_MSG_TYPE_VERSION_REQ + HTT_H2T_MSG_TYPE_SRING_SETUP(RXDMA_BUF) over CE4 when HTT is connected.
+    if (dev->htc.ready && dev->ce_htt_tx.ring.cpu && dev->htc.htt_eid != 0u) {
+        (void)qca6390_htt_send_ver_req(dev);
+        (void)qca6390_htt_send_sring_setup(dev, 1u, HTT_SW_TO_HW_RING, HTT_RXDMA_HOST_BUF_RING,
+                                           dev->dp.rxdma_refill_ring.ring.iova,
+                                           dev->dp.rxdma_refill_ring.nentries,
+                                           dev->dp.rxdma_refill_ring.entry_words,
+                                           dev->dp.rxdma_refill_ring.hp_shadow_iova,
+                                           dev->dp.rxdma_refill_ring.tp_shadow_iova);
+        dev->dp.htt_setup_sent = 1u;
+    }
 
     dev->dp.initialized = 1;
     return QCA6390_OK;
 
 fail:
-    if (dev->ops->dma_free) {
-        if (dev->dp.rx_pool.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->dp.rx_pool);
-        if (dev->dp.tx_pool.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->dp.tx_pool);
-        if (dev->dp.rx_ring.ring.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->dp.rx_ring.ring);
-        if (dev->dp.tx_ring.ring.cpu) dev->ops->dma_free(dev->ops->ctx, &dev->dp.tx_ring.ring);
-    }
-    memset(&dev->dp, 0, sizeof(dev->dp));
+    dp_free_all(dev);
     return QCA6390_ERR_NOMEM;
+}
+
+uint32_t qca6390_dp_tx_reclaim(struct qca6390_wifi *dev) {
+    if (!dev || !dev->dp.initialized || !dev->dp.tx_comp_ring.ring.cpu) return 0u;
+    struct qca6390_dp_ring *comp = &dev->dp.tx_comp_ring;
+    uint32_t hw_hp_words = comp->tp * comp->entry_words;
+    if (comp->hp_shadow_cpu) {
+        dma_clean_inval((const void *)comp->hp_shadow_cpu, sizeof(uint32_t));
+        hw_hp_words = *comp->hp_shadow_cpu;
+    }
+    uint32_t hw_hp_idx = (hw_hp_words / comp->entry_words) & (comp->nentries - 1u);
+    if (hw_hp_idx == comp->tp) {
+        uint32_t r2_hp = qca6390_bar0_remap_read32(dev, comp->hp_reg_off);
+        if (r2_hp != 0xFFFFFFFFu) {
+            hw_hp_idx = (r2_hp / comp->entry_words) & (comp->nentries - 1u);
+        }
+    }
+    uint32_t reclaimed = 0u;
+    while (comp->tp != hw_hp_idx) {
+        comp->tp = (comp->tp + 1u) & (comp->nentries - 1u);
+        if (dev->dp.tx_ring.tp != dev->dp.tx_ring.hp) {
+            dev->dp.tx_ring.tp = (dev->dp.tx_ring.tp + 1u) & (dev->dp.tx_ring.nentries - 1u);
+        }
+        dev->dp.tx_completions++;
+        reclaimed++;
+    }
+    if (reclaimed > 0u) {
+        dma_wmb();
+        qca6390_bar0_remap_write32(dev, comp->tp_reg_off, comp->tp * comp->entry_words);
+    }
+    return reclaimed;
 }
 
 int qca6390_dp_tx_submit(struct qca6390_wifi *dev, const uint8_t *eth_frame, size_t len, uint8_t vdev_id) {
@@ -3059,6 +4124,8 @@ int qca6390_dp_tx_submit(struct qca6390_wifi *dev, const uint8_t *eth_frame, siz
         len < QCA6390_DP_FRAME_MIN || len > QCA6390_DP_FRAME_MAX) {
         return QCA6390_ERR_PARAM;
     }
+
+    (void)qca6390_dp_tx_reclaim(dev);
 
     uint32_t slot = dev->dp.tx_ring.hp & (dev->dp.tx_ring.nentries - 1u);
     uint32_t next_hp = (slot + 1u) & (dev->dp.tx_ring.nentries - 1u);
@@ -3070,18 +4137,29 @@ int qca6390_dp_tx_submit(struct qca6390_wifi *dev, const uint8_t *eth_frame, siz
     struct qca6390_dma_buf *buf = &dev->dp.tx_bufs[slot];
     dma_copy_to(buf->cpu, eth_frame, len);
 
+    // Exact Linux 6.18.54 hal_tlv_hdr(4B) + hal_tcl_data_cmd(28B) = 32B (8 words, hal_tx.c:37-81).
     volatile struct qca6390_dp_tcl_desc *desc =
         &((volatile struct qca6390_dp_tcl_desc *)dev->dp.tx_ring.ring.cpu)[slot];
-    desc->buf_addr_lo = (uint32_t)(buf->iova & 0xFFFFFFFFu);
-    desc->buf_addr_hi = (uint32_t)(buf->iova >> 32);
-    desc->info0 = ((uint32_t)vdev_id << 8) | QCA6390_DP_ENCAP_ETHERNET;
-    desc->info1 = (uint32_t)len;
+    uint32_t tcl_metadata = (1u << 1) | (((uint32_t)vdev_id & 0xFFu) << 2); // VALID_HTT | VDEV_ID
+    desc->tlv_hdr = ((uint32_t)QCA6390_HAL_TCL_DATA_CMD_TAG << 1) | ((28u) << 10);
+    desc->buf_addr_info.info0 = (uint32_t)(buf->iova & 0xFFFFFFFFu);
+    desc->buf_addr_info.info1 = ((uint32_t)(buf->iova >> 32) & 0xFFu) |
+                                ((uint32_t)QCA6390_HAL_RBM_SW0_BM << 8) |
+                                (slot << 11);
+    desc->info0 = ((uint32_t)QCA6390_DP_ENCAP_ETHERNET << 2) | // ENCAP_TYPE = 2 (ETHERNET)
+                  (1u << 14) |                                  // ADDRX_EN
+                  ((tcl_metadata & 0xFFFFu) << 16);             // CMD_NUM = tcl_metadata
+    desc->info1 = (uint32_t)len & 0xFFFFu;                      // DATA_LEN
+    desc->info2 = (1u << 21);                                   // TID_OVERWRITE, tid=0, lmac_id=0
+    desc->info3 = 0u;
+    desc->info4 = 0u;
     dma_clean_inval((const void *)desc, sizeof(*desc));
 
     dev->dp.tx_ring.hp = next_hp;
     dev->dp.tx_packets++;
     dma_wmb();
-    qca6390_bar0_remap_write32(dev, dev->dp.tx_ring.hp_reg_off, dev->dp.tx_ring.hp);
+    qca6390_bar0_remap_write32(dev, dev->dp.tx_ring.hp_reg_off,
+                               dev->dp.tx_ring.hp * dev->dp.tx_ring.entry_words);
     return QCA6390_OK;
 }
 
@@ -3092,53 +4170,73 @@ int qca6390_dp_rx_poll(struct qca6390_wifi *dev, uint8_t *out_frame, size_t cap,
     }
     *out_len = 0u;
 
-    if (dev->dp.rx_ring.tp == dev->dp.rx_ring.hp) {
+    struct qca6390_dp_ring *reo = &dev->dp.rx_ring;
+    uint32_t hw_hp_words = reo->tp * reo->entry_words;
+    if (reo->hp_shadow_cpu) {
+        dma_clean_inval((const void *)reo->hp_shadow_cpu, sizeof(uint32_t));
+        hw_hp_words = *reo->hp_shadow_cpu;
+    }
+    uint32_t hw_hp_idx = (hw_hp_words / reo->entry_words) & (reo->nentries - 1u);
+    if (hw_hp_idx == reo->tp) {
+        uint32_t r2_hp = qca6390_bar0_remap_read32(dev, reo->hp_reg_off);
+        if (r2_hp != 0xFFFFFFFFu) {
+            hw_hp_idx = (r2_hp / reo->entry_words) & (reo->nentries - 1u);
+        }
+    }
+    if (hw_hp_idx == reo->tp) {
         return QCA6390_ERR_TIMEOUT;
     }
 
-    uint32_t slot = dev->dp.rx_ring.tp & (dev->dp.rx_ring.nentries - 1u);
+    uint32_t slot = reo->tp & (reo->nentries - 1u);
     volatile struct qca6390_dp_reo_desc *desc =
-        &((volatile struct qca6390_dp_reo_desc *)dev->dp.rx_ring.ring.cpu)[slot];
+        &((volatile struct qca6390_dp_reo_desc *)reo->ring.cpu)[slot];
     dma_clean_inval((const void *)desc, sizeof(*desc));
 
-    uint64_t buf_iova = (uint64_t)desc->buf_addr_lo | ((uint64_t)desc->buf_addr_hi << 32);
-    uint32_t frame_len = desc->info0 & 0xFFFFu;
+    uint32_t buf_id = (desc->buf_addr_info.info1 >> 11) & 0x1FFFFFu;
+    uint32_t frame_len = (desc->rx_msdu_info0 >> 3) & 0x3FFFu; // HAL_RX_MSDU_PKT_LENGTH_GET
 
-    struct qca6390_dma_buf *rx_buf = NULL;
-    for (uint32_t i = 0u; i < QCA6390_DP_RX_RING_SIZE; ++i) {
-        if (dev->dp.rx_bufs[i].iova == buf_iova) {
-            rx_buf = &dev->dp.rx_bufs[i];
-            break;
-        }
-    }
-    if (!rx_buf) {
-        rx_buf = &dev->dp.rx_bufs[slot];
-    }
+    struct qca6390_dma_buf *rx_buf = (buf_id < QCA6390_DP_RX_RING_SIZE)
+                                         ? &dev->dp.rx_bufs[buf_id]
+                                         : &dev->dp.rx_bufs[slot];
+    uint32_t recycle_id = (buf_id < QCA6390_DP_RX_RING_SIZE) ? buf_id : slot;
 
     int ret = QCA6390_OK;
-    if (frame_len < QCA6390_DP_FRAME_MIN || frame_len > QCA6390_DP_FRAME_MAX) {
+    if (frame_len < QCA6390_DP_FRAME_MIN || frame_len > QCA6390_DP_FRAME_MAX ||
+        QCA6390_HAL_RX_DESC_SIZE + frame_len > QCA6390_DP_BUF_SIZE) {
         dev->dp.rx_drops++;
         ret = QCA6390_ERR_PROTO;
     } else if ((size_t)frame_len > cap) {
         dev->dp.rx_drops++;
         ret = QCA6390_ERR_NOMEM;
     } else {
-        dma_copy_from(out_frame, rx_buf->cpu, (size_t)frame_len);
+        // Skip sizeof(struct hal_rx_desc_ipq8074) (384B) to copy the Ethernet II frame.
+        dma_copy_from(out_frame, (const uint8_t *)rx_buf->cpu + QCA6390_HAL_RX_DESC_SIZE,
+                      (size_t)frame_len);
         *out_len = (size_t)frame_len;
         dev->dp.rx_packets++;
     }
 
-    // Recycle RX buffer & ring REO/RXDMA refill doorbell.
-    dma_clean_inval(rx_buf->cpu, QCA6390_DP_BUF_SIZE);
-    desc->buf_addr_lo = (uint32_t)(rx_buf->iova & 0xFFFFFFFFu);
-    desc->buf_addr_hi = (uint32_t)(rx_buf->iova >> 32);
-    desc->info0 = QCA6390_DP_BUF_SIZE;
-    desc->info1 = 0u;
-    dma_clean_inval((const void *)desc, sizeof(*desc));
-
-    dev->dp.rx_ring.tp = (slot + 1u) & (dev->dp.rx_ring.nentries - 1u);
+    // Advance REO2SW1 TP (scaled by entry_words=16) to 0x00A3B034.
+    reo->tp = (slot + 1u) & (reo->nentries - 1u);
     dma_wmb();
-    qca6390_bar0_remap_write32(dev, dev->dp.rx_ring.tp_reg_off, dev->dp.rx_ring.tp);
+    qca6390_bar0_remap_write32(dev, reo->tp_reg_off, reo->tp * reo->entry_words);
+
+    // Repost consumed RX buffer to RXDMA_BUF refill ring (8B ath11k_buffer_addr).
+    dma_clean_inval(rx_buf->cpu, QCA6390_DP_BUF_SIZE);
+    struct qca6390_dp_ring *refill = &dev->dp.rxdma_refill_ring;
+    uint32_t rslot = refill->hp & (refill->nentries - 1u);
+    volatile struct qca6390_buffer_addr *rdesc =
+        &((volatile struct qca6390_buffer_addr *)refill->ring.cpu)[rslot];
+    rdesc->info0 = (uint32_t)(rx_buf->iova & 0xFFFFFFFFu);
+    rdesc->info1 = ((uint32_t)(rx_buf->iova >> 32) & 0xFFu) |
+                   ((uint32_t)QCA6390_HAL_RBM_SW1_BM << 8) |
+                   (recycle_id << 11);
+    dma_clean_inval((const void *)rdesc, sizeof(*rdesc));
+    refill->hp = (rslot + 1u) & (refill->nentries - 1u);
+    if (refill->hp_shadow_cpu) {
+        *refill->hp_shadow_cpu = refill->hp * refill->entry_words;
+        dma_clean_inval((const void *)refill->hp_shadow_cpu, 64u);
+    }
     return ret;
 }
 
@@ -3156,6 +4254,7 @@ int qca6390_dp_dispatch_rx(struct qca6390_wifi *dev, const uint8_t *eth_frame, s
     if (!wpa2) return QCA6390_ERR_PARAM;
 
     uint8_t prev_installed = wpa2->ptk_installed;
+    uint8_t prev_gtk = wpa2->gtk_installed;
     uint8_t reply_frame[14u + 256u];
     size_t reply_len = 0u;
     int rc = qca6390_wpa2_handle_eapol_rx(wpa2, eth_frame + 14u, len - 14u,
@@ -3170,32 +4269,38 @@ int qca6390_dp_dispatch_rx(struct qca6390_wifi *dev, const uint8_t *eth_frame, s
         if (rc != QCA6390_OK) return rc;
     }
 
-    // On 0->1 PTK installation transition (EAPOL M3 verified), install CCMP-128 TK via WMI.
+    // On 0->1 PTK installation transition (EAPOL M3 verified), install CCMP-128 PTK (and GTK if unwrapped) via WMI.
     if (prev_installed == 0u && wpa2->ptk_installed == 1u &&
         dev->htc.ready && dev->ce_wmi_tx.ring.cpu) {
-        if (!dev->wmi_tx_buf.cpu && dev->ops && dev->ops->dma_alloc) {
-            (void)dev->ops->dma_alloc(dev->ops->ctx, 256u, &dev->wmi_tx_buf);
+        uint8_t wmi_cmd[256];
+        size_t wmi_len = 0u;
+        int enc_rc = (dev->ce_wmi_tx.entry_words != 0u)
+            ? qca6390_wmi_tlv_encode_install_key(wmi_cmd, sizeof(wmi_cmd), &wmi_len,
+                                                 0u, wpa2->aa, 0u,
+                                                 QCA6390_WMI_CIPHER_CCMP_128,
+                                                 wpa2->ptk + 32u, 16u)
+            : qca6390_wmi_encode_install_key(wmi_cmd, sizeof(wmi_cmd), &wmi_len,
+                                             0u, wpa2->aa, 0u,
+                                             QCA6390_WMI_CIPHER_CCMP_128,
+                                             wpa2->ptk + 32u, 16u);
+        if (enc_rc == QCA6390_OK) {
+            (void)qca6390_htc_send_wmi(dev, wmi_cmd, wmi_len);
         }
-        if (dev->wmi_tx_buf.cpu) {
-            uint8_t pkt[8u + 64u];
-            memset(pkt, 0, sizeof(pkt));
-            size_t wmi_len = 0u;
-            if (qca6390_wmi_encode_install_key(pkt + 8u, sizeof(pkt) - 8u, &wmi_len,
-                                               0u, wpa2->aa, 0u,
-                                               QCA6390_WMI_CIPHER_CCMP_128,
-                                               wpa2->ptk + 32u, 16u) == QCA6390_OK) {
-                pkt[0] = dev->htc.wmi_eid;
-                pkt[1] = 0u;
-                put_le16(pkt + 2u, (uint16_t)wmi_len);
-                size_t total_len = 8u + wmi_len;
-                size_t slot_off = 0u;
-                if (dev->ce_wmi_tx.nentries > 0u &&
-                    dev->wmi_tx_buf.size >= (size_t)dev->ce_wmi_tx.nentries * 256u) {
-                    slot_off = (size_t)(dev->ce_wmi_tx.hp & (dev->ce_wmi_tx.nentries - 1u)) * 256u;
-                }
-                dma_copy_to((uint8_t *)dev->wmi_tx_buf.cpu + slot_off, pkt, total_len);
-                (void)qca6390_ce_send(dev, &dev->ce_wmi_tx, dev->wmi_tx_buf.iova + slot_off,
-                                      (uint16_t)total_len, dev->htc.wmi_eid);
+        if (prev_gtk == 0u && wpa2->gtk_installed == 1u) {
+            wmi_len = 0u;
+            enc_rc = (dev->ce_wmi_tx.entry_words != 0u)
+                ? qca6390_wmi_tlv_encode_install_key(wmi_cmd, sizeof(wmi_cmd), &wmi_len,
+                                                     0u, wpa2->aa,
+                                                     (wpa2->gtk_idx != 0u) ? wpa2->gtk_idx : 1u,
+                                                     QCA6390_WMI_CIPHER_CCMP_128,
+                                                     wpa2->gtk, 16u)
+                : qca6390_wmi_encode_install_key(wmi_cmd, sizeof(wmi_cmd), &wmi_len,
+                                                 0u, wpa2->aa,
+                                                 (wpa2->gtk_idx != 0u) ? wpa2->gtk_idx : 1u,
+                                                 QCA6390_WMI_CIPHER_CCMP_128,
+                                                 wpa2->gtk, 16u);
+            if (enc_rc == QCA6390_OK) {
+                (void)qca6390_htc_send_wmi(dev, wmi_cmd, wmi_len);
             }
         }
     }
