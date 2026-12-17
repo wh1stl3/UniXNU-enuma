@@ -1,0 +1,24 @@
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+index b0e4293..9a5e603 100755
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -6596,7 +6596,18 @@ - (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d
+  const NmbPipelineOptions creation={(uint64_t)options,archives.data(),archives.size()};
+  const uint64_t pipelineBegan=nowUs();const NBCost costBegan=NBCost::now();
+  uint64_t cacheBefore[32]={};const bool haveCacheBefore=!gJournalPath.empty() && (diagOn() || gPhase1Sh) && nmb_device_runtime_metrics(gDevice,cacheBefore);
+- NmbRenderPipeline *handle=nmb_render_pipeline_new_with_options(gDevice,p,&creation);gTimePipeline.add(pipelineBegan);
++ NmbRenderPipeline *handle=nmb_render_pipeline_new_with_options(gDevice,p,&creation);
++ if(!handle) {
++  bool xrRemapped=false;
++  for(unsigned i=0;i<8;++i) {
++   if(p->colors[i].format>=550 && p->colors[i].format<=555) {
++    p->colors[i].format=MTLPixelFormatRGBA16Float;
++    xrRemapped=true;
++   }
++  }
++  if(xrRemapped) handle=nmb_render_pipeline_new_with_options(gDevice,p,&creation);
++ }
++ gTimePipeline.add(pipelineBegan);
+  // With diagnostics on: which Metal functions the program Turnip just built for this pipeline belongs to (tu_darwin_last_program gives
+  // the vertex and fragment shader hashes of the last program this thread built; the pass records of the frame trace name a pass's
+  // heaviest fragment shader by the same hash). One line per fragment hash, at most 512.
