@@ -695,7 +695,29 @@ int qca6390_mhi_poll_event(struct qca6390_wifi *dev, uint32_t er_idx, struct mhi
         if (ev_type == MHI_EV_TYPE_MHI_STATE) {
             if (code == (uint32_t)MHI_STATE_M1) {
                 mhi_assert_dev_wake(dev);
+                bar0_wr32(dev, dev->mhi_base + MHI_CTRL_OFF,
+                          ((uint32_t)MHI_STATE_M0 << MHI_CTRL_STATE_SHIFT));
+                int woke = 0;
+                for (unsigned i = 0u; i < 10u; ++i) {
+                    uint32_t st = bar0_rd32(dev, dev->mhi_base + MHI_STATUS_OFF);
+                    if (st != 0xFFFFFFFFu && (st & MHI_STATUS_SYSERR_MASK) != 0u) {
+                        dev->mhi_state = MHI_STATE_SYS_ERR;
+                        skip_erdb = 1;
+                        break;
+                    }
+                    enum mhi_state cur = (enum mhi_state)((st & MHI_STATUS_STATE_MASK) >> MHI_STATUS_STATE_SHIFT);
+                    if (st != 0xFFFFFFFFu && cur == MHI_STATE_M0) {
+                        dev->mhi_state = MHI_STATE_M0;
+                        woke = 1;
+                        break;
+                    }
+                    delay_ms(dev, 1u);
+                }
+                if (!woke) {
+                    skip_erdb = 1;
+                }
             } else if (code == (uint32_t)MHI_STATE_SYS_ERR) {
+                dev->mhi_state = MHI_STATE_SYS_ERR;
                 skip_erdb = 1;
             }
         }
@@ -706,15 +728,21 @@ int qca6390_mhi_poll_event(struct qca6390_wifi *dev, uint32_t er_idx, struct mhi
     return QCA6390_OK;
 }
 
+void qca6390_mhi_keep_awake(struct qca6390_wifi *dev) {
+    if (validate_dev(dev) != QCA6390_OK) return;
+    mhi_assert_dev_wake(dev);
+    bar0_wr32(dev, QCA6390_PCIE_SOC_WAKE_REG, 1u);
+}
+
 int qca6390_pci_check_link_alive(struct qca6390_wifi *dev) {
     if (validate_dev(dev) != QCA6390_OK) return 0;
     uint32_t st = bar0_rd32(dev, dev->mhi_base + MHI_STATUS_OFF);
     if (st == 0xFFFFFFFFu) {
         // QCA6390 firmware can autonomously enter MHI M2 where MHISTATUS reads 0xFFFFFFFF
-        // while PCIe config space stays alive. Assert SOC_WAKE + MHI WAKE_DB and poll up to 5 ms.
+        // while PCIe config space stays alive. Assert SOC_WAKE + MHI WAKE_DB and poll up to 10 ms.
         bar0_wr32(dev, QCA6390_PCIE_SOC_WAKE_REG, 1u);
         mhi_assert_dev_wake(dev);
-        for (unsigned i = 0u; i < 5u; ++i) {
+        for (unsigned i = 0u; i < 10u; ++i) {
             delay_ms(dev, 1u);
             st = bar0_rd32(dev, dev->mhi_base + MHI_STATUS_OFF);
             if (st != 0xFFFFFFFFu) {
@@ -738,8 +766,29 @@ int qca6390_pci_check_link_alive(struct qca6390_wifi *dev) {
     if (cur == MHI_STATE_M1 || cur == MHI_STATE_M2) {
         mhi_assert_dev_wake(dev);
         bar0_wr32(dev, QCA6390_PCIE_SOC_WAKE_REG, 1u);
+        if (cur == MHI_STATE_M1) {
+            bar0_wr32(dev, dev->mhi_base + MHI_CTRL_OFF,
+                      ((uint32_t)MHI_STATE_M0 << MHI_CTRL_STATE_SHIFT));
+        }
         dev->remap_window_base = 0u;
+        for (unsigned i = 0u; i < 10u; ++i) {
+            delay_ms(dev, 1u);
+            st = bar0_rd32(dev, dev->mhi_base + MHI_STATUS_OFF);
+            if (st == 0xFFFFFFFFu) continue;
+            if ((st & MHI_STATUS_SYSERR_MASK) != 0u) {
+                dev->mhi_state = MHI_STATE_SYS_ERR;
+                return 0;
+            }
+            cur = (enum mhi_state)((st & MHI_STATUS_STATE_MASK) >> MHI_STATUS_STATE_SHIFT);
+            if (cur == MHI_STATE_M0) {
+                dev->mhi_state = MHI_STATE_M0;
+                return 1;
+            }
+        }
+        dev->mhi_state = cur;
+        return 0;
     }
+    dev->mhi_state = cur;
     return 1;
 }
 
@@ -1972,8 +2021,8 @@ int qca6390_ce_poll_rx(struct qca6390_wifi *dev, struct qca6390_ce_pipe *pipe,
         hw_hp_words = *pipe->status_hp_shadow_cpu;
     }
     uint32_t hw_hp_idx = (hw_hp_words / pipe->status_entry_words) & (pipe->nentries - 1u);
-    if (hw_hp_idx == pipe->status_tp) {
-        // Fallback: check R2 HP register in case target updated R2 directly.
+    if (hw_hp_idx == pipe->status_tp && !pipe->status_hp_shadow_cpu) {
+        // Fallback only when no DMA shadow HP is configured (avoids 300 Hz idle BAR0 remap MMIO).
         uint32_t r2_hp = qca6390_bar0_remap_read32(dev, pipe->status_hp_reg_off);
         if (r2_hp != 0xFFFFFFFFu) {
             hw_hp_idx = (r2_hp / pipe->status_entry_words) & (pipe->nentries - 1u);
@@ -2489,7 +2538,7 @@ int qca6390_wmi_tlv_encode_start_scan(uint8_t *buf, size_t cap, size_t *out_len,
     put_le32(buf + pos + 20u, 25u);        // dwell_time_active (ms) - fast scan
     put_le32(buf + pos + 24u, 60u);        // dwell_time_passive (ms)
     put_le32(buf + pos + 28u, 20u);        // min_rest_time (ms)
-    put_le32(buf + pos + 32u, 100u);       // max_rest_time (ms)
+    put_le32(buf + pos + 32u, 40u);        // max_rest_time (ms) - fast scan
     put_le32(buf + pos + 48u, 6000u);      // max_scan_time (ms)
     put_le32(buf + pos + 52u, 5u);         // probe_delay (ms)
     // WMI_SCAN_ADD_BCAST_PROBE_REQ | ADD_CCK_RATES | ADD_OFDM_RATES | CHAN_STAT_EVENT | FILTER_PROBE_REQ (0x3E)
@@ -2498,7 +2547,7 @@ int qca6390_wmi_tlv_encode_start_scan(uint8_t *buf, size_t cap, size_t *out_len,
     put_le32(buf + pos + 68u, 1u);         // num_bssid = 1 (broadcast)
     put_le32(buf + pos + 72u, 0u);         // num_ssids = 0
     put_le32(buf + pos + 80u, 2u);         // n_probes
-    put_le32(buf + pos + 140u, 0u);        // dwell_time_active_2g = 0 (use default)
+    put_le32(buf + pos + 140u, 25u);       // dwell_time_active_2g (ms) - fast 2.4GHz scan
     pos += 156u;
 
     // Channel list TLV
@@ -2697,9 +2746,11 @@ int qca6390_wmi_tlv_encode_vdev_start(uint8_t *buf, size_t cap, size_t *out_len,
     put_le32(buf + pos + 0u, freq_mhz);
     put_le32(buf + pos + 4u, freq_mhz);                       // band_center_freq1
     put_le32(buf + pos + 8u, 0u);                             // band_center_freq2
-    put_le32(buf + pos + 12u, (freq_mhz >= 5000u) ? 10u : 7u); // 11AC_VHT20 / 11NG_HT20
-    put_le32(buf + pos + 16u, (20u << 0) | (20u << 8) | (20u << 16)); // max/min/max_reg power = 20 dBm
-    put_le32(buf + pos + 20u, (20u << 8));                            // max_tx_power = 20 dBm (bits 15:8)
+    // Linux ath11k/wmi.h: MODE_11NG_HT20 = 5 (2.4GHz), MODE_11AC_VHT20 = 8 (5GHz).
+    // Previously 7 (MODE_11NA_HT40) on 2.4GHz caused immediate QCA6390 firmware SYS_ERR!
+    put_le32(buf + pos + 12u, (freq_mhz >= 5000u) ? 8u : 5u);
+    put_le32(buf + pos + 16u, (20u << 8) | (20u << 16));              // min=0, max=20, max_reg=20 dBm
+    put_le32(buf + pos + 20u, (20u << 8));                            // ant_max=0, max_tx_power=20 dBm
     pos += 24u;
 
     wmi_put_tlv_hdr(buf + pos, WMITLV_TAG_ARRAY_STRUC, 0u);
@@ -2829,6 +2880,17 @@ int qca6390_wmi_encode_vdev_down(uint8_t *buf, size_t cap, size_t *out_len,
     put_le32(buf + 0u, WMI_VDEV_DOWN_CMDID);
     put_le32(buf + 4u, vdev_id);
     *out_len = 8u;
+    return QCA6390_OK;
+}
+
+int qca6390_wmi_tlv_encode_vdev_stop(uint8_t *buf, size_t cap, size_t *out_len,
+                                     uint32_t vdev_id) {
+    const size_t total = 12u; // WMI_CMD_HDR(4) + TLV_HDR(4) + vdev_id(4)
+    if (!buf || !out_len || cap < total) return QCA6390_ERR_PARAM;
+    put_le32(buf + 0u, WMI_VDEV_STOP_CMDID);
+    wmi_put_tlv_hdr(buf + 4u, WMITLV_TAG_STRUCT_VDEV_STOP_CMD, 4u);
+    put_le32(buf + 8u, vdev_id);
+    *out_len = total;
     return QCA6390_OK;
 }
 
@@ -4306,7 +4368,7 @@ int qca6390_dp_rx_poll(struct qca6390_wifi *dev, uint8_t *out_frame, size_t cap,
         hw_hp_words = *reo->hp_shadow_cpu;
     }
     uint32_t hw_hp_idx = (hw_hp_words / reo->entry_words) & (reo->nentries - 1u);
-    if (hw_hp_idx == reo->tp) {
+    if (hw_hp_idx == reo->tp && !reo->hp_shadow_cpu) {
         uint32_t r2_hp = qca6390_bar0_remap_read32(dev, reo->hp_reg_off);
         if (r2_hp != 0xFFFFFFFFu) {
             hw_hp_idx = (r2_hp / reo->entry_words) & (reo->nentries - 1u);

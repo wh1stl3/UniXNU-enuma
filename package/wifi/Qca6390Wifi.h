@@ -293,6 +293,7 @@ enum qca6390_qmi_state {
 #define WMI_VDEV_START_RESP_EVENTID     0x5001u
 #define WMI_VDEV_START_REQUEST_CMDID    0x5003u
 #define WMI_VDEV_UP_CMDID               0x5005u
+#define WMI_VDEV_STOP_CMDID             0x5006u
 #define WMI_VDEV_DOWN_CMDID             0x5007u
 #define WMI_VDEV_INSTALL_KEY_CMDID      0x5008u
 #define WMI_TLV_VDEV_INSTALL_KEY_CMDID  0x5009u
@@ -334,6 +335,7 @@ enum qca6390_qmi_state {
 #define WMITLV_TAG_STRUCT_VDEV_CREATE_CMD       0x0056u
 #define WMITLV_TAG_STRUCT_VDEV_START_REQUEST_CMD 0x0058u
 #define WMITLV_TAG_STRUCT_VDEV_UP_CMD           0x005Cu
+#define WMITLV_TAG_STRUCT_VDEV_STOP_CMD         0x005Du
 #define WMITLV_TAG_STRUCT_VDEV_DOWN_CMD         0x005Eu
 #define WMITLV_TAG_STRUCT_VDEV_INSTALL_KEY_CMD  0x0060u
 #define WMITLV_TAG_STRUCT_PEER_CREATE_CMD       0x0061u
@@ -801,6 +803,7 @@ int qca6390_mhi_setup_ipcr_rings(struct qca6390_wifi *dev);
 int qca6390_mhi_start_channel(struct qca6390_wifi *dev, uint32_t chan_id);
 int qca6390_mhi_reset_channel(struct qca6390_wifi *dev, uint32_t chan_id);
 int qca6390_mhi_poll_event(struct qca6390_wifi *dev, uint32_t er_idx, struct mhi_ring_elem *out_elem);
+void qca6390_mhi_keep_awake(struct qca6390_wifi *dev);
 int qca6390_pci_check_link_alive(struct qca6390_wifi *dev);
 int qca6390_ce_wmi_tx_is_idle(struct qca6390_wifi *dev);
 int qca6390_mhi_send_ipcr(struct qca6390_wifi *dev, const void *data, size_t len);
@@ -893,6 +896,8 @@ int qca6390_wmi_tlv_encode_vdev_up(uint8_t *buf, size_t cap, size_t *out_len,
                                    const uint8_t bssid[6]);
 int qca6390_wmi_encode_vdev_down(uint8_t *buf, size_t cap, size_t *out_len,
                                  uint32_t vdev_id);
+int qca6390_wmi_tlv_encode_vdev_stop(uint8_t *buf, size_t cap, size_t *out_len,
+                                     uint32_t vdev_id);
 int qca6390_wmi_tlv_encode_vdev_down(uint8_t *buf, size_t cap, size_t *out_len,
                                      uint32_t vdev_id);
 int qca6390_wmi_encode_install_key(uint8_t *buf, size_t cap, size_t *out_len,

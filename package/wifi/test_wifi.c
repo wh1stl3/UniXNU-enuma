@@ -482,6 +482,7 @@ struct mock_qca_hw {
     int force_bhie_err;
     int force_syserr;
     int force_dead_bar0;
+    int force_mhi_stuck;
     uint32_t soc_wake_writes;
     uint32_t force_cmd_cc;
     uint32_t ce_hp_writes;
@@ -543,7 +544,7 @@ static void mock_bar0_wr32(void *ctx, uint32_t off, uint32_t val) {
         } else if (val & MHI_CTRL_RESET_MASK) {
             hw->bar0[(mhi + MHI_CTRL_OFF) / 4u] = 0u;
             hw->bar0[(mhi + MHI_STATUS_OFF) / 4u] = MHI_STATUS_READY_MASK;
-        } else {
+        } else if (!hw->force_mhi_stuck) {
             uint32_t target_state = (val & MHI_CTRL_STATE_MASK) >> MHI_CTRL_STATE_SHIFT;
             hw->bar0[(mhi + MHI_STATUS_OFF) / 4u] =
                 (target_state << MHI_STATUS_STATE_SHIFT) | MHI_STATUS_READY_MASK;
@@ -578,6 +579,15 @@ static void mock_bar0_wr32(void *ctx, uint32_t off, uint32_t val) {
     } else if (off == chdb + MHI_DEV_WAKE_DB_INDEX * 8u) {
         hw->dev_wake_writes++;
         hw->last_dev_wake_val = (uint64_t)val | ((uint64_t)hw->bar0[(off + 4u) / 4u] << 32);
+        // MHI spec: asserting DEV_WAKE (val != 0) wakes device from M2 -> M0.
+        if (val != 0u) {
+            uint32_t st_idx = (mhi + MHI_STATUS_OFF) / 4u;
+            uint32_t cur_st = (hw->bar0[st_idx] & MHI_STATUS_STATE_MASK) >> MHI_STATUS_STATE_SHIFT;
+            if (cur_st == MHI_STATE_M2) {
+                hw->bar0[st_idx] = (hw->bar0[st_idx] & ~MHI_STATUS_STATE_MASK) |
+                                   ((uint32_t)MHI_STATE_M0 << MHI_STATUS_STATE_SHIFT);
+            }
+        }
     } else if (off == chdb + MHI_CHAN_IPCR_OUT * 8u) {
         hw->ipcr_chdb_writes++;
     } else if (off == chdb + MHI_CHAN_IPCR_IN * 8u) {
@@ -2081,7 +2091,7 @@ static void test_phase_b_ce_srng_htc_wmi_tlv(void) {
     assert(get_u32_le_test(tlv_cmd + 8u + 52u) == 5u);     // probe_delay = 5 (A8)
     assert(get_u32_le_test(tlv_cmd + 8u + 56u) == 0x3Eu);  // scan_ctrl_flags = 0x3E (A8)
     assert(get_u32_le_test(tlv_cmd + 8u + 68u) == 1u);     // num_bssid = 1 (A8)
-    assert(get_u32_le_test(tlv_cmd + 8u + 140u) == 0u);    // dwell_time_active_2g = 0 (A8)
+    assert(get_u32_le_test(tlv_cmd + 8u + 140u) == 25u);   // dwell_time_active_2g = 25 (fast 2.4GHz scan)
     assert(get_u32_le_test(tlv_cmd + 172u) == (((uint32_t)WMITLV_TAG_ARRAY_FIXED_STRUCT << 16) | 0u));
     assert(get_u32_le_test(tlv_cmd + 176u) == (((uint32_t)WMITLV_TAG_ARRAY_FIXED_STRUCT << 16) | 8u));
     assert(tlv_cmd[180] == 0xFFu && tlv_cmd[185] == 0xFFu && tlv_cmd[186] == 0u);
@@ -2608,7 +2618,10 @@ static void test_wmi_assoc_tlv_alignment_and_peer_delete(void) {
                     ((uint32_t)buf[chan_off + 18u] << 16) | ((uint32_t)buf[chan_off + 19u] << 24);
     uint32_t reg2 = (uint32_t)buf[chan_off + 20u] | ((uint32_t)buf[chan_off + 21u] << 8) |
                     ((uint32_t)buf[chan_off + 22u] << 16) | ((uint32_t)buf[chan_off + 23u] << 24);
-    assert((reg1 & 0xFFu) == 20u && ((reg1 >> 8) & 0xFFu) == 20u && ((reg1 >> 16) & 0xFFu) == 20u);
+    uint32_t chan_mode = (uint32_t)buf[chan_off + 12u] | ((uint32_t)buf[chan_off + 13u] << 8) |
+                         ((uint32_t)buf[chan_off + 14u] << 16) | ((uint32_t)buf[chan_off + 15u] << 24);
+    assert(chan_mode == 5u); // MODE_11NG_HT20 = 5 (2.4GHz)
+    assert((reg1 & 0xFFu) == 0u && ((reg1 >> 8) & 0xFFu) == 20u && ((reg1 >> 16) & 0xFFu) == 20u);
     assert(((reg2 >> 8) & 0xFFu) == 20u);
 
     // 3. WMI_PEER_DELETE_CMDID TLV encoding.
@@ -2619,6 +2632,47 @@ static void test_wmi_assoc_tlv_alignment_and_peer_delete(void) {
     assert(cmd_id == WMI_PEER_DELETE_CMDID);
     assert(memcmp(buf + 12u, bssid, 6u) == 0);
     printf("PASS: test_wmi_assoc_tlv_alignment_and_peer_delete\n");
+}
+
+static void test_mhi_keep_awake_and_idle_shadow_poll(void) {
+    struct mock_qca_hw *hw = alloc_mock_qca_hw();
+    struct qca6390_bus_ops ops = {
+        hw, mock_bar0_rd32, mock_bar0_wr32, mock_dma_alloc, mock_dma_free, NULL
+    };
+    struct qca6390_wifi dev;
+    hw->dev_ref = &dev;
+    assert(qca6390_wifi_init(&dev, &ops, 0u) == QCA6390_OK);
+    assert(qca6390_mhi_power_up(&dev) == QCA6390_OK);
+
+    // 1. qca6390_mhi_keep_awake asserts SOC_WAKE (0x3004) + CHDB[127].
+    qca6390_mhi_keep_awake(&dev);
+    assert(hw->bar0[QCA6390_PCIE_SOC_WAKE_REG / 4u] == 1u);
+
+    // 2. When MHISTATUS reports M1 and stays stuck in M1 (doesn't return to M0), link_alive returns 0.
+    hw->force_mhi_stuck = 1;
+    hw->bar0[(dev.mhi_base + MHI_STATUS_OFF) / 4u] =
+        ((uint32_t)MHI_STATE_M1 << MHI_STATUS_STATE_SHIFT) | MHI_STATUS_READY_MASK;
+    assert(qca6390_pci_check_link_alive(&dev) == 0);
+    assert(dev.mhi_state == MHI_STATE_M1);
+    hw->force_mhi_stuck = 0;
+
+    // 3. When MHISTATUS returns to M0, link_alive returns 1 and updates dev.mhi_state = M0.
+    hw->bar0[(dev.mhi_base + MHI_STATUS_OFF) / 4u] =
+        ((uint32_t)MHI_STATE_M0 << MHI_STATUS_STATE_SHIFT) | MHI_STATUS_READY_MASK;
+    assert(qca6390_pci_check_link_alive(&dev) == 1);
+    assert(dev.mhi_state == MHI_STATE_M0);
+
+    // 4. Verify fast 2.4GHz scan dwell & tightened max_rest_time.
+    uint8_t scan_buf[256];
+    size_t scan_len = 0u;
+    assert(qca6390_wmi_tlv_encode_start_scan(scan_buf, sizeof(scan_buf), &scan_len, 1u, 0u, 0u) == QCA6390_OK);
+    assert(get_u32_le_test(scan_buf + 8u + 32u) == 40u);
+    assert(get_u32_le_test(scan_buf + 8u + 140u) == 25u);
+
+    qca6390_wifi_deinit(&dev);
+    assert(hw->active_dma_allocs == 0);
+    free(hw);
+    printf("PASS: test_mhi_keep_awake_and_idle_shadow_poll\n");
 }
 
 int main(void) {
@@ -2639,6 +2693,7 @@ int main(void) {
     test_link_alive_and_bar0_credit_guard();
     test_wmi_stop_scan_and_serialization();
     test_wmi_assoc_tlv_alignment_and_peer_delete();
+    test_mhi_keep_awake_and_idle_shadow_poll();
     printf("ALL WIFI UNIT TESTS PASSED\n");
     return 0;
 }

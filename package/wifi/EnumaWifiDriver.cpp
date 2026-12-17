@@ -94,6 +94,10 @@ static bool g_req_power_off = false;
 static bool g_req_power_on = false;
 static const uint8_t kFallbackMac[6] = {0x02u, 0x82u, 0x50u, 0x63u, 0x90u, 0x01u};
 
+extern "C" {
+volatile uint32_t enuma_wifi_assoc_diag[8] = {};
+}
+
 static inline void wifi_lock(void)
 {
     if (g_wifi_lock) IOLockLock(g_wifi_lock);
@@ -862,6 +866,33 @@ struct WifiMlmeCtx {
 
 static WifiMlmeCtx g_mlme = {};
 
+static void wifi_update_assoc_diag(const struct qca6390_wifi *dev, uint32_t last_fail)
+{
+    enuma_wifi_assoc_diag[0] = static_cast<uint32_t>(g_mlme.state);
+    enuma_wifi_assoc_diag[1] = g_mlme.wait_ticks;
+    enuma_wifi_assoc_diag[2] = g_mlme.freq_mhz;
+    if (dev) {
+        enuma_wifi_assoc_diag[3] =
+            ((static_cast<uint32_t>(g_mlme.is_wpa2 & 1u)) << 24) |
+            ((static_cast<uint32_t>(dev->mlme.vdev_start_resp_rx & 0xFFu)) << 16) |
+            ((static_cast<uint32_t>(dev->mlme.auth_resp_rx & 0xFFu)) << 8) |
+            (static_cast<uint32_t>(dev->mlme.assoc_resp_rx & 0xFFu));
+        enuma_wifi_assoc_diag[4] =
+            ((static_cast<uint32_t>(dev->mlme.auth_status & 0xFFFFu)) << 16) |
+            (static_cast<uint32_t>(dev->mlme.assoc_status & 0xFFFFu));
+        enuma_wifi_assoc_diag[5] =
+            ((static_cast<uint32_t>(dev->mlme.peer_assoc_conf_rx & 0xFFu)) << 16) |
+            ((static_cast<uint32_t>(g_wpa2.ptk_installed & 0xFFu)) << 8) |
+            (static_cast<uint32_t>(g_wpa2.gtk_installed & 0xFFu));
+        enuma_wifi_assoc_diag[6] =
+            ((static_cast<uint32_t>(dev->htc.wmi_tx_credits & 0xFFFFu)) << 16) |
+            (static_cast<uint32_t>(dev->wmi_tx_q_count & 0xFFFFu));
+    }
+    if (last_fail != 0u) {
+        enuma_wifi_assoc_diag[7] = last_fail;
+    }
+}
+
 static void wifi_start_assoc_mlme_locked(struct qca6390_wifi *dev,
                                          const struct enuma_wifi_assoc_req *req)
 {
@@ -1107,6 +1138,7 @@ static bool wifi_step_assoc_mlme_locked(struct qca6390_wifi *dev,
 
 static void wifi_exec_vdev_down_locked(struct qca6390_wifi *dev)
 {
+    const bool was_up = (g_mlme.state >= MLME_WAIT_WPA2_4WAY);
     uint8_t prev_bssid[6];
     memcpy(prev_bssid, g_mlme.bssid, sizeof(prev_bssid));
     uint8_t bssid_or = 0u;
@@ -1120,7 +1152,11 @@ static void wifi_exec_vdev_down_locked(struct qca6390_wifi *dev)
         qca6390_wmi_tlv_encode_peer_delete(cmd, sizeof(cmd), &cmd_len, 0u, prev_bssid) == QCA6390_OK) {
         (void)wifi_send_wmi_cmd(dev, cmd, cmd_len);
     }
-    if (qca6390_wmi_tlv_encode_vdev_down(cmd, sizeof(cmd), &cmd_len, 0u) == QCA6390_OK) {
+    // QCA6390 firmware asserts SYS_ERR if WMI_VDEV_DOWN is sent on a started (not UP) vdev!
+    if (was_up && qca6390_wmi_tlv_encode_vdev_down(cmd, sizeof(cmd), &cmd_len, 0u) == QCA6390_OK) {
+        (void)wifi_send_wmi_cmd(dev, cmd, cmd_len);
+    }
+    if (qca6390_wmi_tlv_encode_vdev_stop(cmd, sizeof(cmd), &cmd_len, 0u) == QCA6390_OK) {
         (void)wifi_send_wmi_cmd(dev, cmd, cmd_len);
         wifi_update_htc_diag(dev);
     }
@@ -1344,6 +1380,8 @@ static void wifi_worker(void *, wait_result_t)
     // Wait for QCA6390 AMSS MHI_EV_TYPE_EE (0x40, MHI_EE_AMSS) on ER0 before starting IPCR channels
     // (matches Linux mhi_process_ctrl_ev_ring -> DEV_ST_TRANSITION_MISSION_MODE -> mhi_prepare_channel).
     (void)qca6390_mhi_wait_ee(&g_wifi, MHI_EE_AMSS, need_bhie ? 600u : 200u);
+    // Re-assert DEV_WAKE + SOC_WAKE after AMSS boots into mission mode so QCA6390 stays in M0.
+    qca6390_mhi_keep_awake(&g_wifi);
     enuma_wifi_diag[5] = static_cast<uint32_t>(g_wifi.exec_env);
     wifi_update_er_diag(&g_wifi);
     rc = qca6390_mhi_setup_ipcr_rings(&g_wifi);
@@ -1512,8 +1550,8 @@ static void wifi_worker(void *, wait_result_t)
                     enuma_wifi_diag[6] = static_cast<uint32_t>(g_wifi.mhi_state);
                 }
 
-                // Bounded CE1 (HTC / HTT RX) poll — ALWAYS run qca6390_htc_process_rx() for credit trailers!
-                for (unsigned burst = 0u; burst < 8u; ++burst) {
+                // Bounded CE1 (HTC / HTT RX) poll — gated by link_alive to avoid idle BAR0 remap on M1/M2.
+                for (unsigned burst = 0u; link_alive && burst < 8u; ++burst) {
                     size_t rx_len = 0u;
                     if (qca6390_ce_poll_rx(&g_wifi, &g_wifi.ce_htc_rx,
                                            g_ce_rx_buf, sizeof(g_ce_rx_buf), &rx_len) != QCA6390_OK) {
@@ -1541,8 +1579,8 @@ static void wifi_worker(void *, wait_result_t)
                     }
                 }
 
-                // Bounded CE2 (WMI RX) poll — ALWAYS run qca6390_htc_process_rx() for credit trailers!
-                for (unsigned burst = 0u; burst < 8u; ++burst) {
+                // Bounded CE2 (WMI RX) poll — gated by link_alive to avoid idle BAR0 remap on M1/M2.
+                for (unsigned burst = 0u; link_alive && burst < 8u; ++burst) {
                     size_t rx_len = 0u;
                     if (qca6390_ce_poll_rx(&g_wifi, &g_wifi.ce_wmi_rx,
                                            g_ce_rx_buf, sizeof(g_ce_rx_buf), &rx_len) != QCA6390_OK) {
@@ -1660,6 +1698,12 @@ static void wifi_worker(void *, wait_result_t)
                     }
                     wifi_start_assoc_mlme_locked(&g_wifi, &areq);
                 }
+                if (!g_scan_in_progress && g_scan_pending && !link_alive) {
+                    // Never leave wifid hung waiting for kEvScanDone on a dead/recovering link.
+                    g_scan_pending = false;
+                    publish_scan = true;
+                    scan_snap_cnt = 0u;
+                }
                 if (!g_scan_in_progress && g_scan_pending && link_alive &&
                     g_wifi.htc.ready && g_wifi.wmi_ready >= 2u && g_wmi_vdev_sent &&
                     g_mlme.state == MLME_IDLE &&
@@ -1702,7 +1746,7 @@ static void wifi_worker(void *, wait_result_t)
                 }
 
                 // Bounded DP RX poll (Ethernet / EAPOL frames once data path is initialized).
-                if (g_wifi.dp.initialized) {
+                if (link_alive && g_wifi.dp.initialized) {
                     for (unsigned burst = 0u; burst < 4u; ++burst) {
                         size_t rx_len = 0u;
                         if (qca6390_dp_rx_poll(&g_wifi, g_ce_rx_buf, sizeof(g_ce_rx_buf), &rx_len) != QCA6390_OK) {
@@ -1719,17 +1763,19 @@ static void wifi_worker(void *, wait_result_t)
                     }
                 }
 
-                // Periodic live diagnostics refresh (every 10 ticks while wmi_ready < 2, or on state change).
+                // Periodic live diagnostics refresh (every 10 ticks while wmi_ready < 2, every 1s when alive, or on state change).
                 diag_tick++;
                 if (g_wifi.htc.stage != last_stage ||
                     g_wifi.wmi_ready != last_wmi_rdy ||
                     g_wifi.wmi_evt_count != last_wmi_evts ||
-                    (g_wifi.wmi_ready < 2u && (diag_tick % 10u) == 0u)) {
+                    (g_wifi.wmi_ready < 2u && (diag_tick % 10u) == 0u) ||
+                    (link_alive && (diag_tick % 100u) == 0u)) {
                     last_stage = g_wifi.htc.stage;
                     last_wmi_rdy = g_wifi.wmi_ready;
                     last_wmi_evts = g_wifi.wmi_evt_count;
                     wifi_update_htc_diag(&g_wifi);
                 }
+                wifi_update_assoc_diag(&g_wifi, static_cast<uint32_t>(assoc_fail_reason));
 
                 wifi_unlock();
 

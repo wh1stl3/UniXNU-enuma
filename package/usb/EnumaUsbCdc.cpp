@@ -51,6 +51,7 @@ extern "C" volatile uint32_t enuma_wifi_bar0_dump[8] __attribute__((weak_import)
 extern "C" volatile uint32_t enuma_wifi_wmi_hist[16] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_wifi_scan_diag[4] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_wifi_net_diag[8] __attribute__((weak_import));
+extern "C" volatile uint32_t enuma_wifi_assoc_diag[8] __attribute__((weak_import));
 extern "C" int enuma_wifi_net_format_bss_list(char *buf, size_t cap) __attribute__((weak_import));
 extern "C" void enuma_wifi_trigger_scan(void) __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_baseband_diag[8] __attribute__((weak_import));
@@ -1953,6 +1954,17 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
                      enuma_wifi_net_diag[2], enuma_wifi_net_diag[3],
                      enuma_wifi_net_diag[4], enuma_wifi_net_diag[5],
                      enuma_wifi_net_diag[6], enuma_wifi_net_diag[7]);
+            tx_enqueue_str(c, line);
+        }
+        if (&enuma_wifi_assoc_diag) {
+            snprintf(line, sizeof(line),
+                     "WIFI_ASSOC st=%u wt=%u freq=%u flg=0x%x sts=0x%x wpa=0x%x cred=%u/%u fail=%u\r\n",
+                     enuma_wifi_assoc_diag[0], enuma_wifi_assoc_diag[1],
+                     enuma_wifi_assoc_diag[2], enuma_wifi_assoc_diag[3],
+                     enuma_wifi_assoc_diag[4], enuma_wifi_assoc_diag[5],
+                     (enuma_wifi_assoc_diag[6] >> 16) & 0xFFFFu,
+                     enuma_wifi_assoc_diag[6] & 0xFFFFu,
+                     enuma_wifi_assoc_diag[7]);
             tx_enqueue_str(c, line);
         }
         if (&enuma_wifi_net_format_bss_list) {
