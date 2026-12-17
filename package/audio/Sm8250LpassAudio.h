@@ -168,6 +168,11 @@ extern "C" {
 #define AVCS_CMDRSP_GET_FWK_VERSION     0x0001292Du
 #define APR_BASIC_RSP_RESULT            0x000110E8u
 
+// Linux 6.18.54 sm8250.dtsi:6058 & q6asm-dai.c:35,435,1308:
+// q6asmdai iommus = <&apps_smmu 0x1801 0x0>, SID_MASK_DEFAULT = 0xF -> sid = 1.
+// ADSP encodes bits[35:32] of 64-bit DMA phys_addr as SID low nibble (0x1800 | sid).
+#define SM8250_ADSP_AUDIO_SMMU_SID_HI   (1ULL << 32)
+
 // Q6AFE Tertiary TDM Port IDs (from fdt-live.dts qcom,msm-dai-tdm-tert-rx/tx)
 #define AFE_PORT_ID_TERTIARY_TDM_RX_0   0x9020u
 #define AFE_PORT_ID_TERTIARY_TDM_TX_0   0x9021u

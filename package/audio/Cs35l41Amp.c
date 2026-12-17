@@ -442,6 +442,14 @@ int cs35l41_set_power(struct cs35l41_amp *amp, int enable)
         return CS35L41_ERR_PARAM;
     }
     if (enable) {
+        // Linux cs35l41-lib.c:1236-1238: return immediately if already enabled (PUP_DONE won't re-fire).
+        uint32_t cur_pwr1 = 0u;
+        rc = cs35l41_reg_read32(amp, CS35L41_REG_PWR_CTRL1, &cur_pwr1);
+        if (rc != CS35L41_OK) return rc;
+        if ((cur_pwr1 & CS35L41_GLOBAL_EN_MASK) != 0u) {
+            amp->powered = 1u;
+            return CS35L41_OK;
+        }
         // Apply cs35l41_pup_patch (Linux cs35l41.c:492-498) before GLOBAL_EN=1
         rc = cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0x00000055u);
         if (rc != CS35L41_OK) return rc;
@@ -467,7 +475,8 @@ int cs35l41_set_power(struct cs35l41_amp *amp, int enable)
         for (unsigned i = 0u; i < 50u; ++i) {
             uint32_t st1 = 0u;
             rc = cs35l41_reg_read32(amp, CS35L41_REG_IRQ1_STATUS1, &st1);
-            if (rc == CS35L41_OK && (st1 & CS35L41_IRQ1_PUP_DONE)) {
+            if (rc != CS35L41_OK) return rc;
+            if ((st1 & CS35L41_IRQ1_PUP_DONE) != 0u) {
                 (void)cs35l41_reg_write32(amp, CS35L41_REG_IRQ1_STATUS1, CS35L41_IRQ1_PUP_DONE);
                 pup_done = 1;
                 break;

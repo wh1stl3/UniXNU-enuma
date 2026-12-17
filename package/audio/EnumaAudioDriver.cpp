@@ -1517,8 +1517,13 @@ int EnumaAudioDriver::playTestTone(uint32_t freq_hz, uint32_t duration_ms)
             rc = LPASS_ERR_STATE;
         } else {
             // AFE BCLK is running -> now power up and unmute CS35L41 amps.
-            (void)cs35l41_array_set_power(m_amps, 1);
-            m_ampsPowered = true;
+            if (!m_ampsPowered) {
+                const int ampRc = cs35l41_array_set_power(m_amps, 1);
+                enuma_audio_diag[2] = static_cast<uint32_t>(ampRc);
+                if (ampRc == CS35L41_OK) {
+                    m_ampsPowered = true;
+                }
+            }
             (void)cs35l41_array_set_mute(m_amps, 0);
             uint32_t chunks = (duration_ms + 19u) / 20u;
             for (uint32_t i = 0; i < chunks; ++i) {

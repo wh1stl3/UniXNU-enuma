@@ -1389,7 +1389,7 @@ static void test_stereo_to_tdm8_and_pcm_stream(void)
     assert(lpass.frames_submitted == 1u);
     assert(mctx.tx_count == 1u && mctx.ipcc_count == 1u);
     assert(mctx.last_opcode == ASM_DATA_CMD_WRITE_V2);
-    assert(mctx.last_phys == 0x91000000ULL);
+    assert(mctx.last_phys == (0x91000000ULL | SM8250_ADSP_AUDIO_SMMU_SID_HI));
     assert(mctx.last_handle == 0x12345678u);
     assert(mctx.last_size == 64u);
     assert(memcmp(dma_buf, tdm8_a, 64u) == 0);
@@ -1404,7 +1404,7 @@ static void test_stereo_to_tdm8_and_pcm_stream(void)
     assert(lpass.frames_submitted == 2u);
     assert(mctx.tx_count == 2u && mctx.ipcc_count == 2u);
     assert(mctx.last_opcode == ASM_DATA_CMD_WRITE_V2);
-    assert(mctx.last_phys == 0x91000000ULL + 128ULL);
+    assert(mctx.last_phys == ((0x91000000ULL + 128ULL) | SM8250_ADSP_AUDIO_SMMU_SID_HI));
     assert(mctx.last_handle == 0x12345678u);
     assert(mctx.last_size == 64u);
     assert(memcmp(dma_buf, tdm8_a, 64u) == 0);
@@ -1747,7 +1747,7 @@ static void test_lpass_tx_capture_open_read_v3(void)
     // Submit capture buffer & handle ASM_DATA_EVENT_READ_DONE_V2
     assert(sm8250_lpass_audio_submit_capture_buf(&lpass, 0x92001000ULL, 3840u) == LPASS_OK);
     assert(lpass.tx_frames_submitted == 1u);
-    assert(mctx.last_read_phys == 0x92001000ULL && mctx.last_read_size == 3840u);
+    assert(mctx.last_read_phys == (0x92001000ULL | SM8250_ADSP_AUDIO_SMMU_SID_HI) && mctx.last_read_size == 3840u);
 
     struct apr_pkt_hdr ev_hdr;
     memset(&ev_hdr, 0, sizeof(ev_hdr));

@@ -71,7 +71,7 @@ enum cs35l41_tlmm_tile {
 
 #define CS35L41_DEVID_MASK              0x00FFFFFFu
 #define CS35L41_CHIP_ID                 0x00035A40u
-#define CS35L41_SFT_RESET_VAL           0x0000005Au
+#define CS35L41_SFT_RESET_VAL           0x5A000000u
 #define CS35L41_OTP_BOOT_DONE_BIT       (1u << 1)
 
 // PWR_CTRL1 / PWR_CTRL2 / PWR_CTRL3 bits
@@ -101,10 +101,10 @@ enum cs35l41_tlmm_tile {
 #define CS35L41_IRQ1_AMP_SHORT_ERR      (1u << 31)
 #define CS35L41_IRQ1_PUP_DONE           (1u << 24)
 #define CS35L41_IRQ1_PDN_DONE           (1u << 23)
-#define CS35L41_IRQ1_BST_OVP_ERR        (1u << 7)
-#define CS35L41_IRQ1_BST_SHORT_ERR      (1u << 6)
-#define CS35L41_IRQ1_TEMP_ERR           (1u << 2)
-#define CS35L41_IRQ1_TEMP_WARN          (1u << 1)
+#define CS35L41_IRQ1_BST_OVP_ERR        (1u << 6)
+#define CS35L41_IRQ1_BST_SHORT_ERR      (1u << 8)
+#define CS35L41_IRQ1_TEMP_WARN          (1u << 15)
+#define CS35L41_IRQ1_TEMP_ERR           (1u << 17)
 #define CS35L41_IRQ1_FAULT_MASK         (CS35L41_IRQ1_AMP_SHORT_ERR | \
                                          CS35L41_IRQ1_BST_OVP_ERR | \
                                          CS35L41_IRQ1_BST_SHORT_ERR | \
@@ -130,7 +130,7 @@ enum cs35l41_tlmm_tile {
 // Digital volume: 0x000 = 0 dB, 0.125 dB/step (11-bit two's complement in bits 13:3).
 #define CS35L41_VOL_STEP_MIN            (-816)
 #define CS35L41_VOL_STEP_MAX            96
-#define CS35L41_VOL_MUTE_RAW            0x400u
+#define CS35L41_VOL_MUTE_RAW            0x4CFu
 
 // Error codes
 #define CS35L41_OK                      0
