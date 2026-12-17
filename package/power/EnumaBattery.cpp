@@ -4,6 +4,7 @@
 //   Master pack: bq27z561 @ 0x55 on i2c@a94000 (QUPv3 wrap1 SE5 / qup13, GPIO 36-37), 4300 mAh
 //   Slave  pack: bq27z561 @ 0x55 on i2c@980000 (QUPv3 wrap0 SE0 / qup0,  GPIO 28-29), 4300 mAh
 #include <IOKit/IOLib.h>
+#include <IOKit/IOLocks.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOService.h>
 #include <IOKit/IOTimerEventSource.h>
@@ -11,6 +12,8 @@
 #include <IOKit/pwr_mgt/IOPMPowerSource.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
 #include <kern/clock.h>
+#include <kern/sched.h>
+#include <kern/thread.h>
 #include <libkern/c++/OSBoolean.h>
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSNumber.h>
@@ -18,6 +21,14 @@
 #include <mach/mach_time.h>
 #include <pexpert/pexpert.h>
 #include <stdint.h>
+
+#if !defined(XNU_KERNEL_PRIVATE)
+extern "C" kern_return_t kernel_thread_start_priority(
+    thread_continue_t continuation,
+    void *parameter,
+    integer_t priority,
+    thread_t *new_thread) __attribute__((weak_import));
+#endif
 
 extern "C" {
 #include "Bq25970Pump.h"
@@ -37,11 +48,16 @@ extern "C" volatile uint32_t enuma_batt_wake_diag[4] = {0u, 0u, 0u, 0u};
 // [0]=state, [1]=req_vbus_mv, [2]=req_ibus_ma, [3]=fault_reason|(master_en<<16)|(slave_en<<17)|(pps_valid<<18)|(pm_ready<<19)
 extern "C" volatile uint32_t enuma_pps_diag[4] = {0u, 0u, 0u, 0u};
 
-static uint32_t batt_uptime_ms()
+static uint64_t batt_uptime_ms64()
 {
     uint64_t ns = 0ULL;
     absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
-    return static_cast<uint32_t>(ns / NSEC_PER_MSEC);
+    return ns / NSEC_PER_MSEC;
+}
+
+static uint32_t batt_uptime_ms()
+{
+    return static_cast<uint32_t>(batt_uptime_ms64());
 }
 
 #define ENUMA_BAT_MASTER_I2C_PHYS   0x00A94000ULL  // qup13: wrap1 SE5
@@ -69,6 +85,9 @@ static uint32_t batt_uptime_ms()
 #define ENUMA_BAT_DESIGN_EACH_MAH   4300u
 #define ENUMA_BAT_DESIGN_TOTAL_MAH  8600u
 #define ENUMA_BAT_POLL_MS           3000u
+#define ENUMA_BAT_FAST_RESTORE_MS   10u    // < 20 ms Buck restore after PPS fault/taper exit
+#define ENUMA_FASTCHG_ACTIVE_MS     250u   // 250 ms WDT + safety monitor cadence while PPS active
+#define ENUMA_FASTCHG_IDLE_MS       500u   // 500 ms idle cadence when PPS inactive
 #define ENUMA_BAT_ADAPTER_DEBOUNCE  3u     // 3 consecutive ticks (9s) before AdapterDetails update
 #define ENUMA_BAT_SCREENOFF_TICKS   10u    // 10 * 3s = 30s updateStatus() interval when screen off & unchanged
 
@@ -95,19 +114,26 @@ static uint32_t batt_uptime_ms()
 #define ENUMA_PPID_TYPEC            0x215u
 #define ENUMA_PPID_PDPHY            0x217u
 #define ENUMA_PPID_RTC_RW           0x060u
-#define PMIC_PDPHY_INT_LATCHED_CLR  0x14u
-#define PMIC_PDPHY_INT_LATCHED_STS  0x18u
-#define PMIC_PDPHY_INT_MSG_RX_BIT   (1u << 3)
-#define PMIC_PDPHY_MSG_CONFIG_REG   0x40u
-#define PMIC_PDPHY_TX_SIZE_REG      0x42u
-#define PMIC_PDPHY_TX_CONTROL_REG   0x44u
-#define PMIC_PDPHY_EN_CONTROL_REG   0x46u
-#define PMIC_PDPHY_RX_SIZE_REG      0x48u
-#define PMIC_PDPHY_TX_BUF_HDR_REG   0x60u
-#define PMIC_PDPHY_TX_BUF_DATA_REG  0x62u
-#define PMIC_PDPHY_RX_BUF_REG       0x80u
-#define USBPD_MSG_TYPE_SRC_CAPS     0x01u
-#define USBPD_MSG_TYPE_REQUEST      0x02u
+#define PMIC_PDPHY_INT_LATCHED_CLR     0x14u
+#define PMIC_PDPHY_INT_LATCHED_STS     0x18u
+#define PMIC_PDPHY_INT_MSG_TX_BIT      (1u << 0)
+#define PMIC_PDPHY_INT_MSG_TX_DISCARD  (1u << 1)
+#define PMIC_PDPHY_INT_MSG_TX_FAIL     (1u << 2)
+#define PMIC_PDPHY_INT_MSG_RX_BIT      (1u << 3)
+#define PMIC_PDPHY_INT_SIG_RX_BIT      (1u << 4)
+#define PMIC_PDPHY_MSG_CONFIG_REG      0x40u
+#define PMIC_PDPHY_MSG_CONFIG_SNK_3_0  0x02u  // SPEC_REV_3_0 (0x02) | SINK (0) | UFP (0)
+#define PMIC_PDPHY_TX_SIZE_REG         0x42u
+#define PMIC_PDPHY_TX_CONTROL_REG      0x44u
+#define PMIC_PDPHY_TX_CTRL_SEND_SOP    0x41u  // (2u << 5) retry=2 | (0u << 2) SOP | 0x01u SEND_MSG
+#define PMIC_PDPHY_EN_CONTROL_REG      0x46u
+#define PMIC_PDPHY_RX_SIZE_REG         0x48u
+#define PMIC_PDPHY_RX_ACKNOWLEDGE_REG  0x4Bu  // write 0x00 immediately after RX_BUF read to release FIFO token
+#define PMIC_PDPHY_FRAME_FILTER_REG    0x4Cu
+#define PMIC_PDPHY_FRAME_FILTER_SOP_HR 0x21u  // FRAME_FILTER_EN_SOP (BIT0) | FRAME_FILTER_EN_HARD_RESET (BIT5)
+#define PMIC_PDPHY_TX_BUF_HDR_REG      0x60u
+#define PMIC_PDPHY_TX_BUF_DATA_REG     0x62u
+#define PMIC_PDPHY_RX_BUF_REG          0x80u
 #define PMIC_CHGR_STATUS            0x06u
 #define PMIC_CHGR_ENABLE_CMD        0x42u
 #define PMIC_CHGR_FCC_CFG           0x61u  // 50 mA/LSB on PM8150B (max 3000 mA)
@@ -228,6 +254,38 @@ struct usbin_spmi_sample {
     bool misc_ok = false;
 };
 
+// Lightweight snapshot exchanged between 3s pollBattery() WorkLoop and dedicated high-priority
+// 250ms WDT + safety monitor thread via m_fastchgLock.
+struct enuma_fastchg_snap {
+    // Written by pollBattery()
+    bool     valid = false;
+    bool     ext_connected = false;
+    bool     pc_usb_host = false;
+    bool     fastchg_enabled = true;
+    bool     pps_enabled = true;
+    bool     both_packs_ok = false;
+    bool     latched_full = false;
+    uint32_t fg_fail_streak = 0u;
+    uint32_t soc_pct = 0u;
+    uint32_t charge_limit_pct = 100u;
+    int32_t  min_temp_c = 25;
+    int32_t  max_temp_c = 25;
+    int32_t  max_temp_dc = 250;
+    uint32_t max_volt_mv = 0u;
+    uint32_t volt_diff_mv = 0u;
+    uint32_t thermal_active = 0u;
+    uint32_t thermal_level = 0u;
+    uint32_t thermal_chg_max_fcc_ma = 0u;
+
+    // Written by dedicated fastchg monitor thread
+    bool     pps_active = false;
+    bool     pps_pumps_switching = false;
+    bool     buck_restore_requested = false;
+    uint32_t report_vbus_mv = 0u;
+    uint32_t report_ibus_ma = 0u;
+    uint32_t fault_reason = 0u;
+};
+
 class EnumaBattery : public IOPMPowerSource {
     OSDeclareDefaultStructors(EnumaBattery)
 
@@ -249,18 +307,25 @@ private:
     int m_typecApid = -1;
     int m_pdphyApid = -1;
     int m_rtcApid = -1;
+
+    // Owned exclusively by the dedicated high-priority fastchg monitor thread after start():
+    // m_pumpBus.i2c, m_pumpMaster, m_pumpSlave, m_ppsPm, m_pdPe, m_pdphyChnl, m_pdphyEnabled.
     struct bq25970_dev m_pumpMaster = {};
     struct bq25970_dev m_pumpSlave = {};
     struct enuma_pps_pm m_ppsPm = {};
-    struct usbpd_pps_cap m_ppsCap = {};
+    struct usbpd_pe m_pdPe = {};
+    IOLock *m_fastchgLock = nullptr;
+    struct enuma_fastchg_snap m_fastchgSnap = {};
+    bool m_fastchgThreadRunning = false;
+    volatile bool m_fastchgStop = false;
+    volatile bool m_fastchgExited = false;
     uint32_t m_ppsEnabled = 1u;
+    uint32_t m_chargeLimitPct = 100u;
     bool m_pumpMasterReady = false;
     bool m_pumpSlaveReady = false;
     bool m_ppsPmReady = false;
     bool m_pdphyEnabled = false;
     bool m_ppsActive = false;
-    uint8_t m_pdMsgId = 0u;
-    uint32_t m_lastPpsRdo = 0u;
     const OSSymbol *m_symAdapterDetails = nullptr;
     const OSSymbol *m_symFullyCharged = nullptr;
     const OSSymbol *m_symRawCurrentCap = nullptr;
@@ -291,7 +356,7 @@ private:
     struct bq_pack_sample m_lastS = {};
     bool m_hasLastM = false;
     bool m_hasLastS = false;
-    bool m_latchedFull = false;
+    uint8_t m_latchedFull = 0u;
     bool m_pubAdapterValid = false;
     uint32_t m_pubAdapterWatts = 0u;
     uint32_t m_pubAdapterCurrMa = 0u;
@@ -309,10 +374,19 @@ private:
     bool initPackBus(struct bq_pack_bus *pack, uint64_t phys, unsigned wrap, unsigned se);
     void releasePackBus(struct bq_pack_bus *pack);
     bool initChargePumps();
-    void disablePpsPumps(bool clear_cap);
-    bool pollPdphySourceCaps();
-    bool sendPdphyRdo(uint32_t rdo);
+    bool enablePdphyHw();
+    void disablePdphyHw();
+    void shutdownPpsOnThread(bool send_5v_fixed, bool disable_pdphy, uint32_t fault_reason);
+    void requestImmediateBuckRestore();
     void updatePpsDiag(const struct enuma_pps_pm_output *out);
+    void startFastchgThread();
+    void stopFastchgThread();
+    void fastchgThreadLoop();
+    static void fastchgThreadEntry(void *param, wait_result_t wait_result);
+    static int pdphyTxMsgCb(void *ctx, uint8_t msg_type, const uint32_t *objs, uint8_t num_objs, uint8_t msg_id);
+    static int pdphyRxPollCb(void *ctx, struct usbpd_rx_msg *out);
+    static uint64_t pdphyGetTimeMsCb(void *ctx);
+    static void pdphySleepMsCb(void *ctx, uint32_t ms);
     void initSymbols();
     void releaseSymbols();
     void setPSNumber32(const OSSymbol *key, uint32_t value);
@@ -397,8 +471,9 @@ void EnumaBattery::updatePpsDiag(const struct enuma_pps_pm_output *out)
         (out ? (out->fault_reason & 0xFFFFu) : (m_ppsPm.fault_reason & 0xFFFFu)) |
         ((m_pumpMasterReady && m_pumpMaster.enabled) ? (1u << 16) : 0u) |
         ((m_pumpSlaveReady && m_pumpSlave.enabled) ? (1u << 17) : 0u) |
-        (m_ppsCap.valid ? (1u << 18) : 0u) |
-        (m_ppsPmReady ? (1u << 19) : 0u);
+        (m_pdPe.pps_cap.valid ? (1u << 18) : 0u) |
+        (m_ppsPmReady ? (1u << 19) : 0u) |
+        (m_pdPe.in_pps_contract ? (1u << 20) : 0u);
     enuma_pps_diag[0] = out ? static_cast<uint32_t>(out->state)
                             : static_cast<uint32_t>(m_ppsPm.state);
     enuma_pps_diag[1] = out ? out->req_vbus_mv : m_ppsPm.req_vbus_mv;
@@ -430,119 +505,455 @@ bool EnumaBattery::initChargePumps()
         if (enuma_pps_pm_init(&m_ppsPm, &m_pumpMaster, slave_ptr) == USBPD_OK)
             m_ppsPmReady = true;
     }
+
+    struct usbpd_phy_ops pd_ops = {};
+    pd_ops.ctx = this;
+    pd_ops.tx_msg = &EnumaBattery::pdphyTxMsgCb;
+    pd_ops.rx_poll = &EnumaBattery::pdphyRxPollCb;
+    pd_ops.get_time_ms = &EnumaBattery::pdphyGetTimeMsCb;
+    pd_ops.sleep_ms = &EnumaBattery::pdphySleepMsCb;
+    (void)usbpd_pe_init(&m_pdPe, &pd_ops);
+
     updatePpsDiag(nullptr);
     return m_ppsPmReady;
 }
 
-void EnumaBattery::disablePpsPumps(bool clear_cap)
+bool EnumaBattery::enablePdphyHw()
 {
+    if (m_pdphyApid < 0 || !m_pdphyChnl.va)
+        return false;
+    if (m_pdphyEnabled)
+        return true;
+    // PM8150B PDPHY hardware init sequence (4 verified register fixes):
+    // 1) MSG_CONFIG (0x40) = 0x02 (SPEC_REV_3_0 | SINK | UFP)
+    // 2) FRAME_FILTER (0x4C) = 0x21 (FRAME_FILTER_EN_SOP | FRAME_FILTER_EN_HARD_RESET) BEFORE EN_CONTROL
+    // 3) Clear latched interrupts, then EN_CONTROL (0x46) = 0x01
+    bool ok = spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_MSG_CONFIG_REG, PMIC_PDPHY_MSG_CONFIG_SNK_3_0);
+    ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_FRAME_FILTER_REG, PMIC_PDPHY_FRAME_FILTER_SOP_HR);
+    ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_INT_LATCHED_CLR, 0xFFu);
+    ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_EN_CONTROL_REG, 0x01u);
+    if (ok)
+        m_pdphyEnabled = true;
+    return ok;
+}
+
+void EnumaBattery::disablePdphyHw()
+{
+    if (m_pdphyChnl.va) {
+        (void)spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_EN_CONTROL_REG, 0x00u);
+        (void)spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_INT_LATCHED_CLR, 0xFFu);
+    }
+    m_pdphyEnabled = false;
+    usbpd_pe_reset(&m_pdPe);
+}
+
+int EnumaBattery::pdphyTxMsgCb(void *ctx, uint8_t msg_type, const uint32_t *objs, uint8_t num_objs, uint8_t msg_id)
+{
+    auto *self = static_cast<EnumaBattery *>(ctx);
+    if (!self || !self->m_pdphyEnabled || !self->m_pdphyChnl.va || self->m_pdphyApid < 0 || num_objs > 7u)
+        return USBPD_ERR_PARAM;
+
+    const uint16_t hdr = static_cast<uint16_t>((static_cast<uint16_t>(num_objs & 0x07u) << 12) |
+                                               (static_cast<uint16_t>(msg_id & 0x07u) << 9) |
+                                               (2u << 6) |
+                                               static_cast<uint16_t>(msg_type & 0x1Fu));
+    bool ok = self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_TX_BUF_HDR_REG, static_cast<uint8_t>(hdr & 0xFFu));
+    ok = ok && self->spmiWriteByte(self->m_pdphyChnl.va, static_cast<uint8_t>(PMIC_PDPHY_TX_BUF_HDR_REG + 1u),
+                                   static_cast<uint8_t>((hdr >> 8) & 0xFFu));
+    for (uint8_t n = 0; n < num_objs && ok; ++n) {
+        const uint32_t w = objs[n];
+        const uint8_t base = static_cast<uint8_t>(PMIC_PDPHY_TX_BUF_DATA_REG + n * 4u);
+        for (uint8_t b = 0; b < 4u && ok; ++b) {
+            ok = self->spmiWriteByte(self->m_pdphyChnl.va, static_cast<uint8_t>(base + b),
+                                     static_cast<uint8_t>((w >> (b * 8u)) & 0xFFu));
+        }
+    }
+    const uint8_t tx_size = static_cast<uint8_t>((2u + static_cast<uint32_t>(num_objs) * 4u) - 1u);
+    ok = ok && self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_TX_SIZE_REG, tx_size);
+    ok = ok && self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_INT_LATCHED_CLR,
+                                   static_cast<uint8_t>(PMIC_PDPHY_INT_MSG_TX_BIT |
+                                                        PMIC_PDPHY_INT_MSG_TX_DISCARD |
+                                                        PMIC_PDPHY_INT_MSG_TX_FAIL));
+    // TX_CONTROL (0x44) = 0x41: (2u << 5) retry=2 | (0u << 2) SOP | 0x01u SEND_MSG
+    ok = ok && self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_TX_CONTROL_REG, PMIC_PDPHY_TX_CTRL_SEND_SOP);
+    if (!ok)
+        return USBPD_ERR_IO;
+
+    // Wait for hardware GoodCRC confirmation (MSG_TX_BIT) at 1 ms cadence within tSenderResponse (26 ms).
+    const uint64_t start_ms = batt_uptime_ms64();
+    for (;;) {
+        uint8_t sts = 0u;
+        if (!self->spmiReadByte(self->m_pdphyApid, PMIC_PDPHY_INT_LATCHED_STS, &sts))
+            return USBPD_ERR_IO;
+        if ((sts & PMIC_PDPHY_INT_SIG_RX_BIT) != 0u) {
+            (void)self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_INT_LATCHED_CLR, PMIC_PDPHY_INT_SIG_RX_BIT);
+            return USBPD_ERR_HARD_RESET;
+        }
+        if ((sts & PMIC_PDPHY_INT_MSG_TX_BIT) != 0u) {
+            (void)self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_INT_LATCHED_CLR, PMIC_PDPHY_INT_MSG_TX_BIT);
+            return USBPD_OK;
+        }
+        if ((sts & (PMIC_PDPHY_INT_MSG_TX_FAIL | PMIC_PDPHY_INT_MSG_TX_DISCARD)) != 0u) {
+            (void)self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_INT_LATCHED_CLR,
+                                      static_cast<uint8_t>(PMIC_PDPHY_INT_MSG_TX_FAIL |
+                                                           PMIC_PDPHY_INT_MSG_TX_DISCARD));
+            return USBPD_ERR_IO;
+        }
+        if ((batt_uptime_ms64() - start_ms) >= USBPD_T_SENDER_RESPONSE_MS)
+            return USBPD_ERR_TIMEOUT;
+        IOSleep(USBPD_PE_POLL_INTERVAL_MS);
+    }
+}
+
+int EnumaBattery::pdphyRxPollCb(void *ctx, struct usbpd_rx_msg *out)
+{
+    auto *self = static_cast<EnumaBattery *>(ctx);
+    if (!self || !out || !self->m_pdphyEnabled || !self->m_pdphyChnl.va || self->m_pdphyApid < 0)
+        return USBPD_ERR_PARAM;
+
+    uint8_t irq_sts = 0u;
+    if (!self->spmiReadByte(self->m_pdphyApid, PMIC_PDPHY_INT_LATCHED_STS, &irq_sts))
+        return USBPD_ERR_IO;
+
+    if ((irq_sts & PMIC_PDPHY_INT_SIG_RX_BIT) != 0u) {
+        (void)self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_INT_LATCHED_CLR, PMIC_PDPHY_INT_SIG_RX_BIT);
+        out->hard_reset = 1u;
+        return 1;
+    }
+    if ((irq_sts & PMIC_PDPHY_INT_MSG_RX_BIT) == 0u)
+        return 0;
+
+    uint8_t rx_size = 0u;
+    bool ok = self->spmiReadByte(self->m_pdphyApid, PMIC_PDPHY_RX_SIZE_REG, &rx_size);
+    const uint32_t total_bytes = static_cast<uint32_t>(rx_size & 0x1Fu) + 1u;
+    uint8_t buf[30] = {};
+    if (ok && total_bytes >= 2u && total_bytes <= 30u) {
+        for (uint32_t i = 0; i < total_bytes && ok; ++i) {
+            ok = self->spmiReadByte(self->m_pdphyApid, static_cast<uint8_t>(PMIC_PDPHY_RX_BUF_REG + i), &buf[i]);
+        }
+    } else {
+        ok = false;
+    }
+
+    // Immediately write RX_ACKNOWLEDGE (0x4B) = 0x00 to release RX FIFO token, THEN clear INT_LATCHED_CLR (0x14).
+    (void)self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_RX_ACKNOWLEDGE_REG, 0x00u);
+    (void)self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_INT_LATCHED_CLR, PMIC_PDPHY_INT_MSG_RX_BIT);
+
+    if (!ok)
+        return 0;
+
+    const uint16_t hdr = static_cast<uint16_t>(buf[0]) | (static_cast<uint16_t>(buf[1]) << 8);
+    const uint8_t msg_type = static_cast<uint8_t>(hdr & 0x1Fu);
+    const uint8_t num_objs = static_cast<uint8_t>((hdr >> 12) & 0x07u);
+    if (num_objs > 7u || total_bytes < static_cast<uint32_t>(2u + static_cast<uint32_t>(num_objs) * 4u))
+        return 0;
+
+    out->header = hdr;
+    out->msg_type = msg_type;
+    out->num_objs = num_objs;
+    out->hard_reset = 0u;
+    for (uint8_t i = 0; i < num_objs; ++i) {
+        const uint32_t off = 2u + static_cast<uint32_t>(i) * 4u;
+        out->objs[i] = static_cast<uint32_t>(buf[off]) |
+                       (static_cast<uint32_t>(buf[off + 1u]) << 8) |
+                       (static_cast<uint32_t>(buf[off + 2u]) << 16) |
+                       (static_cast<uint32_t>(buf[off + 3u]) << 24);
+    }
+    return 1;
+}
+
+uint64_t EnumaBattery::pdphyGetTimeMsCb(void *)
+{
+    return batt_uptime_ms64();
+}
+
+void EnumaBattery::pdphySleepMsCb(void *, uint32_t ms)
+{
+    if (ms > 0u)
+        IOSleep(ms);
+}
+
+void EnumaBattery::requestImmediateBuckRestore()
+{
+    if (m_fastchgLock) {
+        IOLockLock(m_fastchgLock);
+        m_fastchgSnap.buck_restore_requested = true;
+        IOLockUnlock(m_fastchgLock);
+    }
+    if (m_timer && !m_fastchgStop)
+        m_timer->setTimeoutMS(ENUMA_BAT_FAST_RESTORE_MS);
+}
+
+void EnumaBattery::shutdownPpsOnThread(bool send_5v_fixed, bool disable_pdphy, uint32_t fault_reason)
+{
+    // 1. Immediately disable slave BEFORE master.
     if (m_ppsPmReady) {
         enuma_pps_pm_reset(&m_ppsPm);
+        m_ppsPm.fault_reason = fault_reason;
     } else {
         if (m_pumpSlaveReady)
             (void)bq25970_set_enable(&m_pumpSlave, 0);
         if (m_pumpMasterReady)
             (void)bq25970_set_enable(&m_pumpMaster, 0);
     }
-    if (m_ppsActive) {
-        // Force PM8150B SMB5 registers to be re-applied cleanly on fallback.
-        m_hasAppliedFastchg = false;
+
+    // 2. Cleanly return adapter to 5V/3A Fixed PDO1 if requested and not on PC USB.
+    if (send_5v_fixed && m_pdphyEnabled && m_pdPe.in_pps_contract) {
+        const uint32_t fixed_rdo = usbpd_build_fixed_rdo(1u, ENUMA_PPS_SAFE_IBUS_MA, ENUMA_PPS_SAFE_IBUS_MA);
+        if (fixed_rdo != 0u)
+            (void)usbpd_pe_request_rdo(&m_pdPe, fixed_rdo);
     }
-    m_ppsActive = false;
-    m_lastPpsRdo = 0u;
-    if (clear_cap) {
-        m_ppsCap = {};
-        if (m_pdphyEnabled && m_pdphyChnl.va) {
-            (void)spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_EN_CONTROL_REG, 0x00u);
-            m_pdphyEnabled = false;
-        }
+
+    // 3. Optionally disable PDPHY hardware (unplug, PC USB, or stop). Never send Hard Reset on PC USB.
+    if (disable_pdphy)
+        disablePdphyHw();
+
+    bool was_active = false;
+    if (m_fastchgLock) {
+        IOLockLock(m_fastchgLock);
+        was_active = m_fastchgSnap.pps_active || m_fastchgSnap.pps_pumps_switching;
+        m_fastchgSnap.pps_active = false;
+        m_fastchgSnap.pps_pumps_switching = false;
+        m_fastchgSnap.report_vbus_mv = 0u;
+        m_fastchgSnap.report_ibus_ma = 0u;
+        m_fastchgSnap.fault_reason = fault_reason;
+        if (was_active)
+            m_fastchgSnap.buck_restore_requested = true;
+        IOLockUnlock(m_fastchgLock);
     }
     updatePpsDiag(nullptr);
+    if (was_active)
+        requestImmediateBuckRestore();
 }
 
-bool EnumaBattery::pollPdphySourceCaps()
+void EnumaBattery::fastchgThreadEntry(void *param, wait_result_t)
 {
-    if (m_pdphyApid < 0 || !m_pdphyChnl.va)
-        return false;
-    if (!m_pdphyEnabled) {
-        // Configure PM8150B PDPHY as USB-PD 3.0 Sink/UFP (spec_rev=2 << 1 = 0x04) and enable.
-        bool ok = spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_MSG_CONFIG_REG, 0x04u);
-        ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_INT_LATCHED_CLR, 0xFFu);
-        ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_EN_CONTROL_REG, 0x01u);
-        if (!ok)
-            return false;
-        m_pdphyEnabled = true;
+    auto *self = static_cast<EnumaBattery *>(param);
+    if (self)
+        self->fastchgThreadLoop();
+    thread_terminate(current_thread());
+}
+
+void EnumaBattery::startFastchgThread()
+{
+    if (m_fastchgThreadRunning || !m_fastchgLock)
+        return;
+    m_fastchgStop = false;
+    m_fastchgExited = false;
+
+#ifdef BASEPRI_PREEMPT
+    constexpr integer_t kFastchgThreadPri = BASEPRI_PREEMPT;  // 92
+#elif defined(MAXPRI_KERNEL)
+    constexpr integer_t kFastchgThreadPri = MAXPRI_KERNEL - 3; // 92
+#else
+    constexpr integer_t kFastchgThreadPri = 92;
+#endif
+
+    thread_t thread = THREAD_NULL;
+    kern_return_t kr = KERN_FAILURE;
+#if defined(XNU_KERNEL_PRIVATE)
+    kr = kernel_thread_start_priority(&EnumaBattery::fastchgThreadEntry, this, kFastchgThreadPri, &thread);
+#else
+    if (&kernel_thread_start_priority != nullptr)
+        kr = kernel_thread_start_priority(&EnumaBattery::fastchgThreadEntry, this, kFastchgThreadPri, &thread);
+#endif
+    if (kr != KERN_SUCCESS)
+        kr = kernel_thread_start(&EnumaBattery::fastchgThreadEntry, this, &thread);
+
+    if (kr == KERN_SUCCESS && thread != THREAD_NULL) {
+        m_fastchgThreadRunning = true;
+        thread_deallocate(thread);
+    } else {
+        m_fastchgExited = true;
+        printf("enuma battery: failed to start dedicated fastchg monitor thread (kr=%d)\n", kr);
     }
+}
 
-    uint8_t irq_sts = 0u;
-    if (!spmiReadByte(m_pdphyApid, PMIC_PDPHY_INT_LATCHED_STS, &irq_sts))
-        return false;
-    if ((irq_sts & PMIC_PDPHY_INT_MSG_RX_BIT) == 0u)
-        return false;
+void EnumaBattery::stopFastchgThread()
+{
+    if (!m_fastchgThreadRunning)
+        return;
+    m_fastchgStop = true;
+    for (unsigned i = 0; i < 60u && !m_fastchgExited; ++i)
+        IOSleep(20);
+    m_fastchgThreadRunning = false;
+}
 
-    uint8_t rx_size = 0u;
-    bool ok = spmiReadByte(m_pdphyApid, PMIC_PDPHY_RX_SIZE_REG, &rx_size);
-    // Hardware stores (num_bytes - 1) in bits [4:0] (or 0..31); clamp to max 30 bytes (2B hdr + 7*4B PDOs).
-    uint32_t total_bytes = static_cast<uint32_t>(rx_size & 0x1Fu) + 1u;
-    if (!ok || total_bytes < 6u || total_bytes > 30u) {
-        (void)spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_INT_LATCHED_CLR, PMIC_PDPHY_INT_MSG_RX_BIT);
-        return false;
-    }
+void EnumaBattery::fastchgThreadLoop()
+{
+    bool discover_done = false;
+    bool fault_latched = false;
 
-    uint8_t buf[30] = {};
-    for (uint32_t i = 0; i < total_bytes; ++i) {
-        if (!spmiReadByte(m_pdphyApid, static_cast<uint8_t>(PMIC_PDPHY_RX_BUF_REG + i), &buf[i])) {
-            (void)spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_INT_LATCHED_CLR, PMIC_PDPHY_INT_MSG_RX_BIT);
-            return false;
+    while (!m_fastchgStop) {
+        struct enuma_fastchg_snap snap = {};
+        if (m_fastchgLock) {
+            IOLockLock(m_fastchgLock);
+            snap = m_fastchgSnap;
+            IOLockUnlock(m_fastchgLock);
         }
-    }
-    (void)spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_INT_LATCHED_CLR, PMIC_PDPHY_INT_MSG_RX_BIT);
 
-    const uint16_t hdr = static_cast<uint16_t>(buf[0]) | (static_cast<uint16_t>(buf[1]) << 8);
-    const uint8_t msg_type = static_cast<uint8_t>(hdr & 0x1Fu);
-    const uint8_t num_objs = static_cast<uint8_t>((hdr >> 12) & 0x07u);
-    if (msg_type != USBPD_MSG_TYPE_SRC_CAPS || num_objs == 0u || num_objs > 7u)
-        return false;
-    if (total_bytes < static_cast<uint32_t>(2u + num_objs * 4u))
-        return false;
+        // Direct atomic check of USB CDC-ACM state every 250 ms so mid-session PC USB attach
+        // immediately disables pumps & PDPHY without waiting for the 3s pollBattery() tick.
+        const uint32_t live_usb_st = (&enuma_usb_diag != nullptr)
+            ? __atomic_load_n(&enuma_usb_diag[0], __ATOMIC_RELAXED)
+            : 0u;
+        const bool live_pc_usb = snap.pc_usb_host || (live_usb_st == 4u || live_usb_st == 5u);
 
-    uint32_t pdos[7] = {};
-    for (uint8_t i = 0; i < num_objs; ++i) {
-        const uint32_t off = 2u + static_cast<uint32_t>(i) * 4u;
-        pdos[i] = static_cast<uint32_t>(buf[off]) |
-                  (static_cast<uint32_t>(buf[off + 1u]) << 8) |
-                  (static_cast<uint32_t>(buf[off + 2u]) << 16) |
-                  (static_cast<uint32_t>(buf[off + 3u]) << 24);
+        if (!snap.valid || !snap.ext_connected || live_pc_usb ||
+            !snap.fastchg_enabled || !snap.pps_enabled || snap.latched_full || !m_ppsPmReady) {
+            const bool unplug_or_pc = !snap.ext_connected || live_pc_usb ||
+                                      !snap.fastchg_enabled || !snap.pps_enabled;
+            if (unplug_or_pc) {
+                discover_done = false;
+                fault_latched = false;
+            }
+            const bool need_shutdown =
+                snap.pps_active || snap.pps_pumps_switching ||
+                (m_pumpMasterReady && m_pumpMaster.enabled) ||
+                (m_pumpSlaveReady && m_pumpSlave.enabled) ||
+                (unplug_or_pc && m_pdphyEnabled);
+            if (need_shutdown) {
+                // Never send 5V Fixed RDO or Hard Reset on PC USB; only disable PDPHY cleanly.
+                const bool send_5v = !live_pc_usb && snap.ext_connected && snap.latched_full;
+                shutdownPpsOnThread(send_5v, unplug_or_pc, PPS_FAULT_NONE);
+            }
+            IOSleep(ENUMA_FASTCHG_IDLE_MS);
+            continue;
+        }
+
+        if (fault_latched) {
+            IOSleep(ENUMA_FASTCHG_IDLE_MS);
+            continue;
+        }
+
+        struct enuma_pps_gate_input gate = {};
+        gate.ext_connected = 1u;
+        gate.pc_usb_host = 0u;
+        gate.pps_cap_valid = 1u; // pre-check before touching PDPHY
+        gate.both_packs_ok = snap.both_packs_ok ? 1u : 0u;
+        gate.fg_fail_streak = snap.fg_fail_streak;
+        gate.soc_pct = snap.soc_pct;
+        gate.min_temp_c = snap.min_temp_c;
+        gate.max_temp_c = snap.max_temp_c;
+        gate.max_volt_mv = snap.max_volt_mv;
+        gate.volt_diff_mv = snap.volt_diff_mv;
+        gate.thermal_active = snap.thermal_active;
+        gate.thermal_level = snap.thermal_level;
+        gate.thermal_chg_max_fcc_ma = snap.thermal_chg_max_fcc_ma;
+        gate.pps_active = snap.pps_active ? 1u : 0u;
+        gate.charge_limit_pct = snap.charge_limit_pct;
+
+        if (!m_pdPe.pps_cap.valid && !discover_done && enuma_pps_check_safety_gate(&gate) == 1) {
+            if (enablePdphyHw()) {
+                int disc_rc = usbpd_pe_discover_caps(&m_pdPe);
+                discover_done = true;
+                if (disc_rc == USBPD_OK && m_pdPe.pps_cap.valid) {
+                    printf("enuma battery: USB-PD PPS APDO pos=%u %u-%umV %umA (%umW)\n",
+                           m_pdPe.pps_cap.obj_pos, m_pdPe.pps_cap.min_mv,
+                           m_pdPe.pps_cap.max_mv, m_pdPe.pps_cap.max_ma,
+                           m_pdPe.pps_cap.max_power_mw);
+                } else {
+                    disablePdphyHw();
+                }
+            }
+        }
+
+        gate.pps_cap_valid = m_pdPe.pps_cap.valid;
+        if (enuma_pps_check_safety_gate(&gate) != 1) {
+            if (snap.pps_active || snap.pps_pumps_switching ||
+                (m_pumpMasterReady && m_pumpMaster.enabled) ||
+                (m_pumpSlaveReady && m_pumpSlave.enabled)) {
+                printf("enuma battery: PPS safety gate tripped (packs=%d fg=%u soc=%u t=%d..%d v=%u dv=%u th=%u/%u) -> Buck restore\n",
+                       snap.both_packs_ok ? 1 : 0, snap.fg_fail_streak, snap.soc_pct,
+                       snap.min_temp_c, snap.max_temp_c, snap.max_volt_mv, snap.volt_diff_mv,
+                       snap.thermal_level, snap.thermal_chg_max_fcc_ma);
+                shutdownPpsOnThread(true, false, PPS_FAULT_NONE);
+            }
+            IOSleep(ENUMA_FASTCHG_IDLE_MS);
+            continue;
+        }
+
+        // Gate 2: service <= 8s tPPSRequest keepalive while in PPS contract.
+        const uint64_t now_ms = batt_uptime_ms64();
+        int ka_rc = usbpd_pe_service_keepalive(&m_pdPe, now_ms);
+        if (ka_rc != USBPD_OK) {
+            printf("enuma battery: PPS keepalive failed (rc=%d) -> immediate fault exit\n", ka_rc);
+            fault_latched = true;
+            shutdownPpsOnThread(true, false, PPS_FAULT_PD_KEEPALIVE);
+            IOSleep(ENUMA_FASTCHG_IDLE_MS);
+            continue;
+        }
+
+        // Gate 3: step dual-pump policy (reads both ADCs, pets BOTH 5s WDTs every 250ms, checks HW+SW OVP/OCP/OTP).
+        struct enuma_pps_pm_input pps_in = {};
+        pps_in.pd_connected = 1u;
+        pps_in.vbat_mv = snap.max_volt_mv;
+        pps_in.vbatt_diff_mv = snap.volt_diff_mv;
+        pps_in.batt_temp_dc = snap.max_temp_dc;
+        pps_in.soc_thermal_level = snap.thermal_level;
+        pps_in.pps_cap = m_pdPe.pps_cap;
+
+        struct enuma_pps_pm_output pps_out = {};
+        if (enuma_pps_pm_step(&m_ppsPm, &pps_in, &pps_out) != USBPD_OK) {
+            fault_latched = true;
+            shutdownPpsOnThread(true, false, PPS_FAULT_IO);
+            IOSleep(ENUMA_FASTCHG_IDLE_MS);
+            continue;
+        }
+        updatePpsDiag(&pps_out);
+
+        if (pps_out.state == PPS_PM_FAULT_EXIT) {
+            printf("enuma battery: PPS fault=0x%x -> immediate slave/master disable & Buck restore\n",
+                   pps_out.fault_reason);
+            fault_latched = true;
+            shutdownPpsOnThread(true, false, pps_out.fault_reason);
+            IOSleep(ENUMA_FASTCHG_IDLE_MS);
+            continue;
+        }
+
+        if (pps_out.state == PPS_PM_ENTRY ||
+            pps_out.state == PPS_PM_SINGLE_PUMP ||
+            pps_out.state == PPS_PM_DUAL_PUMP ||
+            pps_out.state == PPS_PM_TAPER) {
+            if (pps_out.rdo != 0u && pps_out.rdo != m_pdPe.active_rdo) {
+                int rdo_rc = usbpd_pe_request_rdo(&m_pdPe, pps_out.rdo);
+                if (rdo_rc != USBPD_OK) {
+                    printf("enuma battery: PPS RDO handshake failed (rc=%d) -> immediate fault exit\n", rdo_rc);
+                    fault_latched = true;
+                    shutdownPpsOnThread(true, false, PPS_FAULT_PD_KEEPALIVE);
+                    IOSleep(ENUMA_FASTCHG_IDLE_MS);
+                    continue;
+                }
+            }
+            const bool switching_now = (pps_out.master_en != 0u) || (pps_out.slave_en != 0u);
+            bool need_buck_standby_notify = false;
+            if (m_fastchgLock) {
+                IOLockLock(m_fastchgLock);
+                need_buck_standby_notify = (!m_fastchgSnap.pps_pumps_switching && switching_now);
+                m_fastchgSnap.pps_active = true;
+                m_fastchgSnap.pps_pumps_switching = switching_now;
+                m_fastchgSnap.report_vbus_mv = pps_out.req_vbus_mv;
+                m_fastchgSnap.report_ibus_ma = pps_out.req_ibus_ma;
+                m_fastchgSnap.fault_reason = pps_out.fault_reason;
+                IOLockUnlock(m_fastchgLock);
+            }
+            if (need_buck_standby_notify && m_timer && !m_fastchgStop)
+                m_timer->setTimeoutMS(ENUMA_BAT_FAST_RESTORE_MS);
+
+            IOSleep(ENUMA_FASTCHG_ACTIVE_MS);
+            continue;
+        }
+
+        // Clean taper exit to PPS_PM_IDLE -> restore 5V Fixed PDO1 and hand off to PM8150B Buck CV.
+        if (snap.pps_active || snap.pps_pumps_switching || m_pdPe.in_pps_contract) {
+            shutdownPpsOnThread(true, false, PPS_FAULT_NONE);
+        }
+        IOSleep(ENUMA_FASTCHG_IDLE_MS);
     }
 
-    struct usbpd_pps_cap cap = {};
-    if (usbpd_parse_source_caps(pdos, num_objs, &cap) == USBPD_OK && cap.valid) {
-        m_ppsCap = cap;
-        printf("enuma battery: USB-PD PPS APDO pos=%u %u-%umV %umA (%umW)\n",
-               cap.obj_pos, cap.min_mv, cap.max_mv, cap.max_ma, cap.max_power_mw);
-        return true;
-    }
-    return false;
-}
-
-bool EnumaBattery::sendPdphyRdo(uint32_t rdo)
-{
-    if (!m_pdphyEnabled || !m_pdphyChnl.va || rdo == 0u)
-        return false;
-    const uint16_t hdr = static_cast<uint16_t>((1u << 12) |
-                                               ((static_cast<uint16_t>(m_pdMsgId++ & 0x07u)) << 9) |
-                                               (2u << 6) |
-                                               USBPD_MSG_TYPE_REQUEST);
-    bool ok = spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_TX_BUF_HDR_REG, static_cast<uint8_t>(hdr & 0xFFu));
-    ok = ok && spmiWriteByte(m_pdphyChnl.va, static_cast<uint8_t>(PMIC_PDPHY_TX_BUF_HDR_REG + 1u),
-                             static_cast<uint8_t>((hdr >> 8) & 0xFFu));
-    for (uint32_t i = 0; i < 4u && ok; ++i) {
-        ok = spmiWriteByte(m_pdphyChnl.va, static_cast<uint8_t>(PMIC_PDPHY_TX_BUF_DATA_REG + i),
-                           static_cast<uint8_t>((rdo >> (i * 8u)) & 0xFFu));
-    }
-    ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_TX_SIZE_REG, 5u);     // 6 bytes - 1
-    ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_TX_CONTROL_REG, 0x05u); // SEND_MSG | SOP
-    return ok;
+    // Thread teardown: always ensure pumps and PDPHY are safely disabled.
+    shutdownPpsOnThread(false, true, PPS_FAULT_NONE);
+    m_fastchgExited = true;
 }
 
 void EnumaBattery::initSymbols()
@@ -799,7 +1210,18 @@ void EnumaBattery::updateFastCharging(bool ext, const struct usbin_spmi_sample &
     uint32_t adapter_volt_mv = 5000u;
 
     if (!ext) {
-        disablePpsPumps(true);
+        if (m_fastchgLock) {
+            IOLockLock(m_fastchgLock);
+            m_fastchgSnap.valid = true;
+            m_fastchgSnap.ext_connected = false;
+            m_fastchgSnap.pc_usb_host = false;
+            m_fastchgSnap.fastchg_enabled = (m_fastchgEnabled != 0u);
+            m_fastchgSnap.pps_enabled = (m_ppsEnabled != 0u);
+            m_fastchgSnap.latched_full = (m_latchedFull != 0u);
+            m_fastchgSnap.buck_restore_requested = false;
+            IOLockUnlock(m_fastchgLock);
+        }
+        m_ppsActive = false;
         m_wdogEnabled = false;
         m_hasAppliedFastchg = false;
         if (out_icl_ma) *out_icl_ma = 0u;
@@ -825,13 +1247,13 @@ void EnumaBattery::updateFastCharging(bool ext, const struct usbin_spmi_sample &
     const bool is_dcp   = (apsd_res & PMIC_APSD_DCP_BIT) != 0u;
     const bool rp_3p0a  = spmi.snk_ok && ((spmi.snk & PMIC_TYPEC_SNK_RP_3P0A_BIT) != 0u);
     const bool rp_1p5a  = spmi.snk_ok && ((spmi.snk & PMIC_TYPEC_SNK_RP_1P5A_BIT) != 0u);
-    // If USB CDC-ACM is enumerated on a PC host port (enuma_usb_diag[0] >= 4), cap ICL at 500mA
-    // so we never trip PC USB VBUS overcurrent / brownout even if the host port advertises Rp 3.0A.
+    // Strict PC USB host guard: USB CDC-ACM enumerated (state 4 or 5) OR BC1.2 SDP without Rp 3.0A.
+    // Never enable PDPHY or draw > 500 mA on a PC USB host port.
     const uint32_t usb_st = (&enuma_usb_diag != nullptr)
         ? __atomic_load_n(&enuma_usb_diag[0], __ATOMIC_RELAXED)
         : 0u;
-    const bool pc_usb_host = (usb_st == 4u || usb_st == 5u) &&
-                             ((apsd_res & PMIC_APSD_SDP_BIT) != 0u);
+    const bool pc_usb_host = (enuma_is_pc_usb_host(usb_st, apsd_done ? 1u : 0u,
+                                                   apsd_res, rp_3p0a ? 1u : 0u) != 0);
 
     uint32_t target_icl_ma = 500u;
     uint32_t target_fcc_ma = 1500u;
@@ -859,7 +1281,17 @@ void EnumaBattery::updateFastCharging(bool ext, const struct usbin_spmi_sample &
     }
 
     if (m_fastchgEnabled == 0u) {
-        disablePpsPumps(true);
+        if (m_fastchgLock) {
+            IOLockLock(m_fastchgLock);
+            m_fastchgSnap.valid = true;
+            m_fastchgSnap.ext_connected = true;
+            m_fastchgSnap.pc_usb_host = pc_usb_host;
+            m_fastchgSnap.fastchg_enabled = false;
+            m_fastchgSnap.pps_enabled = false;
+            m_fastchgSnap.latched_full = (m_latchedFull != 0u);
+            IOLockUnlock(m_fastchgLock);
+        }
+        m_ppsActive = false;
         uint8_t icl_reg = 0u;
         bool icl_ok = (m_usbinApid >= 0) && spmiReadByte(m_usbinApid, PMIC_USBIN_ICL_CFG, &icl_reg);
         if (icl_ok && icl_reg > 0u)
@@ -893,8 +1325,8 @@ void EnumaBattery::updateFastCharging(bool ext, const struct usbin_spmi_sample &
             m_hvdcpConfigured = true;
     }
 
-    // Mandatory Dual-Pack JEITA & Voltage Safety Guards.
-    uint32_t target_fv_mv = 4400u;
+    // Mandatory Dual-Pack JEITA, Voltage & Full-Stop Safety Guards (Buck CV = 4450 mV, 4100 mV at >=45C).
+    uint32_t target_fv_mv = 4450u;
     bool target_chg_en = true;
 
     if (m_fgFailStreak > 3u) {
@@ -902,7 +1334,7 @@ void EnumaBattery::updateFastCharging(bool ext, const struct usbin_spmi_sample &
         if (target_fcc_ma > 1500u) target_fcc_ma = 1500u;
     }
 
-    if (max_temp_c >= 50 || min_temp_c < 0) {
+    if (m_latchedFull != 0u || max_temp_c >= 50 || min_temp_c < 0) {
         target_chg_en = false;
         target_fcc_ma = 0u;
     } else {
@@ -927,12 +1359,11 @@ void EnumaBattery::updateFastCharging(bool ext, const struct usbin_spmi_sample &
         }
     }
 
-    if (target_fv_mv > 4400u)
-        target_fv_mv = 4400u;
+    if (target_fv_mv > 4450u)
+        target_fv_mv = 4450u;
 
-    // Tier 3 (33W-65W USB-PD 3.0 PPS + Dual BQ25970 Charge Pumps) with strict hardware safety invariants.
-    // NEVER activate when pc_usb_host == true (or USB CDC-ACM is enumerated on a PC host port).
-    const bool any_pc_usb = pc_usb_host || (usb_st == 4u || usb_st == 5u);
+    // Exchange lightweight snapshot with dedicated high-priority 250ms fastchg monitor thread.
+    // ZERO PDPHY or BQ25970 I2C polling happens on this 3s WorkLoop!
     uint32_t thermal_active = 0u;
     uint32_t thermal_level = 0u;
     uint32_t thermal_fcc_cap = 0u;
@@ -945,82 +1376,48 @@ void EnumaBattery::updateFastCharging(bool ext, const struct usbin_spmi_sample &
     bool pps_pumps_switching = false;
     uint32_t pps_report_vbus_mv = 0u;
     uint32_t pps_report_ibus_ma = 0u;
+    bool buck_restore_requested = false;
 
-    if (any_pc_usb || m_ppsEnabled == 0u || !m_ppsPmReady) {
-        if (m_ppsActive || m_ppsCap.valid || m_pdphyEnabled ||
-            (m_pumpMasterReady && m_pumpMaster.enabled) ||
-            (m_pumpSlaveReady && m_pumpSlave.enabled)) {
-            disablePpsPumps(any_pc_usb || m_ppsEnabled == 0u);
-        }
-    } else {
-        struct enuma_pps_gate_input gate = {};
-        gate.ext_connected = 1u;
-        gate.pc_usb_host = 0u;
-        gate.pps_cap_valid = 1u; // pre-check before touching PDPHY
-        gate.both_packs_ok = both_packs_ok ? 1u : 0u;
-        gate.fg_fail_streak = m_fgFailStreak;
-        gate.soc_pct = soc_pct;
-        gate.min_temp_c = min_temp_c;
-        gate.max_temp_c = max_temp_c;
-        gate.max_volt_mv = max_volt_mv;
-        gate.volt_diff_mv = volt_diff_mv;
-        gate.thermal_active = thermal_active;
-        gate.thermal_level = thermal_level;
-        gate.thermal_chg_max_fcc_ma = thermal_fcc_cap;
+    if (m_fastchgLock) {
+        IOLockLock(m_fastchgLock);
+        m_fastchgSnap.valid = true;
+        m_fastchgSnap.ext_connected = true;
+        m_fastchgSnap.pc_usb_host = pc_usb_host;
+        m_fastchgSnap.fastchg_enabled = true;
+        m_fastchgSnap.pps_enabled = (m_ppsEnabled != 0u);
+        m_fastchgSnap.both_packs_ok = both_packs_ok;
+        m_fastchgSnap.latched_full = (m_latchedFull != 0u);
+        m_fastchgSnap.fg_fail_streak = m_fgFailStreak;
+        m_fastchgSnap.soc_pct = soc_pct;
+        m_fastchgSnap.charge_limit_pct = m_chargeLimitPct;
+        m_fastchgSnap.min_temp_c = min_temp_c;
+        m_fastchgSnap.max_temp_c = max_temp_c;
+        m_fastchgSnap.max_temp_dc = max_temp_dc;
+        m_fastchgSnap.max_volt_mv = max_volt_mv;
+        m_fastchgSnap.volt_diff_mv = volt_diff_mv;
+        m_fastchgSnap.thermal_active = thermal_active;
+        m_fastchgSnap.thermal_level = thermal_level;
+        m_fastchgSnap.thermal_chg_max_fcc_ma = thermal_fcc_cap;
 
-        if (!m_ppsCap.valid && enuma_pps_check_safety_gate(&gate) == 1) {
-            (void)pollPdphySourceCaps();
-        }
+        m_ppsActive = m_fastchgSnap.pps_active;
+        pps_pumps_switching = m_fastchgSnap.pps_pumps_switching;
+        pps_report_vbus_mv = m_fastchgSnap.report_vbus_mv;
+        pps_report_ibus_ma = m_fastchgSnap.report_ibus_ma;
+        buck_restore_requested = m_fastchgSnap.buck_restore_requested;
+        m_fastchgSnap.buck_restore_requested = false;
+        IOLockUnlock(m_fastchgLock);
+    }
 
-        gate.pps_cap_valid = m_ppsCap.valid;
-        if (enuma_pps_check_safety_gate(&gate) == 1) {
-            struct enuma_pps_pm_input pps_in = {};
-            pps_in.pd_connected = 1u;
-            pps_in.vbat_mv = max_volt_mv;
-            pps_in.vbatt_diff_mv = volt_diff_mv;
-            pps_in.batt_temp_dc = max_temp_dc;
-            pps_in.soc_thermal_level = thermal_level;
-            pps_in.pps_cap = m_ppsCap;
+    if (buck_restore_requested) {
+        // Force immediate PM8150B SMB5 Buck register restoration on fault/taper/PC-USB transition.
+        m_hasAppliedFastchg = false;
+    }
 
-            struct enuma_pps_pm_output pps_out = {};
-            if (enuma_pps_pm_step(&m_ppsPm, &pps_in, &pps_out) == USBPD_OK) {
-                updatePpsDiag(&pps_out);
-                if (pps_out.rdo != 0u && pps_out.rdo != m_lastPpsRdo) {
-                    if (sendPdphyRdo(pps_out.rdo))
-                        m_lastPpsRdo = pps_out.rdo;
-                }
-                if (pps_out.state == PPS_PM_FAULT_EXIT) {
-                    printf("enuma battery: PPS fault=0x%x -> disabling BQ25970 pumps, falling back to PM8150B\n",
-                           pps_out.fault_reason);
-                    disablePpsPumps(false);
-                } else if (pps_out.state == PPS_PM_ENTRY ||
-                           pps_out.state == PPS_PM_SINGLE_PUMP ||
-                           pps_out.state == PPS_PM_DUAL_PUMP ||
-                           pps_out.state == PPS_PM_TAPER) {
-                    m_ppsActive = true;
-                    if (pps_out.master_en || pps_out.slave_en) {
-                        pps_pumps_switching = true;
-                        pps_report_vbus_mv = pps_out.req_vbus_mv;
-                        pps_report_ibus_ma = pps_out.req_ibus_ma;
-                        // Hold PM8150B SMB5 buck in safe low-current standby while 2:1 pumps carry bulk current.
-                        target_icl_ma = 500u;
-                        target_fcc_ma = 500u;
-                        target_chg_en = false;
-                    }
-                } else {
-                    m_ppsActive = false;
-                }
-            } else {
-                disablePpsPumps(false);
-            }
-        } else if (m_ppsActive ||
-                   (m_pumpMasterReady && m_pumpMaster.enabled) ||
-                   (m_pumpSlaveReady && m_pumpSlave.enabled)) {
-            printf("enuma battery: PPS safety gate tripped (packs=%d fg=%u soc=%u t=%d..%d v=%u dv=%u th=%u/%u) -> PM8150B fallback\n",
-                   both_packs_ok ? 1 : 0, m_fgFailStreak, soc_pct, min_temp_c, max_temp_c,
-                   max_volt_mv, volt_diff_mv, thermal_level, thermal_fcc_cap);
-            disablePpsPumps(false);
-        }
+    if (pps_pumps_switching && !pc_usb_host && m_latchedFull == 0u) {
+        // Hold PM8150B SMB5 buck in safe low-current standby while 2:1 pumps carry bulk current.
+        target_icl_ma = 500u;
+        target_fcc_ma = 500u;
+        target_chg_en = false;
     }
 
     // Hardware bark/bite watchdog on MISC (0x216): enable once per attach and pet every 3s tick.
@@ -1117,9 +1514,15 @@ void EnumaBattery::updateFastCharging(bool ext, const struct usbin_spmi_sample &
         m_hasAppliedFastchg = true;
     }
 
-    adapter_icl_ma = pps_pumps_switching ? pps_report_ibus_ma : target_icl_ma;
-    if (pps_pumps_switching && pps_report_vbus_mv > 0u)
-        adapter_volt_mv = pps_report_vbus_mv;
+    // Quantize PPS reported VBUS/IBUS to 500mV/500mA steps so 20mV closed-loop steps never
+    // flap AdapterDetails and wake the display during screen-off charging.
+    if (pps_pumps_switching && pps_report_vbus_mv > 0u) {
+        adapter_icl_ma = ((pps_report_ibus_ma + 250u) / 500u) * 500u;
+        if (adapter_icl_ma < 500u) adapter_icl_ma = 500u;
+        adapter_volt_mv = ((pps_report_vbus_mv + 250u) / 500u) * 500u;
+    } else {
+        adapter_icl_ma = target_icl_ma;
+    }
     {
         uint8_t icl_rb = 0u;
         if (m_usbinApid >= 0)
@@ -1300,6 +1703,7 @@ void EnumaBattery::pollBattery()
         }
     }
     bool ext = m_debouncedExt;
+    bool full = (enuma_chg_update_full_latch(soc_pct, m_chargeLimitPct, &m_latchedFull) != 0);
     uint32_t adapter_icl_ma = 500u;
     uint32_t adapter_volt_mv = 5000u;
     bool adapter_spmi_ok = true;
@@ -1307,11 +1711,6 @@ void EnumaBattery::pollBattery()
     updateFastCharging(ext, spmi, both_packs_ok, soc_pct, max_temp_c, min_temp_c,
                        max_temp_dc, max_volt_mv, volt_diff_mv,
                        &adapter_icl_ma, &adapter_volt_mv, &adapter_spmi_ok);
-    if (soc_pct >= 100u)
-        m_latchedFull = true;
-    else if (soc_pct <= 98u)
-        m_latchedFull = false;
-    bool full = m_latchedFull;
     uint8_t chgr_sts = 0u;
     bool chgr_ok = (m_chgrApid >= 0) && spmiReadByte(m_chgrApid, PMIC_CHGR_STATUS, &chgr_sts);
     bool raw_charging = false;
@@ -1321,7 +1720,7 @@ void EnumaBattery::pollBattery()
         bool usbin_healthy = spmi.usbin_ok
             ? ((spmi.usbin_rt & (PMIC_USBIN_UV_BIT | PMIC_USBIN_OV_BIT)) == 0u)
             : true;
-        raw_charging = (chgr_ok && stage_active && usbin_healthy) || (curr_ma > 50);
+        raw_charging = m_ppsActive || (chgr_ok && stage_active && usbin_healthy) || (curr_ma > 50);
     }
     // Debounce IsCharging true->false for 3 ticks (9s) while ext && !full so brief 500mA load
     // dips never flap IsCharging and spuriously wake the display.
@@ -1525,7 +1924,12 @@ bool EnumaBattery::start(IOService *provider)
     PE_parse_boot_argn("enuma-fastchg", &m_fastchgEnabled, sizeof(m_fastchgEnabled));
     m_ppsEnabled = 1u;
     PE_parse_boot_argn("enuma-pps", &m_ppsEnabled, sizeof(m_ppsEnabled));
+    m_chargeLimitPct = 100u;
+    PE_parse_boot_argn("enuma-chg-limit", &m_chargeLimitPct, sizeof(m_chargeLimitPct));
+    if (m_chargeLimitPct < 50u || m_chargeLimitPct > 100u)
+        m_chargeLimitPct = 100u;
 
+    m_fastchgLock = IOLockAlloc();
     initSymbols();
     bool mOk = initPackBus(&m_master, ENUMA_BAT_MASTER_I2C_PHYS,
                            ENUMA_BAT_MASTER_WRAP, ENUMA_BAT_MASTER_SE);
@@ -1556,15 +1960,18 @@ bool EnumaBattery::start(IOService *provider)
         }
     }
 
-    printf("enuma battery: EnumaBattery started master=%d slave=%d chgr=%d misc=%d usbin=%d typec=%d pdphy=%d fastchg=%u pps=%u pump=%d/%d chnl=%d/%d/%d/%d\n",
+    startFastchgThread();
+
+    printf("enuma battery: EnumaBattery started master=%d slave=%d chgr=%d misc=%d usbin=%d typec=%d pdphy=%d fastchg=%u pps=%u limit=%u pump=%d/%d chnl=%d/%d/%d/%d\n",
            mOk ? 1 : 0, sOk ? 1 : 0, m_chgrApid, m_miscApid, m_usbinApid, m_typecApid, m_pdphyApid,
-           m_fastchgEnabled, m_ppsEnabled, m_pumpMasterReady ? 1 : 0, m_pumpSlaveReady ? 1 : 0,
+           m_fastchgEnabled, m_ppsEnabled, m_chargeLimitPct, m_pumpMasterReady ? 1 : 0, m_pumpSlaveReady ? 1 : 0,
            m_chgrChnl.va ? 1 : 0, m_usbinChnl.va ? 1 : 0, m_miscChnl.va ? 1 : 0, m_pdphyChnl.va ? 1 : 0);
     return true;
 }
 
 void EnumaBattery::stop(IOService *provider)
 {
+    stopFastchgThread();
     if (m_timer) {
         m_timer->cancelTimeout();
         if (m_workLoop)
@@ -1572,7 +1979,10 @@ void EnumaBattery::stop(IOService *provider)
         OSSafeReleaseNULL(m_timer);
     }
     OSSafeReleaseNULL(m_workLoop);
-    disablePpsPumps(true);
+    if (m_fastchgLock) {
+        IOLockFree(m_fastchgLock);
+        m_fastchgLock = nullptr;
+    }
     releasePackBus(&m_pumpBus);
     releasePackBus(&m_master);
     releasePackBus(&m_slave);

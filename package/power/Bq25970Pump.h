@@ -114,6 +114,19 @@ extern "C" {
 #define ENUMA_K81_BUS_OCP_MASTER_MA 3800u
 #define ENUMA_K81_BUS_OCP_SLAVE_MA  3500u
 
+// Software safety monitor thresholds (tighter than HW latches for early clean shutdown)
+#define ENUMA_K81_SW_BUS_OVP_MV         11500u
+#define ENUMA_K81_SW_BUS_OCP_MASTER_MA  3700u
+#define ENUMA_K81_SW_BUS_OCP_SLAVE_MA   3400u
+#define ENUMA_K81_SW_TDIE_OTP_DC        850     // 85.0 degC
+
+// Software fault bitmask returned by bq25970_check_sw_faults()
+#define BQ25970_SW_FLT_NONE         0u
+#define BQ25970_SW_FLT_HW_FLAG      (1u << 0)
+#define BQ25970_SW_FLT_BUS_OVP      (1u << 1)
+#define BQ25970_SW_FLT_BUS_OCP      (1u << 2)
+#define BQ25970_SW_FLT_DIE_OTP      (1u << 3)
+
 // Error codes
 #define BQ25970_OK                  0
 #define BQ25970_ERR_PARAM           (-22)
@@ -164,6 +177,10 @@ int bq25970_init(struct bq25970_dev *dev,
 int bq25970_set_enable(struct bq25970_dev *dev, int enable);
 int bq25970_read_adc(struct bq25970_dev *dev, struct bq25970_adc *out);
 int bq25970_pet_watchdog(struct bq25970_dev *dev);
+
+// Evaluate HW FLT_FLAG + SW Bus OVP (>11500 mV), SW Bus OCP (master >3700 mA, slave >3400 mA),
+// and Die OTP (>=85.0 C). Returns BQ25970_SW_FLT_NONE (0) when healthy.
+uint32_t bq25970_check_sw_faults(const struct bq25970_adc *adc, int is_master);
 
 #ifdef __cplusplus
 }

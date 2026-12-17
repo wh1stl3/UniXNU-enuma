@@ -186,6 +186,20 @@ static void test_bq25970_init_adc_and_faults(void)
     struct bq25970_dev bad_dev;
     assert(bq25970_init(&bad_dev, &bad_ops, BQ25970_ADDR_MASTER, 1) == BQ25970_ERR_NODEV);
 
+    // Software fault checker: healthy, HW flag, SW Bus OVP (>11500mV), SW Bus OCP (master >3700mA, slave >3400mA), Die OTP (>=85.0 C)
+    struct bq25970_adc sw = adc;
+    assert(bq25970_check_sw_faults(&sw, 1) == BQ25970_SW_FLT_NONE);
+    assert(bq25970_check_sw_faults(&sw, 0) == BQ25970_SW_FLT_NONE);
+    sw.vbus_mv = 11500u; assert(bq25970_check_sw_faults(&sw, 1) == BQ25970_SW_FLT_NONE);
+    sw.vbus_mv = 11501u; assert((bq25970_check_sw_faults(&sw, 1) & BQ25970_SW_FLT_BUS_OVP) != 0u);
+    sw = adc; sw.ibus_ma = 3700u; assert(bq25970_check_sw_faults(&sw, 1) == BQ25970_SW_FLT_NONE);
+    sw.ibus_ma = 3701u; assert((bq25970_check_sw_faults(&sw, 1) & BQ25970_SW_FLT_BUS_OCP) != 0u);
+    sw = adc; sw.ibus_ma = 3400u; assert(bq25970_check_sw_faults(&sw, 0) == BQ25970_SW_FLT_NONE);
+    sw.ibus_ma = 3401u; assert((bq25970_check_sw_faults(&sw, 0) & BQ25970_SW_FLT_BUS_OCP) != 0u);
+    sw = adc; sw.tdie_dc = 849; assert(bq25970_check_sw_faults(&sw, 1) == BQ25970_SW_FLT_NONE);
+    sw.tdie_dc = 850; assert((bq25970_check_sw_faults(&sw, 1) & BQ25970_SW_FLT_DIE_OTP) != 0u);
+    sw = adc; sw.flt_flag = BQ25970_FLT_BAT_OVP; assert((bq25970_check_sw_faults(&sw, 1) & BQ25970_SW_FLT_HW_FLAG) != 0u);
+
     printf("PASS: test_bq25970_init_adc_and_faults\n");
 }
 
@@ -238,6 +252,25 @@ static void test_usbpd_cuktech10_and_rdo(void)
     assert((rdo & USBPD_RDO_NO_USB_SUSPEND) != 0u);
     assert((((rdo >> USBPD_RDO_PPS_VOLT_SHIFT) & USBPD_RDO_PPS_VOLT_MASK) * 20u) == 8640u);
     assert(((rdo & USBPD_RDO_PPS_CURR_MASK) * 50u) == 5000u);
+
+    // Fixed RDO encoding for clean 5V/3A fallback on Taper/fault exit
+    uint32_t fixed_rdo = usbpd_build_fixed_rdo(1u, 3000u, 3000u);
+    assert(((fixed_rdo >> USBPD_RDO_OBJ_POS_SHIFT) & USBPD_RDO_OBJ_POS_MASK) == 1u);
+    assert((fixed_rdo & USBPD_RDO_USB_COMM_CAPABLE) != 0u);
+    assert((fixed_rdo & USBPD_RDO_NO_USB_SUSPEND) != 0u);
+    assert((((fixed_rdo >> USBPD_RDO_FIXED_OP_SHIFT) & USBPD_RDO_FIXED_CURR_MASK) * 10u) == 3000u);
+    assert(((fixed_rdo & USBPD_RDO_FIXED_CURR_MASK) * 10u) == 3000u);
+    assert(usbpd_build_fixed_rdo(0u, 3000u, 3000u) == 0u);
+
+    // Aligned k81 fdt-live.dts step-charge curve
+    assert(enuma_pps_calc_target_ibat_ma(3300u, 0u, NULL) == 1000u);
+    assert(enuma_pps_calc_target_ibat_ma(4199u, 0u, NULL) == 12400u);
+    assert(enuma_pps_calc_target_ibat_ma(4200u, 0u, NULL) == 10800u);
+    assert(enuma_pps_calc_target_ibat_ma(4349u, 0u, NULL) == 10800u);
+    assert(enuma_pps_calc_target_ibat_ma(4350u, 0u, NULL) == 6720u);
+    assert(enuma_pps_calc_target_ibat_ma(4399u, 0u, NULL) == 6720u);
+    assert(enuma_pps_calc_target_ibat_ma(4400u, 0u, NULL) == 3000u);
+    assert(enuma_pps_calc_target_ibat_ma(4450u, 0u, NULL) == 0u);
 
     printf("PASS: test_usbpd_cuktech10_and_rdo\n");
 }
@@ -433,6 +466,21 @@ static void test_pps_pm_safety_fault_exits(void)
     assert(enuma_pps_pm_step(&pm, &in, &out) == USBPD_OK);
     assert_immediate_dual_shutdown(&bus, &out, PPS_PM_FAULT_EXIT, PPS_FAULT_HW_FLAG);
 
+    // 8. Software Bus OVP (>11500 mV) & Software Bus OCP (slave >3400 mA)
+    setup_dual_pump_env(&bus, &ops, &master, &slave, &pm, &in);
+    drive_to_dual_pump(&bus, &pm, &in, &out);
+    bus.disable_order_len = 0u;
+    mock_set_adc(bus.regs_master, 2800u, 11520u, 11520u, 3980u, 3900u, 5600u, 76u, 0u);
+    assert(enuma_pps_pm_step(&pm, &in, &out) == USBPD_OK);
+    assert_immediate_dual_shutdown(&bus, &out, PPS_PM_FAULT_EXIT, PPS_FAULT_SW_OVP_OCP);
+
+    setup_dual_pump_env(&bus, &ops, &master, &slave, &pm, &in);
+    drive_to_dual_pump(&bus, &pm, &in, &out);
+    bus.disable_order_len = 0u;
+    mock_set_adc(bus.regs_slave, 3450u, 8020u, 8020u, 3980u, 3900u, 6900u, 76u, 0u);
+    assert(enuma_pps_pm_step(&pm, &in, &out) == USBPD_OK);
+    assert_immediate_dual_shutdown(&bus, &out, PPS_PM_FAULT_EXIT, PPS_FAULT_SW_OVP_OCP);
+
     printf("PASS: test_pps_pm_safety_fault_exits\n");
 }
 
@@ -477,9 +525,16 @@ static void test_pps_tier3_safety_gate(void)
     g = base; g.both_packs_ok = 0u; assert(enuma_pps_check_safety_gate(&g) == 0);
     g = base; g.fg_fail_streak = 1u; assert(enuma_pps_check_safety_gate(&g) == 0);
 
-    // SoC < 80%
-    g = base; g.soc_pct = 79u; assert(enuma_pps_check_safety_gate(&g) == 1);
-    g = base; g.soc_pct = 80u; assert(enuma_pps_check_safety_gate(&g) == 0);
+    // Entry SoC < 85%, active taper allowed up to charge_limit_pct (default 100%)
+    g = base; g.soc_pct = 84u; g.pps_active = 0u; assert(enuma_pps_check_safety_gate(&g) == 1);
+    g = base; g.soc_pct = 85u; g.pps_active = 0u; assert(enuma_pps_check_safety_gate(&g) == 0);
+    g = base; g.soc_pct = 90u; g.pps_active = 1u; assert(enuma_pps_check_safety_gate(&g) == 1);
+    g = base; g.soc_pct = 99u; g.pps_active = 1u; assert(enuma_pps_check_safety_gate(&g) == 1);
+    g = base; g.soc_pct = 100u; g.pps_active = 1u; assert(enuma_pps_check_safety_gate(&g) == 0);
+
+    // Optional charge_limit_pct = 80
+    g = base; g.charge_limit_pct = 80u; g.soc_pct = 79u; assert(enuma_pps_check_safety_gate(&g) == 1);
+    g = base; g.charge_limit_pct = 80u; g.soc_pct = 80u; assert(enuma_pps_check_safety_gate(&g) == 0);
 
     // Temperature window [10..42] C
     g = base; g.min_temp_c = 10; g.max_temp_c = 42; assert(enuma_pps_check_safety_gate(&g) == 1);
@@ -487,13 +542,350 @@ static void test_pps_tier3_safety_gate(void)
     g = base; g.min_temp_c = 9;  g.max_temp_c = 9;  assert(enuma_pps_check_safety_gate(&g) == 0);
     g = base; g.max_temp_c = 43; assert(enuma_pps_check_safety_gate(&g) == 0);
 
-    // Voltage < 4350 mV and dual-cell imbalance < 150 mV
-    g = base; g.max_volt_mv = 4349u; assert(enuma_pps_check_safety_gate(&g) == 1);
-    g = base; g.max_volt_mv = 4350u; assert(enuma_pps_check_safety_gate(&g) == 0);
+    // Entry Voltage < 4400 mV; active taper allowed through 4450 mV; dual-cell imbalance < 150 mV
+    g = base; g.max_volt_mv = 4399u; g.pps_active = 0u; assert(enuma_pps_check_safety_gate(&g) == 1);
+    g = base; g.max_volt_mv = 4400u; g.pps_active = 0u; assert(enuma_pps_check_safety_gate(&g) == 0);
+    g = base; g.max_volt_mv = 4450u; g.pps_active = 1u; assert(enuma_pps_check_safety_gate(&g) == 1);
+    g = base; g.max_volt_mv = 4451u; g.pps_active = 1u; assert(enuma_pps_check_safety_gate(&g) == 0);
     g = base; g.volt_diff_mv = 149u; assert(enuma_pps_check_safety_gate(&g) == 1);
     g = base; g.volt_diff_mv = 150u; assert(enuma_pps_check_safety_gate(&g) == 0);
 
     printf("PASS: test_pps_tier3_safety_gate\n");
+}
+
+// Mock ms-level USB-PD 3.0 PHY for Gate 1 & Gate 2 tests
+struct mock_pd_event {
+    uint64_t deliver_at_ms;
+    struct usbpd_rx_msg msg;
+};
+
+struct mock_pd_phy {
+    uint64_t now_ms;
+    uint32_t tx_get_src_cap_count;
+    uint32_t tx_request_count;
+    uint32_t last_tx_rdo;
+    uint8_t  last_tx_msg_type;
+    uint8_t  fail_next_tx;
+    uint8_t  drop_first_n_get_src_cap;
+    uint8_t  drop_next_accept;
+    uint8_t  reject_next_rdo;
+    uint8_t  hard_reset_on_next_rx;
+    uint32_t src_cap_latency_ms;
+    uint32_t accept_latency_ms;
+    uint32_t ps_rdy_latency_ms;
+    struct mock_pd_event queue[16];
+    size_t q_head;
+    size_t q_tail;
+};
+
+static void mock_pd_enqueue(struct mock_pd_phy *phy, uint64_t deliver_ms, const struct usbpd_rx_msg *msg)
+{
+    assert(phy->q_tail < 16u);
+    phy->queue[phy->q_tail].deliver_at_ms = deliver_ms;
+    phy->queue[phy->q_tail].msg = *msg;
+    phy->q_tail++;
+}
+
+static int mock_pd_tx(void *ctx, uint8_t msg_type, const uint32_t *objs, uint8_t num_objs, uint8_t msg_id)
+{
+    (void)msg_id;
+    struct mock_pd_phy *phy = (struct mock_pd_phy *)ctx;
+    phy->last_tx_msg_type = msg_type;
+    if (phy->fail_next_tx) {
+        phy->fail_next_tx = 0u;
+        return USBPD_ERR_IO;
+    }
+
+    if (num_objs == 0u && msg_type == USBPD_CTRL_GET_SRC_CAP) {
+        phy->tx_get_src_cap_count++;
+        if (phy->drop_first_n_get_src_cap > 0u) {
+            phy->drop_first_n_get_src_cap--;
+            return USBPD_OK;
+        }
+        struct usbpd_rx_msg caps;
+        memset(&caps, 0, sizeof(caps));
+        caps.msg_type = USBPD_DATA_SRC_CAPS;
+        caps.num_objs = 2u;
+        caps.objs[0] = make_fixed_pdo(5000u, 3000u);
+        caps.objs[1] = make_pps_apdo(3300u, 11000u, 5000u);
+        mock_pd_enqueue(phy, phy->now_ms + phy->src_cap_latency_ms, &caps);
+        return USBPD_OK;
+    }
+
+    if (num_objs == 1u && msg_type == USBPD_DATA_REQUEST && objs != NULL) {
+        phy->tx_request_count++;
+        phy->last_tx_rdo = objs[0];
+        if (phy->drop_next_accept) {
+            phy->drop_next_accept = 0u;
+            return USBPD_OK;
+        }
+        struct usbpd_rx_msg acc;
+        memset(&acc, 0, sizeof(acc));
+        acc.msg_type = phy->reject_next_rdo ? USBPD_CTRL_REJECT : USBPD_CTRL_ACCEPT;
+        acc.num_objs = 0u;
+        mock_pd_enqueue(phy, phy->now_ms + phy->accept_latency_ms, &acc);
+        if (!phy->reject_next_rdo) {
+            struct usbpd_rx_msg rdy;
+            memset(&rdy, 0, sizeof(rdy));
+            rdy.msg_type = USBPD_CTRL_PS_RDY;
+            rdy.num_objs = 0u;
+            mock_pd_enqueue(phy, phy->now_ms + phy->accept_latency_ms + phy->ps_rdy_latency_ms, &rdy);
+        }
+        phy->reject_next_rdo = 0u;
+        return USBPD_OK;
+    }
+    return USBPD_OK;
+}
+
+static int mock_pd_rx_poll(void *ctx, struct usbpd_rx_msg *out)
+{
+    struct mock_pd_phy *phy = (struct mock_pd_phy *)ctx;
+    if (phy->hard_reset_on_next_rx) {
+        phy->hard_reset_on_next_rx = 0u;
+        memset(out, 0, sizeof(*out));
+        out->hard_reset = 1u;
+        return 1;
+    }
+    if (phy->q_head < phy->q_tail && phy->now_ms >= phy->queue[phy->q_head].deliver_at_ms) {
+        *out = phy->queue[phy->q_head++].msg;
+        return 1;
+    }
+    return 0;
+}
+
+static uint64_t mock_pd_get_time_ms(void *ctx)
+{
+    return ((struct mock_pd_phy *)ctx)->now_ms;
+}
+
+static void mock_pd_sleep_ms(void *ctx, uint32_t ms)
+{
+    ((struct mock_pd_phy *)ctx)->now_ms += ms;
+}
+
+static void test_pdphy_pe_handshake_within_26ms(void)
+{
+    struct mock_pd_phy phy;
+    memset(&phy, 0, sizeof(phy));
+    phy.now_ms = 1000u;
+    phy.src_cap_latency_ms = 8u;
+    phy.accept_latency_ms = 6u;
+    phy.ps_rdy_latency_ms = 45u;
+    phy.drop_first_n_get_src_cap = 1u; // Force 1 retry within 26ms budget
+
+    struct usbpd_phy_ops ops = {
+        .ctx = &phy,
+        .tx_msg = mock_pd_tx,
+        .rx_poll = mock_pd_rx_poll,
+        .get_time_ms = mock_pd_get_time_ms,
+        .sleep_ms = mock_pd_sleep_ms
+    };
+    struct usbpd_pe pe;
+    assert(usbpd_pe_init(&pe, &ops) == USBPD_OK);
+    assert(pe.state == PD_PE_DISABLED);
+
+    // 1. Discover Source_Capabilities (1 retry -> succeeds on attempt 2 in 8ms < 26ms)
+    assert(usbpd_pe_discover_caps(&pe) == USBPD_OK);
+    assert(phy.tx_get_src_cap_count == 2u);
+    assert(pe.has_src_caps == 1u);
+    assert(pe.pps_cap.valid == 1u && pe.pps_cap.obj_pos == 2u);
+
+    // 2. Request PPS RDO -> Accept (6ms <= 26ms) -> PS_RDY (45ms <= 550ms) -> PD_PE_READY
+    uint32_t pps_rdo = usbpd_build_pps_rdo(2u, 8200u, 3000u);
+    uint64_t t0 = phy.now_ms;
+    assert(usbpd_pe_request_rdo(&pe, pps_rdo) == USBPD_OK);
+    assert((phy.now_ms - t0) == 51u);
+    assert(pe.state == PD_PE_READY);
+    assert(pe.in_pps_contract == 1u);
+    assert(pe.active_rdo == pps_rdo);
+
+    // 3. Reject handling -> USBPD_ERR_REJECT and clears in_pps_contract
+    phy.reject_next_rdo = 1u;
+    assert(usbpd_pe_request_rdo(&pe, pps_rdo) == USBPD_ERR_REJECT);
+    assert(pe.in_pps_contract == 0u);
+    assert(pe.state == PD_PE_DISABLED);
+
+    // 4. Timeout (>26ms without Accept) -> USBPD_ERR_TIMEOUT
+    phy.drop_next_accept = 1u;
+    t0 = phy.now_ms;
+    assert(usbpd_pe_request_rdo(&pe, pps_rdo) == USBPD_ERR_TIMEOUT);
+    assert((phy.now_ms - t0) == USBPD_T_SENDER_RESPONSE_MS);
+
+    // 5. Hard Reset received -> PD_PE_HARD_RESET_RCVD
+    phy.hard_reset_on_next_rx = 1u;
+    assert(usbpd_pe_request_rdo(&pe, pps_rdo) == USBPD_ERR_HARD_RESET);
+    assert(pe.state == PD_PE_HARD_RESET_RCVD);
+
+    printf("PASS: test_pdphy_pe_handshake_within_26ms\n");
+}
+
+static void test_pdphy_pe_pps_keepalive_8s(void)
+{
+    struct mock_pd_phy phy;
+    memset(&phy, 0, sizeof(phy));
+    phy.now_ms = 5000u;
+    phy.src_cap_latency_ms = 5u;
+    phy.accept_latency_ms = 5u;
+    phy.ps_rdy_latency_ms = 20u;
+
+    struct usbpd_phy_ops ops = {
+        .ctx = &phy,
+        .tx_msg = mock_pd_tx,
+        .rx_poll = mock_pd_rx_poll,
+        .get_time_ms = mock_pd_get_time_ms,
+        .sleep_ms = mock_pd_sleep_ms
+    };
+    struct usbpd_pe pe;
+    assert(usbpd_pe_init(&pe, &ops) == USBPD_OK);
+    assert(usbpd_pe_discover_caps(&pe) == USBPD_OK);
+
+    uint32_t pps_rdo = usbpd_build_pps_rdo(2u, 8600u, 4500u);
+    assert(usbpd_pe_request_rdo(&pe, pps_rdo) == USBPD_OK);
+    assert(pe.in_pps_contract == 1u);
+    uint32_t tx_before = phy.tx_request_count;
+
+    // At +7999 ms: no keepalive yet
+    phy.now_ms = pe.last_rdo_tx_ms + 7999u;
+    assert(usbpd_pe_service_keepalive(&pe, phy.now_ms) == USBPD_OK);
+    assert(phy.tx_request_count == tx_before);
+    assert(pe.keepalive_count == 0u);
+
+    // At +8000 ms: MUST re-send identical active_rdo through full Request->Accept->PS_RDY
+    phy.now_ms = pe.last_rdo_tx_ms + 8000u;
+    assert(usbpd_pe_service_keepalive(&pe, phy.now_ms) == USBPD_OK);
+    assert(phy.tx_request_count == tx_before + 1u);
+    assert(phy.last_tx_rdo == pps_rdo);
+    assert(pe.keepalive_count == 1u);
+    assert(pe.state == PD_PE_READY);
+
+    // Failed keepalive at next +8000 ms -> returns error & drops contract for immediate fault exit
+    phy.now_ms = pe.last_rdo_tx_ms + 8000u;
+    phy.drop_next_accept = 1u;
+    assert(usbpd_pe_service_keepalive(&pe, phy.now_ms) == USBPD_ERR_TIMEOUT);
+    assert(pe.in_pps_contract == 0u);
+
+    printf("PASS: test_pdphy_pe_pps_keepalive_8s\n");
+}
+
+static void test_wdt_cadence_and_instant_buck_fallback(void)
+{
+    struct mock_i2c_bus bus;
+    struct bq25970_bus_ops ops;
+    struct bq25970_dev master, slave;
+    struct enuma_pps_pm pm;
+    struct enuma_pps_pm_input in;
+    struct enuma_pps_pm_output out;
+
+    setup_dual_pump_env(&bus, &ops, &master, &slave, &pm, &in);
+    drive_to_dual_pump(&bus, &pm, &in, &out);
+
+    // Simulate 250ms monitor thread running for 2 seconds (8 ticks):
+    // both 5s WDTs must be petted at least once every <= 1000ms (8 pets in 2s).
+    uint32_t m_pets_start = bus.wdt_pet_master;
+    uint32_t s_pets_start = bus.wdt_pet_slave;
+    mock_set_adc(bus.regs_master, 2800u, 8020u, 8020u, 3980u, 3900u, 5600u, 76u, 0u);
+    mock_set_adc(bus.regs_slave,  2700u, 8020u, 8020u, 3980u, 3900u, 5400u, 74u, 0u);
+    for (int tick = 0; tick < 8; ++tick) {
+        assert(enuma_pps_pm_step(&pm, &in, &out) == USBPD_OK);
+        assert(out.state == PPS_PM_DUAL_PUMP);
+    }
+    assert((bus.wdt_pet_master - m_pets_start) == 8u);
+    assert((bus.wdt_pet_slave - s_pets_start) == 8u);
+
+    // Inject SW Bus OVP (11600 mV) on master -> immediate slave-then-master disable + 5V Fixed PDO1 fallback
+    bus.disable_order_len = 0u;
+    mock_set_adc(bus.regs_master, 2800u, 11600u, 11600u, 3980u, 3900u, 5600u, 76u, 0u);
+    assert(enuma_pps_pm_step(&pm, &in, &out) == USBPD_OK);
+    assert_immediate_dual_shutdown(&bus, &out, PPS_PM_FAULT_EXIT, PPS_FAULT_SW_OVP_OCP);
+    assert(out.req_vbus_mv == ENUMA_PPS_SAFE_VBUS_MV);
+    assert(out.req_ibus_ma == ENUMA_PPS_SAFE_IBUS_MA);
+
+    // Verify 5V/3A Fixed PDO1 fallback handshake completes cleanly
+    struct mock_pd_phy phy;
+    memset(&phy, 0, sizeof(phy));
+    phy.now_ms = 100u;
+    phy.accept_latency_ms = 4u;
+    phy.ps_rdy_latency_ms = 10u;
+    struct usbpd_phy_ops pd_ops = {
+        .ctx = &phy,
+        .tx_msg = mock_pd_tx,
+        .rx_poll = mock_pd_rx_poll,
+        .get_time_ms = mock_pd_get_time_ms,
+        .sleep_ms = mock_pd_sleep_ms
+    };
+    struct usbpd_pe pe;
+    assert(usbpd_pe_init(&pe, &pd_ops) == USBPD_OK);
+    uint32_t fixed_5v_rdo = usbpd_build_fixed_rdo(1u, 3000u, 3000u);
+    assert(usbpd_pe_request_rdo(&pe, fixed_5v_rdo) == USBPD_OK);
+    assert(pe.state == PD_PE_READY && pe.in_pps_contract == 0u);
+
+    printf("PASS: test_wdt_cadence_and_instant_buck_fallback\n");
+}
+
+static void test_full_stop_100pct_and_optional_80pct(void)
+{
+    // 1. Default 100% full stop: stops at 100%, stays full at 99%, recharges at <= 98%
+    uint8_t latched = 0u;
+    assert(enuma_chg_update_full_latch(99u, 100u, &latched) == 0 && latched == 0u);
+    assert(enuma_chg_update_full_latch(100u, 100u, &latched) == 1 && latched == 1u);
+    assert(enuma_chg_update_full_latch(99u, 100u, &latched) == 1 && latched == 1u);
+    assert(enuma_chg_update_full_latch(98u, 100u, &latched) == 0 && latched == 0u);
+
+    // 2. Optional enuma-chg-limit=80: stops at 80%, stays full at 76%, recharges at <= 75%
+    latched = 0u;
+    assert(enuma_chg_update_full_latch(79u, 80u, &latched) == 0 && latched == 0u);
+    assert(enuma_chg_update_full_latch(80u, 80u, &latched) == 1 && latched == 1u);
+    assert(enuma_chg_update_full_latch(76u, 80u, &latched) == 1 && latched == 1u);
+    assert(enuma_chg_update_full_latch(75u, 80u, &latched) == 0 && latched == 0u);
+
+    printf("PASS: test_full_stop_100pct_and_optional_80pct\n");
+}
+
+static void test_pc_usb_zero_regression_guard(void)
+{
+    // USB CDC-ACM enumerated (state 4 or 5) ALWAYS detected as PC USB even if port advertises Rp 3.0A
+    assert(enuma_is_pc_usb_host(4u, 1u, 0x01u, 1u) == 1);
+    assert(enuma_is_pc_usb_host(5u, 0u, 0x00u, 1u) == 1);
+    assert(enuma_is_pc_usb_host(4u, 1u, 0x08u, 1u) == 1);
+
+    // BC1.2 SDP without Rp 3.0A -> PC USB
+    assert(enuma_is_pc_usb_host(0u, 1u, 0x01u, 0u) == 1);
+
+    // Pure charger / power bank (e.g. Cuktech 10) advertising Rp 3.0A with usb_st < 4 -> NOT PC USB
+    assert(enuma_is_pc_usb_host(0u, 1u, 0x01u, 1u) == 0);
+    assert(enuma_is_pc_usb_host(2u, 1u, 0x08u, 1u) == 0);
+
+    // Safety gate strictly blocks PPS whenever pc_usb_host == 1
+    struct enuma_pps_gate_input g;
+    memset(&g, 0, sizeof(g));
+    g.ext_connected = 1u;
+    g.pc_usb_host = (uint8_t)enuma_is_pc_usb_host(4u, 1u, 0x01u, 1u);
+    g.pps_cap_valid = 1u;
+    g.both_packs_ok = 1u;
+    g.soc_pct = 50u;
+    g.min_temp_c = 25;
+    g.max_temp_c = 28;
+    g.max_volt_mv = 3950u;
+    g.volt_diff_mv = 10u;
+    assert(enuma_pps_check_safety_gate(&g) == 0);
+
+    // Mid-session PC USB attach: reset PM disables slave-then-master cleanly and resets PE without Hard Reset
+    struct mock_i2c_bus bus;
+    struct bq25970_bus_ops ops;
+    struct bq25970_dev master, slave;
+    struct enuma_pps_pm pm;
+    struct enuma_pps_pm_input in;
+    struct enuma_pps_pm_output out;
+    setup_dual_pump_env(&bus, &ops, &master, &slave, &pm, &in);
+    drive_to_dual_pump(&bus, &pm, &in, &out);
+    bus.disable_order_len = 0u;
+    enuma_pps_pm_reset(&pm);
+    assert(master.enabled == 0u && slave.enabled == 0u);
+    assert(bus.disable_order_len == 2u);
+    assert(bus.disable_order[0] == BQ25970_ADDR_SLAVE);
+    assert(bus.disable_order[1] == BQ25970_ADDR_MASTER);
+
+    printf("PASS: test_pc_usb_zero_regression_guard\n");
 }
 
 int main(void)
@@ -503,6 +895,11 @@ int main(void)
     test_pps_pm_full_lifecycle();
     test_pps_pm_safety_fault_exits();
     test_pps_tier3_safety_gate();
-    printf("ALL FASTCHG TIER3 UNIT TESTS PASSED\n");
+    test_pdphy_pe_handshake_within_26ms();
+    test_pdphy_pe_pps_keepalive_8s();
+    test_wdt_cadence_and_instant_buck_fallback();
+    test_full_stop_100pct_and_optional_80pct();
+    test_pc_usb_zero_regression_guard();
+    printf("ALL 10 FASTCHG TIER3 UNIT TESTS PASSED\n");
     return 0;
 }

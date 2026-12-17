@@ -266,3 +266,26 @@ int bq25970_pet_watchdog(struct bq25970_dev *dev)
     uint8_t val = (uint8_t)(dev->cached_chg_ctrl & (uint8_t)(~(BQ25970_CHG_CTRL_REG_RST | BQ25970_CHG_CTRL_WDT_DIS)));
     return bq25970_wr8(dev, BQ25970_REG_CHG_CTRL, val);
 }
+
+uint32_t bq25970_check_sw_faults(const struct bq25970_adc *adc, int is_master)
+{
+    if (adc == NULL) {
+        return BQ25970_SW_FLT_HW_FLAG;
+    }
+    uint32_t faults = BQ25970_SW_FLT_NONE;
+    if (adc->flt_flag != 0u) {
+        faults |= BQ25970_SW_FLT_HW_FLAG;
+    }
+    if (adc->vbus_mv > ENUMA_K81_SW_BUS_OVP_MV) {
+        faults |= BQ25970_SW_FLT_BUS_OVP;
+    }
+    uint32_t ocp_limit_ma = is_master ? ENUMA_K81_SW_BUS_OCP_MASTER_MA
+                                      : ENUMA_K81_SW_BUS_OCP_SLAVE_MA;
+    if (adc->ibus_ma > ocp_limit_ma) {
+        faults |= BQ25970_SW_FLT_BUS_OCP;
+    }
+    if (adc->tdie_dc >= ENUMA_K81_SW_TDIE_OTP_DC) {
+        faults |= BQ25970_SW_FLT_DIE_OTP;
+    }
+    return faults;
+}

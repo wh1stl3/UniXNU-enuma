@@ -100,6 +100,249 @@ uint32_t usbpd_build_pps_rdo(uint8_t obj_pos, uint32_t req_mv, uint32_t req_ma)
            (i_units & USBPD_RDO_PPS_CURR_MASK);
 }
 
+uint32_t usbpd_build_fixed_rdo(uint8_t obj_pos, uint32_t op_ma, uint32_t max_ma)
+{
+    if (obj_pos == 0u || obj_pos > 7u) {
+        return 0u;
+    }
+
+    uint32_t op_units = op_ma / USBPD_RDO_FIXED_CURR_LSB_MA;
+    if (op_units > USBPD_RDO_FIXED_CURR_MASK) {
+        op_units = USBPD_RDO_FIXED_CURR_MASK;
+    }
+    uint32_t max_units = max_ma / USBPD_RDO_FIXED_CURR_LSB_MA;
+    if (max_units > USBPD_RDO_FIXED_CURR_MASK) {
+        max_units = USBPD_RDO_FIXED_CURR_MASK;
+    }
+
+    return (((uint32_t)obj_pos & USBPD_RDO_OBJ_POS_MASK) << USBPD_RDO_OBJ_POS_SHIFT) |
+           USBPD_RDO_USB_COMM_CAPABLE |
+           USBPD_RDO_NO_USB_SUSPEND |
+           ((op_units & USBPD_RDO_FIXED_CURR_MASK) << USBPD_RDO_FIXED_OP_SHIFT) |
+           (max_units & USBPD_RDO_FIXED_CURR_MASK);
+}
+
+int usbpd_pe_init(struct usbpd_pe *pe, const struct usbpd_phy_ops *ops)
+{
+    if (pe == NULL || ops == NULL ||
+        ops->tx_msg == NULL || ops->rx_poll == NULL ||
+        ops->get_time_ms == NULL || ops->sleep_ms == NULL) {
+        return USBPD_ERR_PARAM;
+    }
+    memset(pe, 0, sizeof(*pe));
+    pe->ops = *ops;
+    pe->state = PD_PE_DISABLED;
+    return USBPD_OK;
+}
+
+void usbpd_pe_reset(struct usbpd_pe *pe)
+{
+    if (pe == NULL) {
+        return;
+    }
+    pe->state = PD_PE_DISABLED;
+    pe->tx_msg_id = 0u;
+    pe->in_pps_contract = 0u;
+    pe->has_src_caps = 0u;
+    memset(&pe->pps_cap, 0, sizeof(pe->pps_cap));
+    pe->active_rdo = 0u;
+    pe->last_rdo_tx_ms = 0u;
+}
+
+static int usbpd_pe_wait_rx(struct usbpd_pe *pe,
+                            uint32_t timeout_ms,
+                            struct usbpd_rx_msg *out_msg,
+                            int (*matcher)(const struct usbpd_rx_msg *msg))
+{
+    uint64_t start_ms = pe->ops.get_time_ms(pe->ops.ctx);
+    for (;;) {
+        struct usbpd_rx_msg msg;
+        memset(&msg, 0, sizeof(msg));
+        int rx_rc = pe->ops.rx_poll(pe->ops.ctx, &msg);
+        if (rx_rc < 0) {
+            return USBPD_ERR_IO;
+        }
+        if (rx_rc > 0) {
+            pe->rx_count++;
+            if (msg.hard_reset) {
+                pe->state = PD_PE_HARD_RESET_RCVD;
+                pe->in_pps_contract = 0u;
+                pe->active_rdo = 0u;
+                return USBPD_ERR_HARD_RESET;
+            }
+            if (matcher(&msg)) {
+                if (out_msg != NULL) {
+                    *out_msg = msg;
+                }
+                return USBPD_OK;
+            }
+        }
+        uint64_t now_ms = pe->ops.get_time_ms(pe->ops.ctx);
+        if (now_ms >= start_ms && (now_ms - start_ms) >= (uint64_t)timeout_ms) {
+            return USBPD_ERR_TIMEOUT;
+        }
+        pe->ops.sleep_ms(pe->ops.ctx, USBPD_PE_POLL_INTERVAL_MS);
+    }
+}
+
+static int match_src_caps(const struct usbpd_rx_msg *msg)
+{
+    return (msg->num_objs > 0u && msg->msg_type == USBPD_DATA_SRC_CAPS) ? 1 : 0;
+}
+
+static int match_accept_or_reject(const struct usbpd_rx_msg *msg)
+{
+    if (msg->num_objs != 0u) {
+        return 0;
+    }
+    return (msg->msg_type == USBPD_CTRL_ACCEPT ||
+            msg->msg_type == USBPD_CTRL_REJECT ||
+            msg->msg_type == USBPD_CTRL_WAIT) ? 1 : 0;
+}
+
+static int match_ps_rdy(const struct usbpd_rx_msg *msg)
+{
+    return (msg->num_objs == 0u && msg->msg_type == USBPD_CTRL_PS_RDY) ? 1 : 0;
+}
+
+int usbpd_pe_discover_caps(struct usbpd_pe *pe)
+{
+    if (pe == NULL || pe->ops.tx_msg == NULL || pe->ops.rx_poll == NULL ||
+        pe->ops.get_time_ms == NULL || pe->ops.sleep_ms == NULL) {
+        return USBPD_ERR_PARAM;
+    }
+
+    // Check if an unsolicited Source_Capabilities frame is already queued in RX FIFO.
+    struct usbpd_rx_msg msg;
+    memset(&msg, 0, sizeof(msg));
+    int pre_rx = pe->ops.rx_poll(pe->ops.ctx, &msg);
+    if (pre_rx > 0) {
+        pe->rx_count++;
+        if (msg.hard_reset) {
+            pe->state = PD_PE_HARD_RESET_RCVD;
+            pe->in_pps_contract = 0u;
+            return USBPD_ERR_HARD_RESET;
+        }
+        if (match_src_caps(&msg)) {
+            pe->has_src_caps = 1u;
+            int parse_rc = usbpd_parse_source_caps(msg.objs, msg.num_objs, &pe->pps_cap);
+            pe->state = (parse_rc == USBPD_OK) ? PD_PE_READY : PD_PE_DISABLED;
+            return parse_rc;
+        }
+    }
+
+    for (uint32_t attempt = 0u; attempt < USBPD_PE_DISCOVER_RETRIES; ++attempt) {
+        pe->state = PD_PE_DISCOVER_CAPS;
+        uint8_t mid = pe->tx_msg_id;
+        pe->tx_msg_id = (uint8_t)((pe->tx_msg_id + 1u) & 0x07u);
+        pe->tx_count++;
+
+        int tx_rc = pe->ops.tx_msg(pe->ops.ctx, USBPD_CTRL_GET_SRC_CAP, NULL, 0u, mid);
+        if (tx_rc == USBPD_ERR_HARD_RESET) {
+            pe->state = PD_PE_HARD_RESET_RCVD;
+            pe->in_pps_contract = 0u;
+            return USBPD_ERR_HARD_RESET;
+        }
+        if (tx_rc != USBPD_OK) {
+            continue;
+        }
+
+        pe->state = PD_PE_WAIT_SRC_CAPS;
+        memset(&msg, 0, sizeof(msg));
+        int rx_rc = usbpd_pe_wait_rx(pe, USBPD_T_SENDER_RESPONSE_MS, &msg, match_src_caps);
+        if (rx_rc == USBPD_OK) {
+            pe->has_src_caps = 1u;
+            int parse_rc = usbpd_parse_source_caps(msg.objs, msg.num_objs, &pe->pps_cap);
+            pe->state = (parse_rc == USBPD_OK) ? PD_PE_READY : PD_PE_DISABLED;
+            return parse_rc;
+        }
+        if (rx_rc == USBPD_ERR_HARD_RESET || rx_rc == USBPD_ERR_IO) {
+            return rx_rc;
+        }
+    }
+
+    pe->state = PD_PE_DISABLED;
+    return USBPD_ERR_TIMEOUT;
+}
+
+int usbpd_pe_request_rdo(struct usbpd_pe *pe, uint32_t rdo)
+{
+    if (pe == NULL || rdo == 0u || pe->ops.tx_msg == NULL || pe->ops.rx_poll == NULL ||
+        pe->ops.get_time_ms == NULL || pe->ops.sleep_ms == NULL) {
+        return USBPD_ERR_PARAM;
+    }
+
+    pe->state = PD_PE_SEND_RDO;
+    uint8_t mid = pe->tx_msg_id;
+    pe->tx_msg_id = (uint8_t)((pe->tx_msg_id + 1u) & 0x07u);
+    pe->tx_count++;
+
+    int tx_rc = pe->ops.tx_msg(pe->ops.ctx, USBPD_DATA_REQUEST, &rdo, 1u, mid);
+    if (tx_rc == USBPD_ERR_HARD_RESET) {
+        pe->state = PD_PE_HARD_RESET_RCVD;
+        pe->in_pps_contract = 0u;
+        return USBPD_ERR_HARD_RESET;
+    }
+    if (tx_rc != USBPD_OK) {
+        pe->in_pps_contract = 0u;
+        pe->state = PD_PE_DISABLED;
+        return tx_rc;
+    }
+
+    pe->state = PD_PE_WAIT_ACCEPT;
+    struct usbpd_rx_msg msg;
+    memset(&msg, 0, sizeof(msg));
+    int rc = usbpd_pe_wait_rx(pe, USBPD_T_SENDER_RESPONSE_MS, &msg, match_accept_or_reject);
+    if (rc != USBPD_OK) {
+        if (rc != USBPD_ERR_HARD_RESET) {
+            pe->state = PD_PE_DISABLED;
+        }
+        pe->in_pps_contract = 0u;
+        return rc;
+    }
+    if (msg.msg_type != USBPD_CTRL_ACCEPT) {
+        pe->in_pps_contract = 0u;
+        pe->state = PD_PE_DISABLED;
+        return USBPD_ERR_REJECT;
+    }
+
+    pe->state = PD_PE_WAIT_PS_RDY;
+    memset(&msg, 0, sizeof(msg));
+    rc = usbpd_pe_wait_rx(pe, USBPD_T_PS_TRANSITION_MS, &msg, match_ps_rdy);
+    if (rc != USBPD_OK) {
+        if (rc != USBPD_ERR_HARD_RESET) {
+            pe->state = PD_PE_DISABLED;
+        }
+        pe->in_pps_contract = 0u;
+        return rc;
+    }
+
+    pe->state = PD_PE_READY;
+    pe->active_rdo = rdo;
+    pe->last_rdo_tx_ms = pe->ops.get_time_ms(pe->ops.ctx);
+    uint8_t obj_pos = (uint8_t)((rdo >> USBPD_RDO_OBJ_POS_SHIFT) & USBPD_RDO_OBJ_POS_MASK);
+    pe->in_pps_contract = (pe->pps_cap.valid && obj_pos == pe->pps_cap.obj_pos) ? 1u : 0u;
+    return USBPD_OK;
+}
+
+int usbpd_pe_service_keepalive(struct usbpd_pe *pe, uint64_t now_ms)
+{
+    if (pe == NULL) {
+        return USBPD_ERR_PARAM;
+    }
+    if (pe->state != PD_PE_READY || !pe->in_pps_contract || pe->active_rdo == 0u) {
+        return USBPD_OK;
+    }
+    if (now_ms < pe->last_rdo_tx_ms || (now_ms - pe->last_rdo_tx_ms) < (uint64_t)USBPD_T_PPS_REQUEST_MS) {
+        return USBPD_OK;
+    }
+    int rc = usbpd_pe_request_rdo(pe, pe->active_rdo);
+    if (rc == USBPD_OK) {
+        pe->keepalive_count++;
+    }
+    return rc;
+}
+
 uint32_t enuma_pps_calc_target_ibat_ma(uint32_t vbat_mv,
                                        uint32_t soc_thermal_level,
                                        const struct usbpd_pps_cap *cap)
@@ -108,13 +351,13 @@ uint32_t enuma_pps_calc_target_ibat_ma(uint32_t vbat_mv,
         return 0u;
     }
 
-    // enuma (qcom,k81) step-charge battery current profile (dual-cell parallel pack)
+    // enuma (qcom,k81) fdt-live.dts step-charge battery current profile (dual-cell parallel pack)
     uint32_t target_ma;
     if (vbat_mv < 3350u) {
         target_ma = 1000u;
-    } else if (vbat_mv < 4100u) {
+    } else if (vbat_mv < 4200u) {
         target_ma = 12400u;
-    } else if (vbat_mv < 4250u) {
+    } else if (vbat_mv < 4350u) {
         target_ma = 10800u;
     } else if (vbat_mv < ENUMA_PPS_VBAT_TAPER_MV) {
         target_ma = 6720u;
@@ -221,13 +464,30 @@ int enuma_pps_check_safety_gate(const struct enuma_pps_gate_input *g)
     if (!g->both_packs_ok || g->fg_fail_streak != 0u) {
         return 0;
     }
-    if (g->soc_pct >= 80u) {
+    uint32_t eff_limit = (g->charge_limit_pct > 0u && g->charge_limit_pct <= 100u)
+                             ? g->charge_limit_pct
+                             : 100u;
+    if (g->soc_pct >= eff_limit) {
         return 0;
+    }
+    if (!g->pps_active) {
+        // Fresh PPS entry: allow < 85% SoC and < 4400 mV
+        if (g->soc_pct >= ENUMA_PPS_ENTRY_SOC_MAX_PCT) {
+            return 0;
+        }
+        if (g->max_volt_mv >= ENUMA_PPS_VBAT_TAPER_MV) {
+            return 0;
+        }
+    } else {
+        // Active PPS / Taper: allow smooth taper through 4450 mV while below charge_limit_pct
+        if (g->max_volt_mv > ENUMA_PPS_VBAT_CUTOFF_MV) {
+            return 0;
+        }
     }
     if (g->min_temp_c < 10 || g->max_temp_c < 10 || g->max_temp_c > 42) {
         return 0;
     }
-    if (g->max_volt_mv >= 4350u || g->volt_diff_mv >= 150u) {
+    if (g->volt_diff_mv >= 150u) {
         return 0;
     }
     if (g->thermal_active) {
@@ -239,6 +499,41 @@ int enuma_pps_check_safety_gate(const struct enuma_pps_gate_input *g)
         }
     }
     return 1;
+}
+
+int enuma_chg_update_full_latch(uint32_t soc_pct,
+                                uint32_t charge_limit_pct,
+                                uint8_t *latched_full)
+{
+    if (latched_full == NULL) {
+        return 0;
+    }
+    uint32_t eff_limit = (charge_limit_pct >= 50u && charge_limit_pct <= 100u)
+                             ? charge_limit_pct
+                             : 100u;
+    uint32_t recharge_soc = (eff_limit == 100u) ? 98u : (eff_limit - 5u);
+    if (soc_pct >= eff_limit) {
+        *latched_full = 1u;
+    } else if (soc_pct <= recharge_soc) {
+        *latched_full = 0u;
+    }
+    return (*latched_full != 0u) ? 1 : 0;
+}
+
+int enuma_is_pc_usb_host(uint32_t usb_diag_state,
+                         uint8_t apsd_done,
+                         uint8_t apsd_res,
+                         uint8_t typec_snk_rp_3p0a)
+{
+    // USB CDC-ACM enumerated on a PC host (state 4 or 5) ALWAYS wins, even if port advertises Rp 3.0A.
+    if (usb_diag_state == 4u || usb_diag_state == 5u) {
+        return 1;
+    }
+    // BC1.2 SDP without Type-C Rp 3.0A (bit 0 = PMIC_APSD_SDP_BIT).
+    if (apsd_done && ((apsd_res & 0x01u) != 0u) && !typec_snk_rp_3p0a) {
+        return 1;
+    }
+    return 0;
 }
 
 int enuma_pps_pm_step(struct enuma_pps_pm *pm,
@@ -296,10 +591,19 @@ int enuma_pps_pm_step(struct enuma_pps_pm *pm,
         return USBPD_OK;
     }
 
-    // 3. Enforce hard safety guards on EVERY tick.
+    // 3. Enforce hard safety guards (HW FLT_FLAG + SW Bus OVP/OCP + Die OTP + JEITA + Thermal) on EVERY tick.
     uint32_t hard_faults = PPS_FAULT_NONE;
-    if (m_adc.flt_flag != 0u || (has_slave && s_adc.flt_flag != 0u)) {
+    uint32_t m_sw_flt = bq25970_check_sw_faults(&m_adc, 1);
+    uint32_t s_sw_flt = has_slave ? bq25970_check_sw_faults(&s_adc, 0) : BQ25970_SW_FLT_NONE;
+    uint32_t sw_flt = m_sw_flt | s_sw_flt;
+    if ((sw_flt & BQ25970_SW_FLT_HW_FLAG) != 0u) {
         hard_faults |= PPS_FAULT_HW_FLAG;
+    }
+    if ((sw_flt & (BQ25970_SW_FLT_BUS_OVP | BQ25970_SW_FLT_BUS_OCP)) != 0u) {
+        hard_faults |= PPS_FAULT_SW_OVP_OCP;
+    }
+    if ((sw_flt & BQ25970_SW_FLT_DIE_OTP) != 0u) {
+        hard_faults |= PPS_FAULT_DIE_TEMP;
     }
     if (in->vbatt_diff_mv > ENUMA_PPS_VBAT_DIFF_MAX_MV) {
         hard_faults |= PPS_FAULT_CELL_IMBALANCE;
@@ -310,10 +614,6 @@ int enuma_pps_pm_step(struct enuma_pps_pm *pm,
     }
     if (in->soc_thermal_level >= ENUMA_PPS_SOC_THERM_MAX_LVL) {
         hard_faults |= PPS_FAULT_SOC_THERMAL;
-    }
-    if (m_adc.tdie_dc >= ENUMA_PPS_TDIE_MAX_DC ||
-        (has_slave && s_adc.tdie_dc >= ENUMA_PPS_TDIE_MAX_DC)) {
-        hard_faults |= PPS_FAULT_DIE_TEMP;
     }
 
     if (hard_faults != PPS_FAULT_NONE) {

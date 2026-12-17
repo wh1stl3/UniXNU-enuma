@@ -45,11 +45,35 @@ extern "C" {
 #define USBPD_RDO_PPS_CURR_MASK     0x7Fu
 #define USBPD_RDO_PPS_CURR_LSB_MA   50u
 
+// USB-PD 3.0 Fixed Request Data Object (RDO) bitfields
+#define USBPD_RDO_FIXED_OP_SHIFT    10u
+#define USBPD_RDO_FIXED_CURR_MASK   0x3FFu
+#define USBPD_RDO_FIXED_CURR_LSB_MA 10u
+
+// USB-PD 3.0 Control & Data message types
+#define USBPD_CTRL_GOODCRC          0x01u
+#define USBPD_CTRL_ACCEPT           0x03u
+#define USBPD_CTRL_REJECT           0x04u
+#define USBPD_CTRL_PS_RDY           0x06u
+#define USBPD_CTRL_GET_SRC_CAP      0x07u
+#define USBPD_CTRL_WAIT             0x0Cu
+#define USBPD_CTRL_SOFT_RESET       0x0Du
+#define USBPD_DATA_SRC_CAPS         0x01u
+#define USBPD_DATA_REQUEST          0x02u
+
+// USB-PD 3.0 Policy Engine timing budgets (ms)
+#define USBPD_T_SENDER_RESPONSE_MS  26u     // spec max 30 ms
+#define USBPD_T_PS_TRANSITION_MS    550u    // spec max 550 ms
+#define USBPD_T_PPS_REQUEST_MS      8000u   // spec tPPSRequest max 10s (keepalive <= 8-9s)
+#define USBPD_PE_POLL_INTERVAL_MS   1u
+#define USBPD_PE_DISCOVER_RETRIES   3u
+
 // Required 2:1 charge-pump PPS voltage window for enuma (8.0V .. 10.5V)
 #define ENUMA_PPS_REQ_MIN_MV        8000u
 #define ENUMA_PPS_REQ_MAX_MV        10500u
 
 // Safety hard-guard thresholds
+#define ENUMA_PPS_ENTRY_SOC_MAX_PCT 85u
 #define ENUMA_PPS_VBAT_CUTOFF_MV    4450u
 #define ENUMA_PPS_VBAT_TAPER_MV     4400u
 #define ENUMA_PPS_VBAT_DIFF_MAX_MV  150u
@@ -71,6 +95,10 @@ extern "C" {
 #define USBPD_OK                    0
 #define USBPD_ERR_PARAM             (-22)
 #define USBPD_ERR_NO_PPS            (-2)
+#define USBPD_ERR_IO                (-5)
+#define USBPD_ERR_REJECT            (-13)
+#define USBPD_ERR_HARD_RESET        (-104)
+#define USBPD_ERR_TIMEOUT           (-110)
 
 struct usbpd_pps_cap {
     uint8_t  valid;
@@ -100,7 +128,51 @@ enum enuma_pps_fault_reason {
     PPS_FAULT_BATT_TEMP      = (1u << 3),
     PPS_FAULT_SOC_THERMAL    = (1u << 4),
     PPS_FAULT_DIE_TEMP       = (1u << 5),
-    PPS_FAULT_IO             = (1u << 6)
+    PPS_FAULT_IO             = (1u << 6),
+    PPS_FAULT_SW_OVP_OCP     = (1u << 7),
+    PPS_FAULT_PD_KEEPALIVE   = (1u << 8)
+};
+
+// ms-level USB-PD 3.0 Policy Engine (Gate 1 & Gate 2)
+struct usbpd_rx_msg {
+    uint16_t header;
+    uint8_t  msg_type;
+    uint8_t  num_objs;
+    uint8_t  hard_reset;
+    uint32_t objs[7];
+};
+
+struct usbpd_phy_ops {
+    void *ctx;
+    int (*tx_msg)(void *ctx, uint8_t msg_type, const uint32_t *objs, uint8_t num_objs, uint8_t msg_id);
+    int (*rx_poll)(void *ctx, struct usbpd_rx_msg *out);
+    uint64_t (*get_time_ms)(void *ctx);
+    void (*sleep_ms)(void *ctx, uint32_t ms);
+};
+
+enum usbpd_pe_state {
+    PD_PE_DISABLED = 0,
+    PD_PE_DISCOVER_CAPS,
+    PD_PE_WAIT_SRC_CAPS,
+    PD_PE_SEND_RDO,
+    PD_PE_WAIT_ACCEPT,
+    PD_PE_WAIT_PS_RDY,
+    PD_PE_READY,
+    PD_PE_HARD_RESET_RCVD
+};
+
+struct usbpd_pe {
+    struct usbpd_phy_ops ops;
+    enum usbpd_pe_state  state;
+    uint8_t              tx_msg_id;
+    uint8_t              in_pps_contract;
+    uint8_t              has_src_caps;
+    struct usbpd_pps_cap pps_cap;
+    uint32_t             active_rdo;
+    uint64_t             last_rdo_tx_ms;
+    uint32_t             keepalive_count;
+    uint32_t             tx_count;
+    uint32_t             rx_count;
 };
 
 struct enuma_pps_pm_input {
@@ -145,6 +217,23 @@ int usbpd_parse_source_caps(const uint32_t *pdos,
 // Build a USB-PD 3.0 PPS Request Data Object (20 mV/LSB, 50 mA/LSB, no_usb_suspend, usb_comm_capable).
 uint32_t usbpd_build_pps_rdo(uint8_t obj_pos, uint32_t req_mv, uint32_t req_ma);
 
+// Build a USB-PD 3.0 Fixed Supply Request Data Object (10 mA/LSB) for clean 5V/3A fallback on Taper/fault exit.
+uint32_t usbpd_build_fixed_rdo(uint8_t obj_pos, uint32_t op_ma, uint32_t max_ma);
+
+// Initialize / reset the ms-level USB-PD 3.0 Policy Engine.
+int usbpd_pe_init(struct usbpd_pe *pe, const struct usbpd_phy_ops *ops);
+void usbpd_pe_reset(struct usbpd_pe *pe);
+
+// Send Get_Source_Cap (0x07), wait for GoodCRC + Source_Capabilities within 26 ms (1 ms poll, up to 3 retries).
+int usbpd_pe_discover_caps(struct usbpd_pe *pe);
+
+// Send Request (0x02), wait for Accept (0x03) within 26 ms, then PS_RDY (0x06) within 550 ms.
+int usbpd_pe_request_rdo(struct usbpd_pe *pe, uint32_t rdo);
+
+// Service periodic <= 8s tPPSRequest keepalive while PD_PE_READY && in_pps_contract.
+// Re-sends active_rdo through full Request -> GoodCRC -> Accept -> PS_RDY even when RDO is unchanged.
+int usbpd_pe_service_keepalive(struct usbpd_pe *pe, uint64_t now_ms);
+
 // Compute enuma (qcom,k81) step-charge & thermal-capped target battery current (mA).
 uint32_t enuma_pps_calc_target_ibat_ma(uint32_t vbat_mv,
                                        uint32_t soc_thermal_level,
@@ -171,10 +260,27 @@ struct enuma_pps_gate_input {
     uint32_t thermal_active;
     uint32_t thermal_level;
     uint32_t thermal_chg_max_fcc_ma;
+    uint8_t  pps_active;        // 0 = entry check (<85%, <4400mV), 1 = active/taper (<=4450mV, <limit)
+    uint32_t charge_limit_pct;  // 0 defaults to 100%; optional 80% via enuma-chg-limit=80
 };
 
 // Returns 1 iff ALL Tier 3 hardware safety invariants hold; 0 mandates immediate BQ25970 disable & PM8150B fallback.
 int enuma_pps_check_safety_gate(const struct enuma_pps_gate_input *g);
+
+// Update full-charge stop latch with hysteresis:
+// - charge_limit_pct == 100 (or 0): full at >=100%, recharge at <=98%.
+// - charge_limit_pct < 100 (e.g. 80): full at >=limit, recharge at <=(limit - 5).
+// Returns 1 if charging should stop (latched full), 0 otherwise.
+int enuma_chg_update_full_latch(uint32_t soc_pct,
+                                uint32_t charge_limit_pct,
+                                uint8_t *latched_full);
+
+// Strict PC USB host detection: returns 1 if USB CDC-ACM enumerated (state 4 or 5)
+// OR BC1.2 SDP without Type-C Rp 3.0A. Never enable PDPHY or Hard Reset when 1.
+int enuma_is_pc_usb_host(uint32_t usb_diag_state,
+                         uint8_t apsd_done,
+                         uint8_t apsd_res,
+                         uint8_t typec_snk_rp_3p0a);
 
 // Execute one policy tick, enforcing all safety hard-guards on every call.
 int enuma_pps_pm_step(struct enuma_pps_pm *pm,
