@@ -195,7 +195,9 @@ enuma_ensure_skip_setup_plists(proc_t p, uint64_t scratch)
         }
     }
 
-    const int skip_migration_plist = enuma_arm_staged_app_migration(p, scratch);
+    /* Do NOT delete com.apple.migration.plist: SystemAppMigrator never posts UI completion on 21H461 (hangs at logo). */
+    (void)enuma_arm_staged_app_migration;
+    const int skip_migration_plist = 0;
 
     static const struct {
         const char *path;

@@ -1367,3 +1367,33 @@ extern "C" void enuma_wifi_net_update_scan_results(const struct qca6390_bss_entr
     state_unlock();
     post_scan_done();
 }
+
+extern "C" int enuma_wifi_net_format_bss_list(char *buf, size_t cap)
+{
+    if (!buf || cap < 32u) return 0;
+    state_lock();
+    const uint32_t cnt = gScanResultCount;
+    int pos = snprintf(buf, cap, "WIFI_BSS cnt=%u", cnt);
+    const uint32_t show = (cnt > 8u) ? 8u : cnt;
+    for (uint32_t i = 0u; i < show && pos > 0 && static_cast<size_t>(pos) + 48u < cap; ++i) {
+        const struct qca6390_bss_entry &e = gScanResults[i];
+        char ssid[33];
+        uint32_t sl = (e.ssid_len > 32u) ? 32u : e.ssid_len;
+        for (uint32_t j = 0u; j < sl; ++j) {
+            uint8_t ch = e.ssid[j];
+            ssid[j] = (ch >= 0x20u && ch < 0x7Fu) ? static_cast<char>(ch) : '?';
+        }
+        ssid[sl] = '\0';
+        int n = snprintf(buf + pos, cap - static_cast<size_t>(pos),
+                         " | \"%s\"(ch=%u,%d,w%u)",
+                         ssid, e.channel, static_cast<int>(e.rssi_dbm), e.is_wpa2);
+        if (n > 0) pos += n;
+    }
+    state_unlock();
+    if (pos > 0 && static_cast<size_t>(pos) + 3u < cap) {
+        buf[pos++] = '\r';
+        buf[pos++] = '\n';
+        buf[pos] = '\0';
+    }
+    return pos;
+}

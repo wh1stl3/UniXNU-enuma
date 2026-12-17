@@ -49,6 +49,7 @@ extern "C" volatile uint32_t enuma_wifi_bar0_dump[8] __attribute__((weak_import)
 extern "C" volatile uint32_t enuma_wifi_wmi_hist[16] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_wifi_scan_diag[4] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_wifi_net_diag[8] __attribute__((weak_import));
+extern "C" int enuma_wifi_net_format_bss_list(char *buf, size_t cap) __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_baseband_diag[8] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_cam_diag[8] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_audio_diag[8] __attribute__((weak_import));
@@ -1834,6 +1835,12 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
                      enuma_wifi_net_diag[4], enuma_wifi_net_diag[5],
                      enuma_wifi_net_diag[6], enuma_wifi_net_diag[7]);
             tx_enqueue_str(c, line);
+        }
+        if (&enuma_wifi_net_format_bss_list) {
+            char bss_line[384];
+            if (enuma_wifi_net_format_bss_list(bss_line, sizeof(bss_line)) > 0) {
+                tx_enqueue_str(c, bss_line);
+            }
         }
         // Dump valid apps-smmu SMRs (read-only, capped so tx_ring never truncates === END WIFI ===).
         const uint32_t idr0 = usb_mmio_rd32(c, SM8250_DWC3_SPACE_SMMU, SM8250_SMMU_GR0_IDR0);
