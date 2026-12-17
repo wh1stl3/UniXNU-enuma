@@ -125,6 +125,9 @@ def build_display(prelink, output, headers, tree, record, diag_level=2):
     wrapper = load("enuma_display_wrapper",
                    DEVICE / "candidates/bootprogress-20261125/build-enuma-gop-legacy.py")
     builder = wrapper.load_builder(DISPLAY_SOURCE, tree, prelink[1], True, output)
+    builder["GOPPIN"] = subprocess.check_output(
+        ["git", "-C", str(BASE / "drivers/GopFramebuffer"), "rev-parse", "HEAD"], text=True
+    ).strip()
     base, event, live = (output / name for name in ("display-base", "display-events", "display-live"))
     builder["build"](prelink[0], base)
     event.mkdir()
