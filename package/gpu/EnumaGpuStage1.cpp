@@ -61,6 +61,15 @@ extern "C" volatile uint32_t native_adreno_wc_enabled;
 extern "C" volatile uint32_t native_adreno_io_coherent;
 extern "C" volatile uint32_t native_adreno_owned_coherent __attribute__((weak_import));
 extern "C" void native_adreno_gpu_interrupt(uint32_t status) __attribute__((weak_import));
+// Weak fallbacks for optional upstream sheng-* hooks referenced by Adreno740@5c79c4f / GopFramebuffer@85d0873
+// under static kernel link (strong board implementations override automatically if present).
+extern "C" __attribute__((weak)) void sheng_sched_note_gpu_client_thread(void) {}
+extern "C" __attribute__((weak)) void sheng_gpu_note_display_wait(void) {}
+extern "C" __attribute__((weak)) int sheng_dpu_vblank_register(void (*)(void *), void *) { return -1; }
+extern "C" __attribute__((weak)) void sheng_dpu_vblank_arm(bool) {}
+extern "C" __attribute__((weak)) uint64_t sheng_dpu_vblank_last_abs(void) { return 0ULL; }
+extern "C" __attribute__((weak)) void sheng_display_standby_notify(bool) {}
+extern "C" __attribute__((weak)) void sheng_display_standby_wait_awake(void) {}
 extern "C" volatile uint32_t enuma_gpu_coherent_diag = 0u;
 extern "C" volatile uint32_t native_gpu_dcvs[15];
 extern "C" volatile uint64_t enuma_last_touch_ns;

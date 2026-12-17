@@ -121,43 +121,27 @@ def late_globalize(path, name, macho):
     path.write_bytes(raw)
 
 
-def build_display(prelink, output, headers, tree, record, diag_level=2):
-    wrapper = load("enuma_display_wrapper",
-                   DEVICE / "candidates/bootprogress-20261125/build-enuma-gop-legacy.py")
-    builder = wrapper.load_builder(DISPLAY_SOURCE, tree, prelink[1], True, output)
-    builder["GOPPIN"] = subprocess.check_output(
-        ["git", "-C", str(BASE / "drivers/GopFramebuffer"), "rev-parse", "HEAD"], text=True
-    ).strip()
-    base, event, live = (output / name for name in ("display-base", "display-events", "display-live"))
-    builder["build"](prelink[0], base)
-    event.mkdir()
-    live.mkdir()
-    path = DEVICE / "candidates/bootprogress-display-events-20261126/build.py"
-    text = path.read_text()
-    start = text.index('    native_name = "NativeLegacyDisplay.cpp"', text.index("def generate("))
-    end = text.index("    sample_new = one(", start)
-    block = text[start:end].replace('    sample = (R5 / "sample.inc").read_text()\n', "")
-    namespace = {}
-    code = ("def apply_event(DISPLAY, out, one):\n" + block +
-            '    (out / native_name).write_text(native_new)\n'
-            '    (out / backend_name).write_text(backend_new)\n')
-    exec(compile(code, str(path), "exec"), namespace)
-    namespace["apply_event"](base, event, one)
-    for name in ("display-events.h", "display-events.inc"):
-        shutil.copyfile(path.parent / name, live / name)
-    path = DEVICE / "candidates/bootprogress-live-banner-20261128/build.py"
-    text = path.read_text()
-    start = text.index('    source = (DISPLAY / "NativeLegacyDisplay.cpp").read_text()',
-                       text.index("def stage():"))
-    ending = '    (OUT / "EnumaLegacyDisplay.cpp").write_text(source)\n'
-    end = text.index(ending, start) + len(ending)
-    namespace = {}
-    exec(compile("def apply_live(DISPLAY, OUT, one, need):\n" + text[start:end],
-                 str(path), "exec"), namespace)
-    namespace["apply_live"](event, live, one, require)
-    for name in ("live-copy.h", "live-provider.h", "live-gate.h"):
-        shutil.copyfile(path.parent / name, live / name)
-    native_disp = (live / "NativeLegacyDisplay.cpp").read_text()
+def transform_display_sources(native_src, enuma_src):
+    """Apply enuma-specific hooks onto upstream GopFramebuffer@85d0873 NativeLegacyDisplay.cpp
+    and EnumaLegacyDisplay.cpp without modifying external/ or UniXNU/."""
+    native_disp = native_src
+    # 1. display-events + live-banner includes and scanout context declarations
+    native_disp = one(
+        native_disp,
+        '#include "NativeLegacyRequest.h"\n',
+        '#include "NativeLegacyRequest.h"\n#include "display-events.h"\n',
+    )
+    native_disp = one(
+        native_disp,
+        "#include <pexpert/pexpert.h>\n",
+        '#include <pexpert/pexpert.h>\n#include "live-copy.h"\n#include "live-provider.h"\n',
+    )
+    native_disp = one(
+        native_disp,
+        'extern "C" bool native_legacy_prepare_scanout(void);',
+        'extern "C" bool native_legacy_prepare_scanout(const PE_Video *);\n'
+        'extern "C" bool enuma_bp_scanout_context(void);',
+    )
     native_disp = one(
         native_disp,
         'extern "C" void native_legacy_pm_observed(unsigned,IOReturn,unsigned long);\n',
@@ -165,8 +149,131 @@ def build_display(prelink, output, headers, tree, record, diag_level=2):
         'extern "C" void native_legacy_blank_display(void);\n'
         'extern "C" void enuma_backlight_set_power(bool on) __attribute__((weak_import));\n'
         'extern "C" void enuma_gpu_dcvs_kick(void) __attribute__((weak_import));\n'
-        'extern "C" { volatile uint32_t enuma_frame_dt_ring[256] = {}; volatile uint32_t enuma_frame_dt_idx = 0u; volatile uint32_t enuma_frame_dt_idle_gaps = 0u; volatile uint64_t enuma_frame_last_ns = 0ULL; volatile uint64_t enuma_last_frame_miss_ns = 0ULL; }\n',
+        'extern "C" { volatile uint32_t enuma_frame_dt_ring[256] = {}; volatile uint32_t enuma_frame_dt_idx = 0u; '
+        'volatile uint32_t enuma_frame_dt_idle_gaps = 0u; volatile uint64_t enuma_frame_last_ns = 0ULL; '
+        'volatile uint64_t enuma_last_frame_miss_ns = 0ULL; }\n'
+        'static inline void enuma_record_frame_dt(uint64_t nowAbs) {\n'
+        '    uint64_t _fns=0ULL;absolutetime_to_nanoseconds(nowAbs,&_fns);\n'
+        '    const uint64_t _prev=enuma_frame_last_ns;enuma_frame_last_ns=_fns;\n'
+        '    if(_prev && _fns>_prev){const uint64_t _du=(_fns-_prev)/1000ULL;\n'
+        '        if(_du>100000ULL){enuma_frame_dt_idle_gaps=enuma_frame_dt_idle_gaps+1u;}\n'
+        '        else if(_du>0ULL){\n'
+        '            if(_du>9000ULL){__atomic_store_n(&enuma_last_frame_miss_ns,_fns,__ATOMIC_RELEASE);'
+        'if(&enuma_gpu_dcvs_kick)enuma_gpu_dcvs_kick();}\n'
+        '            const uint32_t _fi=enuma_frame_dt_idx;enuma_frame_dt_ring[_fi&255u]=uint32_t(_du);'
+        '__atomic_store_n(&enuma_frame_dt_idx,_fi+1u,__ATOMIC_RELEASE);}}}\n',
     )
+    # 2. Boot-arg compatibility: accept both unprefixed upstream and enuma sheng-* boot-args
+    native_disp = one(
+        native_disp,
+        '    unsigned hz=0;PE_parse_boot_argn("vsync",&hz,sizeof(hz));return hz;\n',
+        '    unsigned hz=0;if(!PE_parse_boot_argn("vsync",&hz,sizeof(hz)))PE_parse_boot_argn("sheng-vsync",&hz,sizeof(hz));return hz;\n',
+    )
+    native_disp = one(
+        native_disp,
+        '        unsigned locked=0;PE_parse_boot_argn("vsync-fixed",&locked,sizeof(locked));\n',
+        '        unsigned locked=0;if(!PE_parse_boot_argn("vsync-fixed",&locked,sizeof(locked)))PE_parse_boot_argn("sheng-vsync-fixed",&locked,sizeof(locked));\n',
+    )
+    # 3. Member fields: liveLoop (live-banner) + bootBlanked (sleep/backlight blank)
+    native_disp = one(
+        native_disp,
+        "    IOMemoryMap *bootMapping=nullptr;",
+        "    IOMemoryMap *bootMapping=nullptr;\n    IOWorkLoop *liveLoop=nullptr;",
+    )
+    native_disp = one(
+        native_disp,
+        "    bool directOn=false,directBoot=true;\n",
+        "    bool directOn=false,directBoot=true,bootBlanked=false;\n",
+    )
+    # 4. SM8250-AC (DPU 6.0) hardware constants & 16 KiB-aligned MDP MMIO mapping
+    native_disp = one(
+        native_disp,
+        "static constexpr uint32_t kVig[2]={0x4000,0x6000},kCtlFlush=0x15018,kBootIova=0xb8000000U,kBootStride=0x2fa0;",
+        "static constexpr uint32_t kVig[2]={0x4000,0x6000},kCtlFlush=0x1018,kBootIova=0x9c000000U,kBootStride=0x1900;",
+    )
+    native_disp = one(
+        native_disp,
+        '        unsigned mode=0;PE_parse_boot_argn("dpu-scanout",&mode,sizeof(mode));\n'
+        '        if(mode<2 || !&native_ufs_dpu_map || !&native_ufs_dpu_state || !(native_ufs_dpu_state>>31) || !primary)return;\n'
+        '        IODeviceMemory *memory=IODeviceMemory::withRange(0xae01000,0x8f000);\n',
+        '        unsigned mode=0;if(!PE_parse_boot_argn("dpu-scanout",&mode,sizeof(mode)))PE_parse_boot_argn("sheng-dpu-scanout",&mode,sizeof(mode));\n'
+        '        if(mode<2 || !&native_ufs_dpu_map || !&native_ufs_dpu_state || !(native_ufs_dpu_state>>31) || !primary)return;\n'
+        '        IODeviceMemory *memory=IODeviceMemory::withRange(0xae00000,0x90000);\n',
+    )
+    native_disp = one(
+        native_disp,
+        "        mdp=reinterpret_cast<volatile uint32_t *>(mdpMap->getVirtualAddress());\n",
+        "        mdp=reinterpret_cast<volatile uint32_t *>(mdpMap->getVirtualAddress()+0x1000u);\n",
+    )
+    # 5. Clear bootBlanked when snapshotLocked writes into boot FB
+    native_disp = one(
+        native_disp,
+        "            a->ok=true;\n            return kIOReturnSuccess;\n",
+        "            d->bootBlanked=false;\n            a->ok=true;\n            return kIOReturnSuccess;\n",
+    )
+    # 6. Frame dt ring + DCVS kick on BOTH 3-stage pipeline flip sites (flipStagedNow & kickOnce)
+    native_disp = one(
+        native_disp,
+        "        shadowValid=false;pendingSlot=slot;latchRequest=request;transferred=true;\n"
+        "        latchStart=mach_absolute_time();armLatchTimer(true);\n",
+        "        shadowValid=false;pendingSlot=slot;latchRequest=request;transferred=true;\n"
+        "        latchStart=mach_absolute_time();enuma_record_frame_dt(latchStart);armLatchTimer(true);\n",
+    )
+    native_disp = one(
+        native_disp,
+        "                shadowValid=false;pendingSlot=slot;latchRequest=request;transferred=true;\n"
+        "                latchStart=mach_absolute_time();armLatchTimer(true);\n",
+        "                shadowValid=false;pendingSlot=slot;latchRequest=request;transferred=true;\n"
+        "                latchStart=mach_absolute_time();enuma_record_frame_dt(latchStart);armLatchTimer(true);\n",
+    )
+    # 7. blankToBoot + live-banner makeLiveNub / free / stop lifecycle hooks
+    native_disp = one(
+        native_disp,
+        "public:\n    // Called by the GPU client's completion (any thread): the swap is finished on the framebuffer's work loop.\n",
+        "public:\n"
+        "    void blankToBoot() {\n"
+        "        if(!bootBlanked && bootMapping) {\n"
+        "            uint32_t width=0,height=0;getDisplayDimensions(&width,&height);\n"
+        "            if(width && height && native_legacy_fill_pixels(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),bootMapping->getLength(),kBootStride,width,height,0xFF000000U)) {\n"
+        '                __asm__ volatile("dsb sy" ::: "memory");\n'
+        "                shadowValid=false;bootBlanked=true;\n"
+        "            }\n"
+        "        }\n"
+        "        directToBoot();\n"
+        "    }\n"
+        "    IOPlatformDevice *makeLiveNub() {\n"
+        "        IOWorkLoop *loop=getWorkLoop();\n"
+        "        if(!loop || liveLoop)return nullptr;\n"
+        "        EnumaLiveNub *nub=new EnumaLiveNub;\n"
+        "        if(!nub)return nullptr;\n"
+        "        loop->retain();\n"
+        "        liveLoop=loop;\n"
+        "        nub->bind(*loop);\n"
+        "        return nub;\n"
+        "    }\n"
+        "    // Called by the GPU client's completion (any thread): the swap is finished on the framebuffer's work loop.\n",
+    )
+    native_disp = one(
+        native_disp,
+        "    void free() override {stopVsync();",
+        "    void free() override {enuma_live_close();stopVsync();",
+    )
+    native_disp = one(
+        native_disp,
+        "OSSafeReleaseNULL(bootMapping);IOMobileFramebufferLegacy::free();",
+        "OSSafeReleaseNULL(bootMapping);OSSafeReleaseNULL(liveLoop);IOMobileFramebufferLegacy::free();",
+    )
+    native_disp = one(
+        native_disp,
+        "    void stop(IOService *provider) override {\n",
+        "    void stop(IOService *provider) override {\n"
+        "        enuma_live_close();\n"
+        "        if(!enuma_bp_scanout_context() || !liveLoop ||\n"
+        "           provider->getWorkLoop()!=liveLoop || !liveLoop->inGate())\n"
+        '            panic("enuma live: stop outside bound provider/family gate");\n'
+        "        enuma_live_drain();\n",
+    )
+    # 8. setPowerState: enuma_backlight_set_power(ordinal != 0) + sleep blankToBoot / wake kick
     native_disp = one(
         native_disp,
         "        native_legacy_pm_observed(4,status,ordinal);return status;\n",
@@ -176,19 +283,25 @@ def build_display(prelink, output, headers, tree, record, diag_level=2):
         "                if(ordinal==0){\n"
         "                    loop->runAction([](OSObject *t,void *,void *,void *,void *)->IOReturn{\n"
         "                        auto *s=static_cast<NativeLegacyDisplay *>(t);\n"
+        "                        s->disarmFenceWatch();\n"
         "                        if(s->latchTimer)s->latchTimer->cancelTimeout();\n"
         "                        if(s->fenceTimer)s->fenceTimer->cancelTimeout();\n"
-        "                        s->latchRequest=nullptr;s->latchRetired=false;s->pendingSwapTime=0;s->pendingSlot=-1;\n"
-        "                        s->fenceFor=nullptr;s->fenceCaptured=false;s->fenceSlow=false;\n"
-        "                        s->gpuRequest=nullptr;s->gpuRetired=false;s->transferred=false;\n"
-        "                        for(auto &e:s->validated)e=nullptr;\n"
+        "                        s->latchRequest=nullptr;s->pendingSlot=-1;s->pendingE1={};\n"
+        "                        s->vsyncPllAnchor=0;s->latchCoarseWake=false;\n"
+        "                        s->clearStaged();\n"
+        "                        for(auto &tk:s->takenSwaps)tk={};\n"
+        "                        s->scanReturn.reset();\n"
+        "                        s->snapshotPin.cancelPendingWork();\n"
+        "                        s->fenceFor=nullptr;s->fenceTarget=0;s->fenceSince=0;s->fenceCaptured=false;s->fenceSlow=false;s->traceGpuComplete=false;\n"
+        "                        s->gpuRequest=nullptr;s->gpuRetired=false;s->transferred=false;s->timedKickDeferred=false;\n"
+        "                        for(unsigned i=0;i<8;++i){s->validated[i]=nullptr;s->validatedAt[i]=0;s->validatedAtMach[i]=0;s->traceRequestIds[i]=0;}\n"
         "                        s->blankToBoot();\n"
         "                        return kIOReturnSuccess;\n"
         "                    },this);\n"
         "                }else{\n"
         "                    loop->runAction([](OSObject *t,void *,void *,void *,void *)->IOReturn{\n"
         "                        auto *s=static_cast<NativeLegacyDisplay *>(t);\n"
-        "                        s->transferred=false;s->armVsync();s->kickSwapQueue();\n"
+        "                        s->transferred=false;s->timedKickDeferred=false;s->armVsync();s->kickSwapQueue();\n"
         "                        return kIOReturnSuccess;\n"
         "                    },this);\n"
         "                }\n"
@@ -197,184 +310,299 @@ def build_display(prelink, output, headers, tree, record, diag_level=2):
         "        }\n"
         "        return status;\n",
     )
+    # 9. live-banner gate on kickSwapQueue / kickOnce / startHardware
     native_disp = one(
         native_disp,
-        "        if(!retireSwap(request,force))return;\n",
-        "        if(!retireSwap(request,force)){if(force){transferred=false;kickSwapQueue();}return;}\n",
+        "    void kickSwapQueue() override {\n"
+        "        armVsync();\n"
+        "        if(kicking){rekick=true;return;}\n"
+        "        kicking=true;\n",
+        "    void kickSwapQueue() override {\n"
+        "        if(!enuma_bp_scanout_context())return;\n"
+        "        EnumaLiveReference<NativeLegacyDisplay> self(*this);\n"
+        "        IOWorkLoop *loop=liveLoop;\n"
+        "        if(!loop)return;\n"
+        "        if(loop->inGate()){kickGated();return;}\n"
+        "        EnumaLiveReference<IOWorkLoop> workloop(*loop);\n"
+        "        auto action=[](OSObject *obj,void *,void *,void *,void *)->IOReturn {\n"
+        "            static_cast<NativeLegacyDisplay *>(obj)->kickGated();\n"
+        "            return kIOReturnSuccess;\n"
+        "        };\n"
+        "        loop->runAction(action,this);\n"
+        "    }\n"
+        "    __attribute__((noinline)) void kickGated() {\n"
+        "        if(getWorkLoop()!=liveLoop)return;\n"
+        "        if(kicking){rekick=true;return;}\n"
+        "        EnumaLiveOperation operation;\n"
+        "        if(!operation)return;\n"
+        "        kicking=true;\n"
+        "        armVsync();\n",
     )
-    native_disp = one(
-        native_disp,
-        "    bool directOn=false,directBoot=true;\n",
-        "    bool directOn=false,directBoot=true,bootBlanked=false,latchRetired=false;\n",
+    # Scope bootMapping -> scanoutMapping + EnumaLiveCopy + prepare_scanout(&blank/&video) inside kickOnce()
+    kick_start = native_disp.index("    void kickOnce() {\n")
+    kick_end = native_disp.index("    // The GPU client reported", kick_start)
+    kick = native_disp[kick_start:kick_end]
+    require(kick.count("bootMapping") == 19, f"unexpected kickOnce bootMapping count: {kick.count('bootMapping')}")
+    kick = kick.replace("bootMapping", "scanoutMapping")
+    kick = one(
+        kick,
+        "    void kickOnce() {\n",
+        "    __attribute__((noinline)) void kickOnce() {\n"
+        "        if(!enuma_bp_scanout_context())return;\n",
     )
-    native_disp = one(
-        native_disp,
-        "    uint64_t latchStart=0,directClock=0;\n",
-        "    uint64_t latchStart=0,directClock=0,pendingSwapTime=0;\n",
+    kick = one(
+        kick,
+        "        if(enabled!=1 || !logicalPM || !scanoutMapping || !primary){stat(3);return;}\n",
+        "        if(enabled!=1 || !logicalPM || !primary){stat(3);return;}\n"
+        "        EnumaLiveCopy liveCopy(bootMapping);\n"
+        "        IOMemoryMap *const scanoutMapping=liveCopy.get();\n"
+        "        if(!scanoutMapping){stat(3);return;}\n",
     )
-    native_disp = one(
-        native_disp,
-        "        const uint64_t now=mach_absolute_time();\n"
-        "        native_legacy_vsync_notify(this,now,mach_continuous_time(),vsyncInterval);\n"
-        "        native_legacy_vsync_observed(1,vsyncHz);\n",
-        "        const uint64_t now=mach_absolute_time();\n"
-        "        const bool latchPending=latchRequest && pendingSwapTime &&\n"
-        "            (!latchRetired ? (now-pendingSwapTime)<vsyncInterval\n"
-        "                           : (now-pendingSwapTime)<(vsyncInterval>>2));\n"
-        "        if(!latchPending) {\n"
-        "            native_legacy_vsync_notify(this,now,mach_continuous_time(),vsyncInterval);\n"
-        "            native_legacy_vsync_observed(1,vsyncHz);\n"
+    # Blank swap path
+    kick = one(
+        kick,
+        "            if(!native_legacy_prepare_scanout()) {native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}\n"
+        "            directToBoot();\n",
+        "            if(!native_legacy_prepare_scanout(&blank)) {native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}\n"
+        "            if(!liveCopy.begin(&blank)) {native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}\n"
+        "            directToBoot();\n",
+    )
+    kick = one(
+        kick,
+        "                scanoutMapping->getLength(),blank.v_rowBytes,bw,bh,0xff000000U)) {\n"
+        "                native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;\n",
+        "                scanoutMapping->getLength(),blank.v_rowBytes,bw,bh,0xff000000U)) {\n"
+        "                liveCopy.cancel();native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;\n",
+    )
+    kick = one(
+        kick,
+        '            __asm__ volatile("dsb sy" ::: "memory");\n            shadowValid=false;\n',
+        '            __asm__ volatile("dsb sy" ::: "memory");\n'
+        "            liveCopy.complete();\n            shadowValid=false;\n",
+    )
+    # Direct scanout / GPU offer prepare_scanout(&video) + liveCopy release
+    kick = one(
+        kick,
+        "        if(!gpuBypass) {\n"
+        "            if(!native_legacy_prepare_scanout()) {native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}\n"
+        "        }\n",
+        "        if(!gpuBypass) {\n"
+        "            if(!native_legacy_prepare_scanout(&video)) {native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}\n"
         "        }\n",
     )
-    native_disp = one(
-        native_disp,
-        "        if((mdp[kCtlFlush/4]&0x3) && ns<50000000ull){latchTimer->setTimeoutUS(500);return;}\n",
-        "        if((mdp[kCtlFlush/4]&0x3) && ns<50000000ull){latchTimer->setTimeoutUS(150);return;}\n",
+    kick = one(
+        kick,
+        "                noteScanTaken(request,directSlots[slot].memory);\n"
+        "                native_legacy_swap_stage(1);\n",
+        "                noteScanTaken(request,directSlots[slot].memory);\n"
+        "                if(liveCopy.begin(&video)) liveCopy.complete();\n"
+        "                native_legacy_swap_stage(1);\n",
     )
-    native_disp = one(
-        native_disp,
-        "        const OriginalLegacySwapRequest *request=latchRequest;latchRequest=nullptr;\n"
-        "        finishTransfer(request,true);\n",
-        "        const OriginalLegacySwapRequest *request=latchRequest;latchRequest=nullptr;pendingSwapTime=0;\n"
-        "        if(latchRetired){latchRetired=false;transferred=false;kickSwapQueue();return;}\n"
-        "        finishTransfer(request,true);\n",
+    kick = one(
+        kick,
+        "        if(nativeFull && !gpuBypass && native_legacy_gpu_offer(this,memory,sourceStride,width,height,half?halfOfferFormat():NGP_BGRX8888)) {\n",
+        "        if(nativeFull && !gpuBypass && native_legacy_gpu_offer(this,memory,sourceStride,width,height,half?halfOfferFormat():NGP_BGRX8888)) {\n"
+        "            if(liveCopy.begin(&video)) liveCopy.complete();\n"
+        "            bootBlanked=false;\n",
     )
-    native_disp = one(
-        native_disp,
-        "        directToBoot();latchRequest=nullptr;pendingSlot=-1;\n",
-        "        directToBoot();latchRequest=nullptr;latchRetired=false;pendingSwapTime=0;pendingSlot=-1;\n",
+    # Scaled blit (!nativeFull) path
+    kick = one(
+        kick,
+        "        if(!nativeFull) {\n"
+        "            if(!native_legacy_prepare_scanout()) {OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}\n",
+        "        if(!nativeFull) {\n"
+        "            if(!native_legacy_prepare_scanout(&video)) {OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}\n"
+        "            if(!liveCopy.begin(&video)) {OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}\n",
     )
-    native_disp = one(
-        native_disp,
-        "        gpuRequest=nullptr;gpuRetired=false;transferred=false;\n",
-        "        if(latchTimer)latchTimer->cancelTimeout();latchRequest=nullptr;latchRetired=false;pendingSwapTime=0;pendingSlot=-1;\n"
-        "        gpuRequest=nullptr;gpuRetired=false;transferred=false;\n",
+    kick = one(
+        kick,
+        "            if(!blitted) {\n"
+        "                OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;\n",
+        "            if(!blitted) {\n"
+        "                liveCopy.cancel();OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;\n",
     )
-    native_disp = one(
-        native_disp,
-        "static constexpr uint32_t kVig[2]={0x4000,0x6000},kCtlFlush=0x15018,kBootIova=0xb8000000U,kBootStride=0x2fa0;",
-        "static constexpr uint32_t kVig[2]={0x4000,0x6000},kCtlFlush=0x1018,kBootIova=0x9c000000U,kBootStride=0x1900;",
+    kick = one(
+        kick,
+        '            __asm__ volatile("dsb sy" ::: "memory");\n'
+        '            {uint64_t copyEnd;__asm__ volatile("isb\\n\\tmrs %0, cntpct_el0":"=r"(copyEnd));native_legacy_copy_timing_observed(copyEnd-copyStart,length);}\n'
+        "            shadowValid=false;OSSafeReleaseNULL(source);transferred=true;countFormat(half?9:8);obsPath(half?5:4);\n",
+        '            __asm__ volatile("dsb sy" ::: "memory");\n'
+        "            liveCopy.complete();\n"
+        '            {uint64_t copyEnd;__asm__ volatile("isb\\n\\tmrs %0, cntpct_el0":"=r"(copyEnd));native_legacy_copy_timing_observed(copyEnd-copyStart,length);}\n'
+        "            bootBlanked=false;shadowValid=false;OSSafeReleaseNULL(source);transferred=true;countFormat(half?9:8);obsPath(half?5:4);\n",
     )
-    native_disp = one(
-        native_disp,
-        "        uint8_t *out=reinterpret_cast<uint8_t *>(bootMapping->getVirtualAddress());\n",
-        "        bootBlanked=false;\n        uint8_t *out=reinterpret_cast<uint8_t *>(bootMapping->getVirtualAddress());\n",
+    # Half-float CPU copy path
+    kick = one(
+        kick,
+        "        if(half) {\n"
+        "            if(!native_legacy_prepare_scanout()) {OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}\n",
+        "        if(half) {\n"
+        "            if(!native_legacy_prepare_scanout(&video)) {OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}\n"
+        "            if(!liveCopy.begin(&video)) {OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}\n",
     )
-    native_disp = one(
-        native_disp,
-        "public:\n    // Called by the GPU client's completion (any thread): the swap is finished on the framebuffer's work loop.\n",
-        "public:\n"
-        "    void blankToBoot() {\n"
-        "        if(!bootBlanked && bootMapping) {\n"
-        "            uint32_t width=0,height=0;getDisplayDimensions(&width,&height);\n"
-        "            if(width && height && native_legacy_fill_pixels(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),bootMapping->getLength(),kBootStride,width,height,0xFF000000U)) {\n"
-        "                __asm__ volatile(\"dsb sy\" ::: \"memory\");\n"
-        "                shadowValid=false;bootBlanked=true;\n"
-        "            }\n"
+    kick = one(
+        kick,
+        "                reinterpret_cast<const void *>(source->getVirtualAddress()),source->getLength(),sourceStride,width,height)) {\n"
+        "                OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;\n",
+        "                reinterpret_cast<const void *>(source->getVirtualAddress()),source->getLength(),sourceStride,width,height)) {\n"
+        "                liveCopy.cancel();OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;\n",
+    )
+    kick = one(
+        kick,
+        '            __asm__ volatile("dsb sy" ::: "memory");\n'
+        '            {uint64_t copyEnd;__asm__ volatile("isb\\n\\tmrs %0, cntpct_el0":"=r"(copyEnd));native_legacy_copy_timing_observed(copyEnd-copyStart,length);}\n'
+        "            shadowValid=false;OSSafeReleaseNULL(source);transferred=true;countFormat(9);\n",
+        '            __asm__ volatile("dsb sy" ::: "memory");\n'
+        "            liveCopy.complete();\n"
+        '            {uint64_t copyEnd;__asm__ volatile("isb\\n\\tmrs %0, cntpct_el0":"=r"(copyEnd));native_legacy_copy_timing_observed(copyEnd-copyStart,length);}\n'
+        "            bootBlanked=false;shadowValid=false;OSSafeReleaseNULL(source);transferred=true;countFormat(9);\n",
+    )
+    # BGRA / diff CPU copy path
+    kick = one(
+        kick,
+        "        if(!native_legacy_prepare_scanout()) {\n"
+        "            OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;\n"
+        "        }\n",
+        "        if(!native_legacy_prepare_scanout(&video)) {\n"
+        "            OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;\n"
         "        }\n"
-        "        directToBoot();\n"
+        "        if(!liveCopy.begin(&video)) {\n"
+        "            OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;\n"
+        "        }\n",
+    )
+    kick = one(
+        kick,
+        "                source->getLength(),sourceStride,width,height)) {\n"
+        "                OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;\n"
+        "            }\n            stored=length;",
+        "                source->getLength(),sourceStride,width,height)) {\n"
+        "                liveCopy.cancel();OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;\n"
+        "            }\n            stored=length;",
+    )
+    kick = one(
+        kick,
+        '        __asm__ volatile("dsb sy" ::: "memory");\n'
+        "        {uint64_t copyEnd;",
+        '        __asm__ volatile("dsb sy" ::: "memory");\n'
+        "        liveCopy.complete();\n        {uint64_t copyEnd;",
+    )
+    kick = one(
+        kick,
+        "        OSSafeReleaseNULL(source);transferred=true;countFormat(8);obsPath(4);\n",
+        "        bootBlanked=false;OSSafeReleaseNULL(source);transferred=true;countFormat(8);obsPath(4);\n",
+    )
+    require("native_legacy_prepare_scanout()" not in kick, "unconverted native_legacy_prepare_scanout() remains in kickOnce")
+    native_disp = native_disp[:kick_start] + kick + native_disp[kick_end:]
+    # 10. display-events hooks on validateSwap & newUserClient
+    native_disp = one(
+        native_disp,
+        "    bool validateSwap(const OriginalLegacySwapRequest *request) override {\n",
+        "    bool validateSwap(const OriginalLegacySwapRequest *request) override {\n"
+        "        enuma_bp_display_mark(ENUMA_DISPLAY_VALIDATE_ENTER);\n",
+    )
+    native_disp = one(
+        native_disp,
+        "        native_legacy_swap_validation_observed(accepted,reason,request,surface);return accepted;\n",
+        "        enuma_bp_display_mark(accepted ? ENUMA_DISPLAY_VALIDATE_ACCEPT : ENUMA_DISPLAY_VALIDATE_REJECT);\n"
+        "        native_legacy_swap_validation_observed(accepted,reason,request,surface);return accepted;\n",
+    )
+    native_disp = one(
+        native_disp,
+        "    IOReturn newUserClient(task_t task,void *security,UInt32 type,IOUserClient **client) override {\n",
+        "    IOReturn newUserClient(task_t task,void *security,UInt32 type,IOUserClient **client) override {\n"
+        "        enuma_bp_display_mark(ENUMA_DISPLAY_LEGACY4_ENTER);\n",
+    )
+    native_disp = one(
+        native_disp,
+        "        IOReturn status=IOMobileFramebufferLegacy::newUserClient(task,security,type,client);\n",
+        "        IOReturn status=IOMobileFramebufferLegacy::newUserClient(task,security,type,client);\n"
+        "        enuma_bp_display_mark(status == kIOReturnSuccess ? ENUMA_DISPLAY_PARENT_OK : ENUMA_DISPLAY_PARENT_ERR);\n",
+    )
+    # 11. live-banner gate on startHardware
+    native_disp = one(
+        native_disp,
+        "    bool startHardware() override {\n        unsigned enabled=0;\n",
+        "    bool startHardware() override {\n"
+        "        if(!enuma_bp_scanout_context())return false;\n"
+        "        EnumaLiveReference<NativeLegacyDisplay> self(*this);\n"
+        "        IOWorkLoop *loop=liveLoop;\n"
+        "        if(!loop)return false;\n"
+        "        if(loop->inGate())return startHardwareGated();\n"
+        "        EnumaLiveReference<IOWorkLoop> workloop(*loop);\n"
+        "        auto action=[](OSObject *obj,void *,void *,void *,void *)->IOReturn {\n"
+        "            return static_cast<NativeLegacyDisplay *>(obj)->startHardwareGated() ?\n"
+        "                kIOReturnSuccess : kIOReturnNotReady;\n"
+        "        };\n"
+        "        return loop->runAction(action,this)==kIOReturnSuccess;\n"
         "    }\n"
-        "    // Called by the GPU client's completion (any thread): the swap is finished on the framebuffer's work loop.\n",
+        "    __attribute__((noinline)) bool startHardwareGated() {\n"
+        "        if(getWorkLoop()!=liveLoop)return false;\n"
+        "        EnumaLiveOperation operation;\n"
+        "        if(!operation)return false;\n"
+        "        unsigned enabled=0;\n",
     )
     native_disp = one(
         native_disp,
-        "    void startDirect() {\n"
-        "        // Enuma CPU-only: never enter DPU MMIO or SMMU mapping.\n\n"
-        "    }\n",
-        "    void startDirect() {\n"
-        "        unsigned mode=0;PE_parse_boot_argn(\"sheng-dpu-scanout\",&mode,sizeof(mode));\n"
-        "        if(mode<2){native_legacy_direct[13]=1;return;}\n"
-        "        if(!&native_ufs_dpu_map || !&native_ufs_dpu_state || !(native_ufs_dpu_state>>31)){native_legacy_direct[13]=2;return;}\n"
-        "        if(!primary){native_legacy_direct[13]=3;return;}\n"
-        "        IODeviceMemory *memory=IODeviceMemory::withRange(0xae00000,0x90000);\n"
-        "        mdpMap=memory?memory->map(kIOMapAnywhere|kIOMapInhibitCache):nullptr;\n"
-        "        if(memory)memory->release();\n"
-        "        directPages=static_cast<uint64_t *>(IOMallocData(8192*sizeof(uint64_t)));\n"
-        "        IOWorkLoop *loop=getWorkLoop();\n"
-        "        latchTimer=loop?IOTimerEventSource::timerEventSource(this,&NativeLegacyDisplay::latchFired):nullptr;\n"
-        "        fenceTimer=loop?IOTimerEventSource::timerEventSource(this,&NativeLegacyDisplay::fenceFired):nullptr;\n"
-        "        if(!mdpMap || !directPages || !latchTimer || !fenceTimer || loop->addEventSource(fenceTimer)!=kIOReturnSuccess || loop->addEventSource(latchTimer)!=kIOReturnSuccess) {\n"
-        "            native_legacy_direct[13]=0x10u|(mdpMap?1u:0u)|(directPages?2u:0u)|(loop?4u:0u)|(latchTimer?8u:0u);\n"
-        "            OSSafeReleaseNULL(mdpMap);OSSafeReleaseNULL(latchTimer);OSSafeReleaseNULL(fenceTimer);\n"
-        "            if(directPages){IOFreeData(directPages,8192*sizeof(uint64_t));directPages=nullptr;}\n"
-        "            return;\n"
-        "        }\n"
-        "        mdp=reinterpret_cast<volatile uint32_t *>(mdpMap->getVirtualAddress()+0x1000u);\n"
-        "        native_legacy_direct[13]=0x80000000u;\n"
-        "        directOn=true;gDirectDisplay=this;\n"
-        "    }\n",
+        "                OSSafeReleaseNULL(bootMapping);bootMapping=mapping;mapping=nullptr;primary=video.v_display==1;\n"
+        "                valid=native_legacy_gop_mapping_observed(this,bootMapping,width,height);",
+        "                if(!enuma_live_update_begin()){OSSafeReleaseNULL(mapping);return false;}\n"
+        "                if(!enuma_live_update_can_commit()){enuma_live_update_end();OSSafeReleaseNULL(mapping);return false;}\n"
+        "                IOMemoryMap *previous=bootMapping;\n"
+        "                if(previous)enuma_live_update_replaced();\n"
+        "                bootMapping=mapping;mapping=nullptr;primary=video.v_display==1;\n"
+        "                IOMemoryMap *installed=bootMapping;installed->retain();\n"
+        "                enuma_live_update_end();OSSafeReleaseNULL(previous);\n"
+        "                valid=native_legacy_gop_mapping_observed(this,installed,width,height);\n"
+        "                installed->release();",
     )
+    # 12. Exported C helpers: native_legacy_blank_display + enuma_live_make_nub
     native_disp = one(
         native_disp,
-        "        stat(7);note(7,-1,request);\n        if(!gpuBypass) {\n",
-        "        stat(7);note(7,-1,request);\n"
-        "        if(directOn && !half && !gpuBypass && latchRequest) stat(5);\n"
-        "        if(directOn && !half && !gpuBypass && !latchRequest && sourceStride<=0xffff && !(sourceStride&3)) {\n"
-        "            if(!native_legacy_prepare_scanout(&video)) {native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}\n"
-        "            if(!gpuWrote(request)) {transferred=true;return;}\n"
-        "            const int slot=directSlot(surface,memory);\n"
-        "            if(slot>=0) {\n"
-        "                if(liveCopy.begin(&video)) liveCopy.complete();\n"
-        "                native_legacy_swap_stage(1);\n"
-        "                flip(directSlots[slot].iova,uint32_t(sourceStride));directBoot=false;\n"
-        "                native_legacy_direct[0]=native_legacy_direct[0]+1;\n"
-        "                stat(9);note(4,slot,request);noteFlipDelay(request);\n"
-        "                shadowValid=false;pendingSlot=slot;latchRequest=request;transferred=true;\n"
-        "                latchStart=mach_absolute_time();pendingSwapTime=latchStart;latchTimer->setTimeoutUS(150);\n"
-        "                {uint64_t _fns=0ULL;absolutetime_to_nanoseconds(latchStart,&_fns);"
-        "const uint64_t _prev=enuma_frame_last_ns;enuma_frame_last_ns=_fns;"
-        "if(_prev && _fns>_prev){const uint64_t _du=(_fns-_prev)/1000ULL;"
-        "if(_du>100000ULL){enuma_frame_dt_idle_gaps=enuma_frame_dt_idle_gaps+1u;}"
-        "else if(_du>0ULL){if(_du>9000ULL){__atomic_store_n(&enuma_last_frame_miss_ns,_fns,__ATOMIC_RELEASE);if(&enuma_gpu_dcvs_kick)enuma_gpu_dcvs_kick();}"
-        "const uint32_t _fi=enuma_frame_dt_idx;enuma_frame_dt_ring[_fi&255u]=uint32_t(_du);__atomic_store_n(&enuma_frame_dt_idx,_fi+1u,__ATOMIC_RELEASE);}}}\n"
-        "                {unsigned early=1;PE_parse_boot_argn(\"sheng-early-retire\",&early,sizeof(early));\n"
-        "                if(early==1 && retireSwap(request,true)){latchRetired=true;native_legacy_early_retires=native_legacy_early_retires+1;}}\n"
-        "                return;\n"
-        "            }\n"
-        "            native_legacy_direct[7]=native_legacy_direct[7]+1;\n"
-        "        }\n"
-        "        directToBoot();\n"
-        "        if(!gpuBypass) {\n",
-    )
-    native_disp = one(
-        native_disp,
-        "            if(native_legacy_gpu_offer(this,memory,sourceStride,width,height,half?halfOfferFormat():NGP_BGRX8888)) {\n",
-        "            if(native_legacy_gpu_offer(this,memory,sourceStride,width,height,half?halfOfferFormat():NGP_BGRX8888)) {\n"
-        "                if(liveCopy.begin(&video)) liveCopy.complete();\n"
-        "                bootBlanked=false;\n",
-    )
-    native_disp = one(
-        native_disp,
-        "            shadowValid=false;OSSafeReleaseNULL(source);transferred=true;\n",
-        "            bootBlanked=false;shadowValid=false;OSSafeReleaseNULL(source);transferred=true;\n",
-    )
-    native_disp = one(
-        native_disp,
-        "        OSSafeReleaseNULL(source);transferred=true;\n"
-        "        native_legacy_transfer_observed(kIOReturnSuccess,request,length);\n"
-        "        finishTransfer(request);\n",
-        "        bootBlanked=false;OSSafeReleaseNULL(source);transferred=true;\n"
-        "        native_legacy_transfer_observed(kIOReturnSuccess,request,length);\n"
-        "        finishTransfer(request);\n",
-    )
-    native_disp = one(
-        native_disp,
-        'extern "C" void native_legacy_direct_snapshot(void) {if(gDirectDisplay)gDirectDisplay->snapshot();}',
-        'extern "C" void native_legacy_direct_snapshot(void) {if(gDirectDisplay)gDirectDisplay->snapshot();}\n'
+        "IOService *native_legacy_display_allocate(void) {return new NativeLegacyDisplay;}",
         'extern "C" void native_legacy_blank_display(void) {\n'
-        '    NativeLegacyDisplay *d=gDirectDisplay;\n'
-        '    if(!d)return;\n'
-        '    if(IOWorkLoop *loop=d->getWorkLoop()) {\n'
-        '        if(loop->inGate()){d->blankToBoot();return;}\n'
-        '        loop->runAction([](OSObject *t,void *,void *,void *,void *)->IOReturn {\n'
-        '            static_cast<NativeLegacyDisplay *>(t)->blankToBoot();\n'
-        '            return kIOReturnSuccess;\n'
-        '        },d);\n'
-        '    }\n'
-        '}',
+        "    NativeLegacyDisplay *d=__atomic_load_n(&gDirectDisplay,__ATOMIC_ACQUIRE);\n"
+        "    if(!d)return;\n"
+        "    if(IOWorkLoop *loop=d->getWorkLoop()) {\n"
+        "        if(loop->inGate()){d->blankToBoot();return;}\n"
+        "        loop->runAction([](OSObject *t,void *,void *,void *,void *)->IOReturn {\n"
+        "            static_cast<NativeLegacyDisplay *>(t)->blankToBoot();\n"
+        "            return kIOReturnSuccess;\n"
+        "        },d);\n"
+        "    }\n"
+        "}\n"
+        'extern "C" IOPlatformDevice *enuma_live_make_nub(IOService *display) {\n'
+        "    return static_cast<NativeLegacyDisplay *>(display)->makeLiveNub();\n"
+        "}\n"
+        "IOService *native_legacy_display_allocate(void) {return new NativeLegacyDisplay;}",
     )
-    (live / "NativeLegacyDisplay.cpp").write_text(native_disp)
-    enuma_disp = (live / "EnumaLegacyDisplay.cpp").read_text()
+    # 13. EnumaLegacyDisplay.cpp: display-events + live-banner + GPU handoff + DPU SMMU
+    enuma_disp = enuma_src
+    enuma_disp = one(
+        enuma_disp,
+        "#include <machine/machine_routines.h>\n",
+        '#include <machine/machine_routines.h>\n#include "display-events.inc"\n',
+    )
+    enuma_disp = one(
+        enuma_disp,
+        "bool native_legacy_prepare_scanout(const PE_Video *v) {\n"
+        "    return displayObject && enuma_bp_gui_take(v);\n}\n",
+        "bool native_legacy_prepare_scanout(const PE_Video *v) {\n"
+        "    enuma_bp_display_mark(ENUMA_DISPLAY_PREPARE_ENTER);\n"
+        "    const bool prepared = displayObject && enuma_bp_gui_take(v);\n"
+        "    if (!prepared) enuma_bp_display_mark(ENUMA_DISPLAY_PREPARE_FALSE);\n"
+        "    return prepared;\n}\n",
+    )
+    enuma_disp = one(
+        enuma_disp,
+        "IOService *native_legacy_display_allocate(void);",
+        "IOPlatformDevice *enuma_live_make_nub(IOService *);\n"
+        "IOService *native_legacy_display_allocate(void);",
+    )
+    enuma_disp = one(
+        enuma_disp,
+        "    nub = new IOPlatformDevice;",
+        "    nub = enuma_live_make_nub(displayObject);",
+    )
     enuma_disp = one(
         enuma_disp,
         'void enuma_legacy_static_init(void) __asm__("__GLOBAL__sub_I_NativeLegacyDisplay.cpp");',
@@ -397,7 +625,7 @@ def build_display(prelink, output, headers, tree, record, diag_level=2):
     )
     enuma_disp = one(
         enuma_disp,
-        "    displayObject->registerService();\n    enuma_bp_display_mark(ENUMA_DISPLAY_REGISTERED);\n",
+        "    displayObject->registerService();\n",
         "    displayObject->registerService();\n"
         "    enuma_bp_display_mark(ENUMA_DISPLAY_REGISTERED);\n"
         "    {\n"
@@ -424,11 +652,82 @@ def build_display(prelink, output, headers, tree, record, diag_level=2):
         "    return gpuHandoffPresenter && native_gop_gpu_offer(gpuHandoffPresenter, display, memory, stride, width, height, format);\n"
         "}",
     )
+    return native_disp, enuma_disp
+
+
+def build_display(prelink, output, headers, tree, record, diag_level=2):
+    wrapper = load("enuma_display_wrapper",
+                   DEVICE / "candidates/bootprogress-20261125/build-enuma-gop-legacy.py")
+    builder = wrapper.load_builder(DISPLAY_SOURCE, tree, prelink[1], False, output)
+    base, live = output / "display-base", output / "display-live"
+    base.mkdir()
+    (base / "source").mkdir()
+    live.mkdir()
+    # 1. Qualify IOMobileFramebufferLegacy ABI against the bootstrap prelink
+    abi = builder["qualify"](prelink[0])
+    known = {
+        184: "bool isMainDisplay()", 188: "IOReturn getDotPitch(uint32_t *)",
+        213: "IOReturn supportedFrameInfo(uint32_t,uint32_t *,char *,uint32_t *)",
+        249: "void getDisplayDimensions(uint32_t *,uint32_t *)",
+        288: "bool startHardware()", 290: "void kickSwapQueue()", 295: "void completeCurrentSwap()",
+        296: "bool validateSwap(const OriginalLegacySwapRequest *)",
+        301: "bool getRefreshAttributes(uint64_t *,bool)",
+        337: "IOReturn collectCompletionReports(uint32_t,void *,uint32_t *,uint32_t)",
+        354: "int applyStateRequest(OriginalLegacyStateRequest *,bool)",
+    }
+    virtuals = []
+    for i in range(168, 358):
+        if i in known:
+            virtuals.append("virtual " + known[i] + (" = 0;" if i in abi["pure"] else ";"))
+        else:
+            virtuals.append("virtual " + ("__attribute__((noreturn)) " if i in abi["pure"] else "") +
+                            "void opaque" + str(i) + "()" + (" = 0;" if i in abi["pure"] else ";"))
+    abi_header = (DISPLAY_SOURCE / "package/LegacyABI.in.h").read_text()
+    abi_header = one(
+        abi_header,
+        "    const OriginalLegacySwapRequest *pendingSwapRequest() const {\n"
+        "        const OriginalLegacySwapRequest *head;\n"
+        "        memcpy(&head, reinterpret_cast<const char *>(this) + 5480, sizeof(head));\n"
+        "        return head;\n"
+        "    }\n",
+        "    const OriginalLegacySwapRequest *pendingSwapRequest() const {\n"
+        "        const OriginalLegacySwapRequest *head;\n"
+        "        memcpy(&head, reinterpret_cast<const char *>(this) + 5480, sizeof(head));\n"
+        "        return head;\n"
+        "    }\n"
+        "    static const OriginalLegacySwapRequest *queuedAfter(const OriginalLegacySwapRequest *request) {\n"
+        "        if (!request) return nullptr;\n"
+        "        const OriginalLegacySwapRequest *next = nullptr;\n"
+        "        memcpy(&next, reinterpret_cast<const char *>(request) + 2960, sizeof(next));\n"
+        "        return next;\n"
+        "    }\n",
+    )
+    abi_header = abi_header.replace("// @VIRTUALS@", "\n".join(virtuals))
+    abi_header = abi_header.replace("// @LEAVES@", "#define NATIVE_LEGACY_LEAVES(LEAF) " +
+                                    " ".join("LEAF(%d)" % i for i in abi["pure"] if i not in (213, 337)))
+    (base / "OriginalLegacyFramebufferABI.h").write_text(abi_header)
+    # 2. Copy all upstream GopFramebuffer *.h headers + enuma display-events/live-banner headers into live/
+    gop_dir = BASE / "drivers/GopFramebuffer"
+    for hdr in gop_dir.glob("*.h"):
+        shutil.copyfile(hdr, live / hdr.name)
+        shutil.copyfile(hdr, base / "source" / hdr.name)
+    ev_dir = DEVICE / "candidates/bootprogress-display-events-20261126"
+    for name in ("display-events.h", "display-events.inc"):
+        shutil.copyfile(ev_dir / name, live / name)
+    lb_dir = DEVICE / "candidates/bootprogress-live-banner-20261128"
+    for name in ("live-copy.h", "live-provider.h", "live-gate.h"):
+        shutil.copyfile(lb_dir / name, live / name)
+    # 3. Apply enuma-only hooks onto upstream NativeLegacyDisplay.cpp & EnumaLegacyDisplay.cpp
+    native_src = (gop_dir / "NativeLegacyDisplay.cpp").read_text()
+    enuma_src = wrapper.wire_release((DISPLAY_SOURCE / "package/EnumaLegacyDisplay.cpp").read_text())
+    native_disp, enuma_disp = transform_display_sources(native_src, enuma_src)
+    (live / "NativeLegacyDisplay.cpp").write_text(native_disp)
     (live / "EnumaLegacyDisplay.cpp").write_text(enuma_disp)
+    # 4. Compile display translation units
     for unit, source_path in (
         ("NativeLegacyDisplay", live / "NativeLegacyDisplay.cpp"),
         ("EnumaLegacyDisplay", live / "EnumaLegacyDisplay.cpp"),
-        ("NativeGOPPresenter", BASE / "drivers/GopFramebuffer/NativeGOPPresenter.cpp"),
+        ("NativeGOPPresenter", gop_dir / "NativeGOPPresenter.cpp"),
     ):
         args = iter(record["arguments"])
         argv = []
@@ -443,15 +742,35 @@ def build_display(prelink, output, headers, tree, record, diag_level=2):
             elif arg not in ("-MD", "-MMD", "-MP"):
                 argv.append(arg)
         argv.extend(("-I", live, "-I", base, "-I", base / "source",
-                     "-I", BASE / "drivers/GopFramebuffer", "-I", headers / "source/osfmk",
+                     "-I", gop_dir, "-I", headers / "source/osfmk",
                      f"-DENUMA_DIAG_LEVEL={diag_level}"))
         run("compile-" + unit, argv, record["directory"], output)
+    # 5. Verify 358-slot vtable ABI and generate original-bindings.o + display-base/result.json
     raw = (live / "NativeLegacyDisplay.o").read_bytes()
     image, symbols = builder["symbols"](raw)
     slots = relocation_slots(raw, image, [(name, kind, sec, va) for name, va, kind, sec in symbols],
                              "__ZTV19NativeLegacyDisplay", 358)
-    require(slots == json.loads((base / "result.json").read_text())["abi"]["compiled_vtable_symbols"],
-            "live display vtable differs from first-pass ABI")
+    bindings = dict(abi["bindings"])
+    for i, name in enumerate(slots):
+        if "25IOMobileFramebufferLegacy" in name:
+            require(i not in abi["pure"], f"abstract original import at slot {i}")
+            bindings[name] = abi["methods"][i]
+        elif not name.startswith(("__ZN19NativeLegacyDisplay", "__ZNK19NativeLegacyDisplay")):
+            require(i < 168 and abi["names"].get(name) == abi["methods"][i],
+                    f"native base slot mismatch: {i}")
+    unresolved = {name for name, _, kind, _ in symbols if kind == 1 and "25IOMobileFramebufferLegacy" in name}
+    require(unresolved == {n for n in bindings if "25IOMobileFramebufferLegacy" in n},
+            "all original imports classified")
+    assembly = "".join(".globl " + n + "\n.set " + n + ", " + hex(v) + "\n" for n, v in sorted(bindings.items()))
+    (base / "original-bindings.S").write_text(assembly)
+    run("display-bindings", ["clang", "-target", "arm64-apple-ios17.0", "-c",
+                             base / "original-bindings.S", "-o", base / "original-bindings.o"], output, output)
+    abi_report = dict(abi)
+    del abi_report["names"]
+    abi_report["bindings"] = bindings
+    abi_report["compiled_vtable_symbols"] = slots
+    (base / "result.json").write_text(json.dumps({"status": "self-checked", "abi": abi_report}, indent=2) + "\n")
+    # 6. Late-initialize conversion and archive assembly
     late = live / "NativeLegacyDisplay.late.o"
     run("display-late", ["llvm-objcopy", "--remove-section=__DATA,__mod_init_func",
                          live / "NativeLegacyDisplay.o", late], output, output)
@@ -662,6 +981,7 @@ def build_gpu(output, record, diag_level=2):
         "NativeAdrenoVm.cpp",
         "NativeAdrenoSubmit.cpp",
         "NativeAdrenoMemory.cpp",
+        "NativeAdrenoPool.cpp",
         "NativeAdrenoSmmuMemory.cpp",
         "NativeAdrenoTimer.cpp",
         "NativeAdrenoSha256.cpp",
@@ -699,7 +1019,7 @@ def build_gpu(output, record, diag_level=2):
             #    does not flush dirty CPU zero-fill lines, which otherwise evict over Turnip IBs and hang A650.
             mem_src = one(
                 mem_src,
-                "    if(!write_combined) {\n"
+                "    if(!write_combined && !coherent) {\n"
                 "        cleaned=true;\n"
                 "        for(size_t offset=0;offset<bytes && cleaned;) {\n"
                 "            IOByteCount length=0;\n"
@@ -712,7 +1032,7 @@ def build_gpu(output, record, diag_level=2):
                 "        }\n"
                 "        if(cleaned)NativeAdrenoNotePhase(NativeAdrenoPhaseAllocate,bytes);\n"
                 "    }\n",
-                "    {\n"
+                "    if(!coherent) {\n"
                 "        const NativeAdrenoCacheOperation op=write_combined?NativeAdrenoCleanInvalidate:NativeAdrenoClean;\n"
                 "        cleaned=true;\n"
                 "        for(size_t offset=0;offset<bytes && cleaned;) {\n"
@@ -729,11 +1049,11 @@ def build_gpu(output, record, diag_level=2):
             )
             mem_src = one(
                 mem_src,
-                "        if(status==kIOReturnSuccess && !write_combined && !cleaned) {\n"
+                "        if(status==kIOReturnSuccess && descriptor_ && !write_combined && !coherent && !cleaned) {\n"
                 "            status=maintainImported(0,bytes,NativeAdrenoClean);\n"
                 "            NativeAdrenoNotePhase(NativeAdrenoPhaseAllocate,bytes);\n"
                 "        }\n",
-                "        if(status==kIOReturnSuccess && !cleaned) {\n"
+                "        if(status==kIOReturnSuccess && descriptor_ && !coherent && !cleaned) {\n"
                 "            status=maintainImported(0,bytes,write_combined?NativeAdrenoCleanInvalidate:NativeAdrenoClean);\n"
                 "            NativeAdrenoNotePhase(NativeAdrenoPhaseAllocate,bytes);\n"
                 "        }\n",
@@ -781,9 +1101,11 @@ def build_gpu(output, record, diag_level=2):
             )
             pub_src = one(
                 pub_src,
-                '        v->descriptor->retain();*memory=v->descriptor;*options=kIOMapAnywhere|kIOMapInhibitCache;\n'
+                '        v->descriptor->retain();*memory=v->descriptor;\n'
+                '        *options=kIOMapAnywhere|(OSDynamicCast(NativeAdrenoPoolView,v->descriptor)?kIOMapWriteCombineCache:kIOMapInhibitCache);\n'
                 '        native_adreno_view_diag[2]=native_adreno_view_diag[2]+1;\n',
-                '        v->descriptor->retain();*memory=v->descriptor;*options=kIOMapAnywhere|kIOMapInhibitCache;\n'
+                '        v->descriptor->retain();*memory=v->descriptor;\n'
+                '        *options=kIOMapAnywhere|(OSDynamicCast(NativeAdrenoPoolView,v->descriptor)?kIOMapWriteCombineCache:kIOMapInhibitCache);\n'
                 '#if ENUMA_DIAG_LEVEL >= 1\n'
                 '        native_adreno_view_diag[2]=native_adreno_view_diag[2]+1;\n'
                 '#endif\n',
@@ -862,17 +1184,20 @@ def build_gpu(output, record, diag_level=2):
                 pub_src,
                 '        uint64_t began=0,limited=0,made=0,wired=0,prepared=0,locked=0,dispatched=0;\n'
                 '        uint32_t spans=0;\n'
-                '        bool offered=false,cleaned=false;\n'
+                '        bool offered=false,cleaned=false,pooled=false;\n'
                 '        if(alloc) {\n'
                 '            memcpy(&request,input,sizeof(request));\n'
                 '            began=mach_absolute_time();\n'
                 '            lockTimed(lockWait);\n'
                 '            const uint64_t limit=connection->live_?connection->core_->boLimit():0;\n'
+                '            const unsigned bits=connection->live_?connection->core_->outputBits():0;\n'
                 '            unlockTimed(lockWait);\n'
                 '            limited=mach_absolute_time();\n'
+                '            /* Pool pages when the board registered some (zero-filled here), else the VM\'s. */\n'
                 '            if(!request.contiguous && request.bytes && !(request.bytes&4095) && request.bytes<=limit)\n'
-                '                (void)NativeAdrenoMemory::prepareSystem((size_t)request.bytes,NativeAdrenoUserClient::systemWriteCombined(),&pages);\n'
-                '            offered=pages.descriptor!=nullptr;made=pages.made;wired=pages.wired;cleaned=pages.cleaned;\n'
+                '                (void)NativeAdrenoMemory::prepareSystem((size_t)request.bytes,NativeAdrenoUserClient::systemWriteCombined(),&pages,bits,\n'
+                '                    NativeAdrenoUserClient::ownedCoherent());\n'
+                '            offered=pages.held();pooled=pages.grant!=nullptr;made=pages.made;wired=pages.wired;cleaned=pages.cleaned;\n'
                 '            prepared=mach_absolute_time();\n'
                 '        }\n'
                 '        /* i e38a0b1eb: a BoFree held the lock up to 38 ms, unwiring and freeing a large BO\'s pages; they now go after the lock. */\n'
@@ -881,9 +1206,39 @@ def build_gpu(output, record, diag_level=2):
                 '        lockTimed(lockWait);\n'
                 '        locked=mach_absolute_time();\n'
                 '        spans=native_adreno_bo_memory[1];\n'
-                '        if(connection->live_)connection->core_->offerSystemPages(pages.descriptor?&pages:nullptr);\n'
+                '        /* Offered for every BoAlloc, held or not: allocateSystem then knows it runs under the lock and leaves the pool alone. */\n'
+                '        if(connection->live_)connection->core_->offerSystemPages(alloc?&pages:nullptr);\n'
                 '        if(connection->live_ && freeing)connection->core_->collectFreedPages(&freed);\n'
+                '        const bool is_submit=(method==NativeAdrenoMethodSubmit || method==NativeAdrenoMethodSubmitManifest);\n'
                 '        status=connection->live_?connection->core_->dispatch(method,input,input_size,output,output_size,&g.clock):kIOReturnNotReady;\n'
+                '        if(method==NativeAdrenoMethodWaitFence && status==kIOReturnBusy && g.retire_in_flight && connection->live_) {\n'
+                '            NativeAdrenoAbiWaitFence wf{};\n'
+                '            if(input && input_size==sizeof(wf))memcpy(&wf,input,sizeof(wf));\n'
+                '            const uint64_t wf_us=wf.timeout_ns/1000;\n'
+                '            if(!wf_us) {\n'
+                '                status=kIOReturnTimeout;\n'
+                '            } else {\n'
+                '                uint64_t dl=0;\n'
+                '                clock_interval_to_deadline(wf_us>UINT32_MAX?UINT32_MAX:uint32_t(wf_us),NSEC_PER_USEC,&dl);\n'
+                '                (void)waitRetireIdleLockedDeadline(dl);\n'
+                '                if(!connection->live_)status=kIOReturnNotReady;\n'
+                '                else if(g.retire_in_flight && g.submit && g.submit->hasRetiringFenceAtOrBefore(uint32_t(wf.fence)))status=kIOReturnTimeout;\n'
+                '                else status=connection->core_->dispatch(method,input,input_size,output,output_size,&g.clock);\n'
+                '                if(status==kIOReturnBusy)status=kIOReturnTimeout;\n'
+                '            }\n'
+                '        } else {\n'
+                '            const bool retry_retire_busy=(freeing || is_submit || method==NativeAdrenoMethodCloseQueue);\n'
+                '            for(unsigned tries=0;tries<64 && retry_retire_busy && status==kIOReturnBusy && g.retire_in_flight && connection->live_;++tries) {\n'
+                '                if(freeing)connection->core_->collectFreedPages(nullptr);\n'
+                '                waitRetireIdleLocked();\n'
+                '                if(connection->live_) {\n'
+                '                    if(freeing)connection->core_->collectFreedPages(&freed);\n'
+                '                    status=connection->core_->dispatch(method,input,input_size,output,output_size,&g.clock);\n'
+                '                } else status=kIOReturnNotReady;\n'
+                '            }\n'
+                '        }\n'
+                '        if(method==NativeAdrenoMethodSubmit || method==NativeAdrenoMethodSubmitManifest || method==NativeAdrenoMethodWaitFence)\n'
+                '            publishSharedStatus();\n'
                 '        if(connection->live_)connection->core_->offerSystemPages(nullptr);\n'
                 '        if(connection->live_ && freeing)connection->core_->collectFreedPages(nullptr);\n'
                 '        if(method==NativeAdrenoMethodBoMap && !status && connection->live_ && !connection->kernel_)\n'
@@ -892,14 +1247,18 @@ def build_gpu(output, record, diag_level=2):
                 '        spans=native_adreno_bo_memory[1]-spans;\n'
                 '        dispatched=mach_absolute_time();\n'
                 '        unlockTimed(lockWait);\n'
-                '        const bool taken=offered && !pages.descriptor;\n'
+                '        if((method==NativeAdrenoMethodSubmit || method==NativeAdrenoMethodSubmitManifest) &&\n'
+                '           !status && !connection->kernel_ && !isRenderServer(connection->name_,sizeof(connection->name_)) &&\n'
+                '           &sheng_sched_note_gpu_client_thread)\n'
+                '            sheng_sched_note_gpu_client_thread();\n'
+                '        const bool taken=offered && !pages.held();\n'
                 '        NativeAdrenoMemory::discardSystem(&pages);\n'
-                '        if(freed.descriptor) {native_adreno_freed_outside=native_adreno_freed_outside+1;NativeAdrenoMemory::discardSystem(&freed);}\n'
+                '        if(freed.held()) {native_adreno_freed_outside=native_adreno_freed_outside+1;NativeAdrenoMemory::discardSystem(&freed);}\n'
                 '        if(alloc && request.bytes>=(UINT64_C(256)<<10))\n'
                 '            if(void (*hook)(const NativeAdrenoBoTrace *)=native_adreno_bo_hook) {\n'
                 '                NativeAdrenoBoTrace trace{};\n'
                 '                trace.entered=began;trace.kib=uint32_t(request.bytes>>10);\n'
-                '                trace.flags=(NativeAdrenoUserClient::systemWriteCombined()?1u:0u)|(taken?2u:0u)|(cleaned?4u:0u)|(offered?8u:0u);\n'
+                '                trace.flags=(NativeAdrenoUserClient::systemWriteCombined()?1u:0u)|(taken?2u:0u)|(cleaned?4u:0u)|(offered?8u:0u)|(pooled?16u:0u);\n'
                 '                trace.limit_us=microseconds(began,limited);\n'
                 '                trace.create_us=microseconds(limited,offered?made:prepared);\n'
                 '                trace.wire_us=offered?microseconds(made,wired):0;\n'
@@ -935,7 +1294,7 @@ def build_gpu(output, record, diag_level=2):
                 '#if ENUMA_DIAG_LEVEL >= 1\n'
                 '        uint64_t began=0,limited=0,made=0,wired=0,prepared=0,locked=0,dispatched=0;\n'
                 '        uint32_t spans=0;\n'
-                '        bool offered=false,cleaned=false;\n'
+                '        bool offered=false,cleaned=false,pooled=false;\n'
                 '#endif\n'
                 '        if(alloc) {\n'
                 '            memcpy(&request,input,sizeof(request));\n'
@@ -944,14 +1303,17 @@ def build_gpu(output, record, diag_level=2):
                 '#endif\n'
                 '            lockTimed(lockWait);\n'
                 '            const uint64_t limit=connection->live_?connection->core_->boLimit():0;\n'
+                '            const unsigned bits=connection->live_?connection->core_->outputBits():0;\n'
                 '            unlockTimed(lockWait);\n'
                 '#if ENUMA_DIAG_LEVEL >= 1\n'
                 '            limited=mach_absolute_time();\n'
                 '#endif\n'
+                '            /* Pool pages when the board registered some (zero-filled here), else the VM\'s. */\n'
                 '            if(!request.contiguous && request.bytes && !(request.bytes&4095) && request.bytes<=limit)\n'
-                '                (void)NativeAdrenoMemory::prepareSystem((size_t)request.bytes,NativeAdrenoUserClient::systemWriteCombined(),&pages);\n'
+                '                (void)NativeAdrenoMemory::prepareSystem((size_t)request.bytes,NativeAdrenoUserClient::systemWriteCombined(),&pages,bits,\n'
+                '                    NativeAdrenoUserClient::ownedCoherent());\n'
                 '#if ENUMA_DIAG_LEVEL >= 1\n'
-                '            offered=pages.descriptor!=nullptr;made=pages.made;wired=pages.wired;cleaned=pages.cleaned;\n'
+                '            offered=pages.held();pooled=pages.grant!=nullptr;made=pages.made;wired=pages.wired;cleaned=pages.cleaned;\n'
                 '            prepared=mach_absolute_time();\n'
                 '#endif\n'
                 '        }\n'
@@ -963,9 +1325,39 @@ def build_gpu(output, record, diag_level=2):
                 '        locked=mach_absolute_time();\n'
                 '        spans=native_adreno_bo_memory[1];\n'
                 '#endif\n'
-                '        if(connection->live_)connection->core_->offerSystemPages(pages.descriptor?&pages:nullptr);\n'
+                '        /* Offered for every BoAlloc, held or not: allocateSystem then knows it runs under the lock and leaves the pool alone. */\n'
+                '        if(connection->live_)connection->core_->offerSystemPages(alloc?&pages:nullptr);\n'
                 '        if(connection->live_ && freeing)connection->core_->collectFreedPages(&freed);\n'
+                '        const bool is_submit=(method==NativeAdrenoMethodSubmit || method==NativeAdrenoMethodSubmitManifest);\n'
                 '        status=connection->live_?connection->core_->dispatch(method,input,input_size,output,output_size,&g.clock):kIOReturnNotReady;\n'
+                '        if(method==NativeAdrenoMethodWaitFence && status==kIOReturnBusy && g.retire_in_flight && connection->live_) {\n'
+                '            NativeAdrenoAbiWaitFence wf{};\n'
+                '            if(input && input_size==sizeof(wf))memcpy(&wf,input,sizeof(wf));\n'
+                '            const uint64_t wf_us=wf.timeout_ns/1000;\n'
+                '            if(!wf_us) {\n'
+                '                status=kIOReturnTimeout;\n'
+                '            } else {\n'
+                '                uint64_t dl=0;\n'
+                '                clock_interval_to_deadline(wf_us>UINT32_MAX?UINT32_MAX:uint32_t(wf_us),NSEC_PER_USEC,&dl);\n'
+                '                (void)waitRetireIdleLockedDeadline(dl);\n'
+                '                if(!connection->live_)status=kIOReturnNotReady;\n'
+                '                else if(g.retire_in_flight && g.submit && g.submit->hasRetiringFenceAtOrBefore(uint32_t(wf.fence)))status=kIOReturnTimeout;\n'
+                '                else status=connection->core_->dispatch(method,input,input_size,output,output_size,&g.clock);\n'
+                '                if(status==kIOReturnBusy)status=kIOReturnTimeout;\n'
+                '            }\n'
+                '        } else {\n'
+                '            const bool retry_retire_busy=(freeing || is_submit || method==NativeAdrenoMethodCloseQueue);\n'
+                '            for(unsigned tries=0;tries<64 && retry_retire_busy && status==kIOReturnBusy && g.retire_in_flight && connection->live_;++tries) {\n'
+                '                if(freeing)connection->core_->collectFreedPages(nullptr);\n'
+                '                waitRetireIdleLocked();\n'
+                '                if(connection->live_) {\n'
+                '                    if(freeing)connection->core_->collectFreedPages(&freed);\n'
+                '                    status=connection->core_->dispatch(method,input,input_size,output,output_size,&g.clock);\n'
+                '                } else status=kIOReturnNotReady;\n'
+                '            }\n'
+                '        }\n'
+                '        if(method==NativeAdrenoMethodSubmit || method==NativeAdrenoMethodSubmitManifest || method==NativeAdrenoMethodWaitFence)\n'
+                '            publishSharedStatus();\n'
                 '        if(connection->live_)connection->core_->offerSystemPages(nullptr);\n'
                 '        if(connection->live_ && freeing)connection->core_->collectFreedPages(nullptr);\n'
                 '        if(method==NativeAdrenoMethodBoMap && !status && connection->live_ && !connection->kernel_)\n'
@@ -976,17 +1368,21 @@ def build_gpu(output, record, diag_level=2):
                 '        dispatched=mach_absolute_time();\n'
                 '#endif\n'
                 '        unlockTimed(lockWait);\n'
+                '        if((method==NativeAdrenoMethodSubmit || method==NativeAdrenoMethodSubmitManifest) &&\n'
+                '           !status && !connection->kernel_ && !isRenderServer(connection->name_,sizeof(connection->name_)) &&\n'
+                '           &sheng_sched_note_gpu_client_thread)\n'
+                '            sheng_sched_note_gpu_client_thread();\n'
                 '#if ENUMA_DIAG_LEVEL >= 1\n'
-                '        const bool taken=offered && !pages.descriptor;\n'
+                '        const bool taken=offered && !pages.held();\n'
                 '#endif\n'
                 '        NativeAdrenoMemory::discardSystem(&pages);\n'
-                '        if(freed.descriptor) {native_adreno_freed_outside=native_adreno_freed_outside+1;NativeAdrenoMemory::discardSystem(&freed);}\n'
+                '        if(freed.held()) {native_adreno_freed_outside=native_adreno_freed_outside+1;NativeAdrenoMemory::discardSystem(&freed);}\n'
                 '#if ENUMA_DIAG_LEVEL >= 1\n'
                 '        if(alloc && request.bytes>=(UINT64_C(256)<<10))\n'
                 '            if(void (*hook)(const NativeAdrenoBoTrace *)=native_adreno_bo_hook) {\n'
                 '                NativeAdrenoBoTrace trace{};\n'
                 '                trace.entered=began;trace.kib=uint32_t(request.bytes>>10);\n'
-                '                trace.flags=(NativeAdrenoUserClient::systemWriteCombined()?1u:0u)|(taken?2u:0u)|(cleaned?4u:0u)|(offered?8u:0u);\n'
+                '                trace.flags=(NativeAdrenoUserClient::systemWriteCombined()?1u:0u)|(taken?2u:0u)|(cleaned?4u:0u)|(offered?8u:0u)|(pooled?16u:0u);\n'
                 '                trace.limit_us=microseconds(began,limited);\n'
                 '                trace.create_us=microseconds(limited,offered?made:prepared);\n'
                 '                trace.wire_us=offered?microseconds(made,wired):0;\n'
