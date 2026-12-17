@@ -70,6 +70,10 @@ extern "C" __attribute__((weak)) void sheng_dpu_vblank_arm(bool) {}
 extern "C" __attribute__((weak)) uint64_t sheng_dpu_vblank_last_abs(void) { return 0ULL; }
 extern "C" __attribute__((weak)) void sheng_display_standby_notify(bool) {}
 extern "C" __attribute__((weak)) void sheng_display_standby_wait_awake(void) {}
+extern "C" __attribute__((weak)) kern_return_t iokit_physical_descriptor_close_notify(
+    void *, void (*)(void *), void *) { return KERN_NOT_SUPPORTED; }
+extern "C" __attribute__((weak)) bool native_adreno_ring_done_lockfree(
+    uint32_t [2], uint32_t *) { return false; }
 extern "C" volatile uint32_t enuma_gpu_coherent_diag = 0u;
 extern "C" volatile uint32_t native_gpu_dcvs[15];
 extern "C" volatile uint64_t enuma_last_touch_ns;
