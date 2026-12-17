@@ -109,9 +109,31 @@ def build(headers_archive, xnu_archive, output):
             )
             if src.count(a) != 1 or src.count(c) != 1:
                 raise RuntimeError("ArmCpu.cpp SMP cache-clean patch anchor mismatch")
+            # Static kernel link does not permit unresolved weak_import symbols; provide weak
+            # zero/no-op definitions so ArmCpu@d606344 links cleanly against enuma's XNU.
+            w_old = (
+                'extern "C" void (*arm64_platform_sleep_hook) (boolean_t boot_cpu) __attribute__((weak_import));\n'
+                'extern "C" boolean_t (*arm64_platform_idle_enter_hook) (cpu_id_t cpu_id, boolean_t no_local_timer,\n'
+                '                                                        boolean_t (*migrate_local_timers) (void)) __attribute__((weak_import));\n'
+                'extern "C" void (*arm64_platform_idle_resume_hook) (cpu_id_t cpu_id) __attribute__((weak_import));\n'
+                'extern "C" volatile uint32_t native_legacy_panel_off __attribute__((weak_import));\n'
+                'extern "C" volatile uint32_t sheng_system_sleeping __attribute__((weak_import));\n'
+                'extern "C" bool sheng_sched_has_active_gpu_render (void) __attribute__((weak_import));'
+            )
+            w_new = (
+                'extern "C" void (*arm64_platform_sleep_hook) (boolean_t boot_cpu) __attribute__((weak)) = nullptr;\n'
+                'extern "C" boolean_t (*arm64_platform_idle_enter_hook) (cpu_id_t cpu_id, boolean_t no_local_timer,\n'
+                '                                                        boolean_t (*migrate_local_timers) (void)) __attribute__((weak)) = nullptr;\n'
+                'extern "C" void (*arm64_platform_idle_resume_hook) (cpu_id_t cpu_id) __attribute__((weak)) = nullptr;\n'
+                'extern "C" volatile uint32_t native_legacy_panel_off __attribute__((weak)) = 0;\n'
+                'extern "C" volatile uint32_t sheng_system_sleeping __attribute__((weak)) = 0;\n'
+                'extern "C" __attribute__((weak)) bool sheng_sched_has_active_gpu_render (void) { return false; }'
+            )
+            if src.count(w_old) != 1:
+                raise RuntimeError("ArmCpu.cpp weak-hook anchor mismatch")
             # Upstream ArmCpu@d606344 (3c6a409) natively provides P-core SPI round-robin routing
             # (spiSelectAffinity / retargetSpisAfterSmp); local duplicate patch removed.
-            dst_file.write_text(src.replace(a, b, 1).replace(c, d, 1))
+            dst_file.write_text(src.replace(a, b, 1).replace(c, d, 1).replace(w_old, w_new, 1))
     shutil.copyfile(BASE / "drivers/SoftwareAES/OriginalAESABI.h",
                     tree / "drivers/SoftwareAES/OriginalAESABI.h")
     env = environment(tree, os.environ)
