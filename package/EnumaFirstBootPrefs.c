@@ -265,8 +265,8 @@ enuma_ensure_skip_setup_plists(proc_t p, uint64_t scratch)
             "<key>SyntheticDidUpgrade</key><false/>"
             "<key>buildVersion</key><string>21H461</string>"
             "</dict></dict></plist>\n",
-            0,
             1,
+            0,
         },
     };
 
