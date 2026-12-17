@@ -999,6 +999,7 @@ def build_gpu(output, record, diag_level=2):
         "-Dtask_get_gpu_role(t)=0",
         "-DPRIO_DARWIN_GPU_BACKGROUND=1",
         "-DPRIO_DARWIN_GPU_UTILITY=2",
+        "-DPRIO_DARWIN_GPU_DENY=3",
     ]
     diag_flag = f"-DENUMA_DIAG_LEVEL={diag_level}"
     if diag_flag not in record["arguments"]:
