@@ -164,6 +164,12 @@ int cs35l41_probe(struct cs35l41_amp *amp)
         return CS35L41_ERR_TIMEOUT;
     }
 
+    // Halt internal Halo DSP core (matching Linux cs35l41-lib.c:930)
+    rc = cs35l41_reg_write32(amp, CS35L41_REG_DSP1_CCM_CORE_CTRL, 0u);
+    if (rc != CS35L41_OK) {
+        return rc;
+    }
+
     amp->dev_id = devid;
     amp->rev_id = revid;
     amp->probed = 1u;
@@ -173,21 +179,23 @@ int cs35l41_probe(struct cs35l41_amp *amp)
 
 static uint32_t sample_rate_to_fs_code(uint32_t sample_rate_hz)
 {
+    // Matches Linux 6.18.54 sound/soc/codecs/cs35l41.c cs35l41_fs_rates[]
     switch (sample_rate_hz) {
     case 44100u: return 0x0Bu;
-    case 48000u: return 0x0Cu;
-    case 96000u: return 0x0Eu;
+    case 48000u: return 0x03u;
+    case 96000u: return 0x04u;
     default:     return 0xFFu;
     }
 }
 
 static uint32_t bclk_hz_to_pll_refclk_code(uint32_t bclk_hz)
 {
+    // Matches Linux 6.18.54 sound/soc/codecs/cs35l41.c cs35l41_pll_sysclk[]
     switch (bclk_hz) {
-    case 1536000u:  return CS35L41_PLL_REFCLK_1P536MHZ;
-    case 3072000u:  return 0x11u;
-    case 6144000u:  return 0x16u;
-    case 12288000u: return CS35L41_PLL_REFCLK_12P288MHZ;
+    case 1536000u:  return CS35L41_PLL_REFCLK_1P536MHZ;  // 0x1B
+    case 3072000u:  return CS35L41_PLL_REFCLK_3P072MHZ;  // 0x21
+    case 6144000u:  return CS35L41_PLL_REFCLK_6P144MHZ;  // 0x28
+    case 12288000u: return CS35L41_PLL_REFCLK_12P288MHZ; // 0x33
     default:        return 0xFFu;
     }
 }
@@ -209,12 +217,26 @@ int cs35l41_configure_clocks(struct cs35l41_amp *amp, uint32_t sample_rate_hz,
         return CS35L41_ERR_PARAM;
     }
 
-    // PLL_CLK_CTRL: closed-loop PLL driven by BCLK (refclk_sel = 0), refclk enabled.
-    uint32_t pll_val = CS35L41_PLL_REFCLK_EN_BIT | ((refclk_code & 0x3Fu) << 3);
+    // 6-step PLL lock sequence matching Linux 6.18.54 cs35l41_component_set_sysclk():
+    // OPENLOOP=1 -> REFCLK_FREQ -> CLK_EN=0 -> CLK_SEL=0 (BCLK) -> OPENLOOP=0 -> CLK_EN=1
     rc = cs35l41_reg_update_bits(amp, CS35L41_REG_PLL_CLK_CTRL,
-                                 CS35L41_PLL_OPENLOOP_BIT | CS35L41_PLL_REFCLK_EN_BIT |
-                                 CS35L41_PLL_REFCLK_FREQ_MASK | CS35L41_PLL_REFCLK_SEL_MASK,
-                                 pll_val);
+                                 CS35L41_PLL_OPENLOOP_BIT, CS35L41_PLL_OPENLOOP_BIT);
+    if (rc != CS35L41_OK) return rc;
+    rc = cs35l41_reg_update_bits(amp, CS35L41_REG_PLL_CLK_CTRL,
+                                 CS35L41_PLL_REFCLK_FREQ_MASK,
+                                 (refclk_code & 0x3Fu) << CS35L41_PLL_REFCLK_FREQ_SHIFT);
+    if (rc != CS35L41_OK) return rc;
+    rc = cs35l41_reg_update_bits(amp, CS35L41_REG_PLL_CLK_CTRL,
+                                 CS35L41_PLL_CLK_EN_BIT, 0u);
+    if (rc != CS35L41_OK) return rc;
+    rc = cs35l41_reg_update_bits(amp, CS35L41_REG_PLL_CLK_CTRL,
+                                 CS35L41_PLL_REFCLK_SEL_MASK, 0u);
+    if (rc != CS35L41_OK) return rc;
+    rc = cs35l41_reg_update_bits(amp, CS35L41_REG_PLL_CLK_CTRL,
+                                 CS35L41_PLL_OPENLOOP_BIT, 0u);
+    if (rc != CS35L41_OK) return rc;
+    rc = cs35l41_reg_update_bits(amp, CS35L41_REG_PLL_CLK_CTRL,
+                                 CS35L41_PLL_CLK_EN_BIT, CS35L41_PLL_CLK_EN_BIT);
     if (rc != CS35L41_OK) return rc;
 
     // GLOBAL_CLK_CTRL: set GLOBAL_FS and normal PLL mode.
@@ -222,6 +244,12 @@ int cs35l41_configure_clocks(struct cs35l41_amp *amp, uint32_t sample_rate_hz,
                                  CS35L41_GLOBAL_FS_MASK | CS35L41_PLL_MODE_MASK,
                                  fs_code | CS35L41_PLL_MODE_NORMAL);
     if (rc != CS35L41_OK) return rc;
+
+    // TST_FS_MON0: required when BCLK > 6.144 MHz (Linux cs35l41_dai_set_sysclk()).
+    if (bclk_hz > 6144000u) {
+        rc = cs35l41_reg_write32(amp, CS35L41_REG_TST_FS_MON0, (0x24u << 12) | 0x10u);
+        if (rc != CS35L41_OK) return rc;
+    }
 
     // DSP_CLK_CTRL: enable internal DSP clock divider (default 1:1).
     return cs35l41_reg_update_bits(amp, CS35L41_REG_DSP_CLK_CTRL, 0x3u, 0x0u);
@@ -231,7 +259,7 @@ static uint32_t boost_peak_ma_to_reg(uint16_t peak_ma)
 {
     if (peak_ma < 1600u) peak_ma = 1600u;
     if (peak_ma > 4500u) peak_ma = 4500u;
-    return (uint32_t)((peak_ma - 1600u) / 50u) & 0x3Fu;
+    return (((uint32_t)(peak_ma - 1600u) / 50u) + 0x10u) & CS35L41_BST_IPK_MASK;
 }
 
 int cs35l41_configure_boost_and_gpio(struct cs35l41_amp *amp)
@@ -241,12 +269,23 @@ int cs35l41_configure_boost_and_gpio(struct cs35l41_amp *amp)
         return CS35L41_ERR_PARAM;
     }
 
-    uint32_t peak_code = boost_peak_ma_to_reg(amp->boost_peak_ma);
-    rc = cs35l41_reg_update_bits(amp, CS35L41_REG_BSTCVRT_PEAK_CUR, 0x3Fu, peak_code);
+    // Boost converter coefficients & slope/inductor (1000nH, 15uF; Linux cs35l41_init_boost()).
+    rc = cs35l41_reg_update_bits(amp, CS35L41_REG_BSTCVRT_COEFF,
+                                 0xFFFFu, (0x24u << 8) | 0x24u);
     if (rc != CS35L41_OK) return rc;
 
-    // Class-H boost converter target voltage control (5.0V headroom baseline).
-    rc = cs35l41_reg_update_bits(amp, CS35L41_REG_BSTCVRT_VCTRL1, 0xFFu, 0x28u);
+    rc = cs35l41_reg_update_bits(amp, CS35L41_REG_BSTCVRT_SLOPE_LBST,
+                                 0xFF03u, (0x75u << 8));
+    if (rc != CS35L41_OK) return rc;
+
+    uint32_t peak_code = boost_peak_ma_to_reg(amp->boost_peak_ma);
+    rc = cs35l41_reg_update_bits(amp, CS35L41_REG_BSTCVRT_PEAK_CUR,
+                                 CS35L41_BST_IPK_MASK, peak_code);
+    if (rc != CS35L41_OK) return rc;
+
+    // Enable Class-H tracking in PWR_CTRL3 (bit 4).
+    rc = cs35l41_reg_update_bits(amp, CS35L41_REG_PWR_CTRL3,
+                                 CS35L41_CLASS_H_EN_BIT, CS35L41_CLASS_H_EN_BIT);
     if (rc != CS35L41_OK) return rc;
 
     // GPIO2 configured as output with src-select = 4 (from fdt-live.dts cirrus,gpio-config2).
@@ -313,23 +352,23 @@ int cs35l41_configure_tdm(struct cs35l41_amp *amp, uint32_t sample_rate_hz,
         return CS35L41_ERR_PARAM;
     }
 
-    // ASP_CONTROL1: BCLK frequency code (0x24 = 12.288 MHz for 48kHz*8*32).
-    rc = cs35l41_reg_update_bits(amp, CS35L41_REG_ASP_CONTROL1, 0x3Fu, 0x24u);
-    if (rc != CS35L41_OK) return rc;
-
-    // ASP_CONTROL2: TDM format (0), RX/TX width in bits [31:24] / [23:16],
-    // FSYNC_INV (bit 13) matching fdt-live.dts invert-sync=1.
-    uint32_t asp_ctrl2_mask = 0xFFFF0700u | (1u << 13);
+    // SP_FORMAT (0x4808): TDM/DSP_A format (0), RX/TX width in bits [31:24] / [23:16],
+    // slave mode (SCLK_MSTR=0, LRCLK_MSTR=0), LRCLK_INV = BIT(2) matching invert-sync=1.
+    uint32_t asp_ctrl2_mask = 0xFFFF0700u |
+                              CS35L41_SP_SCLK_INV_BIT |
+                              CS35L41_SP_SCLK_MSTR_BIT |
+                              CS35L41_SP_LRCLK_INV_BIT |
+                              CS35L41_SP_LRCLK_MSTR_BIT;
     uint32_t asp_ctrl2_val  = ((uint32_t)slot_width_bits << 24) |
                               ((uint32_t)slot_width_bits << 16) |
                               (CS35L41_ASP_FMT_TDM << 8) |
-                              (1u << 13);
+                              CS35L41_SP_LRCLK_INV_BIT;
     rc = cs35l41_reg_update_bits(amp, CS35L41_REG_ASP_CONTROL2,
                                  asp_ctrl2_mask, asp_ctrl2_val);
     if (rc != CS35L41_OK) return rc;
 
-    // ASP_DATA_CONTROL1/5: PCM word width.
-    uint32_t width_val = ((uint32_t)(word_width_bits - 1u) & 0x3Fu);
+    // SP_TX_WL (0x4830) / SP_RX_WL (0x4840): write word_width_bits directly (no -1).
+    uint32_t width_val = ((uint32_t)word_width_bits & 0x3Fu);
     rc = cs35l41_reg_update_bits(amp, CS35L41_REG_ASP_DATA_CONTROL1, 0x3Fu, width_val);
     if (rc != CS35L41_OK) return rc;
     rc = cs35l41_reg_update_bits(amp, CS35L41_REG_ASP_DATA_CONTROL5, 0x3Fu, width_val);
@@ -345,11 +384,12 @@ int cs35l41_configure_tdm(struct cs35l41_amp *amp, uint32_t sample_rate_hz,
                                  0x3Fu, (uint32_t)amp->board.tdm_tx_slot);
     if (rc != CS35L41_OK) return rc;
 
-    // Route DAC PCM1 input from ASP RX1 (0x08) and enable zero-cross gain (17.5 dB = 0x0E << 5).
+    // Route DAC PCM1 input from ASP RX1 (0x08) and enable zero-cross gain (BIT(10), 17.5 dB = 0x0E << 5).
     rc = cs35l41_reg_update_bits(amp, CS35L41_REG_DAC_PCM1_SRC, 0x3Fu, 0x08u);
     if (rc != CS35L41_OK) return rc;
     rc = cs35l41_reg_update_bits(amp, CS35L41_REG_AMP_GAIN_CTRL,
-                                 0x3FFu, (0x0Eu << 5) | (1u << 0));
+                                 (0x1Fu << 5) | CS35L41_AMP_GAIN_ZC_BIT,
+                                 (0x0Eu << 5) | CS35L41_AMP_GAIN_ZC_BIT);
     if (rc != CS35L41_OK) return rc;
 
     // Enable ASP RX1 and TX1.
@@ -402,6 +442,18 @@ int cs35l41_set_power(struct cs35l41_amp *amp, int enable)
         return CS35L41_ERR_PARAM;
     }
     if (enable) {
+        // Apply cs35l41_pup_patch (Linux cs35l41.c:492-498) before GLOBAL_EN=1
+        rc = cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0x00000055u);
+        if (rc != CS35L41_OK) return rc;
+        rc = cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0x000000AAu);
+        if (rc != CS35L41_OK) return rc;
+        rc = cs35l41_reg_write32(amp, CS35L41_REG_PUP_PATCH, 0x002F1AA0u);
+        if (rc != CS35L41_OK) return rc;
+        rc = cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0x000000CCu);
+        if (rc != CS35L41_OK) return rc;
+        rc = cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0x00000033u);
+        if (rc != CS35L41_OK) return rc;
+
         rc = cs35l41_reg_update_bits(amp, CS35L41_REG_PWR_CTRL2,
                                      CS35L41_BST_EN_MASK | CS35L41_AMP_EN_MASK,
                                      CS35L41_BST_EN_ENABLE | CS35L41_AMP_EN_MASK);
@@ -409,6 +461,24 @@ int cs35l41_set_power(struct cs35l41_amp *amp, int enable)
         rc = cs35l41_reg_update_bits(amp, CS35L41_REG_PWR_CTRL1,
                                      CS35L41_GLOBAL_EN_MASK, CS35L41_GLOBAL_EN_MASK);
         if (rc != CS35L41_OK) return rc;
+
+        // Poll IRQ1_STATUS1 & BIT(24) (PUP_DONE) and W1C it (Linux cs35l41-lib.c:1304-1312)
+        int pup_done = 0;
+        for (unsigned i = 0u; i < 50u; ++i) {
+            uint32_t st1 = 0u;
+            rc = cs35l41_reg_read32(amp, CS35L41_REG_IRQ1_STATUS1, &st1);
+            if (rc == CS35L41_OK && (st1 & CS35L41_IRQ1_PUP_DONE)) {
+                (void)cs35l41_reg_write32(amp, CS35L41_REG_IRQ1_STATUS1, CS35L41_IRQ1_PUP_DONE);
+                pup_done = 1;
+                break;
+            }
+            if (amp->bus->delay_us) {
+                amp->bus->delay_us(amp->bus->ctx, 1000u);
+            }
+        }
+        if (!pup_done) {
+            return CS35L41_ERR_TIMEOUT;
+        }
         amp->powered = 1u;
     } else {
         rc = cs35l41_reg_update_bits(amp, CS35L41_REG_PWR_CTRL1,

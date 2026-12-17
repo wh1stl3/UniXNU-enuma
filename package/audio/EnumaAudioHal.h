@@ -72,6 +72,7 @@ extern volatile uint32_t enuma_audio_hal_diag[6];
 IOService *enuma_audio_hal_allocate(void);
 unsigned enuma_audio_hal_instance_size(void);
 void enuma_audio_hal_publish(void);
+void enuma_audio_set_io_active(int active);
 void enuma_audio_submit_stereo_pcm(const int16_t *stereo_in, uint32_t frames);
 
 #ifdef __cplusplus

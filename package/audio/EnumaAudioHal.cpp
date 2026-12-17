@@ -369,6 +369,7 @@ IOReturn EnumaAudioHal::startIO()
     if (mTimer) {
         mTimer->setTimeoutUS(kTimerPeriodUs);
     }
+    enuma_audio_set_io_active(1);
     enuma_audio_hal_diag[1] = 1u;
     enuma_audio_hal_diag[4] = enuma_audio_hal_diag[4] + 1u;
     return kIOReturnSuccess;
@@ -381,6 +382,7 @@ IOReturn EnumaAudioHal::stopIO()
     if (mTimer) {
         mTimer->cancelTimeout();
     }
+    enuma_audio_set_io_active(0);
     return IOAudio2Device::stopIO();
 }
 

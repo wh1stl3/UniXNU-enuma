@@ -28,20 +28,27 @@ enum cs35l41_tlmm_tile {
 #define CS35L41_REG_FABID               0x00000008u
 #define CS35L41_REG_RELID               0x0000000Cu
 #define CS35L41_REG_SFT_RESET           0x00000020u
+#define CS35L41_REG_TEST_KEY_CTL        0x00000040u
 
 #define CS35L41_REG_PWR_CTRL1           0x00002014u
 #define CS35L41_REG_PWR_CTRL2           0x00002018u
 #define CS35L41_REG_PWR_CTRL3           0x0000201Cu
+#define CS35L41_REG_PUP_PATCH           0x00002084u
+
+#define CS35L41_REG_GPIO_PAD_CONTROL    0x0000242Cu
 
 #define CS35L41_REG_PLL_CLK_CTRL        0x00002C04u
 #define CS35L41_REG_DSP_CLK_CTRL        0x00002C08u
 #define CS35L41_REG_GLOBAL_CLK_CTRL     0x00002C0Cu
-
-#define CS35L41_REG_DTEMP_WARN_THLD     0x00003018u
+#define CS35L41_REG_TST_FS_MON0         0x00002D10u
 
 #define CS35L41_REG_BSTCVRT_VCTRL1      0x00003800u
 #define CS35L41_REG_BSTCVRT_VCTRL2      0x00003804u
 #define CS35L41_REG_BSTCVRT_PEAK_CUR    0x00003808u
+#define CS35L41_REG_BSTCVRT_COEFF       0x00003810u
+#define CS35L41_REG_BSTCVRT_SLOPE_LBST  0x00003814u
+
+#define CS35L41_REG_DTEMP_WARN_THLD     0x00004220u
 
 #define CS35L41_REG_ASP_ENABLES1        0x00004800u
 #define CS35L41_REG_ASP_CONTROL1        0x00004804u
@@ -56,37 +63,44 @@ enum cs35l41_tlmm_tile {
 #define CS35L41_REG_AMP_DIG_VOL_CTRL    0x00006000u
 #define CS35L41_REG_AMP_GAIN_CTRL       0x00006C04u
 
-#define CS35L41_REG_GPIO_PAD_CONTROL    0x0000C004u
-#define CS35L41_REG_GPIO2_CTRL1         0x0000C018u
-
 #define CS35L41_REG_IRQ1_STATUS1        0x00010010u
 #define CS35L41_REG_IRQ1_STATUS4        0x0001001Cu
 #define CS35L41_REG_IRQ1_MASK1          0x00010110u
+#define CS35L41_REG_GPIO2_CTRL1         0x0001100Cu
+#define CS35L41_REG_DSP1_CCM_CORE_CTRL  0x02BC1000u
 
 #define CS35L41_DEVID_MASK              0x00FFFFFFu
 #define CS35L41_CHIP_ID                 0x00035A40u
 #define CS35L41_SFT_RESET_VAL           0x0000005Au
 #define CS35L41_OTP_BOOT_DONE_BIT       (1u << 1)
 
-// PWR_CTRL1 / PWR_CTRL2 bits
+// PWR_CTRL1 / PWR_CTRL2 / PWR_CTRL3 bits
 #define CS35L41_GLOBAL_EN_MASK          (1u << 0)
 #define CS35L41_BST_EN_MASK             (0x3u << 4)
 #define CS35L41_BST_EN_ENABLE           (0x2u << 4)
 #define CS35L41_AMP_EN_MASK             (1u << 0)
+#define CS35L41_CLASS_H_EN_BIT          (1u << 4)
+#define CS35L41_BST_IPK_MASK            0x7Fu
 
-// PLL_CLK_CTRL / GLOBAL_CLK_CTRL bits
+// PLL_CLK_CTRL (0x2C04) / GLOBAL_CLK_CTRL (0x2C0C) bits (Linux include/sound/cs35l41.h)
 #define CS35L41_PLL_OPENLOOP_BIT        (1u << 11)
-#define CS35L41_PLL_REFCLK_EN_BIT       (1u << 10)
-#define CS35L41_PLL_REFCLK_FREQ_MASK    (0x3Fu << 3)
+#define CS35L41_PLL_CLK_EN_BIT          (1u << 4)
+#define CS35L41_PLL_REFCLK_EN_BIT       CS35L41_PLL_CLK_EN_BIT
+#define CS35L41_PLL_REFCLK_FREQ_SHIFT   5u
+#define CS35L41_PLL_REFCLK_FREQ_MASK    (0x3Fu << CS35L41_PLL_REFCLK_FREQ_SHIFT)
 #define CS35L41_PLL_REFCLK_SEL_MASK     (0x7u << 0)
-#define CS35L41_PLL_REFCLK_12P288MHZ    0x1Cu
-#define CS35L41_PLL_REFCLK_1P536MHZ     0x09u
+#define CS35L41_PLL_REFCLK_1P536MHZ     0x1Bu
+#define CS35L41_PLL_REFCLK_3P072MHZ     0x21u
+#define CS35L41_PLL_REFCLK_6P144MHZ     0x28u
+#define CS35L41_PLL_REFCLK_12P288MHZ    0x33u
 #define CS35L41_GLOBAL_FS_MASK          0x1Fu
 #define CS35L41_PLL_MODE_MASK           (0x3u << 8)
 #define CS35L41_PLL_MODE_NORMAL         (0x0u << 8)
 
-// IRQ1_MASK1 / STATUS1 fault bits (0 = unmasked)
+// IRQ1_MASK1 / STATUS1 bits (0 = unmasked)
 #define CS35L41_IRQ1_AMP_SHORT_ERR      (1u << 31)
+#define CS35L41_IRQ1_PUP_DONE           (1u << 24)
+#define CS35L41_IRQ1_PDN_DONE           (1u << 23)
 #define CS35L41_IRQ1_BST_OVP_ERR        (1u << 7)
 #define CS35L41_IRQ1_BST_SHORT_ERR      (1u << 6)
 #define CS35L41_IRQ1_TEMP_ERR           (1u << 2)
@@ -102,9 +116,16 @@ enum cs35l41_tlmm_tile {
 #define CS35L41_ASP_TX2_EN              (1u << 1)
 #define CS35L41_ASP_RX1_EN              (1u << 16)
 
-// ASP_CONTROL2 format values (bits 10:8 = ASP_FMT)
+// ASP_CONTROL2 (SP_FORMAT 0x4808) bits (Linux include/sound/cs35l41.h)
 #define CS35L41_ASP_FMT_TDM             0u
 #define CS35L41_ASP_FMT_I2S             2u
+#define CS35L41_SP_LRCLK_MSTR_BIT       (1u << 0)
+#define CS35L41_SP_LRCLK_INV_BIT        (1u << 2)
+#define CS35L41_SP_SCLK_MSTR_BIT        (1u << 4)
+#define CS35L41_SP_SCLK_INV_BIT         (1u << 6)
+
+// AMP_GAIN_CTRL (0x6C04) bits
+#define CS35L41_AMP_GAIN_ZC_BIT         (1u << 10)
 
 // Digital volume: 0x000 = 0 dB, 0.125 dB/step (11-bit two's complement in bits 13:3).
 #define CS35L41_VOL_STEP_MIN            (-816)

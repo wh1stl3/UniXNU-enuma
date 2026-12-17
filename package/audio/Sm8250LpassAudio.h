@@ -139,6 +139,9 @@ extern "C" {
 #define GLINK_CMD_RX_INTENT_REQ_ACK     8u
 #define GLINK_CMD_TX_DATA               9u
 #define GLINK_CMD_TX_DATA_CONT          10u
+#define GLINK_CMD_CLOSE_ACK             11u
+#define GLINK_CMD_RX_DONE_W_REUSE       14u
+#define GLINK_MAX_REMOTE_INTENTS        32u
 
 // PIL ELF constants
 #define PIL_MAX_SEGMENTS                32u
@@ -160,6 +163,11 @@ extern "C" {
 #define APR_SVC_ADSP_ASM                0x07u
 #define APR_SVC_ADSP_ADM                0x08u
 
+// AVCS / Q6Core opcodes (APR_SVC_ADSP_CORE) & universal APR basic response
+#define AVCS_CMD_GET_FWK_VERSION        0x0001292Cu
+#define AVCS_CMDRSP_GET_FWK_VERSION     0x0001292Du
+#define APR_BASIC_RSP_RESULT            0x000110E8u
+
 // Q6AFE Tertiary TDM Port IDs (from fdt-live.dts qcom,msm-dai-tdm-tert-rx/tx)
 #define AFE_PORT_ID_TERTIARY_TDM_RX_0   0x9020u
 #define AFE_PORT_ID_TERTIARY_TDM_TX_0   0x9021u
@@ -173,11 +181,15 @@ extern "C" {
 #define AFE_PORT_CMD_DEVICE_START       0x000100E5u
 #define AFE_PORT_CMD_DEVICE_STOP        0x000100E6u
 #define AFE_PORT_CMD_SET_PARAM_V2       0x000100EFu
-#define AFE_MODULE_AUDIO_DEV_INTERFACE  0x00010200u
+#define AFE_SVC_CMD_SET_PARAM           0x000100F3u
+#define AFE_MODULE_AUDIO_DEV_INTERFACE  0x0001020Cu
+#define AFE_MODULE_TDM                  0x0001028Au
 #define AFE_MODULE_CLOCK_SET            0x0001028Fu
 #define AFE_PARAM_ID_CLOCK_SET          0x00010290u
+#define AFE_PARAM_ID_PORT_SLOT_MAPPING_CONFIG 0x00010297u
 #define AFE_PARAM_ID_TDM_CONFIG         0x0001029Du
-#define AFE_PARAM_ID_CDC_DMA_CONFIG     0x0001029Fu
+#define AFE_PARAM_ID_CDC_DMA_CONFIG     0x000102B8u
+#define AFE_API_VERSION_SLOT_MAPPING_CONFIG 0x1u
 #define AFE_API_VERSION_TDM_CONFIG      0x1u
 #define AFE_API_VERSION_CDC_DMA_CONFIG  0x1u
 #define Q6AFE_LPASS_CLK_ID_TER_TDM_IBIT 0x00000204u
@@ -200,7 +212,7 @@ extern "C" {
 #define ASM_SESSION_CMD_RUN_V2          0x00010DAAu
 #define ASM_DATA_CMD_WRITE_V2           0x00010DABu
 #define ASM_DATA_CMD_READ_V2            0x00010DACu
-#define ASM_DATA_EVENT_READ_DONE_V2     0x00010DADu
+#define ASM_DATA_EVENT_READ_DONE_V2     0x00010D9Au
 #define ASM_STREAM_CMD_OPEN_WRITE_V3    0x00010DB3u
 #define ASM_STREAM_CMD_OPEN_READ_V3     0x00010DB4u
 #define ASM_BASIC_RSP_RESULT            0x000110E8u
@@ -282,9 +294,19 @@ struct glink_smem_ring {
     uint32_t local_intent_id;
     uint32_t remote_intent_id;
     uint32_t remote_intent_size;
+    uint32_t remote_iids[GLINK_MAX_REMOTE_INTENTS];
+    uint32_t remote_isizes[GLINK_MAX_REMOTE_INTENTS];
+    uint8_t remote_iid_head;
+    uint8_t remote_iid_tail;
     uint8_t version_acked;
     uint8_t channel_open;
     uint8_t remote_intent_ready;
+    uint8_t q6core_ready;
+    uint32_t rx_done_reuse_cnt;
+    uint32_t rx_tx_data_cnt;
+    uint32_t rx_tx_data_other_cnt;
+    uint32_t rx_proto_err_cnt;
+    uint32_t apr_decode_err_cnt;
     char target_chan[32];
     void (*poll_delay_us)(void *ctx, uint32_t us);
     void *poll_delay_ctx;
@@ -359,12 +381,16 @@ struct sm8250_lpass_audio {
     uint16_t asm_session_id;
     uint16_t asm_stream_id;
     uint16_t adm_copp_id;
+    uint16_t active_channels;
     uint32_t mem_map_handle;
     uint32_t frames_submitted;
     uint32_t frames_completed;
     uint32_t last_rsp_status;
+    uint32_t last_rx_opcode;
     uint32_t apr_tx_count;
     uint32_t apr_rx_count;
+    uint32_t apr_decode_err_cnt;
+    uint8_t q6core_ready;
     uint8_t *pcm_dma_va;
     uint64_t pcm_dma_phys;
     uint32_t pcm_dma_size;
@@ -462,6 +488,7 @@ int glink_smem_send_open(struct glink_smem_ring *ring, uint32_t local_cid,
                          const char *chan_name);
 int glink_smem_send_rx_intent(struct glink_smem_ring *ring, uint32_t intent_id,
                               uint32_t size);
+int glink_smem_send_rx_intent_req(struct glink_smem_ring *ring, uint32_t size);
 int glink_smem_send_rx_done(struct glink_smem_ring *ring, uint32_t local_cid,
                             uint32_t intent_id);
 int glink_smem_send_tx_data(struct glink_smem_ring *ring, const uint8_t *apr_pkt,
@@ -485,12 +512,16 @@ int apr_encode_packet(uint8_t *out, size_t cap, const struct apr_pkt_hdr *hdr,
                       const void *payload, size_t payload_len, size_t *out_len);
 int apr_decode_header(const uint8_t *pkt, size_t len, struct apr_pkt_hdr *out_hdr);
 
-// Q6AFE / Q6ADM / Q6ASM payload builders
+// Q6Core / Q6AFE / Q6ADM / Q6ASM payload builders
+int q6core_build_get_fwk_version(uint8_t *out, size_t cap, uint32_t token,
+                                 size_t *out_len);
 int q6afe_build_clock_set(uint8_t *out, size_t cap, uint32_t token,
                           uint16_t port_id, uint32_t clk_id,
                           uint32_t freq_hz, uint32_t enable, size_t *out_len);
 int q6afe_build_tdm_set_param(uint8_t *out, size_t cap, uint32_t token,
                               const struct q6afe_tdm_cfg *cfg, size_t *out_len);
+int q6afe_build_tdm_slot_mapping(uint8_t *out, size_t cap, uint32_t token,
+                                 const struct q6afe_tdm_cfg *cfg, size_t *out_len);
 int q6afe_build_cdc_dma_set_param(uint8_t *out, size_t cap, uint32_t token,
                                   uint16_t port_id, uint32_t sample_rate,
                                   uint16_t channels, uint16_t bit_width,
@@ -546,6 +577,7 @@ int q6asm_build_close(uint8_t *out, size_t cap, uint32_t token,
 void sm8250_lpass_audio_init(struct sm8250_lpass_audio *ctx,
                              const struct sm8250_lpass_transport_ops *ops);
 int sm8250_lpass_audio_bringup(struct sm8250_lpass_audio *ctx);
+int sm8250_lpass_audio_probe_q6core(struct sm8250_lpass_audio *ctx);
 int sm8250_lpass_audio_start_tdm(struct sm8250_lpass_audio *ctx,
                                  const struct q6afe_tdm_cfg *cfg);
 int sm8250_lpass_audio_map_pcm_buffer(struct sm8250_lpass_audio *ctx,

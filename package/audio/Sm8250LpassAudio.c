@@ -94,11 +94,12 @@ int sm8250_tlmm_config_tert_tdm(volatile uint32_t *tlmm_west_base, int active)
 {
     if (!tlmm_west_base) return LPASS_ERR_PARAM;
     if (active) {
-        // From fdt-live.dts tert_tdm: func=1 (mi2s2_*), drv=8mA (3), bias-disable (0)
+        // From fdt-live.dts tert_tdm & Linux pinctrl-sm8250.c:1271:
+        // GPIO 133/134/135 = func 1 (mi2s2_sck/data0/ws), GPIO 137 = func 3 (mi2s2_data1)
         sm8250_tlmm_config_pin(tlmm_west_base, ENUMA_TERT_TDM_GPIO_SCK,  1u, 0u, 3u, 1, 1);
         sm8250_tlmm_config_pin(tlmm_west_base, ENUMA_TERT_TDM_GPIO_WS,   1u, 0u, 3u, 1, 1);
         sm8250_tlmm_config_pin(tlmm_west_base, ENUMA_TERT_TDM_GPIO_DIN,  1u, 0u, 3u, 0, 0);
-        sm8250_tlmm_config_pin(tlmm_west_base, ENUMA_TERT_TDM_GPIO_DOUT, 1u, 0u, 3u, 0, 0);
+        sm8250_tlmm_config_pin(tlmm_west_base, ENUMA_TERT_TDM_GPIO_DOUT, 3u, 0u, 3u, 0, 0);
     } else {
         // Sleep state: func=0 (gpio), drv=2mA (0), pull-down (1)
         sm8250_tlmm_config_pin(tlmm_west_base, ENUMA_TERT_TDM_GPIO_SCK,  0u, 1u, 0u, 0, 0);
@@ -126,7 +127,8 @@ int sm8250_tlmm_config_tert_tdm_tiles(volatile uint32_t *west,
         if (!t) t = west ? west : (south ? south : north);
         if (active) {
             int is_clk_ws = (i < 2u) ? 1 : 0;
-            sm8250_tlmm_config_pin(t, pins[i], 1u, 0u, 3u, is_clk_ws, is_clk_ws);
+            uint32_t func = (pins[i] == ENUMA_TERT_TDM_GPIO_DOUT) ? 3u : 1u;
+            sm8250_tlmm_config_pin(t, pins[i], func, 0u, 3u, is_clk_ws, is_clk_ws);
         } else {
             sm8250_tlmm_config_pin(t, pins[i], 0u, 1u, 0u, 0, 0);
         }
@@ -918,6 +920,63 @@ int glink_smem_send_open(struct glink_smem_ring *ring, uint32_t local_cid,
                           (uint32_t)nlen, (const uint8_t *)chan_name, (uint32_t)nlen);
 }
 
+static void glink_push_remote_intent(struct glink_smem_ring *ring,
+                                     uint32_t iid, uint32_t sz)
+{
+    if (!ring || iid == 0u) return;
+    uint8_t next_head = (uint8_t)((ring->remote_iid_head + 1u) & (GLINK_MAX_REMOTE_INTENTS - 1u));
+    if (next_head != ring->remote_iid_tail) {
+        ring->remote_iids[ring->remote_iid_head] = iid;
+        ring->remote_isizes[ring->remote_iid_head] = sz;
+        ring->remote_iid_head = next_head;
+    }
+    if (sz > 0u) {
+        ring->remote_intent_size = sz;
+    }
+    ring->remote_intent_ready = (ring->remote_iid_head != ring->remote_iid_tail) ? 1u : 0u;
+    if (ring->remote_intent_ready) {
+        ring->remote_intent_id = ring->remote_iids[ring->remote_iid_tail];
+    }
+}
+
+static int glink_pop_remote_intent(struct glink_smem_ring *ring,
+                                   uint32_t min_sz, uint32_t *out_iid)
+{
+    if (!ring || !out_iid) return 0;
+    uint8_t idx = ring->remote_iid_tail;
+    while (idx != ring->remote_iid_head) {
+        if (ring->remote_isizes[idx] >= min_sz) {
+            *out_iid = ring->remote_iids[idx];
+            if (idx == ring->remote_iid_tail) {
+                ring->remote_iid_tail =
+                    (uint8_t)((ring->remote_iid_tail + 1u) & (GLINK_MAX_REMOTE_INTENTS - 1u));
+            } else {
+                uint8_t cur = idx;
+                for (;;) {
+                    uint8_t nxt = (uint8_t)((cur + 1u) & (GLINK_MAX_REMOTE_INTENTS - 1u));
+                    if (nxt == ring->remote_iid_head) {
+                        ring->remote_iid_head = cur;
+                        break;
+                    }
+                    ring->remote_iids[cur] = ring->remote_iids[nxt];
+                    ring->remote_isizes[cur] = ring->remote_isizes[nxt];
+                    cur = nxt;
+                }
+            }
+            ring->remote_intent_ready = (ring->remote_iid_head != ring->remote_iid_tail) ? 1u : 0u;
+            if (ring->remote_intent_ready) {
+                ring->remote_intent_id = ring->remote_iids[ring->remote_iid_tail];
+                ring->remote_intent_size = ring->remote_isizes[ring->remote_iid_tail];
+            } else {
+                ring->remote_intent_id = 0u;
+            }
+            return 1;
+        }
+        idx = (uint8_t)((idx + 1u) & (GLINK_MAX_REMOTE_INTENTS - 1u));
+    }
+    return 0;
+}
+
 int glink_smem_send_rx_intent(struct glink_smem_ring *ring, uint32_t intent_id,
                               uint32_t size)
 {
@@ -928,6 +987,13 @@ int glink_smem_send_rx_intent(struct glink_smem_ring *ring, uint32_t intent_id,
     ring->local_intent_id = intent_id;
     return glink_push_cmd(ring, GLINK_CMD_RX_INTENT, (uint16_t)ring->local_cid,
                           1u, payload, sizeof(payload));
+}
+
+int glink_smem_send_rx_intent_req(struct glink_smem_ring *ring, uint32_t size)
+{
+    if (!ring || size == 0u) return LPASS_ERR_PARAM;
+    return glink_push_cmd(ring, GLINK_CMD_RX_INTENT_REQ, (uint16_t)ring->local_cid,
+                          size, NULL, 0u);
 }
 
 int glink_smem_send_rx_done(struct glink_smem_ring *ring, uint32_t local_cid,
@@ -963,10 +1029,22 @@ int glink_smem_send_tx_data(struct glink_smem_ring *ring, const uint8_t *apr_pkt
         return LPASS_ERR_NOMEM;
     }
 
+    uint32_t riid = 0u;
+    if (!glink_pop_remote_intent(ring, (uint32_t)len, &riid)) {
+        if (ring->remote_iid_head == ring->remote_iid_tail &&
+            ring->remote_intent_ready && ring->remote_intent_id != 0u) {
+            riid = ring->remote_intent_id;
+            ring->remote_intent_id = 0u;
+            ring->remote_intent_ready = 0u;
+        } else {
+            return LPASS_ERR_STATE;
+        }
+    }
+
     uint8_t hdr[GLINK_HDR_SIZE];
     put_le16(&hdr[0], GLINK_CMD_TX_DATA);
     put_le16(&hdr[2], (uint16_t)ring->local_cid);
-    put_le32(&hdr[4], ring->remote_intent_id);
+    put_le32(&hdr[4], riid);
 
     ring_copy_in(ring->tx_fifo, ring->tx_size, &tx_head, hdr, GLINK_HDR_SIZE);
     ring_copy_in(ring->tx_fifo, ring->tx_size, &tx_head, meta, sizeof(meta));
@@ -988,6 +1066,7 @@ int glink_smem_poll_rx(struct glink_smem_ring *ring, uint8_t *out_apr,
     uint32_t rx_head = rd_ptr(ring->rx_head_ptr);
     uint32_t rx_tail = rd_ptr(ring->rx_tail_ptr);
     if (rx_head >= ring->rx_size || rx_tail >= ring->rx_size) {
+        ring->rx_proto_err_cnt++;
         return LPASS_ERR_PROTO;
     }
     if (ring_used(rx_head, rx_tail, ring->rx_size) < GLINK_HDR_SIZE) {
@@ -1015,6 +1094,7 @@ int glink_smem_poll_rx(struct glink_smem_ring *ring, uint8_t *out_apr,
     if (cmd == GLINK_CMD_OPEN) {
         uint32_t skip = align8_u32(param2);
         if (ring_used(rx_head, rx_tail, ring->rx_size) < skip) {
+            ring->rx_proto_err_cnt++;
             return LPASS_ERR_PROTO;
         }
         char cname[32];
@@ -1033,71 +1113,108 @@ int glink_smem_poll_rx(struct glink_smem_ring *ring, uint8_t *out_apr,
         }
         return LPASS_OK;
     }
+    if (cmd == GLINK_CMD_CLOSE) {
+        wr_ptr(ring->rx_tail_ptr, rx_tail);
+        (void)glink_push_cmd(ring, GLINK_CMD_CLOSE_ACK, param1, 0u, NULL, 0u);
+        return LPASS_OK;
+    }
     if (cmd == GLINK_CMD_OPEN_ACK) {
         if (ring->local_cid == 0u || param1 == ring->local_cid) {
-            if (ring->remote_cid == 0u) ring->remote_cid = param1;
             ring->channel_open = 1u;
         }
         wr_ptr(ring->rx_tail_ptr, rx_tail);
         return LPASS_OK;
     }
     if (cmd == GLINK_CMD_RX_INTENT) {
-        uint32_t cnt = (param2 > 0u) ? param2 : 1u;
+        uint32_t cnt = param2;
         if (cnt > (ring->rx_size / 8u) || ring_used(rx_head, rx_tail, ring->rx_size) < cnt * 8u) {
+            ring->rx_proto_err_cnt++;
             return LPASS_ERR_PROTO;
         }
-        uint8_t meta[8];
-        ring_copy_out(ring->rx_fifo, ring->rx_size, &rx_tail, meta, sizeof(meta));
-        if (cnt > 1u) {
-            ring_copy_out(ring->rx_fifo, ring->rx_size, &rx_tail, NULL, (cnt - 1u) * 8u);
-        }
-        if (ring->remote_cid == 0u || param1 == ring->remote_cid) {
-            ring->remote_intent_size = get_le32(&meta[0]);
-            ring->remote_intent_id = get_le32(&meta[4]);
-            ring->remote_intent_ready = 1u;
+        int match = (ring->remote_cid != 0u && param1 == ring->remote_cid);
+        for (uint32_t i = 0u; i < cnt; ++i) {
+            uint8_t meta[8];
+            ring_copy_out(ring->rx_fifo, ring->rx_size, &rx_tail, meta, sizeof(meta));
+            if (match) {
+                uint32_t rsz = get_le32(&meta[0]);
+                uint32_t riid = get_le32(&meta[4]);
+                glink_push_remote_intent(ring, riid, rsz);
+            }
         }
         wr_ptr(ring->rx_tail_ptr, rx_tail);
+        return LPASS_OK;
+    }
+    if (cmd == GLINK_CMD_RX_DONE_W_REUSE) {
+        wr_ptr(ring->rx_tail_ptr, rx_tail);
+        if (ring->remote_cid != 0u && param1 == ring->remote_cid) {
+            uint32_t rsz = ring->remote_intent_size ? ring->remote_intent_size : 1024u;
+            glink_push_remote_intent(ring, param2, rsz);
+        }
         return LPASS_OK;
     }
     if (cmd == GLINK_CMD_RX_INTENT_REQ) {
         wr_ptr(ring->rx_tail_ptr, rx_tail);
-        (void)glink_push_cmd(ring, GLINK_CMD_RX_INTENT_REQ_ACK,
-                             (uint16_t)((ring->local_cid != 0u) ? ring->local_cid : 1u),
-                             1u, NULL, 0u);
-        uint32_t req_sz = (param2 >= 64u && param2 <= 4096u) ? param2 : 1024u;
-        uint32_t next_id = ring->local_intent_id + 1u;
-        if (next_id == 0u) next_id = 1u;
-        (void)glink_smem_send_rx_intent(ring, next_id, req_sz);
+        if (ring->remote_cid != 0u && param1 == ring->remote_cid) {
+            uint32_t req_sz = (param2 >= 64u && param2 <= 4096u) ? param2 : 1024u;
+            uint32_t next_id = ring->local_intent_id + 1u;
+            if (next_id == 0u) next_id = 1u;
+            (void)glink_smem_send_rx_intent(ring, next_id, req_sz);
+            (void)glink_push_cmd(ring, GLINK_CMD_RX_INTENT_REQ_ACK, param1, 1u, NULL, 0u);
+        } else {
+            (void)glink_push_cmd(ring, GLINK_CMD_RX_INTENT_REQ_ACK, param1, 0u, NULL, 0u);
+        }
         return LPASS_OK;
     }
     if (cmd == GLINK_CMD_TX_DATA || cmd == GLINK_CMD_TX_DATA_CONT) {
         if (ring_used(rx_head, rx_tail, ring->rx_size) < 8u) {
+            ring->rx_proto_err_cnt++;
             return LPASS_ERR_PROTO;
         }
         uint8_t meta[8];
         ring_copy_out(ring->rx_fifo, ring->rx_size, &rx_tail, meta, sizeof(meta));
         uint32_t chunk_size = get_le32(&meta[0]);
         uint32_t left_size = get_le32(&meta[4]);
+        if (chunk_size > ring->rx_size) {
+            ring->rx_proto_err_cnt++;
+            return LPASS_ERR_PROTO;
+        }
         uint32_t total = GLINK_HDR_SIZE + 8u + chunk_size;
         uint32_t aligned = align8_u32(total);
         uint32_t rem = aligned - (GLINK_HDR_SIZE + 8u);
-        if (chunk_size == 0u || chunk_size > cap || !out_apr ||
-            ring_used(rx_head, rx_tail, ring->rx_size) < rem) {
+        if (ring_used(rx_head, rx_tail, ring->rx_size) < rem) {
+            ring->rx_proto_err_cnt++;
             return LPASS_ERR_PROTO;
         }
-        ring_copy_out(ring->rx_fifo, ring->rx_size, &rx_tail, out_apr, chunk_size);
-        uint32_t pad = aligned - total;
-        if (pad > 0u) {
-            ring_copy_out(ring->rx_fifo, ring->rx_size, &rx_tail, NULL, pad);
+        int is_our_chan = (ring->remote_cid != 0u && param1 == ring->remote_cid);
+        if (is_our_chan) {
+            ring->rx_tx_data_cnt++;
+        } else {
+            ring->rx_tx_data_other_cnt++;
         }
-        wr_ptr(ring->rx_tail_ptr, rx_tail);
-        if (left_size == 0u && ring->local_cid != 0u) {
-            (void)glink_smem_send_rx_done(ring, ring->local_cid, param2);
-            uint32_t next_id = ring->local_intent_id + 1u;
-            if (next_id == 0u) next_id = 1u;
-            (void)glink_smem_send_rx_intent(ring, next_id, 1024u);
+        int want_copy = (is_our_chan && chunk_size > 0u && chunk_size <= cap && out_apr != NULL);
+        if (want_copy) {
+            ring_copy_out(ring->rx_fifo, ring->rx_size, &rx_tail, out_apr, chunk_size);
+            uint32_t pad = aligned - total;
+            if (pad > 0u) {
+                ring_copy_out(ring->rx_fifo, ring->rx_size, &rx_tail, NULL, pad);
+            }
+            wr_ptr(ring->rx_tail_ptr, rx_tail);
+            *out_apr_len = chunk_size;
+        } else {
+            if (rem > 0u) {
+                ring_copy_out(ring->rx_fifo, ring->rx_size, &rx_tail, NULL, rem);
+            }
+            wr_ptr(ring->rx_tail_ptr, rx_tail);
+            *out_apr_len = 0u;
         }
-        *out_apr_len = chunk_size;
+        // Always recycle local RX intent for our channel when left_size == 0 even if oversized,
+        // so ADSP never runs out of RX intents.
+        if (is_our_chan && left_size == 0u && ring->local_cid != 0u) {
+            if (glink_push_cmd(ring, GLINK_CMD_RX_DONE_W_REUSE,
+                               (uint16_t)ring->local_cid, param2, NULL, 0u) == LPASS_OK) {
+                ring->rx_done_reuse_cnt++;
+            }
+        }
         return LPASS_OK;
     }
     wr_ptr(ring->rx_tail_ptr, rx_tail);
@@ -1120,7 +1237,7 @@ int glink_smem_handshake(struct glink_smem_ring *ring, uint32_t local_cid,
     if (rc != LPASS_OK) return rc;
     if (ring_doorbell) ring_doorbell(doorbell_ctx);
 
-    uint8_t tmp[64];
+    uint8_t tmp[512];
     size_t tmp_len = 0;
     uint16_t cmd = 0;
     for (unsigned i = 0; i < max_polls && !ring->version_acked; ++i) {
@@ -1136,14 +1253,29 @@ int glink_smem_handshake(struct glink_smem_ring *ring, uint32_t local_cid,
 
     rc = glink_smem_send_open(ring, local_cid, chan_name);
     if (rc != LPASS_OK) return rc;
-    rc = glink_smem_send_rx_intent(ring, 1u, 4096u);
-    if (rc != LPASS_OK) return rc;
     if (ring_doorbell) ring_doorbell(doorbell_ctx);
 
-    for (unsigned i = 0; i < max_polls && (!ring->channel_open || !ring->remote_intent_ready); ++i) {
+    int local_intents_queued = 0;
+    for (unsigned i = 0; i < max_polls; ++i) {
+        // Strictly gate local RX intents on channel_open && remote_cid != 0 so ADSP has
+        // already sent GLINK_CMD_OPEN("apr_audio_svc") and received our OPEN_ACK(remote_cid).
+        if (ring->channel_open && ring->remote_cid != 0u && !local_intents_queued) {
+            for (uint32_t id = 1u; id <= 8u; ++id) {
+                (void)glink_smem_send_rx_intent(ring, id, 1024u);
+            }
+            local_intents_queued = 1;
+            if (ring_doorbell) ring_doorbell(doorbell_ctx);
+        }
+        if (ring->version_acked && ring->channel_open &&
+            ring->remote_cid != 0u && ring->remote_intent_ready &&
+            local_intents_queued) {
+            break;
+        }
         int prc = glink_smem_poll_rx(ring, tmp, sizeof(tmp), &tmp_len, &cmd);
         if (prc == LPASS_OK) {
-            if ((cmd == GLINK_CMD_OPEN || cmd == GLINK_CMD_RX_INTENT_REQ) && ring_doorbell) {
+            if ((cmd == GLINK_CMD_OPEN || cmd == GLINK_CMD_RX_INTENT_REQ ||
+                 cmd == GLINK_CMD_CLOSE || cmd == GLINK_CMD_TX_DATA ||
+                 cmd == GLINK_CMD_TX_DATA_CONT) && ring_doorbell) {
                 ring_doorbell(doorbell_ctx);
             }
             continue;
@@ -1151,7 +1283,16 @@ int glink_smem_handshake(struct glink_smem_ring *ring, uint32_t local_cid,
         if (i > 0u && (i % 40u) == 0u && ring_doorbell) ring_doorbell(doorbell_ctx);
         if (ring->poll_delay_us) ring->poll_delay_us(ring->poll_delay_ctx, 5000u);
     }
-    return (ring->channel_open && ring->remote_intent_ready) ? LPASS_OK : LPASS_ERR_STATE;
+    if (ring->channel_open && ring->remote_cid != 0u && !local_intents_queued) {
+        for (uint32_t id = 1u; id <= 8u; ++id) {
+            (void)glink_smem_send_rx_intent(ring, id, 1024u);
+        }
+        if (ring_doorbell) ring_doorbell(doorbell_ctx);
+    }
+    return (ring->version_acked && ring->channel_open &&
+            ring->remote_cid != 0u && ring->remote_intent_ready)
+               ? LPASS_OK
+               : LPASS_ERR_STATE;
 }
 
 // ---------------------------------------------------------------------------
@@ -1374,7 +1515,8 @@ int apr_decode_header(const uint8_t *pkt, size_t len, struct apr_pkt_hdr *out_hd
     uint16_t hdr_field = get_le16(&pkt[0]);
     uint16_t pkt_size = get_le16(&pkt[2]);
     uint16_t hdr_words = (hdr_field >> 4) & 0x0Fu;
-    if ((hdr_field & 0x0Fu) != APR_PKT_VER || hdr_words < APR_HDR_LEN_WORDS) {
+    // Matches mainline Linux drivers/soc/qcom/apr.c:204 (`ver > APR_PKT_VER + 1`).
+    if ((hdr_field & 0x0Fu) > (APR_PKT_VER + 1u) || hdr_words < APR_HDR_LEN_WORDS) {
         return LPASS_ERR_PROTO;
     }
     if (pkt_size < APR_HDR_SIZE || (size_t)pkt_size > len) {
@@ -1412,25 +1554,70 @@ static struct apr_pkt_hdr make_adsp_hdr(uint8_t dest_svc, uint16_t dest_port,
     return h;
 }
 
+int q6core_build_get_fwk_version(uint8_t *out, size_t cap, uint32_t token,
+                                 size_t *out_len)
+{
+    if (!out || !out_len) return LPASS_ERR_PARAM;
+    struct apr_pkt_hdr hdr = make_adsp_hdr(APR_SVC_ADSP_CORE, 0u, 0u,
+                                           token, AVCS_CMD_GET_FWK_VERSION);
+    return apr_encode_packet(out, cap, &hdr, NULL, 0u, out_len);
+}
+
 int q6afe_build_clock_set(uint8_t *out, size_t cap, uint32_t token,
                           uint16_t port_id, uint32_t clk_id,
                           uint32_t freq_hz, uint32_t enable, size_t *out_len)
 {
+    (void)port_id;
     if (!out || !out_len) return LPASS_ERR_PARAM;
-    // afe_port_cmd_set_param_v2 (16B) + afe_port_param_data_v2 (12B) + afe_clk_set (24B) = 52B
-    uint8_t payload[52];
+    // afe_svc_cmd_set_param (16B) + afe_port_param_data_v2 (12B) + afe_clk_set (20B) = 48B
+    // Matches Linux 6.18.54 sound/soc/qcom/qdsp6/q6afe.c:616-623, 1073-1117.
+    uint8_t payload[48];
     memset(payload, 0, sizeof(payload));
-    put_le16(&payload[0], port_id);
-    put_le16(&payload[2], 36u); // payload_size (u16 at [2..3]) = 12 + 24
+    put_le32(&payload[0], 12u + 20u); // payload_size (u32 at [0..3]) = 32
     put_le32(&payload[16], AFE_MODULE_CLOCK_SET);
     put_le32(&payload[20], AFE_PARAM_ID_CLOCK_SET);
-    put_le16(&payload[24], 24u); // param_size
+    put_le16(&payload[24], 20u); // param_size = sizeof(struct afe_clk_set)
     put_le32(&payload[28], 1u);  // clk_set_minor_version = 1
     put_le32(&payload[32], clk_id);
     put_le32(&payload[36], freq_hz);
-    put_le32(&payload[40], Q6AFE_LPASS_CLK_ATTR_COUPLE_NO);
-    put_le32(&payload[44], 0u);  // clk_root = 0 (default)
-    put_le32(&payload[48], enable ? 1u : 0u);
+    put_le16(&payload[40], Q6AFE_LPASS_CLK_ATTR_COUPLE_NO);
+    put_le16(&payload[42], 0u);  // clk_root = 0 (default)
+    put_le32(&payload[44], enable ? 1u : 0u);
+
+    struct apr_pkt_hdr hdr = make_adsp_hdr(APR_SVC_ADSP_AFE, 0u, 0u,
+                                           token, AFE_SVC_CMD_SET_PARAM);
+    return apr_encode_packet(out, cap, &hdr, payload, sizeof(payload), out_len);
+}
+
+int q6afe_build_tdm_slot_mapping(uint8_t *out, size_t cap, uint32_t token,
+                                 const struct q6afe_tdm_cfg *cfg, size_t *out_len)
+{
+    if (!out || !out_len || !cfg) return LPASS_ERR_PARAM;
+    if (cfg->num_channels == 0u || cfg->num_channels > 8u || cfg->slot_width == 0u) {
+        return LPASS_ERR_PARAM;
+    }
+
+    // afe_port_cmd_set_param_v2 (16B) + afe_port_param_data_v2 (12B) +
+    // afe_param_id_slot_mapping_cfg (28B) = 56B (Linux q6afe.c:625-631, 1372-1382).
+    uint8_t payload[56];
+    memset(payload, 0, sizeof(payload));
+    put_le16(&payload[0], cfg->port_id);
+    put_le16(&payload[2], 12u + 28u); // payload_size = 40
+
+    put_le32(&payload[16], AFE_MODULE_TDM);
+    put_le32(&payload[20], AFE_PARAM_ID_PORT_SLOT_MAPPING_CONFIG);
+    put_le16(&payload[24], 28u); // param_size = sizeof(afe_param_id_slot_mapping_cfg)
+
+    put_le32(&payload[28], AFE_API_VERSION_SLOT_MAPPING_CONFIG); // minor_version = 1
+    put_le16(&payload[32], cfg->num_channels);
+    put_le16(&payload[34], cfg->bit_width);
+    put_le32(&payload[36], 0u); // data_align_type = 0
+
+    uint16_t slot_bytes = (cfg->slot_width >= 8u) ? (uint16_t)(cfg->slot_width / 8u) : 4u;
+    for (uint16_t i = 0u; i < 8u; ++i) {
+        uint16_t off = (i < cfg->num_channels) ? (uint16_t)(i * slot_bytes) : 0xFFFFu;
+        put_le16(&payload[40u + i * 2u], off);
+    }
 
     struct apr_pkt_hdr hdr = make_adsp_hdr(APR_SVC_ADSP_AFE, 0u, 0u,
                                            token, AFE_PORT_CMD_SET_PARAM_V2);
@@ -1496,12 +1683,14 @@ int q6afe_build_cdc_dma_set_param(uint8_t *out, size_t cap, uint32_t token,
     put_le32(&payload[20], AFE_PARAM_ID_CDC_DMA_CONFIG);
     put_le16(&payload[24], 16u); // param_size
 
-    put_le16(&payload[28], AFE_API_VERSION_CDC_DMA_CONFIG);
-    put_le16(&payload[30], bit_width);
+    // struct afe_param_id_cdc_dma_cfg (16B): u32 ver, u32 sr, u16 bitw, u16 fmt, u16 ch, u16 mask
+    // Matches Linux 6.18.54 sound/soc/qcom/qdsp6/q6afe.c:514-521.
+    put_le32(&payload[28], AFE_API_VERSION_CDC_DMA_CONFIG);
     put_le32(&payload[32], sample_rate);
-    put_le16(&payload[36], channels);
+    put_le16(&payload[36], bit_width);
     put_le16(&payload[38], AFE_TDM_DATA_FORMAT_LINEAR);
-    put_le32(&payload[40], active_ch_mask);
+    put_le16(&payload[40], channels);
+    put_le16(&payload[42], (uint16_t)(active_ch_mask & 0xFFFFu));
 
     struct apr_pkt_hdr hdr = make_adsp_hdr(APR_SVC_ADSP_AFE, 0u, 0u,
                                            token, AFE_PORT_CMD_SET_PARAM_V2);
@@ -1518,6 +1707,42 @@ int q6afe_build_port_cmd(uint8_t *out, size_t cap, uint32_t token,
     return apr_encode_packet(out, cap, &hdr, payload, sizeof(payload), out_len);
 }
 
+static void q6dsp_fill_channel_map(uint8_t ch_map[8], uint16_t channels)
+{
+    // Matches Linux 6.18.54 sound/soc/qcom/qdsp6/q6dsp-common.c:49-58
+    memset(ch_map, 0, 8u);
+    switch (channels) {
+    case 1u:
+        ch_map[0] = 3u; // PCM_CHANNEL_FC
+        break;
+    case 2u:
+        ch_map[0] = 1u; ch_map[1] = 2u; // FL, FR
+        break;
+    case 3u:
+        ch_map[0] = 1u; ch_map[1] = 2u; ch_map[2] = 3u;
+        break;
+    case 4u:
+        ch_map[0] = 1u; ch_map[1] = 2u; ch_map[2] = 4u; ch_map[3] = 5u;
+        break;
+    case 5u:
+        ch_map[0] = 1u; ch_map[1] = 2u; ch_map[2] = 3u; ch_map[3] = 4u; ch_map[4] = 5u;
+        break;
+    case 6u:
+        ch_map[0] = 1u; ch_map[1] = 2u; ch_map[2] = 6u; ch_map[3] = 3u;
+        ch_map[4] = 4u; ch_map[5] = 5u;
+        break;
+    case 8u:
+        ch_map[0] = 1u; ch_map[1] = 2u; ch_map[2] = 6u; ch_map[3] = 3u;
+        ch_map[4] = 4u; ch_map[5] = 5u; ch_map[6] = 8u; ch_map[7] = 9u;
+        break;
+    default:
+        for (uint16_t i = 0u; i < channels && i < 8u; ++i) {
+            ch_map[i] = (uint8_t)(i + 1u);
+        }
+        break;
+    }
+}
+
 int q6adm_build_device_open_v5_mode(uint8_t *out, size_t cap, uint32_t token,
                                     uint16_t afe_port_id, uint16_t mode,
                                     uint16_t channels, uint32_t sample_rate,
@@ -1528,22 +1753,21 @@ int q6adm_build_device_open_v5_mode(uint8_t *out, size_t cap, uint32_t token,
         (bits_per_sample != 16u && bits_per_sample != 24u && bits_per_sample != 32u)) {
         return LPASS_ERR_PARAM;
     }
-    // adm_cmd_device_open_v5 (28B): flags(2), mode(2), ep1(2), ep2(2)=0xFFFF,
-    // topology_id(4)=0x00010314, num_ch(2), bit_width(2), sample_rate(4), ch_map[8].
+    // adm_cmd_device_open_v5 (28B): flags(2), mode(2), ep1(2), ep2(2)=0,
+    // topology_id(4)=0x00010312 (NULL_COPP_TOPOLOGY, matches Linux q6routing.c:393),
+    // num_ch(2), bit_width(2), sample_rate(4), ch_map[8].
     uint8_t payload[28];
     memset(payload, 0, sizeof(payload));
     put_le16(&payload[0], 0u);
     put_le16(&payload[2], mode);
     put_le16(&payload[4], afe_port_id);
-    put_le16(&payload[6], 0xFFFFu);
-    put_le32(&payload[8], 0x00010314u); // ADM_CMD_COPP_OPEN_TOPOLOGY_ID_DEFAULT_AUDIO_COPP
+    put_le16(&payload[6], 0u);
+    put_le32(&payload[8], 0x00010312u); // NULL_COPP_TOPOLOGY (Linux q6adm.h:8)
     put_le16(&payload[12], channels);
     put_le16(&payload[14], bits_per_sample);
     put_le32(&payload[16], sample_rate);
-    for (uint16_t i = 0; i < channels && i < 8u; ++i) {
-        payload[20u + i] = (uint8_t)(i + 1u);
-    }
-    struct apr_pkt_hdr hdr = make_adsp_hdr(APR_SVC_ADSP_ADM, 0xFFFFu, 0u,
+    q6dsp_fill_channel_map(&payload[20], channels);
+    struct apr_pkt_hdr hdr = make_adsp_hdr(APR_SVC_ADSP_ADM, afe_port_id, afe_port_id,
                                            token, ADM_CMD_DEVICE_OPEN_V5);
     return apr_encode_packet(out, cap, &hdr, payload, sizeof(payload), out_len);
 }
@@ -1575,7 +1799,7 @@ int q6adm_build_matrix_map_routings_v5_dir(uint8_t *out, size_t cap, uint32_t to
     put_le16(&payload[10], 1u); // num_copps
     put_le16(&payload[12], copp_id);
     put_le16(&payload[14], 0u);
-    struct apr_pkt_hdr hdr = make_adsp_hdr(APR_SVC_ADSP_ADM, 0xFFFFu, 0u,
+    struct apr_pkt_hdr hdr = make_adsp_hdr(APR_SVC_ADSP_ADM, 0u, 0u,
                                            token, ADM_CMD_MATRIX_MAP_ROUTINGS_V5);
     return apr_encode_packet(out, cap, &hdr, payload, sizeof(payload), out_len);
 }
@@ -1644,7 +1868,7 @@ int q6asm_build_open_write_v3(uint8_t *out, size_t cap, uint32_t token,
     uint8_t payload[16];
     memset(payload, 0, sizeof(payload));
     put_le16(&payload[6], bits_per_sample);
-    put_le32(&payload[8], 0x00010BE4u); // ASM_STREAM_POSTPROC_TOPO_ID_DEFAULT
+    put_le32(&payload[8], 0x00010C68u); // ASM_NULL_POPP_TOPOLOGY (Linux q6asm.c:30, 955)
     put_le32(&payload[12], ASM_MEDIA_FMT_MULTI_CHANNEL_PCM_V2);
 
     uint16_t port = make_asm_port(session_id, stream_id);
@@ -1688,17 +1912,15 @@ int q6asm_build_media_fmt_update_v2(uint8_t *out, size_t cap, uint32_t token,
         return LPASS_ERR_PARAM;
     }
     // asm_data_cmd_media_fmt_update_v2 (4B fmt_blk_size) +
-    // asm_multi_channel_pcm_fmt_blk_v2 (24B) = 28B
-    uint8_t payload[28];
+    // asm_multi_channel_pcm_fmt_blk_v2 body (20B) = 24B (matches Linux q6asm.c:1115).
+    uint8_t payload[24];
     memset(payload, 0, sizeof(payload));
-    put_le32(&payload[0], 24u); // fmt_blk_size
+    put_le32(&payload[0], 20u); // fmt_blk_size = sizeof(*fmt) - sizeof(fmt_blk)
     put_le16(&payload[4], channels);
     put_le16(&payload[6], bits_per_sample);
     put_le32(&payload[8], sample_rate);
     put_le16(&payload[12], 1u); // is_signed = 1
-    for (uint16_t i = 0; i < channels && i < 8u; ++i) {
-        payload[16u + i] = (uint8_t)(i + 1u);
-    }
+    q6dsp_fill_channel_map(&payload[16], channels);
     uint16_t port = make_asm_port(session_id, stream_id);
     struct apr_pkt_hdr hdr = make_adsp_hdr(APR_SVC_ADSP_ASM, port, port,
                                            token, ASM_DATA_CMD_MEDIA_FMT_UPDATE_V2);
@@ -1840,7 +2062,118 @@ int sm8250_lpass_audio_bringup(struct sm8250_lpass_audio *ctx)
     }
     ctx->state = LPASS_STATE_GLINK_OPEN;
     ctx->state = LPASS_STATE_APR_READY;
+
+    // Best-effort APR_SVC_ADSP_CORE readiness probe before Q6AFE/Q6ADM/Q6ASM commands.
+    (void)sm8250_lpass_audio_probe_q6core(ctx);
     return LPASS_OK;
+}
+
+int sm8250_lpass_audio_probe_q6core(struct sm8250_lpass_audio *ctx)
+{
+    if (!ctx) return LPASS_ERR_PARAM;
+    if (ctx->state < LPASS_STATE_APR_READY) return LPASS_ERR_STATE;
+    if (!ctx->ops || !ctx->ops->send_apr) return LPASS_ERR_STATE;
+
+    ctx->q6core_ready = 0u;
+    uint8_t pkt[64];
+    size_t len = 0u;
+    int rc = q6core_build_get_fwk_version(pkt, sizeof(pkt), ctx->next_token++, &len);
+    if (rc != LPASS_OK) return rc;
+    rc = send_apr_and_notify(ctx, pkt, len);
+    if (rc != LPASS_OK) return rc;
+
+    if (ctx->ops->recv_apr) {
+        uint8_t rx[512];
+        int got_rsp = 0;
+        int hard_err = 0;
+        for (unsigned wait = 0u; wait < 1000u && !got_rsp && !hard_err; ) {
+            int rrc = LPASS_ERR_NOENT;
+            for (unsigned drain = 0u; drain < 64u && !got_rsp; ++drain) {
+                size_t rx_len = 0u;
+                rrc = ctx->ops->recv_apr(ctx->ops->ctx, rx, sizeof(rx), &rx_len);
+                if (rrc == LPASS_OK) {
+                    if (rx_len == 0u) {
+                        continue;
+                    }
+                    struct apr_pkt_hdr rx_hdr;
+                    int dec_ok = (apr_decode_header(rx, rx_len, &rx_hdr) == LPASS_OK);
+                    int hrc = sm8250_lpass_audio_handle_apr_rx(ctx, rx, rx_len);
+                    if (dec_ok &&
+                        (rx_hdr.opcode == AVCS_CMDRSP_GET_FWK_VERSION ||
+                         (rx_hdr.opcode == APR_BASIC_RSP_RESULT && hrc == LPASS_OK))) {
+                        ctx->q6core_ready = 1u;
+                        got_rsp = 1;
+                    }
+                } else if (rrc == LPASS_ERR_NOENT) {
+                    break;
+                } else {
+                    hard_err = 1;
+                    break;
+                }
+            }
+            if (!got_rsp && !hard_err) {
+                wait++;
+                if (rrc == LPASS_ERR_NOENT && ctx->ops->delay_us) {
+                    ctx->ops->delay_us(ctx->ops->ctx, 500u);
+                }
+            }
+        }
+    }
+    return ctx->q6core_ready ? LPASS_OK : LPASS_ERR_STATE;
+}
+
+static int wait_for_apr_rsp(struct sm8250_lpass_audio *ctx,
+                            uint32_t expected_opcode,
+                            uint32_t expected_cmd_opcode)
+{
+    if (!ctx || !ctx->ops || !ctx->ops->recv_apr) {
+        return LPASS_OK;
+    }
+    uint8_t rx[512];
+    int hard_err = 0;
+    for (unsigned wait = 0u; wait < 1000u && !hard_err; ) {
+        int rrc = LPASS_ERR_NOENT;
+        for (unsigned drain = 0u; drain < 64u; ++drain) {
+            size_t rx_len = 0u;
+            rrc = ctx->ops->recv_apr(ctx->ops->ctx, rx, sizeof(rx), &rx_len);
+            if (rrc == LPASS_OK) {
+                if (rx_len == 0u) {
+                    // GLINK control frame drained without burning timeout budget.
+                    continue;
+                }
+                struct apr_pkt_hdr rx_hdr;
+                int dec_ok = (apr_decode_header(rx, rx_len, &rx_hdr) == LPASS_OK);
+                int hrc = sm8250_lpass_audio_handle_apr_rx(ctx, rx, rx_len);
+                if (dec_ok && rx_hdr.opcode == expected_opcode) {
+                    if (expected_opcode == APR_BASIC_RSP_RESULT && expected_cmd_opcode != 0u) {
+                        size_t hdr_bytes = (size_t)(((rx_hdr.hdr_field >> 4) & 0x0Fu) * 4u);
+                        if (hdr_bytes < APR_HDR_SIZE || hdr_bytes > (size_t)rx_hdr.pkt_size) {
+                            hdr_bytes = APR_HDR_SIZE;
+                        }
+                        if ((size_t)rx_hdr.pkt_size >= hdr_bytes + 8u) {
+                            uint32_t rsp_cmd = get_le32(rx + hdr_bytes);
+                            if (rsp_cmd != expected_cmd_opcode) {
+                                continue;
+                            }
+                        }
+                    }
+                    return hrc;
+                }
+            } else if (rrc == LPASS_ERR_NOENT) {
+                break;
+            } else {
+                hard_err = 1;
+                break;
+            }
+        }
+        if (!hard_err) {
+            wait++;
+            if (rrc == LPASS_ERR_NOENT && ctx->ops->delay_us) {
+                ctx->ops->delay_us(ctx->ops->ctx, 500u);
+            }
+        }
+    }
+    return LPASS_ERR_IO;
 }
 
 int sm8250_lpass_audio_start_tdm(struct sm8250_lpass_audio *ctx,
@@ -1858,16 +2191,29 @@ int sm8250_lpass_audio_start_tdm(struct sm8250_lpass_audio *ctx,
     if (rc != LPASS_OK) return rc;
     rc = send_apr_and_notify(ctx, pkt, len);
     if (rc != LPASS_OK) return rc;
+    rc = wait_for_apr_rsp(ctx, APR_BASIC_RSP_RESULT, AFE_SVC_CMD_SET_PARAM);
+    if (rc != LPASS_OK) return rc;
 
     rc = q6afe_build_tdm_set_param(pkt, sizeof(pkt), ctx->next_token++, cfg, &len);
     if (rc != LPASS_OK) return rc;
     rc = send_apr_and_notify(ctx, pkt, len);
+    if (rc != LPASS_OK) return rc;
+    rc = wait_for_apr_rsp(ctx, APR_BASIC_RSP_RESULT, AFE_PORT_CMD_SET_PARAM_V2);
+    if (rc != LPASS_OK) return rc;
+
+    rc = q6afe_build_tdm_slot_mapping(pkt, sizeof(pkt), ctx->next_token++, cfg, &len);
+    if (rc != LPASS_OK) return rc;
+    rc = send_apr_and_notify(ctx, pkt, len);
+    if (rc != LPASS_OK) return rc;
+    rc = wait_for_apr_rsp(ctx, APR_BASIC_RSP_RESULT, AFE_PORT_CMD_SET_PARAM_V2);
     if (rc != LPASS_OK) return rc;
 
     rc = q6afe_build_port_cmd(pkt, sizeof(pkt), ctx->next_token++,
                               cfg->port_id, AFE_PORT_CMD_DEVICE_START, &len);
     if (rc != LPASS_OK) return rc;
     rc = send_apr_and_notify(ctx, pkt, len);
+    if (rc != LPASS_OK) return rc;
+    rc = wait_for_apr_rsp(ctx, APR_BASIC_RSP_RESULT, AFE_PORT_CMD_DEVICE_START);
     if (rc != LPASS_OK) return rc;
 
     ctx->tdm = *cfg;
@@ -1887,7 +2233,14 @@ int sm8250_lpass_audio_map_pcm_buffer(struct sm8250_lpass_audio *ctx,
                                          ctx->asm_session_id, phys_addr,
                                          size_bytes, &len);
     if (rc != LPASS_OK) return rc;
-    return send_apr_and_notify(ctx, pkt, len);
+    rc = send_apr_and_notify(ctx, pkt, len);
+    if (rc != LPASS_OK) return rc;
+    rc = wait_for_apr_rsp(ctx, ASM_CMDRSP_SHARED_MEM_MAP_REGIONS, 0u);
+    if (rc != LPASS_OK) return rc;
+    if (ctx->ops && ctx->ops->recv_apr && ctx->mem_map_handle == 0u) {
+        return LPASS_ERR_IO;
+    }
+    return LPASS_OK;
 }
 
 int sm8250_lpass_audio_unmap_pcm_buffer(struct sm8250_lpass_audio *ctx)
@@ -1915,20 +2268,18 @@ int sm8250_lpass_audio_open_and_run_pcm(struct sm8250_lpass_audio *ctx,
 
     uint8_t pkt[128];
     size_t len = 0;
+    // Linux 6.18.54 Q6ASM/Q6ADM exact ordering:
+    // 1. OPEN_WRITE_V3 -> wait ack
     int rc = q6asm_build_open_write_v3(pkt, sizeof(pkt), ctx->next_token++,
                                        ctx->asm_session_id, ctx->asm_stream_id,
                                        sample_rate, channels, bits_per_sample, &len);
     if (rc != LPASS_OK) return rc;
     rc = send_apr_and_notify(ctx, pkt, len);
     if (rc != LPASS_OK) return rc;
-
-    rc = q6asm_build_media_fmt_update_v2(pkt, sizeof(pkt), ctx->next_token++,
-                                         ctx->asm_session_id, ctx->asm_stream_id,
-                                         sample_rate, channels, bits_per_sample, &len);
-    if (rc != LPASS_OK) return rc;
-    rc = send_apr_and_notify(ctx, pkt, len);
+    rc = wait_for_apr_rsp(ctx, APR_BASIC_RSP_RESULT, ASM_STREAM_CMD_OPEN_WRITE_V3);
     if (rc != LPASS_OK) return rc;
 
+    // 2. ADM_OPEN -> wait ADM_CMDRSP_DEVICE_OPEN_V5 (with 2ch stereo fallback if 8ch COPP rejected)
     rc = q6adm_build_device_open_v5(pkt, sizeof(pkt), ctx->next_token++,
                                     ctx->tdm.port_id, channels, sample_rate,
                                     bits_per_sample, &len);
@@ -1936,40 +2287,82 @@ int sm8250_lpass_audio_open_and_run_pcm(struct sm8250_lpass_audio *ctx,
     rc = send_apr_and_notify(ctx, pkt, len);
     if (rc != LPASS_OK) return rc;
 
-    // Poll for ADM_CMDRSP_DEVICE_OPEN_V5 so adm_copp_id is populated from ADSP before matrix routing.
     if (ctx->ops && ctx->ops->recv_apr) {
-        uint8_t rx[128];
+        uint8_t rx[512];
         int got_adm_rsp = 0;
-        for (unsigned i = 0u; i < 40u && !got_adm_rsp; ++i) {
-            size_t rx_len = 0u;
-            int rrc = ctx->ops->recv_apr(ctx->ops->ctx, rx, sizeof(rx), &rx_len);
-            if (rrc == LPASS_OK && rx_len > 0u) {
-                struct apr_pkt_hdr rx_hdr;
-                int is_adm_open = (apr_decode_header(rx, rx_len, &rx_hdr) == LPASS_OK &&
-                                   rx_hdr.opcode == ADM_CMDRSP_DEVICE_OPEN_V5);
-                int hrc = sm8250_lpass_audio_handle_apr_rx(ctx, rx, rx_len);
-                if (is_adm_open) {
-                    if (hrc != LPASS_OK) return hrc;
-                    got_adm_rsp = 1;
+        int hard_err = 0;
+        for (unsigned wait = 0u; wait < 1000u && !got_adm_rsp && !hard_err; ) {
+            int rrc = LPASS_ERR_NOENT;
+            for (unsigned drain = 0u; drain < 64u && !got_adm_rsp; ++drain) {
+                size_t rx_len = 0u;
+                rrc = ctx->ops->recv_apr(ctx->ops->ctx, rx, sizeof(rx), &rx_len);
+                if (rrc == LPASS_OK) {
+                    if (rx_len == 0u) {
+                        continue;
+                    }
+                    struct apr_pkt_hdr rx_hdr;
+                    int is_adm_open = (apr_decode_header(rx, rx_len, &rx_hdr) == LPASS_OK &&
+                                       rx_hdr.opcode == ADM_CMDRSP_DEVICE_OPEN_V5);
+                    int hrc = sm8250_lpass_audio_handle_apr_rx(ctx, rx, rx_len);
+                    if (is_adm_open) {
+                        if (hrc != LPASS_OK && channels > 2u) {
+                            channels = 2u;
+                            int rc2 = q6adm_build_device_open_v5(pkt, sizeof(pkt), ctx->next_token++,
+                                                                 ctx->tdm.port_id, channels, sample_rate,
+                                                                 bits_per_sample, &len);
+                            if (rc2 == LPASS_OK && send_apr_and_notify(ctx, pkt, len) == LPASS_OK) {
+                                continue;
+                            }
+                        }
+                        if (hrc != LPASS_OK) return hrc;
+                        got_adm_rsp = 1;
+                    }
+                } else if (rrc == LPASS_ERR_NOENT) {
+                    break;
+                } else {
+                    hard_err = 1;
+                    break;
                 }
-            } else if (ctx->ops->delay_us) {
-                ctx->ops->delay_us(ctx->ops->ctx, 500u);
+            }
+            if (!got_adm_rsp && !hard_err) {
+                wait++;
+                if (rrc == LPASS_ERR_NOENT && ctx->ops->delay_us) {
+                    ctx->ops->delay_us(ctx->ops->ctx, 500u);
+                }
             }
         }
+        if (!got_adm_rsp) return LPASS_ERR_IO;
     }
 
+    // 3. MATRIX_MAP -> wait ack
     rc = q6adm_build_matrix_map_routings_v5(pkt, sizeof(pkt), ctx->next_token++,
                                             ctx->asm_session_id, ctx->adm_copp_id, &len);
     if (rc != LPASS_OK) return rc;
     rc = send_apr_and_notify(ctx, pkt, len);
     if (rc != LPASS_OK) return rc;
+    rc = wait_for_apr_rsp(ctx, APR_BASIC_RSP_RESULT, ADM_CMD_MATRIX_MAP_ROUTINGS_V5);
+    if (rc != LPASS_OK) return rc;
 
+    // 4. MEDIA_FMT_UPDATE_V2 -> wait ack
+    rc = q6asm_build_media_fmt_update_v2(pkt, sizeof(pkt), ctx->next_token++,
+                                         ctx->asm_session_id, ctx->asm_stream_id,
+                                         sample_rate, channels, bits_per_sample, &len);
+    if (rc != LPASS_OK) return rc;
+    rc = send_apr_and_notify(ctx, pkt, len);
+    if (rc != LPASS_OK) return rc;
+    rc = wait_for_apr_rsp(ctx, APR_BASIC_RSP_RESULT, ASM_DATA_CMD_MEDIA_FMT_UPDATE_V2);
+    if (rc != LPASS_OK) return rc;
+
+    // 5. RUN_V2 -> wait ack
     rc = q6asm_build_run_v2(pkt, sizeof(pkt), ctx->next_token++,
                             ctx->asm_session_id, ctx->asm_stream_id, &len);
     if (rc != LPASS_OK) return rc;
     rc = send_apr_and_notify(ctx, pkt, len);
     if (rc != LPASS_OK) return rc;
+    rc = wait_for_apr_rsp(ctx, APR_BASIC_RSP_RESULT, ASM_SESSION_CMD_RUN_V2);
+    if (rc != LPASS_OK) return rc;
 
+    ctx->active_channels = channels;
     ctx->state = LPASS_STATE_ASM_RUNNING;
     return LPASS_OK;
 }
@@ -2000,11 +2393,28 @@ int sm8250_lpass_audio_handle_apr_rx(struct sm8250_lpass_audio *ctx,
     if (!ctx || !pkt) return LPASS_ERR_PARAM;
     struct apr_pkt_hdr hdr;
     int rc = apr_decode_header(pkt, len, &hdr);
-    if (rc != LPASS_OK) return rc;
+    if (rc != LPASS_OK) {
+        ctx->apr_decode_err_cnt++;
+        if (ctx->apr_rx_count == 0u) {
+            ctx->last_rx_opcode = (len >= 4u) ? get_le32(pkt) : (uint32_t)len;
+            ctx->last_rsp_status = (uint32_t)len;
+        }
+        return rc;
+    }
 
     ctx->apr_rx_count++;
-    const uint8_t *payload = pkt + APR_HDR_SIZE;
-    size_t plen = (size_t)hdr.pkt_size - APR_HDR_SIZE;
+    ctx->last_rx_opcode = hdr.opcode;
+    size_t hdr_bytes = (size_t)(((hdr.hdr_field >> 4) & 0x0Fu) * 4u);
+    if (hdr_bytes < APR_HDR_SIZE || hdr_bytes > (size_t)hdr.pkt_size) {
+        hdr_bytes = APR_HDR_SIZE;
+    }
+    const uint8_t *payload = pkt + hdr_bytes;
+    size_t plen = (size_t)hdr.pkt_size - hdr_bytes;
+
+    if (hdr.opcode == AVCS_CMDRSP_GET_FWK_VERSION) {
+        ctx->q6core_ready = 1u;
+        return LPASS_OK;
+    }
 
     if (hdr.opcode == ASM_BASIC_RSP_RESULT && plen >= 8u) {
         ctx->last_rsp_status = get_le32(&payload[4]);
@@ -2086,23 +2496,39 @@ int sm8250_lpass_audio_start_tx_capture(struct sm8250_lpass_audio *ctx,
     if (rc != LPASS_OK) return rc;
 
     if (ctx->ops && ctx->ops->recv_apr) {
-        uint8_t rx[128];
+        uint8_t rx[512];
         int got_adm_rsp = 0;
-        for (unsigned i = 0u; i < 40u && !got_adm_rsp; ++i) {
-            size_t rx_len = 0u;
-            int rrc = ctx->ops->recv_apr(ctx->ops->ctx, rx, sizeof(rx), &rx_len);
-            if (rrc == LPASS_OK && rx_len > 0u) {
-                struct apr_pkt_hdr rx_hdr;
-                int is_adm_open = (apr_decode_header(rx, rx_len, &rx_hdr) == LPASS_OK &&
-                                   rx_hdr.opcode == ADM_CMDRSP_DEVICE_OPEN_V5);
-                int hrc = sm8250_lpass_audio_handle_apr_rx(ctx, rx, rx_len);
-                if (is_adm_open) {
-                    if (hrc != LPASS_OK) return hrc;
-                    ctx->tx_adm_copp_id = ctx->adm_copp_id;
-                    got_adm_rsp = 1;
+        int hard_err = 0;
+        for (unsigned wait = 0u; wait < 1000u && !got_adm_rsp && !hard_err; ) {
+            int rrc = LPASS_ERR_NOENT;
+            for (unsigned drain = 0u; drain < 64u && !got_adm_rsp; ++drain) {
+                size_t rx_len = 0u;
+                rrc = ctx->ops->recv_apr(ctx->ops->ctx, rx, sizeof(rx), &rx_len);
+                if (rrc == LPASS_OK) {
+                    if (rx_len == 0u) {
+                        continue;
+                    }
+                    struct apr_pkt_hdr rx_hdr;
+                    int is_adm_open = (apr_decode_header(rx, rx_len, &rx_hdr) == LPASS_OK &&
+                                       rx_hdr.opcode == ADM_CMDRSP_DEVICE_OPEN_V5);
+                    int hrc = sm8250_lpass_audio_handle_apr_rx(ctx, rx, rx_len);
+                    if (is_adm_open) {
+                        if (hrc != LPASS_OK) return hrc;
+                        ctx->tx_adm_copp_id = ctx->adm_copp_id;
+                        got_adm_rsp = 1;
+                    }
+                } else if (rrc == LPASS_ERR_NOENT) {
+                    break;
+                } else {
+                    hard_err = 1;
+                    break;
                 }
-            } else if (ctx->ops->delay_us) {
-                ctx->ops->delay_us(ctx->ops->ctx, 500u);
+            }
+            if (!got_adm_rsp && !hard_err) {
+                wait++;
+                if (rrc == LPASS_ERR_NOENT && ctx->ops->delay_us) {
+                    ctx->ops->delay_us(ctx->ops->ctx, 500u);
+                }
             }
         }
     }
