@@ -17,11 +17,14 @@
   - `AUDIO_PCM_ONLY rc=0 done=10`（×2 = 20/20 `ASM_DATA_EVENT_WRITE_DONE_V2 (0x10d99)` `st=0x0`，零 ADSP crash）
   - DJI Osmo Action 5 Pro 麦克风实录 FFT（`wave35_audio.wav`）：第 1 声 `rms=1169.6 / peak=3769 / g440=109.24`（对比静音底噪 `0.10`，>1000× SNR），第 2 声 `g440=11.38`（>12× SNR）；确认出声后常规运行不再自动触发测试音。
 
-### 1.2 Wi-Fi（QCA6390）— 实机扫描 9–10 个真实周边 SSID，Apple80211 ABI 已对齐 `FuxiWifiNet`
-- **实机证据（Wave 35–39）**：
-  - `WIFI st=8 rc=0 qmi_st=12`, `WIFI_NET att=1 pwr=1`, `WIFI_BSS cnt=9..10`（真实周边路由 `"CU-5JFK"`, `"CU-5JFK-WiFi5"`, `"TP-LINK_E5B6"`, `"Ciallo..."`, `"gd-1108"` 等），`Protobox: wifid deny IO80211Interface` 已彻底消除。
-  - `4a19e0e` + `1c9c1b5` 逐字节对齐同版本 iPadOS 17.7.11 `FuxiWifiNet.cpp`：`kev_class=6 / subclass=1`、active 信道位 `0x80`、1164B `apple80211_scan_result`、592B `apple80211_assoc_data`、`key_cipher==6` 预派生 PMK、`ASSOCIATE_RESULT=1`、移除 GET `207` 与 SET `383/470/471` 假成功桩（`test_wifi` 13/13 PASS + C++17 `static_assert` 通过）。
-- **待续**：Settings → Wi-Fi UI 侧尚未触发 `scan > 0`（Wave 39 `COM4 wifi` 为 `ioctl=13893895 last=103 scan=0`），待抓取 Settings 页面 DPU PNG 核对 `tap` 坐标并完成 OFF→ON 循环、输入本地 AP 凭据关联 DHCP 及 Safari 页面加载验收。
+### 1.2 Wi-Fi（QCA6390）— Settings UI 真实周边 SSID 列表上屏 + OFF→ON 开关循环实机通过（Wave 41D `3379530a…`）
+- **实机证据（Wave 35–41D）**：
+  - `4a19e0e` + `1c9c1b5` 逐字节对齐同版本 iPadOS 17.7.11 `FuxiWifiNet.cpp`（`kev_class=6 / subclass=1`、active 信道位 `0x80`、1164B `apple80211_scan_result`、592B `apple80211_assoc_data`、`key_cipher==6` 预派生 PMK、`ASSOCIATE_RESULT=1`、移除 GET `207` 与 SET `383/470/471` 假成功桩，`test_wifi` 13/13 PASS + C++17 `static_assert` 通过）；
+  - Wave 41D 全自动事件驱动 DPU `snap` 实机闭环：
+    - ① 打开「设置 → Wi-Fi」，`scan=3`、`WIFI_BSS cnt=13`，DPU PNG（`wave41d_wifi_ssids.png`）清晰展示周边全部真实路由器列表（含 WPA2 锁图标与信号强度）；
+    - ② 点击 Wi-Fi 开关 **关闭**（`wave41d_wifi_off.png`：`WIFI_NET att=1 pwr=0`，开关变灰、列表清空、零 panic/零挂死）；
+    - ③ 再次点击 **重新打开**（`wave41d_wifi_on.png`：`WIFI_NET att=1 pwr=1 scan=6`、`WMI rx=67`、`mgmt=58`，13 个周边热点立即恢复上屏）。
+- **待续**：用户输入密码连 AP / DHCP / Safari 页面加载留待人工直点验证（虚拟键盘自动化按用户指示结束）。
 
 ## 2. 阶段 2：快充 Tier 3（33–65W 第三方 PPS 双泵直充）
 - **已完成代码与硬门禁（`8fb4fd8`, `d967359`）**：
