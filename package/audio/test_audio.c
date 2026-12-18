@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define MOCK_REG_SLOTS 40
+#define MOCK_REG_SLOTS 128
 
 struct mock_reg_entry {
     uint32_t reg;
@@ -168,6 +168,9 @@ static void init_mock_world(struct mock_i2c_world *w)
         for (unsigned a = 0; a < 4u; ++a) {
             mock_chip_wr(&w->chips[b][a], CS35L41_REG_DEVID, CS35L41_CHIP_ID);
             mock_chip_wr(&w->chips[b][a], CS35L41_REG_REVID, 0xB2u);
+            mock_chip_wr(&w->chips[b][a], CS35L41_REG_OTPID, 0x08u);
+            // OTP_MEM2 covers bits 64..95: bit 80..83 = 0xA (FREQ_TRIM), bit 84 = 1 (TRIM_DONE)
+            mock_chip_wr(&w->chips[b][a], CS35L41_REG_OTP_MEM0 + 8u, (0x1Au << 16));
         }
     }
 }
@@ -217,7 +220,12 @@ static void test_cs35l41_octa_probe_and_config(void)
         assert((sp_fmt & (CS35L41_SP_SCLK_MSTR_BIT | CS35L41_SP_LRCLK_MSTR_BIT)) == 0u);
         assert((mock_chip_rd(c, CS35L41_REG_ASP_DATA_CONTROL1) & 0x3Fu) == 16u);
         assert((mock_chip_rd(c, CS35L41_REG_ASP_DATA_CONTROL5) & 0x3Fu) == 16u);
-        assert((mock_chip_rd(c, CS35L41_REG_AMP_GAIN_CTRL) & CS35L41_AMP_GAIN_ZC_BIT) != 0u);
+        assert(mock_chip_rd(c, CS35L41_REG_AMP_GAIN_CTRL) ==
+               ((0x08u << 5) | CS35L41_AMP_GAIN_ZC_BIT));
+        assert(amps[i].otp_id == 0x08u);
+        assert(amps[i].otp_trimmed == 1u);
+        assert((mock_chip_rd(c, CS35L41_REG_TRIM_OSC) & (CS35L41_TRIM_OSC_DONE_BIT | 0xFu)) ==
+               (CS35L41_TRIM_OSC_DONE_BIT | 0xAu));
         assert((mock_chip_rd(c, CS35L41_REG_DTEMP_WARN_THLD) & 0x7u) == 3u);
         assert((mock_chip_rd(c, CS35L41_REG_GPIO_PAD_CONTROL) & (1u << 1)) != 0u);
         assert((mock_chip_rd(c, CS35L41_REG_GPIO2_CTRL1) & 0x1Fu) == 0x04u);

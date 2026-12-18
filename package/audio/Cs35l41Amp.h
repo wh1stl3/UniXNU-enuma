@@ -27,8 +27,10 @@ enum cs35l41_tlmm_tile {
 #define CS35L41_REG_REVID               0x00000004u
 #define CS35L41_REG_FABID               0x00000008u
 #define CS35L41_REG_RELID               0x0000000Cu
+#define CS35L41_REG_OTPID               0x00000010u
 #define CS35L41_REG_SFT_RESET           0x00000020u
 #define CS35L41_REG_TEST_KEY_CTL        0x00000040u
+#define CS35L41_REG_OTP_MEM0            0x00000400u
 
 #define CS35L41_REG_PWR_CTRL1           0x00002014u
 #define CS35L41_REG_PWR_CTRL2           0x00002018u
@@ -67,7 +69,6 @@ enum cs35l41_tlmm_tile {
 #define CS35L41_REG_IRQ1_STATUS4        0x0001001Cu
 #define CS35L41_REG_IRQ1_MASK1          0x00010110u
 #define CS35L41_REG_GPIO2_CTRL1         0x0001100Cu
-#define CS35L41_REG_OTP_MEM0            0x00017000u
 #define CS35L41_REG_TRIM_OSC            0x00002030u
 #define CS35L41_TRIM_OSC_DONE_BIT       (1u << 7)
 #define CS35L41_REG_DSP1_CCM_CORE_CTRL  0x02BC1000u

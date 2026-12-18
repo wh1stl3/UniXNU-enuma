@@ -972,12 +972,10 @@ int apple80211(bool set, apple80211req &rq) {
         out.chans.version = 1;
         unsigned n = 0;
         static const uint16_t known[] = {
-            // 2.4 GHz CN channels 1..13
+            // 2.4 GHz CN channels 1..13 (active scan)
             2412, 2417, 2422, 2427, 2432, 2437, 2442, 2447, 2452, 2457, 2462, 2467, 2472,
-            // 5 GHz UNII-1 (36..48), UNII-2A/2C (52..144), UNII-3 (149..165)
+            // 5 GHz non-DFS UNII-1 (36..48) and UNII-3 (149..165) — fast active scan (~2s faster than 16 passive DFS channels)
             5180, 5200, 5220, 5240,
-            5260, 5280, 5300, 5320,
-            5500, 5520, 5540, 5560, 5580, 5600, 5620, 5640, 5660, 5680, 5700, 5720,
             5745, 5765, 5785, 5805, 5825,
         };
         for (uint16_t f : known) {

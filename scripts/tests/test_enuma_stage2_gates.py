@@ -39,15 +39,15 @@ def test_uikb_screen_traits_text_fixup():
     mod = importlib.util.module_from_spec(spec)
     # Read source text directly so test has no runtime dependency on unixnu_pin path
     src = (DEVICE / "profiles/enuma/package.py").read_text()
-    expected = 'UIKB_TRAITS_800PT_TEXT_FIXUP = "dyld_shared_cache_arm64.03,33f51c4,c9008052,29008052"'
+    expected = 'UIKB_TRAITS_800PT_TEXT_FIXUP = "dyld_shared_cache_arm64.03,33f51c4,c9008052,09008052"'
     assert expected in src, "UIKB_TRAITS_800PT_TEXT_FIXUP missing or mismatched in profiles/enuma/package.py"
-    parts = "dyld_shared_cache_arm64.03,33f51c4,c9008052,29008052".split(",")
+    parts = "dyld_shared_cache_arm64.03,33f51c4,c9008052,09008052".split(",")
     assert parts[0] == "dyld_shared_cache_arm64.03"
     assert int(parts[1], 16) == 0x33F51C4
     orig_insn = struct.unpack("<I", bytes.fromhex(parts[2]))[0]
     new_insn = struct.unpack("<I", bytes.fromhex(parts[3]))[0]
     assert orig_insn == 0x528000C9, f"Expected mov w9, #6 (0x528000c9), got 0x{orig_insn:08x}"
-    assert new_insn == 0x52800029, f"Expected mov w9, #1 (0x52800029), got 0x{new_insn:08x}"
+    assert new_insn == 0x52800009, f"Expected mov w9, #0 (0x52800009), got 0x{new_insn:08x}"
     # Verify artwork-device-subtype=2732 is NOT overridden in adt-arkv.toml
     adt_toml = (DEVICE / "profiles/enuma/adt-arkv.toml").read_text()
     assert "artwork-device-subtype" not in adt_toml, "artwork-device-subtype must remain default 2732"

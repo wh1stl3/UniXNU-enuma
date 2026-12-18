@@ -706,7 +706,7 @@ extern "C" void sheng_display_standby_notify(bool standby) {
         if (g_dsi_sleep_enabled) {
             int rc0 = dsi_send_dcs_short0_hs(g_dsi0, 0x29u);
             int rc1 = dsi_send_dcs_short0_hs(g_dsi1, 0x29u);
-            IOSleep(20u);
+            IOSleep(8u);
             enuma_standby_diag[6] = static_cast<uint32_t>((rc0 | rc1) ? 2u : 0u);
         }
         if (&native_legacy_panel_off) {

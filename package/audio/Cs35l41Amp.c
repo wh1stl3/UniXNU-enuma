@@ -170,16 +170,76 @@ int cs35l41_probe(struct cs35l41_amp *amp)
         return rc;
     }
 
-    // Verify factory OTP calibration status (ref: pdx203 Cs35l41Otp.h; non-fatal read).
-    uint32_t otp0 = 0u;
-    uint32_t trim_osc = 0u;
-    amp->otp_id = 0u;
-    amp->otp_trimmed = 0u;
-    if (cs35l41_reg_read32(amp, CS35L41_REG_OTP_MEM0, &otp0) == CS35L41_OK) {
-        amp->otp_id = (uint8_t)(otp0 & 0xFFu);
-    }
-    if (cs35l41_reg_read32(amp, CS35L41_REG_TRIM_OSC, &trim_osc) == CS35L41_OK) {
-        amp->otp_trimmed = ((trim_osc & CS35L41_TRIM_OSC_DONE_BIT) != 0u) ? 1u : 0u;
+    // Unpack factory OTP trims (map 1: OTPID 0x01 / 0x08; ref: Linux cs35l41-lib.c & pdx203 Cs35l41Otp.h).
+    // Fields follow LSB-first in OTP_MEM0..23 (0x0400..0x045C) starting at bit 80, written via RMW while
+    // TEST_KEY_CTL is unlocked (0x55 -> 0xAA), then locked (0xCC -> 0x33). Non-fatal if OTPID is absent.
+    {
+        struct cs35l41_otp_field { uint32_t reg; uint8_t shift; uint8_t size; };
+        static const struct cs35l41_otp_field k_otp_map1[99] = {
+            {0x00002030u,  0,  4}, {0x00002030u,  7,  1}, {0x0000208Cu, 24,  6}, {0x00002090u, 14,  4},
+            {0x00002090u, 10,  4}, {0x0000300Cu, 11,  4}, {0x0000394Cu, 23,  2}, {0x00003950u,  0,  7},
+            {0x00003950u,  8,  7}, {0x00003950u, 16,  8}, {0x00003950u, 24,  8}, {0x00003954u,  0,  7},
+            {0x00003954u,  8,  7}, {0x00003954u, 16,  8}, {0x00003954u, 24,  8}, {0x00003958u,  0,  7},
+            {0x00003958u,  8,  7}, {0x00003958u, 16,  8}, {0x00003958u, 24,  8}, {0x0000395Cu,  0,  7},
+            {0x0000395Cu,  8,  7}, {0x0000395Cu, 16,  8}, {0x0000395Cu, 24,  8}, {0x0000416Cu,  0,  8},
+            {0x00004160u,  0,  7}, {0x0000416Cu,  8,  8}, {0x00004160u, 16, 10}, {0x0000416Cu, 16, 12},
+            {0x0000416Cu, 28,  1}, {0x00004170u,  0,  6}, {0x00004170u,  6,  1}, {0x00004170u,  8,  6},
+            {0x00004170u, 14,  1}, {0x00004170u, 16,  9}, {0x00004360u,  0,  5}, {0x00004360u,  6,  9},
+            {0x00004448u,  0,  8}, {0x00004448u,  8,  8}, {0x00004448u, 16,  8}, {0x00004448u, 24,  8},
+            {0x0000444Cu,  0,  3}, {0x00006E30u,  0,  5}, {0x00006E30u,  8,  5}, {0x00006E30u, 16,  5},
+            {0x00006E30u, 24,  5}, {0x00006E34u,  0,  5}, {0x00006E34u,  8,  5}, {0x00006E34u, 16,  5},
+            {0x00006E34u, 24,  5}, {0x00006E38u,  0,  5}, {0x00006E38u,  8,  5}, {0x00006E38u, 16,  5},
+            {0x00006E38u, 24,  5}, {0x00006E3Cu,  0,  5}, {0x00006E3Cu,  8,  5}, {0x00006E3Cu, 16,  5},
+            {0x00006E3Cu, 24,  5}, {0x00006E40u,  0,  5}, {0x00006E40u,  8,  5}, {0x00006E40u, 16,  5},
+            {0x00006E40u, 24,  5}, {0x00006E44u,  0,  5}, {0x00006E48u,  0, 10}, {0x00006E48u, 10, 10},
+            {0x00006E48u, 20, 10}, {0x00006E4Cu,  0, 10}, {0x00006E4Cu, 10, 10}, {0x00006E4Cu, 20, 10},
+            {0x00006E50u,  0, 10}, {0x00006E50u, 10, 10}, {0x00006E50u, 20, 10}, {0x00006E54u,  0, 10},
+            {0x00006E54u, 10, 10}, {0x00006E54u, 20, 10}, {0x00006E58u,  0, 10}, {0x00006E58u, 10, 10},
+            {0x00006E58u, 20, 10}, {0x00006E5Cu,  0, 10}, {0x00006E5Cu, 10, 10}, {0x00006E5Cu, 20, 10},
+            {0x00006E60u,  0, 10}, {0x00006E60u, 10, 10}, {0x00006E60u, 20, 10}, {0x00006E64u,  0, 10},
+            {0x00007418u,  7,  5}, {0x0000741Cu,  0,  5}, {0x0000741Cu, 11,  4}, {0x0000741Cu, 19,  4},
+            {0x00007434u, 17,  1}, {0x00007434u, 18,  7}, {0x00007068u,  0,  9}, {0x0000410Cu,  7,  1},
+            {0x0000400Cu,  0,  7}, {0x00000000u,  0,  1}, {0x00017040u,  0,  8}, {0x00017040u,  8,  8},
+            {0x00017040u, 16,  8}, {0x00017040u, 24,  8}, {0x00017044u,  0, 24},
+        };
+        uint32_t otpid = 0u;
+        uint32_t trim_osc = 0u;
+        amp->otp_id = 0u;
+        amp->otp_trimmed = 0u;
+        if (cs35l41_reg_read32(amp, CS35L41_REG_OTPID, &otpid) == CS35L41_OK) {
+            amp->otp_id = (uint8_t)(otpid & 0xFFu);
+        }
+        if (amp->otp_id == 0x01u || amp->otp_id == 0x08u) {
+            uint32_t otp[24];
+            int otp_ok = (cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0x55u) == CS35L41_OK &&
+                          cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0xAAu) == CS35L41_OK);
+            for (unsigned i = 0u; otp_ok && i < 24u; ++i) {
+                otp_ok = (cs35l41_reg_read32(amp, CS35L41_REG_OTP_MEM0 + 4u * i, &otp[i]) == CS35L41_OK);
+            }
+            if (otp_ok) {
+                unsigned pos = 80u;
+                for (unsigned i = 0u; i < 99u; ++i) {
+                    uint32_t val = 0u;
+                    for (unsigned k = 0u; k < k_otp_map1[i].size; ++k, ++pos) {
+                        val |= ((otp[pos / 32u] >> (pos % 32u)) & 1u) << k;
+                    }
+                    if (k_otp_map1[i].reg == 0u) continue;
+                    uint32_t mask = ((k_otp_map1[i].size == 32u) ? 0xFFFFFFFFu
+                                     : ((1u << k_otp_map1[i].size) - 1u)) << k_otp_map1[i].shift;
+                    if (cs35l41_reg_update_bits(amp, k_otp_map1[i].reg, mask,
+                                                val << k_otp_map1[i].shift) != CS35L41_OK) {
+                        otp_ok = 0;
+                        break;
+                    }
+                }
+            }
+            (void)cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0xCCu);
+            (void)cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0x33u);
+            (void)otp_ok;
+        }
+        if (cs35l41_reg_read32(amp, CS35L41_REG_TRIM_OSC, &trim_osc) == CS35L41_OK) {
+            amp->otp_trimmed = ((trim_osc & CS35L41_TRIM_OSC_DONE_BIT) != 0u) ? 1u : 0u;
+        }
     }
 
     amp->dev_id = devid;
@@ -396,12 +456,13 @@ int cs35l41_configure_tdm(struct cs35l41_amp *amp, uint32_t sample_rate_hz,
                                  0x3Fu, (uint32_t)amp->board.tdm_tx_slot);
     if (rc != CS35L41_OK) return rc;
 
-    // Route DAC PCM1 input from ASP RX1 (0x08) and enable zero-cross gain (BIT(10), 17.5 dB = 0x0E << 5).
+    // Route DAC PCM1 input from ASP RX1 (0x08) and enable zero-cross gain (BIT(10), 8.5 dB = 0x08 << 5).
+    // Without Halo DSP excursion/limiter firmware, <=10.5 dB (0x0A) prevents analog clipping across 8 amps.
     rc = cs35l41_reg_update_bits(amp, CS35L41_REG_DAC_PCM1_SRC, 0x3Fu, 0x08u);
     if (rc != CS35L41_OK) return rc;
     rc = cs35l41_reg_update_bits(amp, CS35L41_REG_AMP_GAIN_CTRL,
                                  (0x1Fu << 5) | CS35L41_AMP_GAIN_ZC_BIT,
-                                 (0x0Eu << 5) | CS35L41_AMP_GAIN_ZC_BIT);
+                                 (0x08u << 5) | CS35L41_AMP_GAIN_ZC_BIT);
     if (rc != CS35L41_OK) return rc;
 
     // Enable ASP RX1 and TX1.

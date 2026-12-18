@@ -36,9 +36,9 @@
 #define HID_BTN_VOL_DOWN        (1u << 3)
 
 #define ENUMA_BTN_POLL_MS        4u
-#define ENUMA_BTN_PRESS_DEBOUNCE 3u   // 3 consecutive pressed samples (12ms) before press
-#define ENUMA_BTN_MIN_HOLD_TICKS 30u  // 30 * 4ms = 120ms minimum hold for iPadOS 17.7.11
-#define ENUMA_BTN_REL_DEBOUNCE   4u   // 4 consecutive released samples (16ms) before release
+#define ENUMA_BTN_PRESS_DEBOUNCE 2u   // 2 consecutive pressed samples (8ms) before press
+#define ENUMA_BTN_MIN_HOLD_TICKS 15u  // 15 * 4ms = 60ms minimum hold for crisp short power press
+#define ENUMA_BTN_REL_DEBOUNCE   3u   // 3 consecutive released samples (12ms) before release
 
 // [0]=events, [1]=last_mask, [2]=last_uptime_ms, [3]=spmi_err
 extern "C" volatile uint32_t enuma_btn_diag[4] = {0u, 0u, 0u, 0u};
@@ -185,7 +185,12 @@ static void buttons_worker(void *, wait_result_t)
         uint8_t pon_val = 0u;
         uint8_t volup_val = 0u;
         if (pon_apid >= 0) {
-            if (spmi_read_byte(obs, static_cast<uint32_t>(pon_apid), PMIC_INT_RT_STS, &pon_val)) {
+            bool ok = spmi_read_byte(obs, static_cast<uint32_t>(pon_apid), PMIC_INT_RT_STS, &pon_val);
+            if (!ok) {
+                IODelay(20);
+                ok = spmi_read_byte(obs, static_cast<uint32_t>(pon_apid), PMIC_INT_RT_STS, &pon_val);
+            }
+            if (ok) {
                 raw_mask &= ~(HID_BTN_POWER | HID_BTN_VOL_DOWN);
                 if (pon_val & 0x01u) raw_mask |= HID_BTN_POWER;
                 if (pon_val & 0x02u) raw_mask |= HID_BTN_VOL_DOWN;

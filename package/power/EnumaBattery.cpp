@@ -2077,11 +2077,13 @@ void EnumaBattery::pollBattery()
     }
     if (m_symFullyCharged)
         setPSProperty(m_symFullyCharged, full ? kOSBooleanTrue : kOSBooleanFalse);
-    setCurrentCapacity(soc_pct);
+    const uint32_t pub_soc = full ? 100u : soc_pct;
+    const uint32_t pub_rem_mah = full ? full_mah : rem_mah;
+    setCurrentCapacity(pub_soc);
     setMaxCapacity(100u);
     setVoltage(volt_mv);
     setAmperage(curr_ma);
-    setPSNumber32(m_symRawCurrentCap, rem_mah);
+    setPSNumber32(m_symRawCurrentCap, pub_rem_mah);
     setPSNumber32(m_symRawMaxCap, full_mah);
     setPSNumber32(m_symDesignCap, ENUMA_BAT_DESIGN_TOTAL_MAH);
     setPSNumberSigned32(m_symTemperature, temp_centi_c);
