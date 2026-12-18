@@ -137,6 +137,9 @@ mbuf_t gRxHead, gRxTail, gRxSpare, gRxSpareParked;
 uint32_t gRxPendingPackets, gRxPendingBytes;
 int gAssocResult = kAssocPending;
 bool gAssocModern;
+uint32_t gAuthLower = 1, gAuthUpper = 0;
+uint32_t gJoinCount = 0, gJoinLastKeyLen = 0, gJoinLastCipher = 0;
+int gJoinLastErr = 0;
 bool gJoinPending;
 unsigned gScanCursor, gScanning;
 sheng_wifi_air gAir;
@@ -696,6 +699,8 @@ int copy_association(const apple80211req &rq, assoc_parameters &out) {
                 error = EINVAL;
             } else {
                 out = wire.current.network;
+                gAuthLower = wire.current.auth_lower;
+                gAuthUpper = wire.current.auth_upper;
                 logf(6, "wifi-net: assoc27 auth=%x/%x mode=%u", wire.current.auth_lower, wire.current.auth_upper, wire.current.mode);
             }
         } else {
@@ -704,6 +709,8 @@ int copy_association(const apple80211req &rq, assoc_parameters &out) {
                 error = EINVAL;
             } else {
                 out = wire.legacy.network;
+                gAuthLower = wire.legacy.auth_lower;
+                gAuthUpper = wire.legacy.auth_upper;
                 logf(6, "wifi-net: assoc%u auth=%x/%x mode=%u", rq.req_len,
                      wire.legacy.auth_lower, wire.legacy.auth_upper, wire.legacy.mode);
             }
@@ -800,7 +807,7 @@ int apple80211(bool set, apple80211req &rq) {
             const uint8_t *wantSsid = (ssid && ssidLength && ssidLength <= 32) ? ssid : nullptr;
             const uint32_t wantSsidLen = wantSsid ? ssidLength : 0;
             const bool fresh = has_fresh_bss(wantSsid, wantSsidLen);
-            if (scanType == kScanTypeCached) {
+            if (scanType == kScanTypeCached && nw_wifi_bss_count() > 0) {
                 gScanCursor = 0;
                 return 0;
             }
@@ -836,29 +843,35 @@ int apple80211(bool set, apple80211req &rq) {
         case kAssociate: {
             assoc_parameters a{};
             struct Clear { assoc_parameters &p; ~Clear() { memset(&p, 0, sizeof(p)); } } clear{a};
+            ++gJoinCount;
             int error = copy_association(rq, a);
-            if (error) return error;
+            if (error) { gJoinLastErr = error; return error; }
+            gJoinLastKeyLen = a.key_length;
+            gJoinLastCipher = a.key_cipher;
+            gJoinLastErr = 0;
             if (!a.ssid_length || a.ssid_length > 32 || a.key_length > 64) {
                 logf(4, "wifi-net: assoc invalid ssid_len=%u key_len=%u", a.ssid_length, a.key_length);
+                gJoinLastErr = EINVAL;
                 return EINVAL;
             }
             if (a.key_length && !((a.key_cipher == 6 && a.key_length == 32) ||
                                   (a.key_cipher == 10 && a.key_length >= 8 && a.key_length <= 63))) {
                 logf(4, "wifi-net: assoc unsupported key_cipher=%u key_len=%u key_ver=%u",
                      a.key_cipher, a.key_length, a.key_version);
+                gJoinLastErr = EINVAL;
                 return EINVAL;
             }
             const bool hasBssid = (a.bssid[0] | a.bssid[1] | a.bssid[2] | a.bssid[3] | a.bssid[4] | a.bssid[5]) != 0;
             const bool hasKey = a.key_length != 0 && a.key_length <= 64;
             logf(6, "wifi-net: join len=%u ssid_len=%u bssid=%u key_len=%u cipher=%u",
                  rq.req_len, a.ssid_length, hasBssid ? 1u : 0u, a.key_length, a.key_cipher);
-            if (!gPower) return ENETDOWN;
+            if (!gPower) { gJoinLastErr = ENETDOWN; return ENETDOWN; }
             nw_wifi_status current;
             nw_wifi_status_get(&current);
             if (current.state >= NW_STA_AUTH) {
                 error = drain_disconnect();
-                if (error) return error;
-                if (!gPower) return ENETDOWN;
+                if (error) { gJoinLastErr = error; return error; }
+                if (!gPower) { gJoinLastErr = ENETDOWN; return ENETDOWN; }
             }
             char pass[65];
             memset(pass, 0, sizeof(pass));
@@ -881,7 +894,7 @@ int apple80211(bool set, apple80211req &rq) {
                                           hasKey ? pass : nullptr, hasKey ? keyLength : 0);
             logf(6, "wifi-net: nw_wifi_connect -> %d", r);
             if (!r) enuma_wifi_wake();
-            else { gAssocResult = kAssocFailed; __atomic_store_n(&gJoinPending, false, __ATOMIC_RELEASE); }
+            else { gJoinLastErr = r; gAssocResult = kAssocFailed; __atomic_store_n(&gJoinPending, false, __ATOMIC_RELEASE); }
             memset(pass, 0, sizeof(pass));
             return r ? EINVAL : 0;
         }
@@ -898,6 +911,10 @@ int apple80211(bool set, apple80211req &rq) {
         case kAuthType:
         case kCipherKey:
         case kAbortScan:
+        case 383:
+        case 470:
+        case 471:
+        case 473:
             return 0;
         default:
             return EOPNOTSUPP;
@@ -913,7 +930,7 @@ int apple80211(bool set, apple80211req &rq) {
     case kOpMode:
         return answer_value(rq, 1);
     case kAuthType:
-        w[0] = 1; w[1] = 1; w[2] = gKeyed ? 0x10 : 0; w[3] = 0;
+        w[0] = 1; w[1] = gAuthLower; w[2] = st.state >= NW_STA_ASSOC ? gAuthUpper : 0; w[3] = 0;
         return copy_out(rq, w, 16);
     case kPowerSave:
         return answer_value(rq, gPowerSaveMode);
@@ -1144,6 +1161,8 @@ void publish_registry(const char *ifname) {
     }
     if (OSData *mac = OSData::withBytes(gMac, 6)) { controller->setProperty("IOMACAddress", mac); mac->release(); }
     controller->setProperty("IOBuiltin", true);
+    controller->setProperty("NativeSandboxGrantProcess",
+                            "wifid,airportd,symptomsd,configd,Preferences,SpringBoard");
     controller = static_cast<IO80211Controller *>(publishSvc(controller, platform, "J716fWLANController"));
     if (!controller) { wlan->release(); return; }
     wlan->setProperty("IOInterfaceName", ifname);
@@ -1154,6 +1173,8 @@ void publish_registry(const char *ifname) {
     wlan->setProperty("IOBuiltin", true);
     wlan->setProperty("IOPrimaryInterface", true);
     wlan->setProperty("IO80211InterfaceRole", "Infrastructure");
+    wlan->setProperty("NativeSandboxGrantProcess",
+                      "wifid,airportd,symptomsd,configd,Preferences,SpringBoard");
     if (publishSvc(wlan, controller, "J716fWLAN")) wlan->release();
     controller->release();
 }
@@ -1279,6 +1300,7 @@ int wifiDiagProcCb(struct proc *p, void *arg) {
     else if (!strcmp(name, "CommCenter")) pids[7] = pid;
     else if (!strcmp(name, "MobileSafari")) pids[8] = pid;
     else if (!strncmp(name, "com.apple.WebKit", 16)) pids[9] = pid;
+    else if (!strcmp(name, "securityd")) pids[10] = pid;
     return 0;
 }
 
@@ -1524,6 +1546,21 @@ extern "C" void enuma_wifi_net_diag_full(char *out, size_t cap) {
     appendfDiag(out, cap, pos, " (n=%u)\r\n", pctx.count);
 }
 
+extern "C" void enuma_wifi_net_notify_ready(void) {
+    if (!gIf || !gPower) return;
+    post_event(kEvPowerChanged, nullptr, 0);
+}
+
+struct enuma_aks_report_view {
+    uint32_t observed;
+    int32_t reg;
+    int32_t published;
+    int32_t matched;
+    char klass[32];
+    char id[17];
+};
+extern "C" struct enuma_aks_report_view enuma_aks_report __attribute__((weak));
+
 extern "C" void enuma_wifi_net_diag(char *out, size_t cap) {
     if (!out || !cap) return;
     char rtGlob[64] = "n/a", rtScoped[64] = "n/a";
@@ -1531,21 +1568,32 @@ extern "C" void enuma_wifi_net_diag(char *out, size_t cap) {
     const uint32_t efl = gIf ? ifnet_eflags(gIf) : 0u;
     probeRoute(0u, rtGlob, sizeof(rtGlob));
     if (idx) probeRoute(idx, rtScoped, sizeof(rtScoped));
-    int pids[10] = {};
+    int pids[11] = {};
     if (&proc_iterate) proc_iterate(1u | 4u, wifiDiagProcCb, pids, nullptr, nullptr);
-    char pref[64] = {}, netif[64] = {}, dis[64] = {};
+    char pref[64] = {}, netif[64] = {}, dis[64] = {}, known[64] = {}, kc[64] = {};
     probePlistFile("/private/var/preferences/SystemConfiguration/preferences.plist", pref, sizeof(pref));
     probePlistFile("/private/var/preferences/SystemConfiguration/NetworkInterfaces.plist", netif, sizeof(netif));
     probePlistFile("/private/var/db/com.apple.xpc.launchd/disabled.plist", dis, sizeof(dis));
+    probePlistFile("/private/var/preferences/com.apple.wifi.known-networks.plist", known, sizeof(known));
+    probePlistFile("/private/var/Keychains/keychain-2.db", kc, sizeof(kc));
+    char aksBuf[96] = "unlinked";
+    if (&enuma_aks_report) {
+        const uint32_t obs = __atomic_load_n(&enuma_aks_report.observed, __ATOMIC_ACQUIRE);
+        snprintf(aksBuf, sizeof(aksBuf), "obs=%u reg=%d pub=%d match=%d id=%s",
+                 obs, enuma_aks_report.reg, enuma_aks_report.published,
+                 enuma_aks_report.matched, enuma_aks_report.id[0] ? enuma_aks_report.id : "-");
+    }
     snprintf(out, cap,
              "idx=%u efl=0x%x rt_glob=%s rt_en0=%s | necp(lvl=%u,ord=%u,unent=%u,sess=%u)\r\n"
-             "[usb] WCN_WIFI_PROCS: cfgd=%d wifid=%d mdns=%d nehlp=%d nesess=%d cap=%d sstat=%d cc=%d saf=%d wk=%d\r\n"
-             "[usb] WCN_WIFI_PLISTS: pref=%s netif=%s dis=%s",
+             "[usb] WCN_WIFI_PROCS: cfgd=%d wifid=%d secd=%d mdns=%d nehlp=%d nesess=%d cap=%d sstat=%d cc=%d saf=%d wk=%d\r\n"
+             "[usb] WCN_WIFI_PLISTS: pref=%s netif=%s dis=%s\r\n"
+             "[usb] WCN_WIFI_PERSIST: known=%s kc=%s | aks(%s) join=%u(e=%d,kl=%u,c=%u,au=%u)",
              idx, efl, rtGlob, rtScoped,
              &necp_drop_all_level ? necp_drop_all_level : 999u,
              &necp_drop_all_order ? necp_drop_all_order : 999u,
              &necp_drop_unentitled_order ? necp_drop_unentitled_order : 999u,
              &necp_session_count ? necp_session_count : 999u,
-             pids[0], pids[1], pids[2], pids[3], pids[4], pids[5], pids[6], pids[7], pids[8], pids[9],
-             pref, netif, dis);
+             pids[0], pids[1], pids[10], pids[2], pids[3], pids[4], pids[5], pids[6], pids[7], pids[8], pids[9],
+             pref, netif, dis, known, kc, aksBuf,
+             gJoinCount, gJoinLastErr, gJoinLastKeyLen, gJoinLastCipher, gAuthUpper);
 }

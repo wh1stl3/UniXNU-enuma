@@ -451,10 +451,13 @@ void msiWait(unsigned ms) {
 }
 
 /* Kernel control socket (org.unixnu.wifi.control) for future wpa_supplicant. */
+extern "C" void enuma_wifi_net_notify_ready(void) __attribute__((weak));
 struct ControlClient { uint64_t session; uint32_t unit; };
 kern_ctl_ref gControlRef = nullptr;
 IOLock *gControlLock = nullptr;
 ControlClient *gControlClient = nullptr;
+bool gSupplicantReadyNotified = false;
+bool gRadioReadyNotified = false;
 
 errno_t controlError(int status) {
     switch (status) {
@@ -479,6 +482,10 @@ errno_t controlConnect(kern_ctl_ref, sockaddr_ctl *address, void **information) 
     owner->unit = address->sc_unit;
     IOLockLock(gControlLock); gControlClient = owner; IOLockUnlock(gControlLock);
     *information = owner;
+    if (gStk.netRegistered && !gSupplicantReadyNotified) {
+        gSupplicantReadyNotified = true;
+        if (&enuma_wifi_net_notify_ready) enuma_wifi_net_notify_ready();
+    }
     return 0;
 }
 errno_t controlDisconnect(kern_ctl_ref, uint32_t, void *information) {
@@ -587,6 +594,10 @@ void netStartOnce() {
     }
     enuma_wifi_net_start(status.mac);
     gStk.state = 3u;
+    if (gControlClient && !gSupplicantReadyNotified) {
+        gSupplicantReadyNotified = true;
+        if (&enuma_wifi_net_notify_ready) enuma_wifi_net_notify_ready();
+    }
 }
 
 void wifiWorker(void *, wait_result_t) {
@@ -671,6 +682,14 @@ void wifiWorker(void *, wait_result_t) {
             netStartOnce();
         }
         if (gStk.netRegistered) {
+            if (!gRadioReadyNotified) {
+                nw_wifi_status st{};
+                nw_wifi_status_get(&st);
+                if (st.state != NW_STA_OFF) {
+                    gRadioReadyNotified = true;
+                    if (&enuma_wifi_net_notify_ready) enuma_wifi_net_notify_ready();
+                }
+            }
             const uint64_t nowMs = pNow();
             if (nowMs >= nextLinkPollMs) {
                 nextLinkPollMs = nowMs + 2000ULL;
