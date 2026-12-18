@@ -15,3 +15,4 @@ artwork-display-gamut = "sRGB"
 
 [adt.product.u32]
 udid-version = 2
+artwork-device-subtype = 2266

@@ -187,7 +187,40 @@ def transform_display_sources(native_src, enuma_src):
     native_disp = one(
         native_disp,
         "    bool directOn=false,directBoot=true;\n",
-        "    bool directOn=false,directBoot=true,bootBlanked=false;\n",
+        "    bool directOn=false,directBoot=true,bootBlanked=false;\n"
+        "    // SM8250 DPU 6.0 QSEED3 3.0 dual-VIG hardware scaler (+0xa00 in VIG0/VIG1).\n"
+        "    bool dpuScale=false,programmedScale=false;\n"
+        "    uint32_t dpuPanelW=0,dpuPanelH=0,scaledW=0,scaledH=0;\n"
+        "    static constexpr uint32_t kScaleWords[]={0x00,0x08,0x38,0x100,0x104,0x108,0x110,0x114,0x118,0x120,0x124,0x128,\n"
+        "        0xa10,0xa14,0xa18,0xa1c,0xa20,0xa40,0xa44,0xa48,0xa90,0xa94,0xa98,0xa9c,0xa04};\n"
+        "    uint32_t bootScaleWords[2][25]={};\n"
+        "    uint32_t bootStride[2]={},bootOp[2]={};\n"
+        "    static constexpr uint32_t pipeSize(uint32_t w,uint32_t h) {return (h<<16)|w;}\n"
+        "    static constexpr uint32_t phaseStep(uint32_t src,uint32_t dst) {return uint32_t((uint64_t(src)<<21)/dst);}\n"
+        "    void restoreScale() {\n"
+        "        if(!programmedScale)return;\n"
+        "        for(unsigned k=0;k<2;++k)for(unsigned j=0;j<25;++j)\n"
+        "            mdp[(kVig[k]+kScaleWords[j])/4]=bootScaleWords[k][j];\n"
+        "        programmedScale=false;scaledW=0;scaledH=0;\n"
+        "    }\n"
+        "    void scalePipe(uint32_t vig,uint32_t bootOpVal,uint32_t srcX,uint32_t srcW,uint32_t srcH,uint32_t dstW,uint32_t dstH) {\n"
+        "        const uint32_t size=pipeSize(srcW,srcH),out=pipeSize(dstW,dstH);\n"
+        "        mdp[(vig+0x08)/4]=srcX;\n"
+        "        mdp[(vig+0x00)/4]=size;\n"
+        "        mdp[(vig+0x38)/4]=bootOpVal|(1u<<31);\n"
+        "        for(uint32_t pe=0x100;pe<=0x120;pe+=0x10) {\n"
+        "            mdp[(vig+pe)/4]=0;mdp[(vig+pe+4)/4]=0;mdp[(vig+pe+8)/4]=size;\n"
+        "        }\n"
+        "        const uint32_t sc=vig+0xa00;\n"
+        "        const uint32_t stepX=phaseStep(srcW,dstW),stepY=phaseStep(srcH,dstH);\n"
+        "        mdp[(sc+0x10)/4]=stepX;mdp[(sc+0x14)/4]=stepY;\n"
+        "        mdp[(sc+0x18)/4]=stepX;mdp[(sc+0x1c)/4]=stepY;\n"
+        "        mdp[(sc+0x20)/4]=0x02040204u;\n"
+        "        mdp[(sc+0x40)/4]=size;mdp[(sc+0x44)/4]=size;mdp[(sc+0x48)/4]=out;\n"
+        "        for(uint32_t phase=0x90;phase<=0x9c;phase+=4)mdp[(sc+phase)/4]=0;\n"
+        "        const bool alpha=(mdp[(vig+0x30)/4]&(1u<<8))!=0;\n"
+        "        mdp[(sc+0x04)/4]=(1u<<31)|(3u<<16)|(1u<<14)|1u|(alpha?((1u<<29)|(1u<<10)):0);\n"
+        "    }\n",
     )
     # 4. SM8250-AC (DPU 6.0) hardware constants & 16 KiB-aligned MDP MMIO mapping
     native_disp = one(
@@ -233,12 +266,99 @@ def transform_display_sources(native_src, enuma_src):
     # 7. blankToBoot + live-banner makeLiveNub / free / stop lifecycle hooks
     native_disp = one(
         native_disp,
+        "        directOn=true;\n        __atomic_store_n(&gDirectDisplay,this,__ATOMIC_RELEASE);\n",
+        "        for(unsigned k=0;k<2;++k){bootStride[k]=mdp[(kVig[k]+0x24)/4];bootOp[k]=mdp[(kVig[k]+0x38)/4];}\n"
+        "        unsigned scaleArg=0;PE_parse_boot_argn(\"dpu-scale\",&scaleArg,sizeof(scaleArg));\n"
+        "        if(scaleArg!=0) {\n"
+        "            PE_Video pv={};\n"
+        "            if(!PE_current_console(&pv) && pv.v_width==1600 && pv.v_height==2560 && pv.v_depth==32 && !pv.v_rotate) {\n"
+        "                const uint32_t half=pipeSize(800u,2560u);\n"
+        "                const uint32_t s0=mdp[(kVig[0]+0x00)/4],o0=mdp[(kVig[0]+0x0c)/4];\n"
+        "                const uint32_t s1=mdp[(kVig[1]+0x00)/4],o1=mdp[(kVig[1]+0x0c)/4];\n"
+        "                const uint32_t lm0=mdp[(0x44000+0x04)/4]&0x3fff3fffu,lm1=mdp[(0x45000+0x04)/4]&0x3fff3fffu;\n"
+        "                if(s0==half && s1==half && o0==half && o1==half && lm0==half && lm1==half) {\n"
+        "                    for(unsigned k=0;k<2;++k)for(unsigned j=0;j<25;++j)\n"
+        "                        bootScaleWords[k][j]=mdp[(kVig[k]+kScaleWords[j])/4];\n"
+        "                    dpuScale=true;dpuPanelW=1600u;dpuPanelH=2560u;\n"
+        "                    printf(\"enuma dpu-scale: QSEED3 armed (panel=1600x2560, half=0x%x)\\n\",half);\n"
+        "                }\n"
+        "            }\n"
+        "        }\n"
+        "        directOn=true;\n        __atomic_store_n(&gDirectDisplay,this,__ATOMIC_RELEASE);\n",
+    )
+    native_disp = one(
+        native_disp,
+        "    void flip(uint32_t iova,uint32_t stride) {\n"
+        "        shownStride=stride;\n"
+        "        for(uint32_t vig:kVig){mdp[(vig+0x14)/4]=iova;mdp[(vig+0x24)/4]=stride&0xffff;}\n",
+        "    void flip(uint32_t iova,uint32_t stride) {\n"
+        "        shownStride=stride;\n"
+        "        uint32_t cw=0,ch=0;getDisplayDimensions(&cw,&ch);\n"
+        "        const bool doScale=(iova!=kBootIova) && dpuScale && cw && ch && !(cw&1u) && (cw!=dpuPanelW || ch!=dpuPanelH);\n"
+        "        if(doScale) {\n"
+        "            const bool reprogram=!programmedScale || cw!=scaledW || ch!=scaledH;\n"
+        "            for(unsigned k=0;k<2;++k) {\n"
+        "                const uint32_t vig=kVig[k];\n"
+        "                mdp[(vig+0x14)/4]=iova;\n"
+        "                mdp[(vig+0x24)/4]=(bootStride[k]&0xffff0000u)|(stride&0xffffu);\n"
+        "                if(reprogram)scalePipe(vig,bootOp[k],k?(cw/2u):0u,cw/2u,ch,dpuPanelW/2u,dpuPanelH);\n"
+        "            }\n"
+        "            programmedScale=true;scaledW=cw;scaledH=ch;\n"
+        "        } else {\n"
+        "            restoreScale();\n"
+        "            for(unsigned k=0;k<2;++k){mdp[(kVig[k]+0x14)/4]=iova;mdp[(kVig[k]+0x24)/4]=(bootStride[k]&0xffff0000u)|(stride&0xffffu);}\n"
+        "        }\n",
+    )
+    native_disp = one(
+        native_disp,
+        "            PE_Video blank={};\n"
+        "            uint32_t bw=0,bh=0;getDisplayDimensions(&bw,&bh);\n"
+        "            uint64_t blankLength=(uint64_t)bw*bh*4;\n"
+        "            if(PE_current_console(&blank) || blank.v_baseAddr!=bootMapping->getPhysicalAddress() ||\n"
+        "               blank.v_width!=bw || blank.v_height!=bh || blank.v_depth!=32 || blank.v_rotate ||\n"
+        "               !native_legacy_surface_bounds(bw,bh,blank.v_rowBytes,bootMapping->getLength(),bootMapping->getLength())) {",
+        "            PE_Video blank={};\n"
+        "            if(PE_current_console(&blank) || blank.v_baseAddr!=bootMapping->getPhysicalAddress() ||\n"
+        "               !blank.v_width || !blank.v_height || blank.v_depth!=32 || blank.v_rotate ||\n"
+        "               !native_legacy_surface_bounds((uint32_t)blank.v_width,(uint32_t)blank.v_height,blank.v_rowBytes,bootMapping->getLength(),bootMapping->getLength())) {\n"
+        "                native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;\n"
+        "            }\n"
+        "            const uint32_t bw=(uint32_t)blank.v_width,bh=(uint32_t)blank.v_height;\n"
+        "            const uint64_t blankLength=(uint64_t)bw*bh*4;\n"
+        "            if(false) {",
+    )
+    native_disp = one(
+        native_disp,
+        "           PE_current_console(&video) || video.v_baseAddr!=bootMapping->getPhysicalAddress() ||\n"
+        "           video.v_width!=width || video.v_height!=height || video.v_depth!=32 || video.v_rotate ||\n"
+        "           !native_legacy_surface_bounds(width,height,video.v_rowBytes,bootMapping->getLength(),bootMapping->getLength())) {",
+        "           PE_current_console(&video) || video.v_baseAddr!=bootMapping->getPhysicalAddress() ||\n"
+        "           !video.v_width || !video.v_height || video.v_depth!=32 || video.v_rotate ||\n"
+        "           (!dpuScale && (video.v_width!=width || video.v_height!=height)) ||\n"
+        "           !native_legacy_surface_bounds((uint32_t)video.v_width,(uint32_t)video.v_height,video.v_rowBytes,bootMapping->getLength(),bootMapping->getLength())) {",
+    )
+    native_disp = one(
+        native_disp,
+        "            installBootDimensions((uint32_t)video.v_width,(uint32_t)video.v_height);\n"
+        "            uint32_t width=0,height=0;getDisplayDimensions(&width,&height);\n"
+        "            valid=width==video.v_width && height==video.v_height;\n",
+        "            uint32_t logicalW=(uint32_t)video.v_width,logicalH=(uint32_t)video.v_height;\n"
+        "            uint32_t argW=0,argH=0;\n"
+        "            PE_parse_boot_argn(\"fb-logical-w\",&argW,sizeof(argW));\n"
+        "            PE_parse_boot_argn(\"fb-logical-h\",&argH,sizeof(argH));\n"
+        "            if(argW>0 && argW<=16384 && argH>0 && argH<=16384){logicalW=argW;logicalH=argH;}\n"
+        "            installBootDimensions(logicalW,logicalH);\n"
+        "            uint32_t width=0,height=0;getDisplayDimensions(&width,&height);\n"
+        "            valid=width==logicalW && height==logicalH;\n",
+    )
+    native_disp = one(
+        native_disp,
         "public:\n    // Called by the GPU client's completion (any thread): the swap is finished on the framebuffer's work loop.\n",
         "public:\n"
         "    void blankToBoot() {\n"
         "        if(!bootBlanked && bootMapping) {\n"
-        "            uint32_t width=0,height=0;getDisplayDimensions(&width,&height);\n"
-        "            if(width && height && native_legacy_fill_pixels(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),bootMapping->getLength(),kBootStride,width,height,0xFF000000U)) {\n"
+        "            PE_Video pv={};\n"
+        "            if(!PE_current_console(&pv) && pv.v_width && pv.v_height && native_legacy_fill_pixels(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),bootMapping->getLength(),pv.v_rowBytes,(uint32_t)pv.v_width,(uint32_t)pv.v_height,0xFF000000U)) {\n"
         '                __asm__ volatile("dsb sy" ::: "memory");\n'
         "                shadowValid=false;bootBlanked=true;\n"
         "            }\n"
@@ -556,7 +676,7 @@ def transform_display_sources(native_src, enuma_src):
         "                bootMapping=mapping;mapping=nullptr;primary=video.v_display==1;\n"
         "                IOMemoryMap *installed=bootMapping;installed->retain();\n"
         "                enuma_live_update_end();OSSafeReleaseNULL(previous);\n"
-        "                valid=native_legacy_gop_mapping_observed(this,installed,width,height);\n"
+        "                valid=native_legacy_gop_mapping_observed(this,installed,(uint32_t)video.v_width,(uint32_t)video.v_height);\n"
         "                installed->release();",
     )
     # 12. Exported C helpers: native_legacy_blank_display + enuma_live_make_nub

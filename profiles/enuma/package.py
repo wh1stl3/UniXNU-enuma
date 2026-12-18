@@ -55,16 +55,16 @@ BB_COREACC_TEXT_FIXUP = "backboardd,23bcc,03cd0114,c0035fd6"
 # str x0, [sp, #72] -> str xzr, [sp, #72] so scalar DisplayBrightness from DisplayOpen does not throw
 # -[__NSCFNumber objectForKey:@"NitsPhysical"] on brightness slider release after sleep/wake.
 CB_SLIDER_TELEMETRY_TEXT_FIXUP = "dyld_shared_cache_arm64.17,29e8088,e02700f9,ff2700f9"
-# Portrait 800pt keyboard width & .?123 fix: UIKitCore UIKBScreenTraits idiom lookup (0x18a1a11c4, file_off 0x33f51c4).
-# mov w9, #6 -> mov w9, #0 so enuma (800x1280 pt) skips the scaled-compatibility idiom downgrade loop (26/24)
-# and stays on native UIUserInterfaceIdiomPad (1), fixing both initial right-shift and .?123 keyplane switching.
-UIKB_TRAITS_800PT_TEXT_FIXUP = "dyld_shared_cache_arm64.03,33f51c4,c9008052,09008052"
+# iPad Pro 11" native canvas (1668x2388 @2x = 834x1194 pt, artwork-device-subtype=2388)
+# scaled to physical 1600x2560 panel via SM8250 DPU 6.0 QSEED3 dual-VIG hardware scaler.
+# Obsoletes UIKBScreenTraits 800pt text-fixup hack (native KBLayouts_iPad.dat matches 834x1194 1:1).
 KERNEL_ARGS = (
     "-v", "serial=3", "pmgr=2", "native-ufs-root=1", "sheng-pmgr=2",
     "offline-mobile-graphics-load=1", "offline-legacy-register=1", "offline-legacy-phase=4",
     "offline-legacy-gop=1", "offline-legacy-pm=1", "offline-legacy-validate=1",
     "offline-legacy-transfer=1", "offline-legacy-cpu-present=1", "sheng-vsync=120",
     "sheng-vsync-fixed=1", "sheng-fb-gpu=1", "fb-gpu=1", "sheng-dpu-scanout=2",
+    "fb-logical-w=1488", "fb-logical-h=2266", "dpu-scale=1",
     "sheng-aks=1", "amfi_get_out_of_my_way=1", "sheng-disable-watchdogd=1", "sheng-lite=1", "-no_corpses",
     "sheng-no-lc=1", "enuma-cpufreq=2",
     "sheng-staged-apps=1", "sheng-touch-hid=1", "dk=0", "sheng-smp=1", "smp=1", "armcpu-diagnostics=1",
@@ -214,8 +214,7 @@ def payload_step(out, kernel, audit, random_file, random_sha256, diag_level=2):
     ctx.board["payload"]["kernel_args"] = kernel_args
     text_fixups = list(ctx.board["payload"].get("text_fixups", ()))
     for fixup in (LS_PREFS_TEXT_FIXUP, LS_CONTAINER_WAIT_TEXT_FIXUP,
-                  BB_COREACC_TEXT_FIXUP, CB_SLIDER_TELEMETRY_TEXT_FIXUP,
-                  UIKB_TRAITS_800PT_TEXT_FIXUP):
+                  BB_COREACC_TEXT_FIXUP, CB_SLIDER_TELEMETRY_TEXT_FIXUP):
         if fixup not in text_fixups:
             text_fixups.append(fixup)
     ctx.board["payload"]["text_fixups"] = text_fixups
