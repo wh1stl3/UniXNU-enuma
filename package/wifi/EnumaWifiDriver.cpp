@@ -1808,6 +1808,137 @@ static void wifi_worker(void *, wait_result_t)
 
 }  // namespace
 
+extern "C" void enuma_wifi_stack_start_async(void) __attribute__((weak_import));
+
+extern "C" bool enuma_wcn_dma_arena(uint64_t *pa_out, uint64_t *size_out)
+{
+    if (!pa_out || !size_out) return false;
+    // 64 MiB, 8 MiB-aligned <4 GiB arena inside free 0xB0400000..0xC0000000 band
+    // (strictly above RAMOOPS 0xB0000000..0xB0400000 and below gPhysBase=0xC0000000;
+    // Stage 2b adopts above-window DRAM [0x16A200000..), so 0-byte overlap).
+    *pa_out = 0xB8000000ULL;
+    *size_out = 0x04000000ULL;
+    return true;
+}
+
+extern "C" int enuma_wcn_wifi_prepare_for_ath11k(uint32_t *bar_addr_out, uint32_t *bar_size_out)
+{
+    // Stage 2a 10s delay so GPU APPS_RSC_DRV2 init settles cleanly.
+    IOSleep(10000u);
+
+    AppsSmmuLock smmu_guard;
+    enuma_wifi_diag[0] = 1u;
+    g_win.parf_map       = map_phys_window(SM8250_PCIE0_PARF_PHYS, SM8250_PCIE0_PARF_SIZE, &g_win.parf);
+    g_win.phy_map        = map_phys_window(SM8250_PCIE0_PHY_PHYS, SM8250_PCIE0_PHY_SIZE, &g_win.phy);
+    g_win.dm_core_map    = map_phys_window(SM8250_PCIE0_DM_CORE_PHYS, SM8250_PCIE0_DM_CORE_SIZE, &g_win.dm_core);
+    g_win.elbi_map       = map_phys_window(SM8250_PCIE0_ELBI_PHYS, SM8250_PCIE0_ELBI_SIZE, &g_win.elbi);
+    g_win.iatu_map       = map_phys_window(SM8250_PCIE0_IATU_PHYS, SM8250_PCIE0_IATU_SIZE, &g_win.iatu);
+    g_win.conf_map       = map_phys_window(SM8250_PCIE0_CONF_PHYS, SM8250_PCIE0_CONF_SIZE, &g_win.conf);
+    g_win.mem_map        = map_phys_window(SM8250_PCIE0_MEM_PHYS, ENUMA_WIFI_BAR0_MAP_SIZE, &g_win.mem);
+    g_win.gcc_map        = map_phys_window(SM8250_GCC_PHYS, SM8250_GCC_SIZE, &g_win.gcc);
+    g_win.smmu_map       = map_phys_window(SM8250_APPS_SMMU_PHYS, 0x00100000ULL, &g_win.smmu);
+    g_win.tlmm_west_map  = map_phys_window(SM8250_TLMM_WEST_PHYS, SM8250_TLMM_TILE_SIZE, &g_win.tlmm_west);
+    g_win.tlmm_south_map = map_phys_window(SM8250_TLMM_SOUTH_PHYS, SM8250_TLMM_TILE_SIZE, &g_win.tlmm_south);
+    g_win.tlmm_north_map = map_phys_window(SM8250_TLMM_NORTH_PHYS, SM8250_TLMM_TILE_SIZE, &g_win.tlmm_north);
+    g_win.rsc_map        = map_phys_window(SM8250_APPS_RSC_DRV2_PHYS, SM8250_APPS_RSC_DRV2_SIZE, &g_win.rsc);
+    volatile uint32_t *cmd_db_ptr = nullptr;
+    g_win.cmd_db_map     = map_phys_window(SM8250_CMD_DB_PHYS, SM8250_CMD_DB_SIZE, &cmd_db_ptr);
+    g_win.cmd_db         = reinterpret_cast<const uint8_t *>(const_cast<const uint32_t *>(cmd_db_ptr));
+    if (!g_win.parf || !g_win.phy || !g_win.dm_core || !g_win.elbi || !g_win.iatu ||
+        !g_win.conf || !g_win.mem || !g_win.gcc || !g_win.smmu ||
+        !g_win.tlmm_west || !g_win.tlmm_south || !g_win.tlmm_north) {
+        enuma_wifi_diag[1] = static_cast<uint32_t>(SM8250_PCIE_ERR_IO);
+        unmap_all_windows();
+        return SM8250_PCIE_ERR_IO;
+    }
+
+    static const struct sm8250_pcie_ops pcie_ops = {
+        nullptr, pcie_mmio_rd32, pcie_mmio_wr32,
+        pcie_gpio_set, pcie_clock_enable, pcie_regulator_enable, pcie_delay_us,
+    };
+
+    // Verify SMMU SID 0x1C00/0x1C01 remain in 1:1 bypass (CB6 sctlr.M=0) for <4 GiB physical DMA.
+    enuma_wifi_diag[0] = 2u;
+    g_pcie.ops = &pcie_ops;
+    int rc = SM8250_PCIE_ERR_IO;
+    if (g_win.smmu) {
+        const uint32_t idr0 = g_win.smmu[0x20u / 4u];
+        const uint32_t idr1 = g_win.smmu[0x24u / 4u];
+        const bool exids = ((idr0 >> 8) & 1u) != 0u;
+        uint32_t num_smr = idr0 & 0xFFu;
+        if (num_smr == 0u || num_smr > 128u) num_smr = 128u;
+        const uint32_t pg = (idr1 & (1u << 31)) ? 0x10000u : 0x1000u;
+        const uint32_t cb_base = (1u << (((idr1 >> 28) & 0x7u) + 1u)) * pg;
+        const uint32_t id_bits = exids ? 0xFFFFu : 0x7FFFu;
+        bool rc_ok = false, ep_ok = false;
+        for (uint32_t i = 0u; i < num_smr; ++i) {
+            const uint32_t smr = g_win.smmu[(0x800u + i * 4u) / 4u];
+            const uint32_t s2cr = g_win.smmu[(0xC00u + i * 4u) / 4u];
+            const bool valid = exids ? ((s2cr & (1u << 10)) != 0u) : ((smr & (1u << 31)) != 0u);
+            if (!valid) continue;
+            const uint32_t id = smr & id_bits;
+            const uint32_t mask = (smr >> 16) & id_bits;
+            const bool match_rc = ((id & ~mask) == (SM8250_PCIE0_SMMU_SID_RC & ~mask));
+            const bool match_ep = ((id & ~mask) == (SM8250_PCIE0_SMMU_SID_EP & ~mask));
+            if (match_rc || match_ep) {
+                const uint32_t type = (s2cr >> 16) & 3u;
+                const uint32_t cb = s2cr & 0xFFu;
+                bool pass = (type == 1u); // S2CR BYPASS
+                if (type == 0u && cb_base + cb * pg + 4u <= 0x00100000u) {
+                    const uint32_t sctlr = g_win.smmu[(cb_base + cb * pg) / 4u];
+                    if ((sctlr & 1u) == 0u) pass = true;
+                }
+                if (pass) {
+                    if (match_rc) rc_ok = true;
+                    if (match_ep) ep_ok = true;
+                }
+            }
+        }
+        if (rc_ok && ep_ok) rc = SM8250_PCIE_OK;
+    }
+    enuma_wifi_diag[1] = static_cast<uint32_t>(rc);
+    if (rc != SM8250_PCIE_OK) {
+        IOLog("enuma wifi(ath11k): SMMU SID 0x1C00/0x1C01 bypass check failed rc=%d\n", rc);
+        return rc;
+    }
+
+    enuma_wifi_diag[0] = 3u;
+    rc = sm8250_pcie_init(&g_pcie, &pcie_ops);
+    enuma_wifi_diag[1] = static_cast<uint32_t>(rc);
+    enuma_wifi_diag[4] = g_pcie.init_substep;
+    if (rc != SM8250_PCIE_OK) {
+        IOLog("enuma wifi(ath11k): sm8250_pcie_init failed rc=%d sub=0x%08x\n", rc, g_pcie.init_substep);
+        return rc;
+    }
+
+    enuma_wifi_diag[0] = 4u;
+    rc = sm8250_pcie_enumerate_ep(&g_pcie, QCA6390_DEFAULT_BDF,
+                                  QCA6390_PCI_VENDOR_ID, QCA6390_PCI_DEVICE_ID);
+    enuma_wifi_diag[1] = static_cast<uint32_t>(rc);
+    enuma_wifi_diag[2] = g_pcie.ep_vendor_device;
+    if (rc != SM8250_PCIE_OK) {
+        IOLog("enuma wifi(ath11k): EP enumerate failed rc=%d id=0x%08x\n", rc, g_pcie.ep_vendor_device);
+        return rc;
+    }
+
+    enuma_wifi_diag[0] = 5u;
+    rc = sm8250_pcie_enable_ep_bar0_and_msi(&g_pcie, QCA6390_DEFAULT_BDF,
+                                            SM8250_PCIE0_MEM_PHYS,
+                                            0xB8000000ULL,
+                                            SM8250_PCIE0_MSI_SPI_BASE);
+    enuma_wifi_diag[1] = static_cast<uint32_t>(rc);
+    enuma_wifi_diag[3] = g_pcie.ep_bar0_size;
+    if (rc != SM8250_PCIE_OK) {
+        IOLog("enuma wifi(ath11k): BAR0/MSI config failed rc=%d\n", rc);
+        return rc;
+    }
+
+    smmu_guard.unlock();
+    if (bar_addr_out) *bar_addr_out = static_cast<uint32_t>(SM8250_PCIE0_MEM_PHYS);
+    if (bar_size_out) *bar_size_out = g_pcie.ep_bar0_size ? g_pcie.ep_bar0_size : 0x100000u;
+    return 0;
+}
+
 extern "C" void enuma_wifi_start(void)
 {
     static bool started = false;
@@ -1816,6 +1947,12 @@ extern "C" void enuma_wifi_start(void)
     if (!PE_parse_boot_argn("enuma-wifi", &mode, sizeof(mode)) || mode < 1u)
         return;
     started = true;
+    uint32_t legacy = 0u;
+    PE_parse_boot_argn("enuma-wifi-legacy", &legacy, sizeof(legacy));
+    if (!legacy && &enuma_wifi_stack_start_async) {
+        enuma_wifi_stack_start_async();
+        return;
+    }
     thread_t thread = nullptr;
     if (kernel_thread_start(wifi_worker, nullptr, &thread) == KERN_SUCCESS && thread) {
         thread_deallocate(thread);
@@ -1832,4 +1969,29 @@ extern "C" void enuma_wifi_trigger_scan(void)
     wifi_lock();
     g_req_scan = true;
     wifi_unlock();
+}
+
+// Weak legacy stubs so EnumaAth11kNet.late.o exclusively owns IO80211Interface/IONetworkStack/en0.
+extern "C" {
+volatile uint32_t enuma_wifi_net_diag[8] __attribute__((weak)) = {};
+void enuma_wifi_net_set_power(int) __attribute__((weak));
+void enuma_wifi_net_set_power(int) {}
+void enuma_wifi_net_link(int, int32_t, uint32_t) __attribute__((weak));
+void enuma_wifi_net_link(int, int32_t, uint32_t) {}
+void enuma_wifi_net_assoc_failed(int) __attribute__((weak));
+void enuma_wifi_net_assoc_failed(int) {}
+void enuma_wifi_net_rx(const uint8_t *, size_t) __attribute__((weak));
+void enuma_wifi_net_rx(const uint8_t *, size_t) {}
+void enuma_wifi_net_set_scan_cb(void (*)(void *), void *) __attribute__((weak));
+void enuma_wifi_net_set_scan_cb(void (*)(void *), void *) {}
+void enuma_wifi_net_set_assoc_cb(void (*)(void *, const struct enuma_wifi_assoc_req *), void (*)(void *), void *) __attribute__((weak));
+void enuma_wifi_net_set_assoc_cb(void (*)(void *, const struct enuma_wifi_assoc_req *), void (*)(void *), void *) {}
+void enuma_wifi_net_set_tx_cb(int (*)(void *, const uint8_t *, size_t), void *) __attribute__((weak));
+void enuma_wifi_net_set_tx_cb(int (*)(void *, const uint8_t *, size_t), void *) {}
+void enuma_wifi_net_set_power_cb(void (*)(void *, int), void *) __attribute__((weak));
+void enuma_wifi_net_set_power_cb(void (*)(void *, int), void *) {}
+void enuma_wifi_net_update_scan_results(const struct qca6390_bss_entry *, uint32_t) __attribute__((weak));
+void enuma_wifi_net_update_scan_results(const struct qca6390_bss_entry *, uint32_t) {}
+int enuma_wifi_net_format_bss_list(char *, size_t) __attribute__((weak));
+int enuma_wifi_net_format_bss_list(char *, size_t) { return 0; }
 }

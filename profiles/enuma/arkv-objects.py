@@ -71,6 +71,30 @@ def build(headers, output, diag_level=2):
         "enuma_path_probe(void)\n{\n",
         "enuma_path_probe(void)\n{\n\treturn;\n",
     )
+    exec_text = one(
+        exec_text,
+        "\tnative_cryptex_os_view(p, scratch);\n",
+        "\t{\n"
+        "\t\tuint32_t wifi_en = 0, wifi_legacy = 0;\n"
+        "\t\t(void)PE_parse_boot_argn(\"enuma-wifi\", &wifi_en, sizeof(wifi_en));\n"
+        "\t\t(void)PE_parse_boot_argn(\"enuma-wifi-legacy\", &wifi_legacy, sizeof(wifi_legacy));\n"
+        "\t\tif (wifi_en >= 1 && !wifi_legacy) {\n"
+        "\t\t\tstatic const char wifi_xpc_src[] = \"/private/var/ngpu/xpc\", wifi_xpc_pt[] = \"/System/Library/xpc\";\n"
+        "\t\t\tstatic volatile int wifi_xpc_st, wifi_xpc_rc;\n"
+        "\t\t\tnative_gpu_addon_mount(p, scratch, 0x600, wifi_xpc_src, sizeof(wifi_xpc_src),\n"
+        "\t\t\t    wifi_xpc_pt, sizeof(wifi_xpc_pt), \"/System/Library/xpc/launchd.plist.sig\",\n"
+        "\t\t\t    \"/System/Library/xpc/launchd.plist\", &wifi_xpc_st, &wifi_xpc_rc);\n"
+        "\t\t\tstatic const char wifi_bin_src[] = \"/private/var/ngpu/wifi-bin\", wifi_bin_pt[] = \"/usr/libexec\";\n"
+        "\t\t\tstatic volatile int wifi_bin_st, wifi_bin_rc;\n"
+        "\t\t\tnative_gpu_addon_mount(p, scratch, 0x600, wifi_bin_src, sizeof(wifi_bin_src),\n"
+        "\t\t\t    wifi_bin_pt, sizeof(wifi_bin_pt), \"/usr/libexec/launchd_cache_loader\",\n"
+        "\t\t\t    \"/usr/libexec/unixnu-wpa_supplicant\", &wifi_bin_st, &wifi_bin_rc);\n"
+        "\t\t\tprintf(\"[ENUMA wifi] overlay mount xpc=%d/%d bin=%d/%d\\n\",\n"
+        "\t\t\t    wifi_xpc_st, wifi_xpc_rc, wifi_bin_st, wifi_bin_rc);\n"
+        "\t\t}\n"
+        "\t}\n"
+        "\tnative_cryptex_os_view(p, scratch);\n",
+    )
     if diag_level < 2:
         exec_text = one(
             exec_text,

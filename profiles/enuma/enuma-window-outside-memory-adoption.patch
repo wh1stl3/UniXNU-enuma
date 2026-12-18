@@ -59,7 +59,7 @@ pmap_adopt_outside_page() + vm_page_create(). Disableable via memory-outside=0.
  
  	num_removed = 0;
  	num_unwired = 0;
-@@ -7636,11 +7647,78 @@
+@@ -7636,11 +7647,82 @@
  	if (ptoa(first) >= vm_last_phys) {
 +		/* Above the managed span only adopted outside pages are managed. */
 +		for (ppnum_t pn = first; pn <= last; pn++) {
@@ -126,14 +126,18 @@ pmap_adopt_outside_page() + vm_page_create(). Disableable via memory-outside=0.
 +#if __ARM_KERNEL_PROTECT__
 +	pte |= ARM_PTE_NG;
 +#endif /* __ARM_KERNEL_PROTECT__ */
-+	write_pte_strong(ptep, pte);
-+	extern bool ml_memory_probe(vm_offset_t va);
-+	if (!ml_memory_probe(va)) {
-+		write_pte_strong(ptep, ARM_PTE_EMPTY);
-+		flush_mmu_tlb_region(va, PAGE_SIZE);
-+		return KERN_PROTECTION_FAILURE;
++	if ((pa & 0xFFFFULL) == 0) {
++		write_pte_strong(ptep, pte);
++		extern bool ml_memory_probe(vm_offset_t va);
++		if (!ml_memory_probe(va)) {
++			write_pte_strong(ptep, ARM_PTE_EMPTY);
++			flush_mmu_tlb_region(va, PAGE_SIZE);
++			return KERN_PROTECTION_FAILURE;
++		}
++	} else {
++		write_pte(ptep, pte);
 +	}
-+	os_atomic_or(&vm_outside_valid[page / 64], bit, release);
++	os_atomic_or(&vm_outside_valid[page / 64], bit, relaxed);
 +	return KERN_SUCCESS;
  }
  
@@ -501,7 +505,7 @@ pmap_adopt_outside_page() + vm_page_create(). Disableable via memory-outside=0.
  
 --- a/osfmk/arm64/machine_routines.c
 +++ b/osfmk/arm64/machine_routines.c
-@@ -1886,6 +1886,90 @@
+@@ -1886,6 +1886,112 @@
  #endif /* defined(CONFIG_SPTM) */
  
  /*
@@ -556,6 +560,7 @@ pmap_adopt_outside_page() + vm_page_create(). Disableable via memory-outside=0.
 +	uint32_t adopted = 0, refused = 0;
 +
 +	for (unsigned int i = 0; arm_vm_outside_range(i, &base, &end); i++) {
++		ppnum_t run_start = 0, run_end = 0;
 +		for (pmap_paddr_t pa = base; pa < end; pa += PAGE_SIZE) {
 +			const ppnum_t pn = (ppnum_t)atop(pa);
 +			const kern_return_t kr = pmap_adopt_outside_page(pn);
@@ -565,13 +570,34 @@ pmap_adopt_outside_page() + vm_page_create(). Disableable via memory-outside=0.
 +				break;
 +			}
 +			if (kr != KERN_SUCCESS) {
++				if (run_end > run_start) {
++					__builtin_arm_dsb(DSB_ISHST);
++					vm_page_create(run_start, run_end);
++					run_start = run_end = 0;
++				}
 +				refused++;
 +				continue;
 +			}
-+			vm_page_create(pn, pn + 1);
++			if (run_end == 0) {
++				run_start = pn;
++				run_end = pn + 1;
++			} else if (pn == run_end && (run_end - run_start) < 512) {
++				run_end++;
++			} else {
++				__builtin_arm_dsb(DSB_ISHST);
++				vm_page_create(run_start, run_end);
++				run_start = pn;
++				run_end = pn + 1;
++			}
 +			adopted++;
 +		}
++		if (run_end > run_start) {
++			__builtin_arm_dsb(DSB_ISHST);
++			vm_page_create(run_start, run_end);
++		}
 +	}
++	__builtin_arm_dsb(DSB_ISH);
++	__builtin_arm_isb(ISB_SY);
 +	if (adopted != 0) {
 +		const uint64_t bytes = ptoa_64(adopted);
 +

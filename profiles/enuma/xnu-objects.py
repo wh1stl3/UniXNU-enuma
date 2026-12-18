@@ -24,7 +24,7 @@ METADATA = ("all-alias.exp", "symbolsets.plist", "version.o",
             "lastkerneldataconst.o", "lastkernelconstructor.o", "nonlto.o")
 VERSION_DATE = "Mon Nov  9 22:58:06 CST 2026"
 VERSION_OBJROOT = "ios-obj/DEVELOPMENT_ARM64_BCM2837"
-PERL_SHA256 = "101f714a771a6ba955c80870da1804e583656910682b3b8c2e8968536492c6d1"
+PERL_SHA256 = "466b92dbaf44f60421cce609421dcbd8494b3cab3ae715746be9dc24dc39a631"
 WARNINGS = ("-Wno-reserved-identifier -Wno-pre-c11-compat "
             "-Wno-missing-designated-field-initializers -Wno-suggest-override "
             "-Wno-unnecessary-virtual-specifier -Wno-suggest-destructor-override "

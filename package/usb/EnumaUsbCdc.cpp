@@ -54,6 +54,9 @@ extern "C" volatile uint32_t enuma_wifi_net_diag[8] __attribute__((weak_import))
 extern "C" volatile uint32_t enuma_wifi_assoc_diag[8] __attribute__((weak_import));
 extern "C" int enuma_wifi_net_format_bss_list(char *buf, size_t cap) __attribute__((weak_import));
 extern "C" void enuma_wifi_trigger_scan(void) __attribute__((weak_import));
+extern "C" int enuma_wifi_ath11k_active(void) __attribute__((weak_import));
+extern "C" void enuma_wifi_stack_snapshot(char *out, size_t cap) __attribute__((weak_import));
+extern "C" int enuma_wifi_stack_scan_now(void) __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_baseband_diag[8] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_cam_diag[8] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_audio_diag[8] __attribute__((weak_import));
@@ -1916,6 +1919,11 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
         tx_enqueue_str(c, "=== END TEMP ===\r\n");
     } else if (strcmp(cmd, "wifi") == 0) {
         char line[192];
+        if (&enuma_wifi_ath11k_active && enuma_wifi_ath11k_active() && &enuma_wifi_stack_snapshot) {
+            static char ath_snap[4096];
+            enuma_wifi_stack_snapshot(ath_snap, sizeof(ath_snap));
+            tx_enqueue_str(c, ath_snap);
+        }
         if (&enuma_wifi_diag) {
             snprintf(line, sizeof(line),
                      "WIFI st=%u rc=%d vid=0x%08x bar0=0x%x mhi=0x%08x ee=%u mst=%u rdy=%u\r\n",
@@ -2017,7 +2025,12 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
         }
         tx_enqueue_str(c, "=== END WIFI ===\r\n");
     } else if (strcmp(cmd, "wifi-scan") == 0) {
-        if (&enuma_wifi_trigger_scan) {
+        if (&enuma_wifi_ath11k_active && enuma_wifi_ath11k_active() && &enuma_wifi_stack_scan_now) {
+            int n = enuma_wifi_stack_scan_now();
+            char sb[64];
+            snprintf(sb, sizeof(sb), "WIFI_SCAN_NOW bss=%d\r\n", n);
+            tx_enqueue_str(c, sb);
+        } else if (&enuma_wifi_trigger_scan) {
             enuma_wifi_trigger_scan();
             tx_enqueue_str(c, "OK wifi-scan\r\n");
         } else {

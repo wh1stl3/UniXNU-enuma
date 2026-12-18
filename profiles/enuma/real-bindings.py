@@ -1631,6 +1631,15 @@ def build_board(output, record):
     shutil.copyfile(wifi_dir / "Sm8250Pcie.h", out / "Sm8250Pcie.h")
     shutil.copyfile(wifi_dir / "Qca6390Wifi.h", out / "Qca6390Wifi.h")
     shutil.copyfile(wifi_dir / "EnumaWifiNet.h", out / "EnumaWifiNet.h")
+    shutil.copyfile(wifi_dir / "WifiScan.h", out / "WifiScan.h")
+    shutil.copyfile(wifi_dir / "WifiScanPolicy.h", out / "WifiScanPolicy.h")
+    shutil.copyfile(wifi_dir / "WifiScanResult.h", out / "WifiScanResult.h")
+    ath11k_inc = DEVICE.parent / ".bk-cache/ath11k-work/include"
+    ath11k_lib = DEVICE.parent / ".bk-cache/ath11k-out/libEnumaAth11kWifi.a"
+    require(ath11k_inc.is_dir(), f"missing ath11k headers: {ath11k_inc}")
+    require(ath11k_lib.is_file(), f"missing ath11k archive: {ath11k_lib}")
+    for hdr in ("nw_abi.h", "nw_control.h", "nw_control_endpoint.h"):
+        shutil.copyfile(ath11k_inc / hdr, out / hdr)
     shutil.copyfile(audio_dir / "Cs35l41Amp.h", out / "Cs35l41Amp.h")
     shutil.copyfile(audio_dir / "Sm8250LpassAudio.h", out / "Sm8250LpassAudio.h")
     shutil.copyfile(camera_dir / "Pm8008Regulator.h", out / "Pm8008Regulator.h")
@@ -1653,7 +1662,18 @@ def build_board(output, record):
     hid["compile_cxx"](record, usb_dir / "EnumaUsbCdc.cpp", out / "EnumaUsbCdc.o", out, call)
     hid["compile_cxx"](record, disp_dir / "EnumaDpuSmmu.cpp", out / "EnumaDpuSmmu.o", out, call)
     hid["compile_cxx"](record, wifi_dir / "EnumaWifiDriver.cpp", out / "EnumaWifiDriver.o", out, call)
-    hid["compile_cxx"](record, wifi_dir / "EnumaWifiNet.cpp", out / "EnumaWifiNet.o", out, call)
+    hid["compile_cxx"](record, wifi_dir / "EnumaAth11kStack.cpp", out / "EnumaAth11kStack.o", out, call)
+    ath_net_obj = out / "EnumaAth11kNet.o"
+    hid["compile_cxx"](record, wifi_dir / "EnumaAth11kNet.cpp", ath_net_obj, out, call)
+    ath_net_late = out / "EnumaAth11kNet.late.o"
+    call("ath11k-net-late", ["llvm-objcopy", "--remove-section=__DATA,__mod_init_func",
+                             ath_net_obj, ath_net_late], output)
+    late_globalize(ath_net_late, "__GLOBAL__sub_I_EnumaAth11kNet.cpp", hid["macho"])
+    ath11k_objs_dir = out / "ath11k-objs"
+    ath11k_objs_dir.mkdir(exist_ok=True)
+    call("ath11k-extract", ["llvm-ar", "x", ath11k_lib], ath11k_objs_dir)
+    ath11k_objs = sorted(ath11k_objs_dir.glob("*.o"))
+    require(len(ath11k_objs) >= 100, f"unexpected ath11k object count: {len(ath11k_objs)}")
     hid["compile_cxx"](record, audio_dir / "EnumaAudioDriver.cpp", out / "EnumaAudioDriver.o", out, call)
     hid["compile_cxx"](record, baseband_dir / "EnumaBasebandDriver.cpp", out / "EnumaBasebandDriver.o", out, call)
     hid["compile_cxx"](record, camera_dir / "EnumaCameraDriver.cpp", out / "EnumaCameraDriver.o", out, call)
@@ -1748,7 +1768,8 @@ def build_board(output, record):
                           out / "EnumaThermal.o", out / "EnumaThermalCore.o",
                           out / "Bq25970Pump.o", out / "Pm8150bPdPhy.o",
                           out / "EnumaUsbCdc.o", out / "EnumaDpuSmmu.o", out / "EnumaWifiDriver.o",
-                          out / "EnumaWifiNet.o",
+                          out / "EnumaAth11kStack.o", ath_net_late,
+                          *ath11k_objs,
                           out / "EnumaAudioDriver.o", audio_hal_late, audio_bind_obj,
                           out / "Cs35l41Amp.o", out / "Sm8250LpassAudio.o",
                           out / "EnumaBasebandDriver.o", out / "coachz_baseband.o",
