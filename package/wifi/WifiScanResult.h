@@ -38,6 +38,17 @@ static inline uint16_t sheng_wifi_scan_elements_room(uint32_t request_bytes)
     return (uint16_t)(room < SHENG_WIFI_SCAN_ELEMENTS_BYTES ? room : SHENG_WIFI_SCAN_ELEMENTS_BYTES);
 }
 
+// Truncate an 802.11 IE buffer strictly at complete TLV boundaries so iOS wifid never sees a malformed trailing TLV.
+static inline uint16_t sheng_wifi_tlv_fit_len(const uint8_t *elements, size_t length, uint16_t cap)
+{
+    if (!elements || length == 0 || cap == 0) return 0;
+    size_t o = 0;
+    while (o + 2u <= length && o + 2u + elements[o + 1u] <= length && o + 2u + elements[o + 1u] <= cap) {
+        o += 2u + elements[o + 1u];
+    }
+    return (uint16_t)o;
+}
+
 // The part of a record that depends on the hand-out: the age and the time heard, and the elements the request has room for.
 static inline void sheng_wifi_scan_result_stamp(struct sheng_wifi_scan_result *r, const uint8_t *elements, size_t length, uint32_t age_ms,
                                                 uint64_t now_ns, uint32_t request_bytes)
@@ -45,7 +56,7 @@ static inline void sheng_wifi_scan_result_stamp(struct sheng_wifi_scan_result *r
     const uint16_t room = sheng_wifi_scan_elements_room(request_bytes);
     r->age_ms = age_ms;
     r->timestamp = sheng_wifi_scan_timestamp(now_ns, age_ms);
-    r->elements_length = (uint16_t)(length < room ? length : room);
-    memcpy(r->elements, elements, r->elements_length);
+    r->elements_length = sheng_wifi_tlv_fit_len(elements, length, room);
+    if (r->elements_length) memcpy(r->elements, elements, r->elements_length);
 }
 #endif

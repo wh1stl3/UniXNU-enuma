@@ -136,6 +136,35 @@ def prepare_ath11k_tree(work: Path) -> None:
         )
         mainline_c.write_text(ms, encoding='utf-8')
 
+    # Widen nw_bss_info.ie[384] -> ie[1024] + raw_ie_len and truncate strictly at TLV boundaries
+    # so Wi-Fi 6 160 MHz beacons (>384B IEs, e.g. HE/VHT/HT/RSN/UTF-8 SSID) never pass malformed
+    # trailing TLVs to iOS wifid.
+    abi_h = work / 'include/nw_abi.h'
+    ab = abi_h.read_text(encoding='utf-8')
+    old_ie = '  uint16_t ie_len; uint8_t ie[384];                  /* the information elements as the access point sent them */'
+    new_ie = '  uint16_t ie_len; uint16_t raw_ie_len; uint8_t ie[1024]; /* complete TLVs copied from AP beacon/probe */'
+    if old_ie in ab:
+        abi_h.write_text(ab.replace(old_ie, new_ie, 1), encoding='utf-8')
+    elif 'ie[1024]' not in ab:
+        raise SystemExit('unexpected nw_abi.h ie[384] anchor')
+
+    ms = mainline_c.read_text(encoding='utf-8')
+    old_copy = '    out->ie_len = min_t(size_t, ies->len, sizeof(out->ie)); memcpy(out->ie, ies->data, out->ie_len);'
+    new_copy = (
+        '    out->raw_ie_len = (uint16_t)min_t(size_t, ies->len, 0xFFFFu);\n'
+        '    size_t ie_cap = sizeof(out->ie), ie_fit = 0;\n'
+        '    while (ie_fit + 2 <= ies->len && ie_fit + 2 + ies->data[ie_fit + 1] <= ies->len &&\n'
+        '           ie_fit + 2 + ies->data[ie_fit + 1] <= ie_cap) {\n'
+        '      ie_fit += 2 + ies->data[ie_fit + 1];\n'
+        '    }\n'
+        '    out->ie_len = (uint16_t)ie_fit;\n'
+        '    if (ie_fit) memcpy(out->ie, ies->data, ie_fit);'
+    )
+    if old_copy in ms:
+        mainline_c.write_text(ms.replace(old_copy, new_copy, 1), encoding='utf-8')
+    elif 'raw_ie_len' not in ms:
+        raise SystemExit('unexpected nw_mainline.c ie_len copy anchor')
+
     # Prepare chip-agnostic generated trees + MHI + ath11k-src
     subprocess.run(['bash', 'tools/pin-headers.sh'], cwd=work, check=True)
     mhi_src = work / 'deps/linux/drivers/bus/mhi/host'

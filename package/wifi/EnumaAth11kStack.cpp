@@ -858,10 +858,11 @@ extern "C" void enuma_wifi_stack_snapshot(char *out, size_t cap) {
         else if (hasRsn) sec = "WPA2";
         else if (hasWpa) sec = "WPA";
         appendf(out, cap, pos,
-                "[usb] WCN_WIFI_BSS[%d]: %uMHz %ddBm %02x:%02x:%02x:%02x:%02x:%02x caps=0x%04x %s \"%s\"\r\n",
+                "[usb] WCN_WIFI_BSS[%d]: %uMHz %ddBm %02x:%02x:%02x:%02x:%02x:%02x caps=0x%04x %s ssid_len=%u ie=%u/%u \"%s\"\r\n",
                 i, b.freq_mhz, static_cast<int>(b.signal_dbm),
                 b.bssid[0], b.bssid[1], b.bssid[2], b.bssid[3], b.bssid[4], b.bssid[5],
-                b.caps, sec, ssid);
+                b.caps, sec, static_cast<unsigned>(b.ssid_len),
+                static_cast<unsigned>(b.ie_len), static_cast<unsigned>(b.raw_ie_len), ssid);
     }
 
     const uint32_t totalLogs = gStk.logCount;
