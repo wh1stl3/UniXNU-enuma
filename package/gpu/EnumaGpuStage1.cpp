@@ -42,6 +42,8 @@ extern "C" {
 extern "C" volatile uint32_t enuma_gpu_diag[6] = {0u, 0u, 0u, 0u, 0u, 0u};
 extern "C" volatile uint32_t enuma_gpu_diag2[6] = {0u, 0u, 0u, 0u, 0u, 0u};
 extern "C" volatile uint32_t enuma_gpu_diag3[6] = {0u, 0u, 0u, 0u, 0u, 0u};
+extern "C" volatile uint8_t *enuma_gpu_mmio_base = nullptr;
+extern "C" size_t enuma_gpu_mmio_bytes = 0u;
 
 extern "C" IOReturn native_adreno_publish(
     NativeAdrenoVm *vm, NativeAdrenoSubmit *submit, NativeAdrenoRing *ring,
@@ -1092,6 +1094,8 @@ void gpu_stage1_thread(void *, wait_result_t) {
 
             g_gpu_win = ctx.win[A650GpuWinGpu];
             g_smmu_win = ctx.win[A650GpuWinSmmu];
+            __atomic_store_n(&enuma_gpu_mmio_bytes, g_gpu_win.bytes, __ATOMIC_RELAXED);
+            __atomic_store_n(&enuma_gpu_mmio_base, g_gpu_win.base, __ATOMIC_RELEASE);
             ctx.win[A650GpuWinGpu] = MmioWindow{};
             ctx.win[A650GpuWinSmmu] = MmioWindow{};
 

@@ -24,6 +24,7 @@ extern "C" {
 #include "EnumaRtcCore.h"
 #include "EnumaFrameTrace.h"
 #include "EnumaAutotestCore.h"
+#include "EnumaLastHangCore.h"
 }
 
 // Live diagnostic globals from sibling drivers (weak so standalone builds never break)
@@ -74,6 +75,8 @@ extern "C" char enuma_audio_adsp_crash[128] __attribute__((weak_import));
 extern "C" void enuma_rtc_get_diag(struct enuma_rtc_diag_snap *out) __attribute__((weak_import));
 extern "C" int enuma_rtc_set_utc(long new_secs) __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_gpu_coherent_diag __attribute__((weak_import));
+extern "C" volatile uint8_t *enuma_gpu_mmio_base __attribute__((weak_import));
+extern "C" size_t enuma_gpu_mmio_bytes __attribute__((weak_import));
 extern "C" volatile uint32_t native_adreno_fence_wait[8] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_frame_dt_ring[256] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_frame_dt_idx __attribute__((weak_import));
@@ -607,8 +610,194 @@ static void init_panic_spmi_premap()
     __atomic_store_n(&enuma_panic_spmi_premap.ready, 1u, __ATOMIC_RELEASE);
 }
 
-static void trigger_psci_reboot(bool to_fastboot)
+static UsbMmio g_lasthang_mmio = {};
+static struct enuma_lasthang_record g_prev_hang = {};
+static bool g_prev_hang_valid = false;
+static struct enuma_lasthang_record g_cap_hang = {};
+
+static void init_lasthang_ramoops(void)
 {
+    if (!g_lasthang_mmio.init(ENUMA_LASTHANG_PHYS, ENUMA_LASTHANG_SIZE))
+        return;
+    // Copy directly into static g_prev_hang (NEVER put 16 KiB struct on 16 KiB XNU kernel stack!).
+    const volatile uint8_t *src = g_lasthang_mmio.base;
+    uint8_t *dst = reinterpret_cast<uint8_t *>(&g_prev_hang);
+    for (size_t i = 0; i < sizeof(g_prev_hang); ++i)
+        dst[i] = src[i];
+    if (enuma_lasthang_verify(&g_prev_hang)) {
+        g_prev_hang_valid = true;
+        // Clear DRAM magic and flush to PoC so subsequent clean boots do not replay stale snapshots.
+        *reinterpret_cast<volatile uint32_t *>(g_lasthang_mmio.base) = 0u;
+        enuma_lasthang_flush_poc(g_lasthang_mmio.base, 64u);
+    } else {
+        memset(&g_prev_hang, 0, sizeof(g_prev_hang));
+        g_prev_hang_valid = false;
+    }
+}
+
+extern "C" void enuma_lasthang_capture_lockless(uint32_t reason)
+{
+    if (!g_lasthang_mmio.base || g_lasthang_mmio.bytes < sizeof(struct enuma_lasthang_record))
+        return;
+    struct enuma_lasthang_record *r = &g_cap_hang;
+    memset(r, 0, sizeof(*r));
+    uint64_t ticks = 0ULL, ns = 0ULL;
+    clock_get_uptime(&ticks);
+    absolutetime_to_nanoseconds(ticks, &ns);
+    r->uptime_ns = ns;
+#if defined(__aarch64__)
+    uint64_t mpidr = 0ULL, pc = 0ULL, lr = 0ULL, sp = 0ULL;
+    __asm__ volatile(
+        "mrs %0, mpidr_el1\n"
+        "adr %1, .\n"
+        "mov %2, x30\n"
+        "mov %3, sp\n"
+        : "=r"(mpidr), "=r"(pc), "=r"(lr), "=r"(sp));
+    r->cpu_id = mpidr & 0xFFFFFFULL;
+    r->pc = pc;
+    r->lr = lr;
+    r->sp = sp;
+#endif
+    // Lockless direct GPU MMIO snapshot (only if GPU window is already pre-mapped).
+    volatile uint8_t *gm = (&enuma_gpu_mmio_base)
+        ? __atomic_load_n(&enuma_gpu_mmio_base, __ATOMIC_ACQUIRE) : nullptr;
+    const size_t gm_sz = (&enuma_gpu_mmio_bytes)
+        ? __atomic_load_n(&enuma_gpu_mmio_bytes, __ATOMIC_RELAXED) : 0u;
+    if (gm && gm_sz >= (0x0945u * 4u)) {
+        auto rd = [gm](uint32_t reg) -> uint32_t {
+            return *reinterpret_cast<volatile uint32_t *>(gm + reg * 4u);
+        };
+        r->hw_valid   = 1u;
+        r->hw_rbbm    = rd(0x0210u);
+        r->hw_rptr    = rd(0x0806u);
+        r->hw_wptr    = rd(0x0807u);
+        r->hw_ib1_lo  = rd(0x0928u);
+        r->hw_ib1_hi  = rd(0x0929u);
+        r->hw_ib1_init= rd(0x0943u);
+        r->hw_ib1_rem = rd(0x092au);
+        r->hw_ib2_lo  = rd(0x092bu);
+        r->hw_ib2_hi  = rd(0x092cu);
+        r->hw_ib2_init= rd(0x0944u);
+        r->hw_ib2_rem = rd(0x092du);
+        r->hw_cp_flt  = rd(0x0821u);
+        r->hw_cp_ist  = rd(0x0823u);
+        r->hw_cp_prot = rd(0x0824u);
+        *reinterpret_cast<volatile uint32_t *>(gm + 0x0908u * 4u) = 1u;
+        __asm__ volatile("dsb sy" ::: "memory");
+        r->hw_sqe_op  = rd(0x0909u);
+    }
+    if (&enuma_gpu_diag2) {
+        for (unsigned i = 0; i < 6u; ++i) r->gpu_diag2[i] = enuma_gpu_diag2[i];
+    }
+    if (&enuma_gpu_diag3) {
+        for (unsigned i = 0; i < 6u; ++i) r->gpu_diag3[i] = enuma_gpu_diag3[i];
+    }
+    if (&native_adreno_recovery) {
+        for (unsigned i = 0; i < 4u; ++i) r->gpu_rec[i] = native_adreno_recovery[i];
+    }
+    if (&native_adreno_recovery_fault) {
+        for (unsigned i = 0; i < 5u; ++i) r->gpu_fault[i] = native_adreno_recovery_fault[i];
+    }
+    if (&native_adreno_method_stats) {
+        r->gpu_meth[0] = native_adreno_method_stats[5][0];
+        r->gpu_meth[1] = native_adreno_method_stats[19][0];
+        r->gpu_meth[2] = native_adreno_method_stats[6][0];
+        r->gpu_meth[3] = native_adreno_method_stats[8][0];
+        r->gpu_meth[4] = native_adreno_method_stats[20][0];
+    }
+    if (&native_adreno_fence_wait) {
+        for (unsigned i = 0; i < 8u; ++i) r->gpu_fence[i] = native_adreno_fence_wait[i];
+    }
+    if (&native_legacy_direct) r->fps_flips = native_legacy_direct[0];
+    if (&native_legacy_swapstat) r->fps_dir9 = native_legacy_swapstat[9];
+    if (&native_gpu_dcvs) {
+        r->gpu_lvl = native_gpu_dcvs[1];
+        r->gpu_busy = native_gpu_dcvs[2];
+    }
+    if (&enuma_gpu_coherent_diag) r->coh_diag = enuma_gpu_coherent_diag;
+    if (&enuma_cpufreq_mhz) {
+        for (unsigned i = 0; i < 4u; ++i) r->cpu_freq[i] = enuma_cpufreq_mhz[i];
+    }
+    // Lockless last 16 KiB klog tail from msgbufp ring (never acquires bsd_log_lock).
+    struct msgbuf *mb = (&msgbufp) ? msgbufp : nullptr;
+    if (mb && mb->msg_magic == MSG_MAGIC && mb->msg_size > 0 && mb->msg_bufc) {
+        r->klog_len = enuma_lasthang_copy_klog_tail(
+            mb->msg_bufc, static_cast<uint32_t>(mb->msg_size),
+            static_cast<uint32_t>(mb->msg_bufx), r->klog, ENUMA_LASTHANG_KLOG_CAP);
+    }
+    enuma_lasthang_seal(r, reason);
+    volatile uint8_t *dst = g_lasthang_mmio.base;
+    const uint8_t *src = reinterpret_cast<const uint8_t *>(r);
+    for (size_t i = 0; i < sizeof(*r); ++i)
+        dst[i] = src[i];
+    enuma_lasthang_flush_poc(dst, sizeof(*r));
+}
+
+static void handle_lasthang_cmd(UsbCdcContext *c, bool with_klog)
+{
+    if (!g_prev_hang_valid) {
+        (void)tx_write_str(c, "LAST_HANG none\r\n=== END LAST_HANG ===\r\n");
+        return;
+    }
+    const struct enuma_lasthang_record *r = &g_prev_hang;
+    char line[320];
+    snprintf(line, sizeof(line),
+             "LAST_HANG reason=%s up=%llu.%03llus cpu=0x%llx pc=0x%llx lr=0x%llx sp=0x%llx klog=%uB\r\n",
+             enuma_lasthang_reason_str(r->reason),
+             static_cast<unsigned long long>(r->uptime_ns / 1000000000ULL),
+             static_cast<unsigned long long>((r->uptime_ns / 1000000ULL) % 1000ULL),
+             static_cast<unsigned long long>(r->cpu_id),
+             static_cast<unsigned long long>(r->pc),
+             static_cast<unsigned long long>(r->lr),
+             static_cast<unsigned long long>(r->sp),
+             r->klog_len);
+    (void)tx_write_str(c, line);
+    if (r->hw_valid) {
+        const uint64_t ib1 = (static_cast<uint64_t>(r->hw_ib1_hi) << 32) | r->hw_ib1_lo;
+        const uint64_t ib2 = (static_cast<uint64_t>(r->hw_ib2_hi) << 32) | r->hw_ib2_lo;
+        const uint32_t p1 = (r->hw_ib1_init >= r->hw_ib1_rem) ? (r->hw_ib1_init - r->hw_ib1_rem) : 0u;
+        const uint32_t p2 = (r->hw_ib2_init >= r->hw_ib2_rem) ? (r->hw_ib2_init - r->hw_ib2_rem) : 0u;
+        snprintf(line, sizeof(line),
+                 "LH_GPU_HW rbbm=0x%x rptr=0x%x wptr=0x%x ib1=0x%llx(%u/%u rem=%u) ib2=0x%llx(%u/%u rem=%u) flt=0x%x ist=0x%x prot=0x%x sqe=0x%x\r\n",
+                 r->hw_rbbm, r->hw_rptr, r->hw_wptr,
+                 static_cast<unsigned long long>(ib1), p1, r->hw_ib1_init, r->hw_ib1_rem,
+                 static_cast<unsigned long long>(ib2), p2, r->hw_ib2_init, r->hw_ib2_rem,
+                 r->hw_cp_flt, r->hw_cp_ist, r->hw_cp_prot, r->hw_sqe_op);
+        (void)tx_write_str(c, line);
+    }
+    snprintf(line, sizeof(line),
+             "LH_GPU_REC n=%u ok=%u fail=%u last=%u | fault=0x%x,0x%x,0x%x,0x%x,0x%x | sub19=%u wait6=%u stat8=%u gen20=%u\r\n",
+             r->gpu_rec[0], r->gpu_rec[1], r->gpu_rec[2], r->gpu_rec[3],
+             r->gpu_fault[0], r->gpu_fault[1], r->gpu_fault[2], r->gpu_fault[3], r->gpu_fault[4],
+             r->gpu_meth[1], r->gpu_meth[2], r->gpu_meth[3], r->gpu_meth[4]);
+    (void)tx_write_str(c, line);
+    snprintf(line, sizeof(line),
+             "LH_STATE flips=%u dir9=%u lvl=%u busy=%u%% coh=0x%x | CPU=%u/%u/%u L3=%u | FENCE=%u,%u,%u,%u,%u,%u,%u,%u\r\n",
+             r->fps_flips, r->fps_dir9, r->gpu_lvl, r->gpu_busy, r->coh_diag,
+             r->cpu_freq[0], r->cpu_freq[1], r->cpu_freq[2], r->cpu_freq[3],
+             r->gpu_fence[0], r->gpu_fence[1], r->gpu_fence[2], r->gpu_fence[3],
+             r->gpu_fence[4], r->gpu_fence[5], r->gpu_fence[6], r->gpu_fence[7]);
+    (void)tx_write_str(c, line);
+    if (with_klog && r->klog_len > 0u) {
+        (void)tx_write_str(c, "--- LH_KLOG ---\r\n");
+        const uint32_t chunk = 512u;
+        for (uint32_t off = 0u; off < r->klog_len; off += chunk) {
+            const uint32_t n = (r->klog_len - off < chunk) ? (r->klog_len - off) : chunk;
+            char seg[513];
+            memcpy(seg, r->klog + off, n);
+            seg[n] = '\0';
+            (void)tx_write_str(c, seg);
+        }
+        (void)tx_write_str(c, "\r\n--- END LH_KLOG ---\r\n");
+    }
+    (void)tx_write_str(c, "=== END LAST_HANG ===\r\n");
+}
+
+static void trigger_psci_reboot(bool to_fastboot, uint32_t lh_reason = 0u)
+{
+    enuma_lasthang_capture_lockless(
+        lh_reason ? lh_reason
+                  : (to_fastboot ? ENUMA_LH_REASON_REBOOT_FASTBOOT : ENUMA_LH_REASON_REBOOT));
     if (to_fastboot) {
         if (&enuma_panic_spmi_premap &&
             __atomic_load_n(&enuma_panic_spmi_premap.ready, __ATOMIC_ACQUIRE) == 1u) {
@@ -2207,6 +2396,10 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
         handle_klog_cmd(c, "");
     } else if (strncmp(cmd, "klog ", 5u) == 0) {
         handle_klog_cmd(c, cmd + 5);
+    } else if (strcmp(cmd, "last-hang") == 0) {
+        handle_lasthang_cmd(c, false);
+    } else if (strcmp(cmd, "last-hang klog") == 0) {
+        handle_lasthang_cmd(c, true);
     } else if (strcmp(cmd, "trace-start") == 0) {
         mach_timebase_info_data_t tb = {1u, 1u};
         clock_timebase_info(&tb);
@@ -2363,6 +2556,9 @@ static void process_rx_bytes(UsbCdcContext *c, const uint8_t *data, size_t len)
         const char ch = static_cast<char>(data[i]);
         if (ch == '\r' || ch == '\n') {
             c->cmd_buf[c->cmd_len] = '\0';
+            if (strcmp(c->cmd_buf, "!!!FB") == 0) {
+                trigger_psci_reboot(true, ENUMA_LH_REASON_OOB_FASTBOOT);
+            }
             if (c->cmd_len > 0u)
                 handle_command(c, c->cmd_buf);
             c->cmd_len = 0u;
@@ -2377,6 +2573,8 @@ static void usb_cdc_worker(void *, wait_result_t)
     memset(&g_ctx, 0, sizeof(g_ctx));
     // Pre-map PM8150 PON SPMI 8 KiB pages immediately for zero-allocation panic-to-fastboot.
     init_panic_spmi_premap();
+    // Early-boot capture of previous DRAM ramoops last-hang snapshot (0xB03E0000) before any new logs.
+    init_lasthang_ramoops();
     // Let HID, GPU, Backlight, Battery, and CpuFreq finish early init first.
     IOSleep(5000u);
     enuma_usb_diag[0] = 1u;
