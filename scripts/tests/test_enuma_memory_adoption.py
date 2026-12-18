@@ -29,6 +29,7 @@ ENUMA_RESERVED = [
     ("UEFI_FD", 0x9FC00000, 0x9FF00000),
     ("Kernel_Resv", 0xA0000000, 0xB0000000),
     ("RAMOOPS", 0xB0000000, 0xB0400000),
+    ("ATH11K_DMA", 0xB8000000, 0xBC000000),
     ("Main_Window", G_PHYS_BASE, WINDOW_END),
 ]
 
@@ -77,6 +78,12 @@ def simulate_arm_vm_outside_init(
                 add_range(b, 0xB0000000, idx)
             if e > 0xB0400000:
                 add_range(0xB0400000, e, idx)
+            return
+        if b < 0xBC000000 and e > 0xB8000000:
+            if b < 0xB8000000:
+                add_range(b, 0xB8000000, idx)
+            if e > 0xBC000000:
+                add_range(0xBC000000, e, idx)
             return
         b = (b + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1)
         e = e & ~(PAGE_SIZE - 1)
@@ -145,6 +152,22 @@ class EnumaMemoryAdoptionTests(unittest.TestCase):
             self.assertGreaterEqual(total_mib, min_total_mib, f"{gib}G total {total_mib} MiB too low")
             self.assertLessEqual(total_mib, max_total_mib, f"{gib}G total {total_mib} MiB too high")
 
+    def test_low_side_excludes_ath11k_dma_arena(self) -> None:
+        # Force low-side selection (no free RAM above main window) with empty kept list
+        # to verify the in-kernel 0xB8000000..0xBC000000 defense-in-depth guard.
+        low_only_pairs = [
+            (0x93200000, 0x08A00000),                 # DXE Heap (< 0xB0400000, ignored)
+            (0xB0400000, G_PHYS_BASE - 0xB0400000),   # 0xB0400000..0xC0000000 (252 MiB)
+        ]
+        for kept in ([], [(0xB0000000, 0x400000), (0xB8000000, 0x04000000)]):
+            low, high, table = simulate_arm_vm_outside_init(low_only_pairs, kept)
+            self.assertGreater(high, low)
+            # Must split around 0xB8000000..0xBC000000: [0xB0400000..0xB8000000) and [0xBC000000..0xC0000000)
+            self.assertEqual(table, [(0xB0400000, 0xB8000000), (0xBC000000, 0xC0000000)])
+            for b, e in table:
+                self.assertFalse(b < 0xBC000000 and e > 0xB8000000, "ath11k DMA arena must never be adopted")
+                self.assertFalse(b < 0xB0400000 and e > 0xB0000000, "ramoops must never be adopted")
+
     def test_memory_outside_zero_fallback(self) -> None:
         low, high, table = simulate_arm_vm_outside_init(self._make_sku_pairs(8), [], wanted=0)
         self.assertEqual((low, high, table), (0, 0, []))
@@ -162,7 +185,11 @@ class EnumaMemoryAdoptionTests(unittest.TestCase):
         self.assertEqual(outside_raw, b"\x00" * 256)
 
         kept_raw = bytes.fromhex(adt["adt"]["chosen"]["bytes"]["darwinboot-memory-outside-kept"])
-        self.assertEqual(struct.unpack("<QQ", kept_raw), (0xB0000000, 0x400000))
+        self.assertEqual(len(kept_raw), 32)
+        self.assertEqual(
+            struct.unpack("<QQQQ", kept_raw),
+            (0xB0000000, 0x400000, 0xB8000000, 0x04000000),
+        )
 
         pin = json.loads(PIN_JSON.read_text(encoding="utf-8"))
         self.assertEqual(
@@ -173,6 +200,8 @@ class EnumaMemoryAdoptionTests(unittest.TestCase):
         patch_text = PATCH_PATH.read_text(encoding="utf-8")
         self.assertIn('PE_parse_boot_argn("memory-outside"', patch_text)
         self.assertIn("0xB0400000ULL", patch_text)
+        self.assertIn("0xB8000000ULL", patch_text)
+        self.assertIn("0xBC000000ULL", patch_text)
 
 
 if __name__ == "__main__":

@@ -291,7 +291,7 @@ pmap_adopt_outside_page() + vm_page_create(). Disableable via memory-outside=0.
   * Bounds of the kernelcache; used for accounting.
   */
  SECURITY_READ_ONLY_LATE(vm_offset_t) arm_vm_kernelcache_phys_start;
-@@ -587,6 +606,158 @@
+@@ -587,6 +606,164 @@
  
  #endif /* DEBUG */
  
@@ -337,6 +337,12 @@ pmap_adopt_outside_page() + vm_page_create(). Disableable via memory-outside=0.
 +	if (base < 0xB0400000ULL && end > 0xB0000000ULL) {
 +		if (base < 0xB0000000ULL) arm_vm_outside_add(base, 0xB0000000ULL, reserved, reserved_size, from);
 +		if (end > 0xB0400000ULL) arm_vm_outside_add(0xB0400000ULL, end, reserved, reserved_size, from);
++		return;
++	}
++	/* enuma defense-in-depth: never adopt 64 MiB <4 GiB ath11k WCN DMA arena (0xB8000000..0xBC000000). */
++	if (base < 0xBC000000ULL && end > 0xB8000000ULL) {
++		if (base < 0xB8000000ULL) arm_vm_outside_add(base, 0xB8000000ULL, reserved, reserved_size, from);
++		if (end > 0xBC000000ULL) arm_vm_outside_add(0xBC000000ULL, end, reserved, reserved_size, from);
 +		return;
 +	}
 +	base = (base + PAGE_MASK) & ~((uint64_t)PAGE_MASK);
