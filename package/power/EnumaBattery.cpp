@@ -39,6 +39,85 @@ extern "C" volatile uint32_t enuma_usb_diag[6] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_bl_diag[8] __attribute__((weak_import));
 extern "C" void enuma_usb_cdc_set_vbus(uint32_t present) __attribute__((weak_import));
 
+extern "C" {
+volatile uint32_t enuma_bcl_gpu_cap = 7u;
+volatile uint32_t enuma_bcl_allow_boost = 1u;
+struct enuma_bcl_state enuma_bcl_state = {
+    0u, 0u, 0u, 0u, 100u, 0u, { 0u, 0u, 0u }, 7u, 1u
+};
+}
+
+static void
+updateBclState(uint32_t min_volt_mv, uint32_t soc_pct, bool ext_connected)
+{
+    static bool bcl_inited = false;
+    static uint32_t bcl_en = 1u;
+    static uint32_t cur_lvl = 0u;
+    if (!bcl_inited) {
+        PE_parse_boot_argn("enuma-bcl", &bcl_en, sizeof(bcl_en));
+        bcl_inited = true;
+    }
+
+    uint32_t next_lvl = 0u;
+    if (bcl_en != 0u && !ext_connected) {
+        next_lvl = cur_lvl;
+        if ((min_volt_mv > 0u && min_volt_mv < 3450u) || soc_pct <= 5u) {
+            next_lvl = 2u;
+        } else if (cur_lvl == 2u) {
+            if ((min_volt_mv == 0u || min_volt_mv >= 3700u) && soc_pct > 18u) {
+                next_lvl = 0u;
+            } else if ((min_volt_mv == 0u || min_volt_mv >= 3550u) && soc_pct > 8u) {
+                next_lvl = 1u;
+            }
+        } else if (cur_lvl == 1u) {
+            if ((min_volt_mv == 0u || min_volt_mv >= 3700u) && soc_pct > 18u) {
+                next_lvl = 0u;
+            }
+        } else {
+            if ((min_volt_mv > 0u && min_volt_mv < 3600u) || soc_pct <= 15u) {
+                next_lvl = 1u;
+            }
+        }
+    }
+
+    uint32_t cpu_max[3] = { 0u, 0u, 0u };
+    uint32_t gpu_max = 7u;
+    uint32_t allow_boost = 1u;
+    if (next_lvl == 1u) {
+        cpu_max[1] = 1900000u;
+        cpu_max[2] = 2400000u;
+        gpu_max = 4u;
+        allow_boost = 0u;
+    } else if (next_lvl >= 2u) {
+        cpu_max[0] = 1300000u;
+        cpu_max[1] = 1400000u;
+        cpu_max[2] = 1500000u;
+        gpu_max = 2u;
+        allow_boost = 0u;
+    }
+
+    __atomic_store_n(&enuma_bcl_state.min_volt_mv, min_volt_mv, __ATOMIC_RELAXED);
+    __atomic_store_n(&enuma_bcl_state.soc_pct, soc_pct, __ATOMIC_RELAXED);
+    __atomic_store_n(&enuma_bcl_state.ext_connected, ext_connected ? 1u : 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&enuma_bcl_state.cpu_max_khz[0], cpu_max[0], __ATOMIC_RELEASE);
+    __atomic_store_n(&enuma_bcl_state.cpu_max_khz[1], cpu_max[1], __ATOMIC_RELEASE);
+    __atomic_store_n(&enuma_bcl_state.cpu_max_khz[2], cpu_max[2], __ATOMIC_RELEASE);
+    __atomic_store_n(&enuma_bcl_state.gpu_max_perf, gpu_max, __ATOMIC_RELEASE);
+    __atomic_store_n(&enuma_bcl_state.allow_boost, allow_boost, __ATOMIC_RELEASE);
+    __atomic_store_n(&enuma_bcl_state.level, next_lvl, __ATOMIC_RELEASE);
+    __atomic_store_n(&enuma_bcl_gpu_cap, gpu_max, __ATOMIC_RELEASE);
+    __atomic_store_n(&enuma_bcl_allow_boost, allow_boost, __ATOMIC_RELEASE);
+    __atomic_store_n(&enuma_bcl_state.active, (bcl_en != 0u) ? 1u : 0u, __ATOMIC_RELEASE);
+
+    if (next_lvl != cur_lvl) {
+        const uint32_t old_lvl = cur_lvl;
+        cur_lvl = next_lvl;
+        __atomic_fetch_add(&enuma_bcl_state.transitions, 1u, __ATOMIC_RELAXED);
+        printf("enuma bcl: level %u -> %u (ext=%u min_v=%umV soc=%u%% boost=%u)\n",
+               old_lvl, next_lvl, ext_connected ? 1u : 0u, min_volt_mv, soc_pct, allow_boost);
+    }
+}
+
 struct enuma_batt_full_diag {
     uint32_t ext_connected;
     uint32_t raw_usbin;
@@ -1903,6 +1982,10 @@ void EnumaBattery::pollBattery()
         }
     }
     bool ext = m_debouncedExt;
+    const uint32_t min_volt_mv = (okM && okS)
+        ? ((m.volt_mv < s.volt_mv) ? static_cast<uint32_t>(m.volt_mv) : static_cast<uint32_t>(s.volt_mv))
+        : (okM ? static_cast<uint32_t>(m.volt_mv) : static_cast<uint32_t>(s.volt_mv));
+    updateBclState(min_volt_mv, soc_pct, ext);
     bool full = (enuma_chg_update_full_latch(soc_pct, m_chargeLimitPct, &m_latchedFull) != 0);
     uint32_t adapter_icl_ma = 500u;
     uint32_t adapter_volt_mv = 5000u;

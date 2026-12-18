@@ -331,9 +331,13 @@ static void cpufreq_worker(void *, wait_result_t)
             ? __atomic_load_n(&enuma_last_frame_miss_ns, __ATOMIC_ACQUIRE) : 0ULL;
         const bool ui_ready = (&native_legacy_swapstat) &&
                               (__atomic_load_n(&native_legacy_swapstat[9], __ATOMIC_RELAXED) >= 15u);
+        const bool bcl_boost_ok =
+            (__atomic_load_n(&enuma_bcl_state.active, __ATOMIC_RELAXED) == 0u) ||
+            (__atomic_load_n(&enuma_bcl_state.allow_boost, __ATOMIC_ACQUIRE) != 0u);
         const bool thermal_boost_ok =
-            (__atomic_load_n(&enuma_thermal_state.active, __ATOMIC_RELAXED) == 0u) ||
-            (__atomic_load_n(&enuma_thermal_state.allow_boost, __ATOMIC_ACQUIRE) != 0u);
+            ((__atomic_load_n(&enuma_thermal_state.active, __ATOMIC_RELAXED) == 0u) ||
+             (__atomic_load_n(&enuma_thermal_state.allow_boost, __ATOMIC_ACQUIRE) != 0u)) &&
+            bcl_boost_ok;
         const bool boot_boost_time_ok = (boot_boost_ms < 0) || (boot_boost_ms > 0 && now_ns < boot_boost_ns);
         const bool boot_boost = thermal_boost_ok && !ui_ready && boot_boost_time_ok;
         const bool miss_boost = thermal_boost_ok && ui_ready && (last_miss_ns != 0ULL) &&
@@ -454,6 +458,26 @@ static void cpufreq_worker(void *, wait_result_t)
                               __atomic_load_n(&enuma_thermal_state.cpu_max_khz[1], __ATOMIC_ACQUIRE));
             want2 = clamp_khz(doms[EPSS_DOM_PRIME],  want2,
                               __atomic_load_n(&enuma_thermal_state.cpu_max_khz[2], __ATOMIC_ACQUIRE));
+        }
+
+        // Apply software BCL low-voltage / low-SOC ceiling per cluster (if active).
+        if (__atomic_load_n(&enuma_bcl_state.active, __ATOMIC_RELAXED) != 0u) {
+            auto clamp_bcl = [](const struct epss_domain &dom, uint32_t want, uint32_t cap_khz) -> uint32_t {
+                if (cap_khz == 0u || dom.rows == 0u)
+                    return want;
+                uint32_t max_row = 0u;
+                for (uint32_t r = 0u; r < dom.rows; ++r) {
+                    if (dom.freq_khz[r] <= cap_khz)
+                        max_row = r;
+                }
+                return (want > max_row) ? max_row : want;
+            };
+            want0 = clamp_bcl(doms[EPSS_DOM_SILVER], want0,
+                              __atomic_load_n(&enuma_bcl_state.cpu_max_khz[0], __ATOMIC_ACQUIRE));
+            want1 = clamp_bcl(doms[EPSS_DOM_GOLD],   want1,
+                              __atomic_load_n(&enuma_bcl_state.cpu_max_khz[1], __ATOMIC_ACQUIRE));
+            want2 = clamp_bcl(doms[EPSS_DOM_PRIME],  want2,
+                              __atomic_load_n(&enuma_bcl_state.cpu_max_khz[2], __ATOMIC_ACQUIRE));
         }
 
         if (bright_idle_drop) {

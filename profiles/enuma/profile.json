@@ -84,7 +84,7 @@
     },
     {
       "path": "package/gpu/EnumaGpuStage1.cpp",
-      "sha256": "d4a680b901de1eedd41af4b4d9e97f12fccfb07c9fb6160253cf3c8474e1be41",
+      "sha256": "ed46756ce8fe49ed9d3d279b09641e5e719d7be9f0f7bf308bd60cfd8099675c",
       "bytes": 108056
     },
     {
@@ -4615,7 +4615,7 @@
         {
           "path": "package/power/EnumaCpuFreq.cpp",
           "kind": "source",
-          "sha256": "f013560de64708cba45514ad8fa0770242a9aa6de7023a7a1f2510dd552019ca"
+          "sha256": "c8127cdf54e9335ac424d795192e9e29cee7ed86b9d20a0c11eb5295390965e9"
         },
         {
           "path": "package/usb/Sm8250Dwc3.h",

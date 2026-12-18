@@ -68,6 +68,23 @@ void enuma_thermal_get_ceilings(uint32_t level, struct enuma_thermal_ceilings *o
 // Shared live thermal state (weak-referenced by EnumaCpuFreq, EnumaGpuStage1, EnumaUsbCdc).
 extern struct enuma_thermal_state enuma_thermal_state;
 
+// Software Battery Current/Voltage Limiter (BCL) state for low-SOC / low-voltage UVLO protection.
+struct enuma_bcl_state {
+    volatile uint32_t active;         // 1 once battery poller has valid sample (and enuma-bcl != 0)
+    volatile uint32_t level;          // 0 = normal, 1 = mild low-volt/SOC, 2 = heavy UVLO guard
+    volatile uint32_t transitions;    // total level transitions
+    volatile uint32_t min_volt_mv;    // min cell voltage across valid packs (mV)
+    volatile uint32_t soc_pct;        // averaged SOC (0..100)
+    volatile uint32_t ext_connected;  // 1 if external USB/charger present
+    volatile uint32_t cpu_max_khz[3]; // [0]=Silver, [1]=Gold, [2]=Prime (0 = uncapped)
+    volatile uint32_t gpu_max_perf;   // 1..7 (7 = uncapped)
+    volatile uint32_t allow_boost;    // 1 = allow boot/touch/miss boost, 0 = suppress boost
+};
+
+extern struct enuma_bcl_state enuma_bcl_state;
+extern volatile uint32_t enuma_bcl_gpu_cap;
+extern volatile uint32_t enuma_bcl_allow_boost;
+
 // Start background 500ms TSENS0/1 polling worker (idempotent).
 void enuma_thermal_start(void);
 

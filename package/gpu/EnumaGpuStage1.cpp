@@ -81,6 +81,8 @@ extern "C" volatile uint64_t enuma_last_frame_miss_ns __attribute__((weak_import
 extern "C" volatile uint32_t native_legacy_swapstat[16] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_thermal_gpu_cap __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_thermal_allow_boost __attribute__((weak_import));
+extern "C" volatile uint32_t enuma_bcl_gpu_cap __attribute__((weak_import));
+extern "C" volatile uint32_t enuma_bcl_allow_boost __attribute__((weak_import));
 extern "C" boolean_t ml_get_interrupts_enabled(void);
 extern "C" boolean_t ml_at_interrupt_context(void);
 extern "C" int get_preemption_level(void);
@@ -1778,9 +1780,13 @@ void gpu_stage1_thread(void *, wait_result_t) {
                                 const bool ui_ready =
                                     (&native_legacy_swapstat) &&
                                     (__atomic_load_n(&native_legacy_swapstat[9], __ATOMIC_RELAXED) >= 15u);
+                                const bool gpu_bcl_boost_ok =
+                                    (!(&enuma_bcl_allow_boost)) ||
+                                    (__atomic_load_n(&enuma_bcl_allow_boost, __ATOMIC_ACQUIRE) != 0u);
                                 const bool gpu_thermal_boost_ok =
-                                    (!(&enuma_thermal_allow_boost)) ||
-                                    (__atomic_load_n(&enuma_thermal_allow_boost, __ATOMIC_ACQUIRE) != 0u);
+                                    ((!(&enuma_thermal_allow_boost)) ||
+                                     (__atomic_load_n(&enuma_thermal_allow_boost, __ATOMIC_ACQUIRE) != 0u)) &&
+                                    gpu_bcl_boost_ok;
                                 const bool boot_boost_active = gpu_thermal_boost_ok && (cur_ns < 45000000000ULL);
                                 const bool miss_boost_active =
                                     gpu_thermal_boost_ok && ui_ready && (last_miss_ns != 0ULL) &&
@@ -1845,6 +1851,13 @@ void gpu_stage1_thread(void *, wait_result_t) {
                                     const unsigned cap = __atomic_load_n(&enuma_thermal_gpu_cap, __ATOMIC_ACQUIRE);
                                     if (cap >= 1u && cap < target_perf) {
                                         target_perf = cap;
+                                        low_ns = 0ULL;
+                                    }
+                                }
+                                if (&enuma_bcl_gpu_cap) {
+                                    const unsigned bcl_cap = __atomic_load_n(&enuma_bcl_gpu_cap, __ATOMIC_ACQUIRE);
+                                    if (bcl_cap >= 1u && bcl_cap < target_perf) {
+                                        target_perf = bcl_cap;
                                         low_ns = 0ULL;
                                     }
                                 }
