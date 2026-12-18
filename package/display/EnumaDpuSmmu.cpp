@@ -602,8 +602,26 @@ struct DsiCtrlMap {
 
 DsiCtrlMap g_dsi0, g_dsi1;
 bool g_standby_inited = false;
-bool g_standby_active = false;
+volatile bool g_standby_active = false;
 bool g_dsi_sleep_enabled = true;
+IOLock *volatile g_standby_lock = nullptr;
+
+IOLock *get_standby_lock() {
+    IOLock *l = __atomic_load_n(&g_standby_lock, __ATOMIC_ACQUIRE);
+    if (!l) {
+        IOLock *fresh = IOLockAlloc();
+        if (!fresh) return nullptr;
+        IOLock *expected = nullptr;
+        if (!__atomic_compare_exchange_n(&g_standby_lock, &expected, fresh, false,
+                                         __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            IOLockFree(fresh);
+            l = expected;
+        } else {
+            l = fresh;
+        }
+    }
+    return l;
+}
 
 // In video-mode dual-DSI (saved_ctrl=0x77), send DCS short writes in HS mode (USE_LPM=0)
 // without clearing VIDEO_MODE_EN, matching sm8250-xiaomi-enuma.dts:
@@ -677,14 +695,31 @@ void ensure_dsi_init() {
 
 } // namespace
 
+// Non-blocking early VBlank wake called on Power button press while asleep so
+// backboardd does not stall waiting on a VBlank timeout before raising backlight.
+extern "C" void enuma_display_early_wake_vblank(void) {
+    if (!g_vb.registered) return;
+    if (!__atomic_load_n(&g_standby_active, __ATOMIC_ACQUIRE)) return;
+    if (&native_legacy_panel_off) {
+        __atomic_store_n(&native_legacy_panel_off, 0u, __ATOMIC_RELEASE);
+    }
+    sheng_dpu_vblank_arm(true);
+}
+
 // Strong board implementation overriding EnumaGpuStage1 weak stub:
 // Stops DPU VBlank IRQ, sets native_legacy_panel_off=1 (enabling ArmCpu PSCI idle),
-// and issues MIPI DCS 0x28 (DISPLAY_OFF) + 0x10 (ENTER_SLEEP_MODE) on active DSI links.
+// and issues MIPI DCS 0x28/0x29 on active DSI links. Serialized with IOLock because
+// EnumaBacklight::workerLoop and NativeLegacyDisplay can call this concurrently.
 extern "C" void sheng_display_standby_notify(bool standby) {
     if (!g_vb.registered) return;
+    IOLock *lock = get_standby_lock();
+    if (lock) IOLockLock(lock);
     ensure_dsi_init();
-    if (standby == g_standby_active) return;
-    g_standby_active = standby;
+    if (standby == __atomic_load_n(&g_standby_active, __ATOMIC_ACQUIRE)) {
+        if (lock) IOLockUnlock(lock);
+        return;
+    }
+    __atomic_store_n(&g_standby_active, standby, __ATOMIC_RELEASE);
     enuma_standby_diag[0] = standby ? 1u : 0u;
 
     if (standby) {
@@ -703,15 +738,16 @@ extern "C" void sheng_display_standby_notify(bool standby) {
         }
     } else {
         __atomic_fetch_add(&enuma_standby_diag[2], 1u, __ATOMIC_RELAXED);
-        if (g_dsi_sleep_enabled) {
-            int rc0 = dsi_send_dcs_short0_hs(g_dsi0, 0x29u);
-            int rc1 = dsi_send_dcs_short0_hs(g_dsi1, 0x29u);
-            IOSleep(8u);
-            enuma_standby_diag[6] = static_cast<uint32_t>((rc0 | rc1) ? 2u : 0u);
-        }
         if (&native_legacy_panel_off) {
             __atomic_store_n(&native_legacy_panel_off, 0u, __ATOMIC_RELEASE);
         }
         sheng_dpu_vblank_arm(true);
+        if (g_dsi_sleep_enabled) {
+            int rc0 = dsi_send_dcs_short0_hs(g_dsi0, 0x29u);
+            int rc1 = dsi_send_dcs_short0_hs(g_dsi1, 0x29u);
+            IOSleep(20u);
+            enuma_standby_diag[6] = static_cast<uint32_t>((rc0 | rc1) ? 2u : 0u);
+        }
     }
+    if (lock) IOLockUnlock(lock);
 }
