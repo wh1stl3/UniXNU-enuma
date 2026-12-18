@@ -608,6 +608,27 @@ static void init_panic_spmi_premap()
     enuma_panic_spmi_premap.reg_off = ENUMA_PON_SOFT_RB_SPARE;
     enuma_panic_spmi_premap.magic_val = ENUMA_PON_REASON_BOOTLOADER;
     __atomic_store_n(&enuma_panic_spmi_premap.ready, 1u, __ATOMIC_RELEASE);
+
+    // Clear any stale BOOTLOADER reboot reason left in PM8150 PON_SOFT_RB_SPARE or QCOM IMEM
+    // by a prior !!!FB / reboot-fastboot so subsequent normal reboots never bounce back to fastboot.
+    uint8_t pon_cur = 0u;
+    if (spmi_obs_read8(obs_va, obs_off, ENUMA_PON_SOFT_RB_SPARE, &pon_cur) &&
+        (pon_cur & ENUMA_PON_REASON_MASK) != 0u) {
+        const uint8_t pon_clr = static_cast<uint8_t>(pon_cur & static_cast<uint8_t>(~ENUMA_PON_REASON_MASK));
+        (void)spmi_chnl_write8(chnl_va, ENUMA_PON_SOFT_RB_SPARE, pon_clr);
+        printf("enuma usb: cleared stale PON_SOFT_RB_SPARE 0x%02x -> 0x%02x\n", pon_cur, pon_clr);
+    }
+    UsbMmio imem = {};
+    if (imem.init(ENUMA_IMEM_PHYS, ENUMA_IMEM_SIZE)) {
+        auto *rr = reinterpret_cast<volatile uint32_t *>(imem.base + ENUMA_IMEM_RESTART_REASON_OFF);
+        const uint32_t prev_rr = *rr;
+        if (prev_rr == ENUMA_IMEM_BOOTLOADER_MAGIC) {
+            *rr = 0u;
+            __asm__ volatile("dsb sy" ::: "memory");
+            printf("enuma usb: cleared stale IMEM restart_reason 0x%08x -> 0x0\n", prev_rr);
+        }
+        imem.release();
+    }
 }
 
 static UsbMmio g_lasthang_mmio = {};
