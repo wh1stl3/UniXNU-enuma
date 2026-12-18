@@ -1194,6 +1194,12 @@ void gpu_stage1_thread(void *, wait_result_t) {
                     }
                     __asm__ volatile("dsb sy" ::: "memory");
 
+                    static bool g_gpu_ifpc_enabled = false;
+                    {
+                        uint32_t ifpc_arg = 0u;
+                        PE_parse_boot_argn("enuma-gpu-ifpc", &ifpc_arg, sizeof(ifpc_arg));
+                        g_gpu_ifpc_enabled = (ifpc_arg != 0u);
+                    }
                     const NativeAdrenoRingIo ring_io = {
                         .cookie = &g_gpu_win,
                         .write32 = [](void *c, uint32_t reg, uint32_t v) -> int {
@@ -1206,8 +1212,25 @@ void gpu_stage1_thread(void *, wait_result_t) {
                             __asm__ volatile("dsb sy" ::: "memory");
                             return 0;
                         },
-                        .fence_cookie = nullptr,
-                        .fence_status = nullptr,
+                        .fence_cookie = &g_gmu_win,
+                        .fence_status = [](void *c, int clear, uint32_t *status) -> int {
+                            if (!g_gpu_ifpc_enabled) {
+                                *status = 0u;
+                                return 0;
+                            }
+                            MmioWindow *gmu = static_cast<MmioWindow *>(c);
+                            if (!gmu || !gmu->base) {
+                                *status = 0u;
+                                return 0;
+                            }
+                            uint32_t st = 0u;
+                            int rc = gmu->read32(0x5010u * 4u, &st);
+                            if (rc == 0 && clear && st != 0u) {
+                                (void)gmu->write32(0x5011u * 4u, st);
+                            }
+                            *status = st;
+                            return rc;
+                        },
                     };
                     // Kernel buffers 0..2 are Normal non-cacheable for GPU and Write-Combine for CPU: ordering only.
                     const NativeAdrenoRingCache ring_cache = {
@@ -1640,9 +1663,16 @@ void gpu_stage1_thread(void *, wait_result_t) {
                         gmu_dev.io.write32 = gmu_runtime_write32;
                         gmu_dev.io.barrier = gmu_runtime_barrier;
                         gmu_dev.services.wait_us = gmu_runtime_wait_us;
-                        // Release GMU_OOB_GPU_SET (IFPC is disabled via 0x9c40400 so GX stays on)
-                        // so subsequent runtime HFI_H2F_MSG_GX_BW_PERF_VOTE DCVS transitions are ACKed.
+                        // Release GMU_OOB_GPU_SET so subsequent runtime HFI_H2F_MSG_GX_BW_PERF_VOTE DCVS transitions are ACKed.
                         (void)A650GmuClearOobGpuSet(&gmu_dev);
+                        if (g_gpu_ifpc_enabled) {
+                            (void)g_gmu_win.write32(0x50c2u * 4u, 0x00004000u); // GMU_PWR_COL_INTER_FRAME_HYST
+                            (void)g_gmu_win.write32(0x50c0u * 4u, 0x9c40401u);  // GMU_PWR_COL_INTER_FRAME_CTRL | IFPC_ENABLE
+                            uint32_t ifpc_rb = 0u, pwr_st = 0u;
+                            (void)g_gmu_win.read32(0x50c0u * 4u, &ifpc_rb);
+                            (void)g_gmu_win.read32(0x50d0u * 4u, &pwr_st);
+                            printf("enuma gpu: IFPC enabled (ctrl=0x%x pwr_st=0x%x)\n", ifpc_rb, pwr_st);
+                        }
                         (void)g_gmu_win.write32(0x930eu * 4u, 0xff000000u);
                         {
                             uint32_t sel0 = 0u;

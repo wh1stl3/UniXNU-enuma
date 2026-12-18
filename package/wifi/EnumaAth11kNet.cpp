@@ -123,6 +123,7 @@ uint8_t gMac[6];
 lck_grp_t *gGrp;
 lck_mtx_t *gLock;
 bool gPower = true;
+uint32_t gPowerSaveMode = 1u;  // 802.11 PS mode requested by Apple80211 (0=off, 1=fast PS, 2=max PS)
 bool gLinkSuppressed;
 bool gKeyed;
 uint32_t gRxFrames, gRxErrors, gTxRefused;
@@ -888,10 +889,12 @@ int apple80211(bool set, apple80211req &rq) {
         case kDeauth:
             disconnect_user();
             return 0;
+        case kPowerSave:
+            gPowerSaveMode = static_cast<uint32_t>(rq.req_val <= 2 && rq.req_val >= 0 ? rq.req_val : 1);
+            return 0;
         case kScanCacheClear:
         case kLocale:
         case kCountryCode:
-        case kPowerSave:
         case kAuthType:
         case kCipherKey:
         case kAbortScan:
@@ -913,7 +916,7 @@ int apple80211(bool set, apple80211req &rq) {
         w[0] = 1; w[1] = 1; w[2] = gKeyed ? 0x10 : 0; w[3] = 0;
         return copy_out(rq, w, 16);
     case kPowerSave:
-        return answer_value(rq, 0);
+        return answer_value(rq, gPowerSaveMode);
     case kCardCaps:
         sheng_wifi_caps_fill(out.raw);
         return answer_bytes(rq, out.raw, SHENG_WIFI_CAPS_BYTES);

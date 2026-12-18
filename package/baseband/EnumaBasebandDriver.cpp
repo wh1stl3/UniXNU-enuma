@@ -1082,7 +1082,10 @@ extern "C" void enuma_baseband_start(void)
     static bool started = false;
     if (started) return;
     uint32_t mode = 0u;
-    if (!PE_parse_boot_argn("enuma-baseband", &mode, sizeof(mode)) || mode < 1u)
+    if (!PE_parse_boot_argn("enuma-baseband", &mode, sizeof(mode))) {
+        (void)PE_parse_boot_argn("enuma-bb", &mode, sizeof(mode));
+    }
+    if (mode < 1u)
         return;
     started = true;
     thread_t thread = nullptr;

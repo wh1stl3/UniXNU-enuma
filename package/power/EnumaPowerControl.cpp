@@ -15,9 +15,12 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "../AppsSmmuLock.h"
+
 extern "C" {
 extern int (*PE_halt_restart)(unsigned int type);
 extern void enuma_panic_fastboot_reboot(void) __attribute__((weak_import));
+extern int armcpu_psci_idle_control(int set, int value) __attribute__((weak_import));
 
 struct armcpu_sleep_board {
     void (*prepare)(void);
@@ -362,6 +365,18 @@ static void pwrctl_init_worker(void *, wait_result_t) {
     printf("enuma pwrctl: ready=%u pon_apid=%u psci_off=%u psci_rst=%u sleep_reg=%u pdc=0x%x\n",
            enuma_pwrctl_diag[0], enuma_pwrctl_diag[1], enuma_pwrctl_diag[2],
            enuma_pwrctl_diag[3], enuma_pwrctl_diag[4], enuma_pwrctl_diag[5]);
+
+    // Promote armcpu-psci-idle 1 -> 2 after lockscreen is reached (flips >= 4, past Apple logo) so early boot
+    // avoids PSCI power-down latency while bright-screen steady state gets adaptive core power-collapse.
+    uint32_t psci_auto = 1u;
+    PE_parse_boot_argn("enuma-psci-auto", &psci_auto, sizeof(psci_auto));
+    if (psci_auto != 0u && &armcpu_psci_idle_control != nullptr && &enuma_wait_lockscreen_flips != nullptr) {
+        enuma_wait_lockscreen_flips(4u, 300000u);
+        if (armcpu_psci_idle_control(0, 0) == 1) {
+            int prc = armcpu_psci_idle_control(1, 2);
+            printf("enuma pwrctl: promoted armcpu-psci-idle 1 -> 2 post-lockscreen (rc=%d)\n", prc);
+        }
+    }
 }
 
 extern "C" void enuma_power_control_start(void) {

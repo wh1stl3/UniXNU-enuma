@@ -28,6 +28,7 @@ extern "C" volatile uint32_t enuma_dpu_vblank_diag[8] = {0u, 0u, 0u, 0u, 0u, 0u,
 // [0]=standby_active, [1]=enter_cnt, [2]=exit_cnt, [3]=dsi0_ver, [4]=dsi0_ctrl, [5]=dsi1_ctrl, [6]=dsi_rc, [7]=dsi_sleep_en
 extern "C" volatile uint32_t enuma_standby_diag[8] = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
 extern "C" volatile uint32_t native_legacy_panel_off __attribute__((weak_import));
+extern "C" int armcpu_psci_idle_control(int set, int value) __attribute__((weak_import));
 extern "C" volatile uint32_t native_legacy_swapstat[16] __attribute__((weak_import));
 
 static IOLock *volatile g_apps_smmu_lock = nullptr;
@@ -565,7 +566,6 @@ constexpr uint32_t kDsiTpgDmaVal      = 0x017Cu;
 constexpr uint32_t kDsiTpgFifoReset   = 0x01ECu;
 
 constexpr uint32_t kDsiCtrlEn         = (1u << 0);
-constexpr uint32_t kDsiCtrlVideoEn    = (1u << 1);
 constexpr uint32_t kDsiCtrlCmdEn      = (1u << 2);
 constexpr uint32_t kDsiClkForceOn     = 0x00200B3Fu;
 constexpr uint32_t kDsiTpgFifoCfg     = (1u << 1) | (1u << 2) | (3u << 16);
@@ -605,7 +605,11 @@ bool g_standby_inited = false;
 bool g_standby_active = false;
 bool g_dsi_sleep_enabled = true;
 
-int dsi_send_dcs_short0(DsiCtrlMap &dsi, uint8_t cmd) {
+// In video-mode dual-DSI (saved_ctrl=0x77), send DCS short writes in HS mode (USE_LPM=0)
+// without clearing VIDEO_MODE_EN, matching sm8250-xiaomi-enuma.dts:
+//   qcom,mdss-dsi-displayoff-command-state = "dsi_hs_mode" (0x28)
+//   qcom,mdss-dsi-displayon-command-state  = "dsi_hs_mode" (0x29)
+int dsi_send_dcs_word_hs(DsiCtrlMap &dsi, uint32_t word0) {
     if (!dsi.base || !dsi.active) return 0;
     const uint32_t prev_clk = dsi.rd(kDsiClkCtrl);
     const uint32_t prev_dma = dsi.rd(kDsiCmdDmaCtrl);
@@ -622,17 +626,16 @@ int dsi_send_dcs_short0(DsiCtrlMap &dsi, uint8_t cmd) {
         if ((dsi.rd(kDsiStatus) & 0x6u) == 0u) break;
         IODelay(50u);
     }
-    // Reset TPG DMA FIFO & push 4-byte DCS Short Write (0 params): DT=0x05, LAST=BIT(7)
+    // Reset TPG DMA FIFO & push 4-byte DCS short write packet in HS mode (bit 26 USE_LPM = 0)
     dsi.wr(kDsiTpgFifoReset, 1u);
     IODelay(10u);
     dsi.wr(kDsiTpgFifoReset, 0u);
     dsi.wr(kDsiTpgCtrl, kDsiTpgFifoCfg);
-    const uint32_t word0 = 0x80050000u | static_cast<uint32_t>(cmd);
     dsi.wr(kDsiTpgDmaVal, word0);
     dsi.wr(kDsiDmaCmdLen, 4u);
-    dsi.wr(kDsiCmdDmaCtrl, (1u << 30) | (1u << 28) | (1u << 26)); // MASTER | EMBEDDED | LPM
-    dsi.wr(kDsiTrigCtrl, (prev_trig & ~0x7u) | 0x4u);             // SW trigger
-    dsi.wr(kDsiIntCtrl, dsi.rd(kDsiIntCtrl) | 1u);                // W1C CMD_DMA_DONE
+    dsi.wr(kDsiCmdDmaCtrl, (1u << 30) | (1u << 28)); // MASTER | EMBEDDED | HS (LPM=0)
+    dsi.wr(kDsiTrigCtrl, (prev_trig & ~0x7u) | 0x4u); // SW trigger
+    dsi.wr(kDsiIntCtrl, dsi.rd(kDsiIntCtrl) | 1u);    // W1C CMD_DMA_DONE
     dsi.wr(kDsiCmdSwTrig, 1u);
 
     int rc = -5;
@@ -651,13 +654,17 @@ int dsi_send_dcs_short0(DsiCtrlMap &dsi, uint8_t cmd) {
     return rc;
 }
 
+int dsi_send_dcs_short0_hs(DsiCtrlMap &dsi, uint8_t cmd) {
+    // DT=0x05 (DCS Short Write, 0 params), LAST=BIT(7) in header byte 3
+    return dsi_send_dcs_word_hs(dsi, 0x80050000u | static_cast<uint32_t>(cmd));
+}
+
 void ensure_dsi_init() {
     if (g_standby_inited) return;
     g_standby_inited = true;
-    // Default 0 so video-mode dual-DSI LCD retains 120 Hz across wake (DCS 0x11 resets panel to 60 Hz);
-    // DPU VBlank disarm + native_legacy_panel_off=1 (PSCI idle) remain active unconditionally.
-    // Pass enuma-dsi-sleep=1 to enable full DCS 0x28+0x10 sleep.
-    uint32_t arg = 0u;
+    // Default 1: HS-mode DCS 0x28/0x29 display off/on while keeping video-mode 120 Hz intact.
+    // Pass enuma-dsi-sleep=0 to fall back to VBlank-only standby.
+    uint32_t arg = 1u;
     PE_parse_boot_argn("enuma-dsi-sleep", &arg, sizeof(arg));
     g_dsi_sleep_enabled = (arg != 0u);
     g_dsi0.init(kDsi0Phys);
@@ -687,38 +694,20 @@ extern "C" void sheng_display_standby_notify(bool standby) {
         }
         sheng_dpu_vblank_arm(false);
         if (g_dsi_sleep_enabled) {
-            // Video-mode DSI (0x77): pause VIDEO_MODE_EN before LP DCS short writes so TPG DMA FIFO completes cleanly.
-            if (g_dsi0.base && g_dsi0.active) {
-                g_dsi0.wr(kDsiCtrl, (g_dsi0.saved_ctrl & ~kDsiCtrlVideoEn) | kDsiCtrlCmdEn);
-            }
-            if (g_dsi1.base && g_dsi1.active) {
-                g_dsi1.wr(kDsiCtrl, (g_dsi1.saved_ctrl & ~kDsiCtrlVideoEn) | kDsiCtrlCmdEn);
-            }
-            IODelay(1000u);
-            int rc0 = dsi_send_dcs_short0(g_dsi0, 0x28u);
-            int rc1 = dsi_send_dcs_short0(g_dsi1, 0x28u);
-            IOSleep(20u);
-            int rc2 = dsi_send_dcs_short0(g_dsi0, 0x10u);
-            int rc3 = dsi_send_dcs_short0(g_dsi1, 0x10u);
-            IOSleep(120u);
-            enuma_standby_diag[6] = static_cast<uint32_t>((rc0 | rc1 | rc2 | rc3) ? 1u : 0u);
+            // Keep VIDEO_MODE_EN intact (0x77) and issue HS-mode DCS 0x28 (DISPLAY_OFF)
+            // per sm8250-xiaomi-enuma.dts qcom,mdss-dsi-displayoff-command-state = "dsi_hs_mode".
+            int rc0 = dsi_send_dcs_short0_hs(g_dsi0, 0x28u);
+            int rc1 = dsi_send_dcs_short0_hs(g_dsi1, 0x28u);
+            IOSleep(32u);
+            enuma_standby_diag[6] = static_cast<uint32_t>((rc0 | rc1) ? 1u : 0u);
         }
     } else {
         __atomic_fetch_add(&enuma_standby_diag[2], 1u, __ATOMIC_RELAXED);
         if (g_dsi_sleep_enabled) {
-            int rc0 = dsi_send_dcs_short0(g_dsi0, 0x11u);
-            int rc1 = dsi_send_dcs_short0(g_dsi1, 0x11u);
-            IOSleep(120u);
-            int rc2 = dsi_send_dcs_short0(g_dsi0, 0x29u);
-            int rc3 = dsi_send_dcs_short0(g_dsi1, 0x29u);
+            int rc0 = dsi_send_dcs_short0_hs(g_dsi0, 0x29u);
+            int rc1 = dsi_send_dcs_short0_hs(g_dsi1, 0x29u);
             IOSleep(20u);
-            if (g_dsi0.base && g_dsi0.active) {
-                g_dsi0.wr(kDsiCtrl, g_dsi0.saved_ctrl);
-            }
-            if (g_dsi1.base && g_dsi1.active) {
-                g_dsi1.wr(kDsiCtrl, g_dsi1.saved_ctrl);
-            }
-            enuma_standby_diag[6] = static_cast<uint32_t>((rc0 | rc1 | rc2 | rc3) ? 2u : 0u);
+            enuma_standby_diag[6] = static_cast<uint32_t>((rc0 | rc1) ? 2u : 0u);
         }
         if (&native_legacy_panel_off) {
             __atomic_store_n(&native_legacy_panel_off, 0u, __ATOMIC_RELEASE);
