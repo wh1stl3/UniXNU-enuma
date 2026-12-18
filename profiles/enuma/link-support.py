@@ -31,6 +31,7 @@ GROUPS = {
     "sys-ulock": ("sys_ulock.o",),
     "kern-descrip": ("kern_descrip.o",),
     "bind-vfsops": ("bind_vfsops.o",),
+    "vfs-lookup": ("vfs_lookup.o",),
     "arm64-cpu": ("cpu.o",),
     "outside-mem": ("pmap.o", "pmap_data.o", "pmap_cs.o", "pmap_iommu.o",
                     "pmap_misc.o", "pmap_ppl_interface.o", "arm_vm_init.o",

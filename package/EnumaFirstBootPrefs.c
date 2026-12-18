@@ -727,6 +727,63 @@ enuma_clear_stale_widgets_and_poster_cache(proc_t p, uint64_t scratch)
     printf("enuma widgets/poster cache: cleared=%u skipped=%u failed=%u\n", cleared, skipped, failed);
 }
 
+static void
+enuma_ensure_persist_dirs(proc_t p, uint64_t scratch)
+{
+    static const struct {
+        const char *path;
+        uid_t uid;
+        gid_t gid;
+        mode_t mode;
+    } persist_dirs[] = {
+        {"/private/var/Keychains", 64, 64, 0755},
+        {"/private/var/preferences", 0, 0, 0755},
+        {"/private/var/preferences/SystemConfiguration", 0, 0, 0755},
+        {"/private/var/db", 0, 0, 0755},
+        {"/private/var/db/dhcpclient", 0, 0, 0755},
+    };
+    unsigned created = 0, existed = 0, failed = 0;
+
+    for (size_t i = 0; i < sizeof(persist_dirs) / sizeof(persist_dirs[0]); ++i) {
+        const char *dir = persist_dirs[i].path;
+        mode_t want_mode = persist_dirs[i].mode;
+        int32_t result = 0;
+        if (copyout(dir, scratch, strlen(dir) + 1) != 0) {
+            ++failed;
+            continue;
+        }
+        struct mkdir_args md = {.path = scratch, .mode = want_mode};
+        int error = mkdir(p, &md, &result);
+        const int was_exist = (error == EEXIST);
+        if (error != 0 && !was_exist) {
+            ++failed;
+            continue;
+        }
+        struct open_args op = {.path = scratch, .flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW, .mode = 0};
+        if (open(p, &op, &result) != 0) {
+            ++failed;
+            continue;
+        }
+        int fd = result;
+        struct fchown_args owner = {.fd = fd, .uid = persist_dirs[i].uid, .gid = persist_dirs[i].gid};
+        struct fchmod_args mode = {.fd = fd, .mode = want_mode};
+        int chown_err = fchown(p, &owner, &result);
+        int chmod_err = fchmod(p, &mode, &result);
+        struct close_args cl = {.fd = fd};
+        int close_err = sys_close(p, &cl, &result);
+        if (chown_err || chmod_err || close_err) {
+            ++failed;
+            continue;
+        }
+        if (was_exist) {
+            ++existed;
+        } else {
+            ++created;
+        }
+    }
+    printf("enuma persist dirs: created=%u existed=%u failed=%u\n", created, existed, failed);
+}
+
 void enuma_first_boot_prefs_prepare(void *process, uint64_t scratch);
 
 void
@@ -737,6 +794,7 @@ enuma_first_boot_prefs_prepare(void *process, uint64_t scratch)
     enuma_clear_stale_widgets_and_poster_cache(p, scratch);
     enuma_clear_stale_mg_cache(p, scratch);
     enuma_ensure_ls_dirs(p, scratch);
+    enuma_ensure_persist_dirs(p, scratch);
     enuma_ensure_skip_setup_plists(p, scratch);
     enuma_restore_rtc_offset(p, scratch);
 }
