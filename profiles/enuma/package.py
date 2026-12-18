@@ -259,7 +259,16 @@ def main():
     parser.add_argument("--adt-random-file", type=Path)
     parser.add_argument("--adt-random-sha256")
     parser.add_argument("--diag-level", type=int, choices=(0, 1, 2), default=2)
+    parser.add_argument("--metal-backend", choices=("adreno", "native"),
+                        default=os.environ.get("ENUMA_METAL_BACKEND", "adreno").strip().lower())
     args = parser.parse_args()
+    global GPU_ADDON, OWNER_TRUST
+    if args.metal_backend == "native":
+        GPU_ADDON = DEVICE / ".cache/firmware/adreno/gpuaddon-nativemetal.bin"
+        OWNER_TRUST = DEVICE / ".cache/firmware/adreno/owner-trust-nativemetal.bundle"
+    else:
+        GPU_ADDON = DEVICE / ".cache/firmware/adreno/gpuaddon.bin"
+        OWNER_TRUST = DEVICE / ".cache/firmware/adreno/owner-trust.bundle"
     try:
         if args.step == "payload":
             if (args.prelink is None or args.input is not None

@@ -51,6 +51,20 @@ def prepare_profile(profile, directory, seed, diag_level=None):
     node["inputs"].append({"path": str(random_file), "sha256": random_sha256, "kind": "external"})
     node["command"].extend(["--adt-random-file", str(random_file),
                             "--adt-random-sha256", random_sha256])
+    metal_backend = os.environ.get("ENUMA_METAL_BACKEND", "adreno").strip().lower()
+    if metal_backend not in ("adreno", "native"):
+        raise ValueError(f"Unsupported ENUMA_METAL_BACKEND={metal_backend!r}")
+    if metal_backend == "native":
+        node["command"].extend(["--metal-backend", "native"])
+        for inp in node["inputs"]:
+            if inp.get("path") == ".cache/firmware/adreno/gpuaddon.bin":
+                p = DEVICE / ".cache/firmware/adreno/gpuaddon-nativemetal.bin"
+                inp["path"] = ".cache/firmware/adreno/gpuaddon-nativemetal.bin"
+                inp["sha256"] = hashlib.sha256(p.read_bytes()).hexdigest()
+            elif inp.get("path") == ".cache/firmware/adreno/owner-trust.bundle":
+                p = DEVICE / ".cache/firmware/adreno/owner-trust-nativemetal.bundle"
+                inp["path"] = ".cache/firmware/adreno/owner-trust-nativemetal.bundle"
+                inp["sha256"] = hashlib.sha256(p.read_bytes()).hexdigest()
     if diag_level is not None:
         for name in DIAG_LEVEL_NODES:
             if name in config["nodes"]:

@@ -979,6 +979,85 @@ static void test_pc_usb_buck_icl_decoupling(void)
     printf("PASS: test_pc_usb_buck_icl_decoupling\n");
 }
 
+static void test_buck_4500mv_and_terminate_status(void)
+{
+    uint32_t fcc = 0u, fv = 0u;
+    uint8_t en = 0u;
+
+    // 1. Normal temperature (16..48 C): stock k81 DTS 4500 mV (PMIC_CHGR_FV_CFG = 90)
+    fcc = 2500u;
+    enuma_buck_apply_safety_guards(0u, 28, 25, 4450u, 20u, 0u, &fcc, &fv, &en);
+    assert(en == 1u && fv == 4500u && fcc == 2500u);
+    assert(((fv - 3600u) / 10u) == 90u);
+
+    // 1b. Boundary at 16 C and 48 C still gets 4500 mV; Buck FCC capped at 3000 mA
+    fcc = 4000u;
+    enuma_buck_apply_safety_guards(0u, 48, 16, 4200u, 10u, 0u, &fcc, &fv, &en);
+    assert(en == 1u && fv == 4500u && fcc == 3000u);
+
+    // 2. Cold JEITA FV & FCC ranges (-10..0 C -> 4450 mV / 810 mA; 1..5 C -> 4450 mV / 1680 mA; 6..15 C -> 4450 mV)
+    fcc = 3000u;
+    enuma_buck_apply_safety_guards(0u, 0, -10, 4100u, 10u, 0u, &fcc, &fv, &en);
+    assert(en == 1u && fv == 4450u && fcc == 810u);
+    fcc = 3000u;
+    enuma_buck_apply_safety_guards(0u, 5, 1, 4100u, 10u, 0u, &fcc, &fv, &en);
+    assert(en == 1u && fv == 4450u && fcc == 1680u);
+    fcc = 3000u;
+    enuma_buck_apply_safety_guards(0u, 15, 6, 4100u, 10u, 0u, &fcc, &fv, &en);
+    assert(en == 1u && fv == 4450u && fcc == 3000u);
+
+    // 3. Hot JEITA FV range (49..58 C -> 4100 mV) + thermal zone FCC cap
+    fcc = 3000u;
+    enuma_buck_apply_safety_guards(0u, 49, 30, 4000u, 10u, 1500u, &fcc, &fv, &en);
+    assert(en == 1u && fv == 4100u && fcc == 1500u);
+    fcc = 3000u;
+    enuma_buck_apply_safety_guards(0u, 58, 30, 4000u, 10u, 0u, &fcc, &fv, &en);
+    assert(en == 1u && fv == 4100u && fcc == 3000u);
+
+    // 4. Tail taper threshold at >= 4480 mV & dual-cell imbalance > 150 mV -> FCC <= 1000 mA
+    fcc = 2500u;
+    enuma_buck_apply_safety_guards(0u, 28, 25, 4480u, 20u, 0u, &fcc, &fv, &en);
+    assert(en == 1u && fv == 4500u && fcc == 1000u);
+    fcc = 2500u;
+    enuma_buck_apply_safety_guards(0u, 28, 25, 4200u, 151u, 0u, &fcc, &fv, &en);
+    assert(en == 1u && fv == 4500u && fcc == 1000u);
+
+    // 5. Hard JEITA stop (> 58 C or < -10 C) or latched_full -> chg_en = 0, fcc = 0
+    fcc = 2000u;
+    enuma_buck_apply_safety_guards(0u, 59, 30, 4200u, 10u, 0u, &fcc, &fv, &en);
+    assert(en == 0u && fcc == 0u);
+    fcc = 2000u;
+    enuma_buck_apply_safety_guards(0u, 10, -11, 4200u, 10u, 0u, &fcc, &fv, &en);
+    assert(en == 0u && fcc == 0u);
+    fcc = 2000u;
+    enuma_buck_apply_safety_guards(1u, 25, 25, 4490u, 10u, 0u, &fcc, &fv, &en);
+    assert(en == 0u && fcc == 0u);
+
+    // 6. BQ25970 PPS cutoff invariant strictly unchanged at 4450 mV
+    assert(ENUMA_PPS_VBAT_CUTOFF_MV == 4450u);
+
+    // 7. TERMINATE (stage=5) with ext=1, usbin_healthy=1, soc>=98% -> FullyCharged=1, raw_charging=0
+    uint8_t full = 0u, raw_chg = 0u;
+    enuma_chg_resolve_status(1u, 0u, 1u, 0x05u, 1u, 0u, 4495u, 15, 98u, &full, &raw_chg);
+    assert(full == 1u && raw_chg == 0u);
+    enuma_chg_resolve_status(1u, 0u, 1u, 0x15u, 1u, 0u, 4500u, 0, 99u, &full, &raw_chg);
+    assert(full == 1u && raw_chg == 0u);
+
+    // 8. TERMINATE below 98% (e.g. thermal/abnormal stop at 85%) must NOT falsely report FullyCharged
+    enuma_chg_resolve_status(1u, 0u, 1u, 0x05u, 1u, 0u, 4200u, 0, 85u, &full, &raw_chg);
+    assert(full == 0u && raw_chg == 0u);
+
+    // 9. Active TAPER (stage=4) at 98% reports full=0, raw_charging=1
+    enuma_chg_resolve_status(1u, 0u, 1u, 0x04u, 1u, 0u, 4460u, 120, 98u, &full, &raw_chg);
+    assert(full == 0u && raw_chg == 1u);
+
+    // 10. Unplugged (ext=0) with stale TERMINATE bits never falsely sets full=1 from HW terminate
+    enuma_chg_resolve_status(0u, 0u, 1u, 0x05u, 1u, 0u, 4480u, -300, 99u, &full, &raw_chg);
+    assert(full == 0u && raw_chg == 0u);
+
+    printf("PASS: test_buck_4500mv_and_terminate_status\n");
+}
+
 int main(void)
 {
     test_bq25970_init_adc_and_faults();
@@ -993,6 +1072,7 @@ int main(void)
     test_pc_usb_zero_regression_guard();
     test_hotplug_pc_usb_to_cuktech10_transition();
     test_pc_usb_buck_icl_decoupling();
-    printf("ALL 12 FASTCHG TIER3 UNIT TESTS PASSED\n");
+    test_buck_4500mv_and_terminate_status();
+    printf("ALL 13 FASTCHG TIER3 UNIT TESTS PASSED\n");
     return 0;
 }

@@ -294,6 +294,51 @@ void enuma_compute_pc_usb_buck_limits(uint8_t apsd_done,
                                       uint32_t *out_icl_ma,
                                       uint32_t *out_fcc_ma);
 
+// PM8150B Buck CV/JEITA constants aligned to stock Xiaomi k81 DTS
+// (`.cache/firmware/fdt-live.dts:4641, 39801-39811`):
+// - FV: <=15 C -> 4450 mV (0x43e6d0); 15<T<=48 C -> 4500 mV (0x44aa20); 48<T<=58 C -> 4100 mV (0x3e8fa0).
+// - Stop: T > 58 C (jeita-too-hot) or T < -10 C (jeita-too-cold).
+// - FCC: -10..0 C -> 810 mA (0xc5c10); 0..5 C -> 1680 mA (0x19a280); 5..58 C -> <=3000 mA Buck/thermal/taper.
+// BQ25970 PPS cutoff (ENUMA_PPS_VBAT_CUTOFF_MV = 4450 mV) remains strictly unchanged.
+#define ENUMA_BUCK_FV_NORMAL_MV          4500u
+#define ENUMA_BUCK_FV_COLD_MV            4450u
+#define ENUMA_BUCK_FV_HOT_MV             4100u
+#define ENUMA_BUCK_TAPER_VOLT_MV         4480u
+#define ENUMA_BUCK_FCC_MAX_MA            3000u
+#define ENUMA_BUCK_FCC_SUBZERO_MA        810u
+#define ENUMA_BUCK_FCC_CHILLY_MA         1680u
+#define ENUMA_JEITA_TOO_COLD_C           (-10)
+#define ENUMA_JEITA_COLD_FV_MAX_C        15
+#define ENUMA_JEITA_HOT_FV_MIN_C         48
+#define ENUMA_JEITA_TOO_HOT_C            58
+#define ENUMA_PMIC_CHGR_STAGE_TERMINATE  5u
+
+// Apply mandatory dual-pack JEITA, voltage & full-stop safety guards to PM8150B Buck targets
+// strictly aligned to stock Xiaomi k81 DTS + hardware thermal/imbalance guards.
+void enuma_buck_apply_safety_guards(uint8_t latched_full,
+                                    int32_t max_temp_c,
+                                    int32_t min_temp_c,
+                                    uint32_t max_volt_mv,
+                                    uint32_t volt_diff_mv,
+                                    uint32_t soc_fcc_cap_ma,
+                                    uint32_t *io_fcc_ma,
+                                    uint32_t *out_fv_mv,
+                                    uint8_t *out_chg_en);
+
+// Resolve iOS FullyCharged and raw_charging state consistently, including PM8150B hardware
+// TERMINATE (chgr_sts & 0x07 == 5) when external power is healthy and soc_pct >= 98%.
+void enuma_chg_resolve_status(uint8_t ext,
+                              uint8_t full_in,
+                              uint8_t chgr_ok,
+                              uint8_t chgr_sts,
+                              uint8_t usbin_healthy,
+                              uint8_t pps_active,
+                              uint32_t volt_mv,
+                              int32_t curr_ma,
+                              uint32_t soc_pct,
+                              uint8_t *out_full,
+                              uint8_t *out_raw_charging);
+
 // Execute one policy tick, enforcing all safety hard-guards on every call.
 int enuma_pps_pm_step(struct enuma_pps_pm *pm,
                       const struct enuma_pps_pm_input *in,

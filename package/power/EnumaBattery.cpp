@@ -1489,42 +1489,23 @@ void EnumaBattery::updateFastCharging(bool ext, const struct usbin_spmi_sample &
             m_hvdcpConfigured = true;
     }
 
-    // Mandatory Dual-Pack JEITA, Voltage & Full-Stop Safety Guards (Buck CV = 4450 mV, 4100 mV at >=45C).
-    uint32_t target_fv_mv = 4450u;
-    bool target_chg_en = true;
+    // Mandatory Dual-Pack JEITA, Voltage & Full-Stop Safety Guards aligned to stock k81 DTS
+    // (FV: <=15C 4450mV, 15..48C 4500mV, 48..58C 4100mV; stop >58C / <-10C; FCC: <=0C 810mA, <=5C 1680mA).
+    uint32_t target_fv_mv = ENUMA_BUCK_FV_NORMAL_MV;
+    uint8_t target_chg_en_u8 = 1u;
 
     if (m_fgFailStreak > 3u) {
         if (target_icl_ma > 500u) target_icl_ma = 500u;
         if (target_fcc_ma > 1500u) target_fcc_ma = 1500u;
     }
 
-    if (m_latchedFull != 0u || max_temp_c >= 50 || min_temp_c < 0) {
-        target_chg_en = false;
-        target_fcc_ma = 0u;
-    } else {
-        target_chg_en = true;
-        if (max_temp_c >= 45) {
-            if (target_fcc_ma > 1000u) target_fcc_ma = 1000u;
-            target_fv_mv = 4100u;
-        } else if (max_temp_c >= 42) {
-            if (target_fcc_ma > 2000u) target_fcc_ma = 2000u;
-            target_fv_mv = 4400u;
-        }
-        if (min_temp_c < 10) {
-            if (target_fcc_ma > 1500u) target_fcc_ma = 1500u;
-        }
-        if (max_volt_mv >= 4450u || volt_diff_mv > 150u) {
-            if (target_fcc_ma > 1000u) target_fcc_ma = 1000u;
-        }
-        if (&enuma_thermal_state != nullptr && enuma_thermal_state.active != 0u) {
-            const uint32_t soc_fcc_cap = enuma_thermal_state.chg_max_fcc_ma;
-            if (soc_fcc_cap > 0u && target_fcc_ma > soc_fcc_cap)
-                target_fcc_ma = soc_fcc_cap;
-        }
-    }
-
-    if (target_fv_mv > 4450u)
-        target_fv_mv = 4450u;
+    const uint32_t soc_fcc_cap =
+        (&enuma_thermal_state != nullptr && enuma_thermal_state.active != 0u)
+            ? enuma_thermal_state.chg_max_fcc_ma : 0u;
+    enuma_buck_apply_safety_guards(m_latchedFull, max_temp_c, min_temp_c,
+                                   max_volt_mv, volt_diff_mv, soc_fcc_cap,
+                                   &target_fcc_ma, &target_fv_mv, &target_chg_en_u8);
+    bool target_chg_en = (target_chg_en_u8 != 0u);
 
     // Exchange lightweight snapshot with dedicated high-priority 250ms fastchg monitor thread.
     // ZERO PDPHY or BQ25970 I2C polling happens on this 3s WorkLoop!
@@ -1930,15 +1911,18 @@ void EnumaBattery::pollBattery()
         g_enuma_batt_full_diag.hotplug_plug_cnt = __atomic_load_n(&m_hotplugPlugCnt, __ATOMIC_RELAXED);
         g_enuma_batt_full_diag.apsd_rerun_cnt = __atomic_load_n(&m_apsdRerunCnt, __ATOMIC_RELAXED);
     }
-    bool raw_charging = false;
-    if (ext && !full) {
-        uint8_t stage = chgr_sts & 0x07u;
-        bool stage_active = (stage >= 1u && stage <= 4u) || (stage == 0u && volt_mv < 3200u);
-        bool usbin_healthy = spmi.usbin_ok
-            ? ((spmi.usbin_rt & (PMIC_USBIN_UV_BIT | PMIC_USBIN_OV_BIT)) == 0u)
-            : true;
-        raw_charging = m_ppsActive || (chgr_ok && stage_active && usbin_healthy) || (curr_ma > 50);
-    }
+    const bool usbin_healthy = spmi.usbin_ok
+        ? ((spmi.usbin_rt & (PMIC_USBIN_UV_BIT | PMIC_USBIN_OV_BIT)) == 0u)
+        : true;
+    uint8_t resolved_full = full ? 1u : 0u;
+    uint8_t resolved_raw_chg = 0u;
+    enuma_chg_resolve_status(ext ? 1u : 0u, full ? 1u : 0u,
+                             chgr_ok ? 1u : 0u, chgr_sts,
+                             usbin_healthy ? 1u : 0u, m_ppsActive ? 1u : 0u,
+                             volt_mv, curr_ma, soc_pct,
+                             &resolved_full, &resolved_raw_chg);
+    full = (resolved_full != 0u);
+    bool raw_charging = (resolved_raw_chg != 0u);
     // Debounce IsCharging true->false for 3 ticks (9s) while ext && !full so brief 500mA load
     // dips never flap IsCharging and spuriously wake the display.
     if (!ext || full) {

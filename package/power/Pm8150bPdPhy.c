@@ -832,3 +832,83 @@ int enuma_pps_pm_step(struct enuma_pps_pm *pm,
     pps_pm_fill_output(pm, in, &m_adc, &s_adc, out);
     return USBPD_OK;
 }
+
+void enuma_buck_apply_safety_guards(uint8_t latched_full,
+                                    int32_t max_temp_c,
+                                    int32_t min_temp_c,
+                                    uint32_t max_volt_mv,
+                                    uint32_t volt_diff_mv,
+                                    uint32_t soc_fcc_cap_ma,
+                                    uint32_t *io_fcc_ma,
+                                    uint32_t *out_fv_mv,
+                                    uint8_t *out_chg_en)
+{
+    uint32_t fcc = io_fcc_ma ? *io_fcc_ma : 0u;
+    uint32_t fv_mv = ENUMA_BUCK_FV_NORMAL_MV;
+    uint8_t chg_en = 1u;
+
+    if (latched_full != 0u || max_temp_c > ENUMA_JEITA_TOO_HOT_C || min_temp_c < ENUMA_JEITA_TOO_COLD_C) {
+        chg_en = 0u;
+        fcc = 0u;
+    } else {
+        chg_en = 1u;
+        if (fcc > ENUMA_BUCK_FCC_MAX_MA) {
+            fcc = ENUMA_BUCK_FCC_MAX_MA;
+        }
+        // Stock k81 JEITA FV ranges: >48 C -> 4100 mV; <=15 C -> 4450 mV; 15..48 C -> 4500 mV.
+        if (max_temp_c > ENUMA_JEITA_HOT_FV_MIN_C) {
+            fv_mv = ENUMA_BUCK_FV_HOT_MV;
+        } else if (min_temp_c <= ENUMA_JEITA_COLD_FV_MAX_C) {
+            fv_mv = ENUMA_BUCK_FV_COLD_MV;
+        }
+        // Stock k81 JEITA FCC ranges: -10..0 C -> 810 mA; 0..5 C -> 1680 mA.
+        if (min_temp_c <= 0) {
+            if (fcc > ENUMA_BUCK_FCC_SUBZERO_MA) fcc = ENUMA_BUCK_FCC_SUBZERO_MA;
+        } else if (min_temp_c <= 5) {
+            if (fcc > ENUMA_BUCK_FCC_CHILLY_MA) fcc = ENUMA_BUCK_FCC_CHILLY_MA;
+        }
+        if (max_volt_mv >= ENUMA_BUCK_TAPER_VOLT_MV || volt_diff_mv > 150u) {
+            if (fcc > 1000u) fcc = 1000u;
+        }
+        if (soc_fcc_cap_ma > 0u && fcc > soc_fcc_cap_ma) {
+            fcc = soc_fcc_cap_ma;
+        }
+    }
+    if (fv_mv > ENUMA_BUCK_FV_NORMAL_MV) {
+        fv_mv = ENUMA_BUCK_FV_NORMAL_MV;
+    }
+
+    if (io_fcc_ma)  *io_fcc_ma  = fcc;
+    if (out_fv_mv)  *out_fv_mv  = fv_mv;
+    if (out_chg_en) *out_chg_en = chg_en;
+}
+
+void enuma_chg_resolve_status(uint8_t ext,
+                              uint8_t full_in,
+                              uint8_t chgr_ok,
+                              uint8_t chgr_sts,
+                              uint8_t usbin_healthy,
+                              uint8_t pps_active,
+                              uint32_t volt_mv,
+                              int32_t curr_ma,
+                              uint32_t soc_pct,
+                              uint8_t *out_full,
+                              uint8_t *out_raw_charging)
+{
+    const uint8_t stage = (uint8_t)(chgr_sts & 0x07u);
+    uint8_t full = full_in ? 1u : 0u;
+    uint8_t raw_chg = 0u;
+
+    if (ext && chgr_ok && usbin_healthy &&
+        stage == ENUMA_PMIC_CHGR_STAGE_TERMINATE && soc_pct >= 98u) {
+        full = 1u;
+        raw_chg = 0u;
+    } else if (ext && !full) {
+        const uint8_t stage_active = (uint8_t)((stage >= 1u && stage <= 4u) ||
+                                               (stage == 0u && volt_mv < 3200u));
+        raw_chg = (uint8_t)(pps_active || (chgr_ok && stage_active && usbin_healthy) || (curr_ma > 50));
+    }
+
+    if (out_full)         *out_full = full;
+    if (out_raw_charging) *out_raw_charging = raw_chg;
+}
