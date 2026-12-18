@@ -11,6 +11,9 @@
 #include <sys/fcntl.h>
 #include <sys/stat.h>
 #include <sys/dirent.h>
+#include <sys/vnode.h>
+#include <sys/uio.h>
+#include <pexpert/pexpert.h>
 
 static void
 enuma_ensure_ls_dirs(proc_t p, uint64_t scratch)
@@ -414,7 +417,7 @@ static void
 enuma_clear_stale_mg_cache(proc_t p, uint64_t scratch)
 {
     static const char sb_dir[] = "/private/var/mobile/Library/SpringBoard";
-    static const char marker[] = "/private/var/mobile/Library/SpringBoard/.enuma-mg-2732-restore";
+    static const char marker[] = "/private/var/mobile/Library/SpringBoard/.enuma-mg-1536x2458-v2";
     static const char src[] =
         "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist";
     static const char dst[] =
@@ -525,103 +528,124 @@ enuma_restore_rtc_offset(proc_t p, uint64_t scratch)
     printf("enuma rtc: restored offset=%lld\n", (long long)val);
 }
 
+static int
+enuma_readdir_names(const char *dir, char (*out)[64], unsigned cap, unsigned *found)
+{
+    vfs_context_t ctx = vfs_context_current();
+    vnode_t vp = NULLVP;
+    *found = 0;
+    int error = vnode_lookup(dir, 0, &vp, ctx);
+    if (error) {
+        return error;
+    }
+    static char rdbuf[4096];
+    uio_t uio = uio_create(1, 0, UIO_SYSSPACE, UIO_READ);
+    int eof = 0;
+    while (uio && !eof && *found < cap) {
+        uio_reset(uio, uio_offset(uio), UIO_SYSSPACE, UIO_READ);
+        uio_addiov(uio, CAST_USER_ADDR_T(rdbuf), sizeof(rdbuf));
+        int entries = 0;
+        error = VNOP_READDIR(vp, uio, 0, &eof, &entries, ctx);
+        if (error) {
+            break;
+        }
+        size_t used = sizeof(rdbuf) - (size_t)uio_resid(uio);
+        if (!used) {
+            break;
+        }
+        for (size_t at = 0; at + offsetof(struct dirent, d_name) <= used && *found < cap;) {
+            const struct dirent *de = (const struct dirent *)(rdbuf + at);
+            if (!de->d_reclen || at + de->d_reclen > used) {
+                break;
+            }
+            if (de->d_namlen > 0 && de->d_namlen < 64 &&
+                !(de->d_namlen == 1 && de->d_name[0] == '.') &&
+                !(de->d_namlen == 2 && de->d_name[0] == '.' && de->d_name[1] == '.')) {
+                memcpy(out[*found], de->d_name, de->d_namlen);
+                out[(*found)++][de->d_namlen] = 0;
+            }
+            at += de->d_reclen;
+        }
+    }
+    if (uio) {
+        uio_free(uio);
+    }
+    vnode_put(vp);
+    return error;
+}
+
+static unsigned
+enuma_unlink_if_match(proc_t p, uint64_t scratch, const char *dir, const char *const *files, unsigned nfiles)
+{
+    unsigned removed = 0;
+    char file_path[320];
+    for (unsigned j = 0; j < nfiles; ++j) {
+        const char *name = files[j];
+        int match =
+            (strncmp(name, "com.apple.LaunchServices-", 25) == 0) ||
+            (strncmp(name, "SystemDataOnly-com.apple.LaunchServices-", 40) == 0);
+        if (!match) {
+            continue;
+        }
+        snprintf(file_path, sizeof(file_path), "%s/%s", dir, name);
+        if (copyout(file_path, scratch + 0x200, strlen(file_path) + 1) == 0) {
+            struct unlink_args ua = {.path = scratch + 0x200};
+            int32_t ures = 0;
+            if (unlink(p, &ua, &ures) == 0) {
+                ++removed;
+            }
+        }
+    }
+    return removed;
+}
+
 static unsigned
 enuma_unlink_ls_csstores_in_parent(proc_t p, uint64_t scratch, const char *parent)
 {
+    static char containers[128][64];
+    static char files[64][64];
+    char sub_dir[256];
+    unsigned ncontainers = 0;
+    if (enuma_readdir_names(parent, containers, 128, &ncontainers) != 0) {
+        return 0;
+    }
+
     unsigned removed = 0;
-    if (copyout(parent, scratch, strlen(parent) + 1) != 0)
-        return 0;
-    struct open_args oa = {.path = scratch, .flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW, .mode = 0};
-    int32_t dfd = -1;
-    if (open(p, &oa, &dfd) != 0 || dfd < 0)
-        return 0;
-
-    static char dirbuf[4096];
-    static char subbuf[4096];
-    char caches_path[256];
-    char file_path[320];
-    int64_t pos = 0;
-    for (;;) {
-        if (copyout(&pos, scratch + 0x400, sizeof(pos)) != 0)
-            break;
-        struct getdirentries64_args ga = {
-            .fd = dfd,
-            .buf = scratch + 0x800,
-            .bufsize = 2048,
-            .position = scratch + 0x400,
-        };
-        user_ssize_t nread = 0;
-        if (getdirentries64(p, &ga, &nread) != 0 || nread <= 0)
-            break;
-        if ((size_t)nread > sizeof(dirbuf))
-            nread = (user_ssize_t)sizeof(dirbuf);
-        if (copyin(scratch + 0x800, dirbuf, (size_t)nread) != 0)
-            break;
-        (void)copyin(scratch + 0x400, &pos, sizeof(pos));
-
-        size_t off = 0;
-        while (off + offsetof(struct direntry, d_name) < (size_t)nread) {
-            struct direntry *de = (struct direntry *)(dirbuf + off);
-            if (de->d_reclen == 0 || off + de->d_reclen > (size_t)nread)
-                break;
-            if (de->d_namlen > 0 && de->d_name[0] != '.') {
-                snprintf(caches_path, sizeof(caches_path), "%s/%.*s/Library/Caches",
-                         parent, (int)de->d_namlen, de->d_name);
-                if (copyout(caches_path, scratch, strlen(caches_path) + 1) == 0) {
-                    struct open_args coa = {.path = scratch, .flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW, .mode = 0};
-                    int32_t cfd = -1;
-                    if (open(p, &coa, &cfd) == 0 && cfd >= 0) {
-                        int64_t cpos = 0;
-                        for (;;) {
-                            if (copyout(&cpos, scratch + 0x410, sizeof(cpos)) != 0)
-                                break;
-                            struct getdirentries64_args cga = {
-                                .fd = cfd,
-                                .buf = scratch + 0x1000,
-                                .bufsize = 2048,
-                                .position = scratch + 0x410,
-                            };
-                            user_ssize_t cnread = 0;
-                            if (getdirentries64(p, &cga, &cnread) != 0 || cnread <= 0)
-                                break;
-                            if ((size_t)cnread > sizeof(subbuf))
-                                cnread = (user_ssize_t)sizeof(subbuf);
-                            if (copyin(scratch + 0x1000, subbuf, (size_t)cnread) != 0)
-                                break;
-                            (void)copyin(scratch + 0x410, &cpos, sizeof(cpos));
-                            size_t coff = 0;
-                            while (coff + offsetof(struct direntry, d_name) < (size_t)cnread) {
-                                struct direntry *cde = (struct direntry *)(subbuf + coff);
-                                if (cde->d_reclen == 0 || coff + cde->d_reclen > (size_t)cnread)
-                                    break;
-                                if (cde->d_namlen >= 25 &&
-                                    strncmp(cde->d_name, "com.apple.LaunchServices-", 25) == 0) {
-                                    snprintf(file_path, sizeof(file_path), "%s/%.*s",
-                                             caches_path, (int)cde->d_namlen, cde->d_name);
-                                    if (copyout(file_path, scratch + 0x200, strlen(file_path) + 1) == 0) {
-                                        struct unlink_args ua = {.path = scratch + 0x200};
-                                        int32_t ures = 0;
-                                        if (unlink(p, &ua, &ures) == 0) {
-                                            ++removed;
-                                        }
-                                    }
-                                }
-                                coff += cde->d_reclen;
-                            }
-                        }
-                        struct close_args ccl = {.fd = cfd};
-                        int32_t ccres = 0;
-                        (void)sys_close(p, &ccl, &ccres);
-                    }
-                }
+    for (unsigned i = 0; i < ncontainers; ++i) {
+        snprintf(sub_dir, sizeof(sub_dir), "%s/%s/Library/Caches", parent, containers[i]);
+        unsigned nfiles = 0;
+        if (enuma_readdir_names(sub_dir, files, 64, &nfiles) == 0 && nfiles > 0) {
+            const char *ptrs[64];
+            for (unsigned j = 0; j < nfiles; ++j) {
+                ptrs[j] = files[j];
             }
-            off += de->d_reclen;
+            removed += enuma_unlink_if_match(p, scratch, sub_dir, ptrs, nfiles);
         }
     }
-    struct close_args dcl = {.fd = dfd};
-    int32_t dres = 0;
-    (void)sys_close(p, &dcl, &dres);
     return removed;
+}
+
+static void
+enuma_drop_ls_csstores_every_boot(proc_t p, uint64_t scratch)
+{
+    uint32_t ls_opt = 1;
+    if (PE_parse_boot_argn("ls-store", &ls_opt, sizeof(ls_opt)) && ls_opt == 0) {
+        return;
+    }
+    static char files[64][64];
+    unsigned removed = 0;
+    unsigned nfiles = 0;
+    if (enuma_readdir_names("/private/var/db/lsd", files, 64, &nfiles) == 0 && nfiles > 0) {
+        const char *ptrs[64];
+        for (unsigned j = 0; j < nfiles; ++j) {
+            ptrs[j] = files[j];
+        }
+        removed += enuma_unlink_if_match(p, scratch, "/private/var/db/lsd", ptrs, nfiles);
+    }
+    removed += enuma_unlink_ls_csstores_in_parent(p, scratch, "/private/var/mobile/Containers/Data/InternalDaemon");
+    removed += enuma_unlink_ls_csstores_in_parent(p, scratch, "/private/var/containers/Data/InternalDaemon");
+    removed += enuma_unlink_ls_csstores_in_parent(p, scratch, "/private/var/containers/Data/System");
+    printf("enuma ls-store-drop: removed=%u\n", removed);
 }
 
 static void
@@ -702,10 +726,6 @@ enuma_clear_stale_widgets_and_poster_cache(proc_t p, uint64_t scratch)
             }
         }
     }
-    // Peer fix (j716f): also unlink lsd container com.apple.LaunchServices-* so bindfs_vget rebuilds widget extensions.
-    cleared += enuma_unlink_ls_csstores_in_parent(p, scratch, "/private/var/mobile/Containers/Data/InternalDaemon");
-    cleared += enuma_unlink_ls_csstores_in_parent(p, scratch, "/private/var/containers/Data/InternalDaemon");
-    cleared += enuma_unlink_ls_csstores_in_parent(p, scratch, "/private/var/containers/Data/System");
 
     if (copyout(marker, scratch, sizeof(marker)) == 0) {
         struct open_args moa = {
@@ -790,6 +810,7 @@ void
 enuma_first_boot_prefs_prepare(void *process, uint64_t scratch)
 {
     proc_t p = process;
+    enuma_drop_ls_csstores_every_boot(p, scratch);
     enuma_clear_stale_icons_cache(p, scratch);
     enuma_clear_stale_widgets_and_poster_cache(p, scratch);
     enuma_clear_stale_mg_cache(p, scratch);

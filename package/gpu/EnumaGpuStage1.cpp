@@ -1777,7 +1777,7 @@ void gpu_stage1_thread(void *, wait_result_t) {
                                     ? __atomic_load_n(&enuma_last_frame_miss_ns, __ATOMIC_ACQUIRE) : 0ULL;
                                 const bool ui_ready =
                                     (&native_legacy_swapstat) &&
-                                    (__atomic_load_n(&native_legacy_swapstat[9], __ATOMIC_RELAXED) > 3u);
+                                    (__atomic_load_n(&native_legacy_swapstat[9], __ATOMIC_RELAXED) >= 15u);
                                 const bool gpu_thermal_boost_ok =
                                     (!(&enuma_thermal_allow_boost)) ||
                                     (__atomic_load_n(&enuma_thermal_allow_boost, __ATOMIC_ACQUIRE) != 0u);

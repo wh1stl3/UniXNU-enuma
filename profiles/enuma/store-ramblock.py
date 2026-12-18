@@ -25,6 +25,39 @@ def load_core():
     return module
 
 
+def patch_persist_overlay(text, replace_once):
+    text = replace_once(
+        text,
+        "    if (header == 0) {\n"
+        "      for (uint64_t b = 0; b < bb; ++b) if (!ops.read (1 + b, 1, bitmap + b * kBlock)) return Open::Failed;\n"
+        "      // Bits past the last page must be clear, or the loader would read blocks outside the window.\n"
+        "      for (uint64_t i = pages; i < bb * 8ULL * kBlock; ++i) if (has (i)) return Open::Failed;\n"
+        "      for (uint64_t i = 0; i < pages; ++i) present += has (i);\n"
+        "      active = true;\n"
+        "      return Open::Resumed;\n"
+        "    }\n",
+        "    if (header == 0) {\n"
+        "      constexpr uint64_t kBitmapBatch = 128;\n"
+        "      for (uint64_t b = 0; b < bb;) {\n"
+        "        uint32_t n = uint32_t (bb - b < kBitmapBatch ? bb - b : kBitmapBatch);\n"
+        "        if (!ops.read (1 + b, n, bitmap + b * kBlock)) return Open::Failed;\n"
+        "        b += n;\n"
+        "      }\n"
+        "      // Bits past the last page must be clear, or the loader would read blocks outside the window.\n"
+        "      for (uint64_t i = pages; i < bb * 8ULL * kBlock; ++i) if (has (i)) return Open::Failed;\n"
+        "      const uint64_t words = (bb * kBlock) / sizeof (uint64_t);\n"
+        "      for (uint64_t w = 0; w < words; ++w) {\n"
+        "        uint64_t v = 0;\n"
+        "        memcpy (&v, bitmap + w * sizeof (uint64_t), sizeof (uint64_t));\n"
+        "        present += uint64_t (__builtin_popcountll (v));\n"
+        "      }\n"
+        "      active = true;\n"
+        "      return Open::Resumed;\n"
+        "    }\n",
+    )
+    return text
+
+
 def build(headers, output):
     core = load_core()
     output.mkdir()
@@ -38,6 +71,8 @@ def build(headers, output):
     live = runpy.run_path(str(STORE / "live.py"))
     source = base / "source/NativeRamBlock.cpp"
     source.write_text(live["stage_ram"](source.read_text(), candidate["replace_once"]))
+    overlay_hdr = base / "source/PersistOverlay.h"
+    overlay_hdr.write_text(patch_persist_overlay(overlay_hdr.read_text(), candidate["replace_once"]))
     lines = (base / "command.txt").read_text().splitlines()
     directory = shlex.split(lines[0])
     if len(lines) != 2 or len(directory) != 2 or directory[0] != "cd":

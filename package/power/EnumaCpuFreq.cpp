@@ -233,7 +233,7 @@ static void cpufreq_worker(void *, wait_result_t)
     PE_parse_boot_argn("enuma-cpufreq-boost-ms", &boost_ms, sizeof(boost_ms));
     uint32_t idle_drop_ms = 250u;
     PE_parse_boot_argn("enuma-idle-drop-ms", &idle_drop_ms, sizeof(idle_drop_ms));
-    uint32_t boot_boost_ms = 150000u;
+    int32_t boot_boost_ms = -1;
     PE_parse_boot_argn("enuma-cpufreq-boot-ms", &boot_boost_ms, sizeof(boot_boost_ms));
 
     struct epss_domain doms[EPSS_NUM_DOMAINS] = {
@@ -287,7 +287,7 @@ static void cpufreq_worker(void *, wait_result_t)
     // Mode 2: per-CPU cluster load DVFS governor loop (8ms 120Hz-aligned interval + boot/touch/frame-miss boost + >250ms idle min-OPP drop).
     const uint64_t boost_ns = static_cast<uint64_t>(boost_ms) * 1000000ULL;
     const uint64_t idle_drop_ns = static_cast<uint64_t>(idle_drop_ms) * 1000000ULL;
-    const uint64_t boot_boost_ns = static_cast<uint64_t>(boot_boost_ms) * 1000000ULL;
+    const uint64_t boot_boost_ns = (boot_boost_ms > 0) ? (static_cast<uint64_t>(boot_boost_ms) * 1000000ULL) : 0ULL;
     const uint64_t frame_miss_boost_ns = 250ULL * 1000000ULL;
     uint32_t prev_gpu_calls = __atomic_load_n(&native_adreno_metal_diag.calls, __ATOMIC_RELAXED);
     uint32_t prev_flips = (&native_legacy_swapstat)
@@ -330,11 +330,12 @@ static void cpufreq_worker(void *, wait_result_t)
         const uint64_t last_miss_ns = (&enuma_last_frame_miss_ns)
             ? __atomic_load_n(&enuma_last_frame_miss_ns, __ATOMIC_ACQUIRE) : 0ULL;
         const bool ui_ready = (&native_legacy_swapstat) &&
-                              (__atomic_load_n(&native_legacy_swapstat[9], __ATOMIC_RELAXED) > 3u);
+                              (__atomic_load_n(&native_legacy_swapstat[9], __ATOMIC_RELAXED) >= 15u);
         const bool thermal_boost_ok =
             (__atomic_load_n(&enuma_thermal_state.active, __ATOMIC_RELAXED) == 0u) ||
             (__atomic_load_n(&enuma_thermal_state.allow_boost, __ATOMIC_ACQUIRE) != 0u);
-        const bool boot_boost = thermal_boost_ok && !ui_ready && (boot_boost_ms > 0u) && (now_ns < boot_boost_ns);
+        const bool boot_boost_time_ok = (boot_boost_ms < 0) || (boot_boost_ms > 0 && now_ns < boot_boost_ns);
+        const bool boot_boost = thermal_boost_ok && !ui_ready && boot_boost_time_ok;
         const bool miss_boost = thermal_boost_ok && ui_ready && (last_miss_ns != 0ULL) &&
                                 (now_ns <= last_miss_ns || (now_ns - last_miss_ns) <= frame_miss_boost_ns);
         const bool touch_boost = boot_boost || miss_boost ||
