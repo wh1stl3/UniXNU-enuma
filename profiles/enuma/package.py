@@ -23,8 +23,19 @@ BOARD = DEVICE / "configs/enuma_ufs_boot.toml"
 ADT_PROFILE = DEVICE / "profiles/enuma/adt-arkv.toml"
 LOCAL = BASE / "unixnu.local.toml"
 TRUST = DEVICE / "out/apple-inputs/original-static-system.bundle"
-GPU_ADDON = DEVICE / ".cache/firmware/adreno/gpuaddon.bin"
-OWNER_TRUST = DEVICE / ".cache/firmware/adreno/owner-trust.bundle"
+METAL_BACKEND = os.environ.get("ENUMA_METAL_BACKEND", "adreno").strip().lower()
+if METAL_BACKEND not in ("adreno", "native"):
+    raise ValueError(f"Unsupported ENUMA_METAL_BACKEND={METAL_BACKEND!r} (expected 'adreno' or 'native')")
+GPU_ADDON = DEVICE / (
+    ".cache/firmware/adreno/gpuaddon-nativemetal.bin"
+    if METAL_BACKEND == "native"
+    else ".cache/firmware/adreno/gpuaddon.bin"
+)
+OWNER_TRUST = DEVICE / (
+    ".cache/firmware/adreno/owner-trust-nativemetal.bundle"
+    if METAL_BACKEND == "native"
+    else ".cache/firmware/adreno/owner-trust.bundle"
+)
 SEED = DEVICE / "out/apple-inputs/data.ls-dirs-20261201.dbr"
 FD = UEFI / "Build/enumaPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd"
 DTB = DEVICE / ".cache/firmware/dtb/sm8250-xiaomi-enuma.dtb"

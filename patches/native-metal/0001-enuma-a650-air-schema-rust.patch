@@ -1,0 +1,127 @@
+diff --git a/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h b/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h
+index 5955f2e..8e1fbe5 100644
+--- a/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h
++++ b/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h
+@@ -12,6 +12,7 @@
+ extern "C" {
+ #endif
+ 
++#define NM_AIR_CHIP_ADRENO_650      UINT32_C(0x06050002)
+ #define NM_AIR_CHIP_ADRENO_740      UINT32_C(0x43050a01)
+ #define NM_AIR_CHIP_ADRENO_750      UINT32_C(0x43051401)
+ #define NM_AIR_CABI_VERSION         UINT32_C(5) /* v5: NmAirFuncConstValue 32-byte data[32] for 64-bit/bfloat FCs */
+diff --git a/cpp/air-to-nir/src/air_to_nir_cabi.cpp b/cpp/air-to-nir/src/air_to_nir_cabi.cpp
+index 628973b..b84b36d 100644
+--- a/cpp/air-to-nir/src/air_to_nir_cabi.cpp
++++ b/cpp/air-to-nir/src/air_to_nir_cabi.cpp
+@@ -265,7 +265,9 @@ extern "C" {
+ NmAirStatus nm_air_compiler_create(uint32_t chip_id, NmAirCompiler **out_compiler) {
+     if (!out_compiler) return NM_AIR_ERR_INVALID_ARGUMENT;
+     *out_compiler = nullptr;
+-    if (chip_id != NM_AIR_CHIP_ADRENO_740 && chip_id != NM_AIR_CHIP_ADRENO_750) {
++    const unsigned expected_gen = chip_id == NM_AIR_CHIP_ADRENO_650 ? 6u : 7u;
++    if (chip_id != NM_AIR_CHIP_ADRENO_650 &&
++        chip_id != NM_AIR_CHIP_ADRENO_740 && chip_id != NM_AIR_CHIP_ADRENO_750) {
+         return NM_AIR_ERR_UNSUPPORTED_CHIP;
+     }
+ 
+@@ -276,7 +278,7 @@ NmAirStatus nm_air_compiler_create(uint32_t chip_id, NmAirCompiler **out_compile
+ #ifdef NM_AIR_HAS_MESA
+     ctx->dev_id.chip_id = chip_id;
+     const struct fd_dev_info *info = fd_dev_info_raw(&ctx->dev_id);
+-    if (!info || fd_dev_gen(&ctx->dev_id) != 7) {
++    if (!info || fd_dev_gen(&ctx->dev_id) != expected_gen) {
+         std::free(ctx);
+         return NM_AIR_ERR_UNSUPPORTED_CHIP;
+     }
+@@ -406,6 +408,7 @@ NmAirStatus nm_air_compiler_create(uint32_t chip_id, NmAirCompiler **out_compile
+     glsl_type_singleton_init_or_ref();
+ #endif
+ 
++    (void)expected_gen;
+     *out_compiler = ctx;
+     return NM_AIR_OK;
+ }
+diff --git a/cpp/air-to-nir/tools/nm_air_precompile.cpp b/cpp/air-to-nir/tools/nm_air_precompile.cpp
+index 5abe30d..286b224 100644
+--- a/cpp/air-to-nir/tools/nm_air_precompile.cpp
++++ b/cpp/air-to-nir/tools/nm_air_precompile.cpp
+@@ -390,7 +390,9 @@ int main(int argc, char **argv) {
+             fs_desc_set_1 = true;
+         } else if (std::strcmp(argv[i], "--chip") == 0 && i + 1 < argc) {
+             const char *c = argv[++i];
+-            if (std::strcmp(c, "a740") == 0 || std::strcmp(c, "A740") == 0 || std::strcmp(c, "740") == 0) {
++            if (std::strcmp(c, "a650") == 0 || std::strcmp(c, "A650") == 0 || std::strcmp(c, "650") == 0) {
++                chip_id = NM_AIR_CHIP_ADRENO_650;
++            } else if (std::strcmp(c, "a740") == 0 || std::strcmp(c, "A740") == 0 || std::strcmp(c, "740") == 0) {
+                 chip_id = NM_AIR_CHIP_ADRENO_740;
+             } else if (std::strcmp(c, "a750") == 0 || std::strcmp(c, "A750") == 0 || std::strcmp(c, "750") == 0) {
+                 chip_id = NM_AIR_CHIP_ADRENO_750;
+diff --git a/rust/backend-xnu-adreno/src/lib.rs b/rust/backend-xnu-adreno/src/lib.rs
+index 1c24860..0b47234 100644
+--- a/rust/backend-xnu-adreno/src/lib.rs
++++ b/rust/backend-xnu-adreno/src/lib.rs
+@@ -937,6 +937,10 @@ impl<T: XnuAdrenoTransport> XnuAdrenoBackend<T> {
+         &mut self.transport
+     }
+ 
++    pub fn is_a650(&self) -> bool {
++        self.dev_info.chip_id == native_metal_schema::ADRENO650_CHIP_ID
++    }
++
+     pub fn owned_is_coherent(&self) -> bool {
+         (self.params.flags & params_flags::OWNED_COHERENT) != 0
+     }
+@@ -1961,7 +1965,7 @@ impl<T: XnuAdrenoTransport> XnuAdrenoBackend<T> {
+             visibility_flags::GMEM_APPROVED_BY_BACKEND
+         };
+         if prep.is_ubwc {
+-            eff_vis_flags |= visibility_flags::UBWC_APPROVED_BY_BACKEND;
++            if !self.is_a650() { eff_vis_flags |= visibility_flags::UBWC_APPROVED_BY_BACKEND; }
+         } else if !is_compressed && prep.req.layout == native_metal_schema::ImageLayout::Linear as u16 {
+             eff_vis_flags |= visibility_flags::SCANOUT_COMPATIBLE;
+         }
+@@ -4828,7 +4832,7 @@ impl<T: XnuAdrenoTransport> GpuBackendPrimitives for XnuAdrenoBackend<T> {
+                 if ubwc_layout.is_some() {
+                     // Owned GPU-private UBWC 4.0 surface: approved for UBWC, NOT directly scanout-compatible
+                     // (GopFramebuffer scanout is linear BGRA8 and requires A2D UBWC_4 -> LINEAR decompress).
+-                    flags |= visibility_flags::UBWC_APPROVED_BY_BACKEND;
++                    if !self.is_a650() { flags |= visibility_flags::UBWC_APPROVED_BY_BACKEND; }
+                 } else if !is_compressed && req.layout == native_metal_schema::ImageLayout::Linear as u16 {
+                     flags |= visibility_flags::SCANOUT_COMPATIBLE;
+                 }
+diff --git a/schema/include/native_metal/resource_contract.h b/schema/include/native_metal/resource_contract.h
+index c3a4ab8..d52fa88 100644
+--- a/schema/include/native_metal/resource_contract.h
++++ b/schema/include/native_metal/resource_contract.h
+@@ -11,6 +11,9 @@ extern "C" {
+ #endif
+ 
+ /* Locked Adreno 740 / 750 hardware constants */
++#define NM_ADRENO650_CHIP_ID              UINT32_C(0x06050002)
++#define NM_ADRENO650_GMEM_BYTES           UINT32_C(1048576)
++#define NM_ADRENO650_UBWC_VERSION         UINT32_C(3)
+ #define NM_ADRENO740_CHIP_ID              UINT32_C(0x43050a01)
+ #define NM_ADRENO750_CHIP_ID              UINT32_C(0x43051401)
+ #define NM_ADRENO740_GMEM_BASE            UINT64_C(0x0000000001000000)
+diff --git a/schema/rust/src/resource.rs b/schema/rust/src/resource.rs
+index d528a86..9366963 100644
+--- a/schema/rust/src/resource.rs
++++ b/schema/rust/src/resource.rs
+@@ -1,12 +1,15 @@
+ // SPDX-License-Identifier: BSD-2-Clause-Patent
+ use core::mem::{align_of, offset_of, size_of};
+ 
++pub const ADRENO650_CHIP_ID: u32 = 0x0605_0002;
++pub const ADRENO650_GMEM_BYTES: u32 = 1_048_576;
++pub const ADRENO650_UBWC_VERSION: u32 = 3;
+ pub const ADRENO740_CHIP_ID: u32 = 0x4305_0A01;
+ pub const ADRENO750_CHIP_ID: u32 = 0x4305_1401;
+ 
+ #[inline]
+ pub const fn is_supported_adreno_chip(chip_id: u32) -> bool {
+-    chip_id == ADRENO740_CHIP_ID || chip_id == ADRENO750_CHIP_ID
++    chip_id == ADRENO650_CHIP_ID || chip_id == ADRENO740_CHIP_ID || chip_id == ADRENO750_CHIP_ID
+ }
+ pub const ADRENO740_GMEM_BASE: u64 = 0x0000_0000_0100_0000;
+ pub const ADRENO740_GMEM_BYTES: u32 = 3_145_728;
