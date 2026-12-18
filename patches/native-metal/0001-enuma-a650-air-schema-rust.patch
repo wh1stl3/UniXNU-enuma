@@ -90,6 +90,23 @@ index 1c24860..0b47234 100644
                  } else if !is_compressed && req.layout == native_metal_schema::ImageLayout::Linear as u16 {
                      flags |= visibility_flags::SCANOUT_COMPATIBLE;
                  }
+diff --git a/rust/native-metal-v2-ffi/src/lib.rs b/rust/native-metal-v2-ffi/src/lib.rs
+index fa912a5..75779e9 100644
+--- a/rust/native-metal-v2-ffi/src/lib.rs
++++ b/rust/native-metal-v2-ffi/src/lib.rs
+@@ -12699,6 +12699,12 @@ pub extern "C" fn nm_v2_map_mtl_pixel_format(mtl_fmt: u64) -> u16 {
+         323 => PixelFormat::Rgba32Uint as u16,          // MTLPixelFormatRGB32Uint
+         324 => PixelFormat::Rgba32Sint as u16,          // MTLPixelFormatRGB32Sint
+         325 => PixelFormat::Rgba32Float as u16,         // MTLPixelFormatRGB32Float
++        // Apple extended-range 10-bit XR formats (iPadOS QuartzCore apply_apl_dimming_lph / 'w30r').
++        550 => PixelFormat::Bgr10A2Unorm as u16,        // MTLPixelFormatBGR10_XR_2P_Plane0 ('b3a8' plane 0)
++        552 => PixelFormat::Rgba16Unorm as u16,         // MTLPixelFormatBGRA10_XR
++        553 => PixelFormat::Rgba16Unorm as u16,         // MTLPixelFormatBGRA10_XR_sRGB
++        554 => PixelFormat::Bgr10A2Unorm as u16,        // MTLPixelFormatBGR10_XR ('w30r')
++        555 => PixelFormat::Bgr10A2Unorm as u16,        // MTLPixelFormatBGR10_XR_sRGB
+         _ => PixelFormat::None as u16,
+     }
+ }
 diff --git a/schema/include/native_metal/resource_contract.h b/schema/include/native_metal/resource_contract.h
 index c3a4ab8..d52fa88 100644
 --- a/schema/include/native_metal/resource_contract.h

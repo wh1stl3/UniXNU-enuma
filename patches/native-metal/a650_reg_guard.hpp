@@ -1,10 +1,35 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Auto-generated from pinned Mesa a6xx.xml (85fda3b36405bcaea8bffc64aa4f2651dc90770d).
-// Exact set of A7XX-only register offsets that DO NOT exist on Adreno 650 (Gen6).
+// Auto-generated from pinned Mesa a6xx.xml (85fda3b36405bcaea8bffc64aa4f2651dc90770d)
+// plus exact Adreno 650 kernel CP_PROTECT ranges (enuma_a650_protect[] from Linux v6.6 a6xx_gpu.c).
+// Any register here either does not exist on A650 (Gen6) or is write-protected by CP_PROTECT
+// (writing it from a user IB1 triggers CP_PROTECT_STATUS ACCESS_VIOLATION | CP_HALTED).
 #pragma once
 #include <cstdint>
 namespace nm::pm4 {
+
+inline constexpr bool is_a650_cp_protected(uint32_t reg) {
+    struct Range { uint32_t base; uint32_t end; };
+    constexpr Range kProt[] = {
+        {0x00000u, 0x004ffu}, {0x00501u, 0x00506u}, {0x0050bu, 0x007ffu}, {0x0050eu, 0x0050eu},
+        {0x00510u, 0x00510u}, {0x00534u, 0x00534u}, {0x00800u, 0x00882u}, {0x008a0u, 0x008a8u},
+        {0x008abu, 0x008cfu}, {0x008deu, 0x0098cu}, {0x00900u, 0x0094du}, {0x0098du, 0x00bffu},
+        {0x00e00u, 0x00e01u}, {0x00e03u, 0x00e0fu}, {0x03c00u, 0x03cc3u}, {0x03cc4u, 0x05cc3u},
+        {0x08630u, 0x087ffu}, {0x08e00u, 0x08e00u}, {0x08e08u, 0x08e08u}, {0x08e50u, 0x08e6fu},
+        {0x08e80u, 0x090ffu}, {0x09624u, 0x097ffu}, {0x09e60u, 0x09e71u}, {0x09e78u, 0x09fffu},
+        {0x0a630u, 0x0a7ffu}, {0x0ae02u, 0x0ae02u}, {0x0ae50u, 0x0b17fu}, {0x0b604u, 0x0b604u},
+        {0x0b608u, 0x0b60fu}, {0x0be02u, 0x0be03u}, {0x0be20u, 0x0d5ffu}, {0x0f000u, 0x0fbffu},
+        {0x0fc00u, 0x11bffu}, {0x18400u, 0x1a3ffu}, {0x1a800u, 0x1c7ffu}, {0x1f400u, 0x1f843u},
+        {0x1f844u, 0x1f8bfu}, {0x1f887u, 0x1f8a2u},
+    };
+    if (reg >= 0x1f8c0u) return true;
+    for (const auto &r : kProt) {
+        if (reg >= r.base && reg <= r.end) return true;
+    }
+    return false;
+}
+
 inline constexpr bool is_a7xx_only_reg_offset(uint32_t reg) {
+    if (is_a650_cp_protected(reg)) return true;
     switch (reg) {
         case 0x0039u: case 0x003au: case 0x00adu: case 0x011eu: case 0x011fu: case 0x012fu: case 0x0195u: case 0x0260u:
         case 0x0284u: case 0x0285u: case 0x0286u: case 0x0287u: case 0x0288u: case 0x02c0u: case 0x02c1u: case 0x0400u:
@@ -18,7 +43,8 @@ inline constexpr bool is_a7xx_only_reg_offset(uint32_t reg) {
         case 0x0bb8u: case 0x0bb9u: case 0x0bbcu: case 0x0bbdu: case 0x0ce2u: case 0x0ce3u: case 0x0ce4u: case 0x0ce5u:
         case 0x0ce6u: case 0x0ce7u: case 0x0d08u: case 0x0e10u: case 0x0e11u: case 0x8007u: case 0x8008u: case 0x8009u:
         case 0x800au: case 0x800bu: case 0x800cu: case 0x80a7u: case 0x80f4u: case 0x80f5u: case 0x80f6u: case 0x80f8u:
-        case 0x80f9u: case 0x80fau: case 0x810bu: case 0x8111u: case 0x8113u: case 0x8116u: case 0x8602u: case 0x8812u:
+        case 0x80f9u: case 0x80fau: case 0x810bu: case 0x8111u: case 0x8113u: case 0x8116u: case 0x8120u: case 0x8121u:
+        case 0x8122u: case 0x8123u: case 0x8602u: case 0x8812u:
         case 0x8899u: case 0x88e4u: case 0x88e5u: case 0x88f5u: case 0x8c34u: case 0x8e06u: case 0x8e09u: case 0x8e79u:
         case 0x9109u: case 0x910au: case 0x910bu: case 0x910cu: case 0x9308u: case 0x9309u: case 0x930au: case 0x9317u:
         case 0x960au: case 0x9807u: case 0x9809u: case 0x9810u: case 0x9811u: case 0x9884u: case 0x9885u: case 0x9886u:

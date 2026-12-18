@@ -1,0 +1,26 @@
+--- /mnt/d/Code/PortingiOS/enuma/.bk-cache/nativemetal-work/work/cpp/pm4-a740/src/ubwc_a740.cpp	2026-12-18 12:53:13.767410950 +0800
++++ /mnt/d/Code/PortingiOS/enuma/.bk-cache/nativemetal-work/work/cpp/pm4-a650/src/ubwc_a740.cpp	2026-12-18 19:13:32.972278797 +0800
+@@ -3,9 +3,9 @@
+ // Cross-checked bit-for-bit against pinned Mesa 85fda3b36405 (`fd6_layout.c`, `fd6_view.cc`)
+ // and golden A740 captures (`01_desktop_idle__pid169__sub1.txt:804,995`).
+ 
+-#include "pm4_a740/fail_site.hpp"
+-#include "pm4_a740/ubwc_a740.h"
+-#include "pm4_a740/mesa_a740_regs.hpp"
++#include "pm4_a650/fail_site.hpp"
++#include "pm4_a650/ubwc_a740.h"
++#include "pm4_a650/mesa_a740_regs.hpp"
+ 
+ #include <algorithm>
+ #include <cstring>
+@@ -401,6 +401,10 @@
+     }
+     std::memset(out_mip_layout, 0, sizeof(*out_mip_layout));
+ 
++    // Adreno 650 (Gen6) uses UBWC 3.0, not A740/A750 UBWC 4.0; cleanly fall back to TILE6_3/LINEAR.
++    (void)width; (void)height; (void)pixel_format; (void)sample_count; (void)mip_levels; (void)layers;
++    return NM_EMIT_ERR_UNSUPPORTED_FEATURE;
++
+     if (width == 0 || height == 0 || width > 16384u || height > 16384u) {
+         return NM_EMIT_ERR_INVALID_ARGUMENT;
+     }
