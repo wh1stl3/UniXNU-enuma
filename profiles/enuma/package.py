@@ -36,7 +36,7 @@ OWNER_TRUST = DEVICE / (
     if METAL_BACKEND == "native"
     else ".cache/firmware/adreno/owner-trust.bundle"
 )
-SEED = DEVICE / "out/apple-inputs/data.ls-dirs-20261201.dbr"
+SEED = DEVICE / "out/apple-inputs/data.ls-dirs-210g.dbr"
 FD = UEFI / "Build/enumaPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd"
 DTB = DEVICE / ".cache/firmware/dtb/sm8250-xiaomi-enuma.dtb"
 BOOT_BUDGET = 201326592
@@ -55,9 +55,8 @@ BB_COREACC_TEXT_FIXUP = "backboardd,23bcc,03cd0114,c0035fd6"
 # str x0, [sp, #72] -> str xzr, [sp, #72] so scalar DisplayBrightness from DisplayOpen does not throw
 # -[__NSCFNumber objectForKey:@"NitsPhysical"] on brightness slider release after sleep/wake.
 CB_SLIDER_TELEMETRY_TEXT_FIXUP = "dyld_shared_cache_arm64.17,29e8088,e02700f9,ff2700f9"
-# iPad Pro 11" native canvas (1668x2388 @2x = 834x1194 pt, artwork-device-subtype=2388)
+# iPad mini 6 canvas (1488x2266 @2x = 744x1133 pt, artwork-device-subtype=2266)
 # scaled to physical 1600x2560 panel via SM8250 DPU 6.0 QSEED3 dual-VIG hardware scaler.
-# Obsoletes UIKBScreenTraits 800pt text-fixup hack (native KBLayouts_iPad.dat matches 834x1194 1:1).
 KERNEL_ARGS = (
     "-v", "serial=3", "pmgr=2", "native-ufs-root=1", "sheng-pmgr=2",
     "offline-mobile-graphics-load=1", "offline-legacy-register=1", "offline-legacy-phase=4",
