@@ -164,17 +164,16 @@ int cs35l41_probe(struct cs35l41_amp *amp)
         return CS35L41_ERR_TIMEOUT;
     }
 
-    // Halt internal Halo DSP core (matching Linux cs35l41-lib.c:930)
-    rc = cs35l41_reg_write32(amp, CS35L41_REG_DSP1_CCM_CORE_CTRL, 0u);
-    if (rc != CS35L41_OK) {
-        return rc;
-    }
-
-    // Unpack factory OTP trims (map 1: OTPID 0x01 / 0x08; ref: Linux cs35l41-lib.c & pdx203 Cs35l41Otp.h).
-    // Fields follow LSB-first in OTP_MEM0..23 (0x0400..0x045C) starting at bit 80, written via RMW while
-    // TEST_KEY_CTL is unlocked (0x55 -> 0xAA), then locked (0xCC -> 0x33). Non-fatal if OTPID is absent.
+    // Halt internal Halo DSP core + apply CS35L41 B2 silicon errata + unpack factory OTP trims
+    // (ref: Linux cs35l41-lib.c & pdx203 Pdx203Audio.cpp:228-233).
+    // Errata 0x381C=0x51 (BSTCVRT_DCM_CTRL) fixes Class-H boost converter switching distortion.
     {
         struct cs35l41_otp_field { uint32_t reg; uint8_t shift; uint8_t size; };
+        static const uint32_t k_b2_errata[][2] = {
+            {0x00004100u, 0u}, {0x00004310u, 0u}, {0x00004400u, 0u}, {0x0000381Cu, 0x51u},
+            {0x02BC20E0u, 0u}, {0x02BC2020u, 0u}, {0x00004C28u, 0u}, {0x00004C2Cu, 0u},
+            {CS35L41_REG_DSP1_CCM_CORE_CTRL, 0u},
+        };
         static const struct cs35l41_otp_field k_otp_map1[99] = {
             {0x00002030u,  0,  4}, {0x00002030u,  7,  1}, {0x0000208Cu, 24,  6}, {0x00002090u, 14,  4},
             {0x00002090u, 10,  4}, {0x0000300Cu, 11,  4}, {0x0000394Cu, 23,  2}, {0x00003950u,  0,  7},
@@ -206,13 +205,24 @@ int cs35l41_probe(struct cs35l41_amp *amp)
         uint32_t trim_osc = 0u;
         amp->otp_id = 0u;
         amp->otp_trimmed = 0u;
+        rc = cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0x55u);
+        if (rc != CS35L41_OK) return rc;
+        rc = cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0xAAu);
+        if (rc != CS35L41_OK) return rc;
+        for (unsigned e = 0u; e < (unsigned)(sizeof(k_b2_errata) / sizeof(k_b2_errata[0])); ++e) {
+            rc = cs35l41_reg_write32(amp, k_b2_errata[e][0], k_b2_errata[e][1]);
+            if (rc != CS35L41_OK) {
+                (void)cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0xCCu);
+                (void)cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0x33u);
+                return rc;
+            }
+        }
         if (cs35l41_reg_read32(amp, CS35L41_REG_OTPID, &otpid) == CS35L41_OK) {
             amp->otp_id = (uint8_t)(otpid & 0xFFu);
         }
         if (amp->otp_id == 0x01u || amp->otp_id == 0x08u) {
             uint32_t otp[24];
-            int otp_ok = (cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0x55u) == CS35L41_OK &&
-                          cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0xAAu) == CS35L41_OK);
+            int otp_ok = 1;
             for (unsigned i = 0u; otp_ok && i < 24u; ++i) {
                 otp_ok = (cs35l41_reg_read32(amp, CS35L41_REG_OTP_MEM0 + 4u * i, &otp[i]) == CS35L41_OK);
             }
@@ -233,10 +243,10 @@ int cs35l41_probe(struct cs35l41_amp *amp)
                     }
                 }
             }
-            (void)cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0xCCu);
-            (void)cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0x33u);
             (void)otp_ok;
         }
+        (void)cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0xCCu);
+        (void)cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0x33u);
         if (cs35l41_reg_read32(amp, CS35L41_REG_TRIM_OSC, &trim_osc) == CS35L41_OK) {
             amp->otp_trimmed = ((trim_osc & CS35L41_TRIM_OSC_DONE_BIT) != 0u) ? 1u : 0u;
         }
@@ -317,14 +327,24 @@ int cs35l41_configure_clocks(struct cs35l41_amp *amp, uint32_t sample_rate_hz,
                                  fs_code | CS35L41_PLL_MODE_NORMAL);
     if (rc != CS35L41_OK) return rc;
 
-    // TST_FS_MON0: required when BCLK > 6.144 MHz (Linux cs35l41_dai_set_sysclk()).
+    // TST_FS_MON0: test-key-protected register required when BCLK > 6.144 MHz (Linux cs35l41_dai_set_sysclk()).
     if (bclk_hz > 6144000u) {
+        rc = cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0x55u);
+        if (rc != CS35L41_OK) return rc;
+        rc = cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0xAAu);
+        if (rc != CS35L41_OK) return rc;
         rc = cs35l41_reg_write32(amp, CS35L41_REG_TST_FS_MON0, (0x24u << 12) | 0x10u);
+        (void)cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0xCCu);
+        (void)cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0x33u);
         if (rc != CS35L41_OK) return rc;
     }
 
-    // DSP_CLK_CTRL: enable internal DSP clock divider (default 1:1).
-    return cs35l41_reg_update_bits(amp, CS35L41_REG_DSP_CLK_CTRL, 0x3u, 0x0u);
+    // SP_RATE_CTRL (0x4804): program BCLK frequency code (0x33 = 12.288 MHz; Linux cs35l41_pcm_hw_params).
+    rc = cs35l41_reg_update_bits(amp, CS35L41_REG_ASP_CONTROL1, 0x3Fu, refclk_code & 0x3Fu);
+    if (rc != CS35L41_OK) return rc;
+
+    // DSP_CLK_CTRL (0x2C08): match Linux/pdx203 (0x3).
+    return cs35l41_reg_update_bits(amp, CS35L41_REG_DSP_CLK_CTRL, 0x3u, 0x3u);
 }
 
 static uint32_t boost_peak_ma_to_reg(uint16_t peak_ma)
@@ -355,7 +375,10 @@ int cs35l41_configure_boost_and_gpio(struct cs35l41_amp *amp)
                                  CS35L41_BST_IPK_MASK, peak_code);
     if (rc != CS35L41_OK) return rc;
 
-    // Enable Class-H tracking in PWR_CTRL3 (bit 4).
+    // Enable Boost (BST_EN=0x20) and Class-H tracking in PWR_CTRL2/PWR_CTRL3 (Linux cs35l41.c).
+    rc = cs35l41_reg_update_bits(amp, CS35L41_REG_PWR_CTRL2,
+                                 CS35L41_BST_EN_MASK, CS35L41_BST_EN_ENABLE);
+    if (rc != CS35L41_OK) return rc;
     rc = cs35l41_reg_update_bits(amp, CS35L41_REG_PWR_CTRL3,
                                  CS35L41_CLASS_H_EN_BIT, CS35L41_CLASS_H_EN_BIT);
     if (rc != CS35L41_OK) return rc;
@@ -456,13 +479,13 @@ int cs35l41_configure_tdm(struct cs35l41_amp *amp, uint32_t sample_rate_hz,
                                  0x3Fu, (uint32_t)amp->board.tdm_tx_slot);
     if (rc != CS35L41_OK) return rc;
 
-    // Route DAC PCM1 input from ASP RX1 (0x08) and enable zero-cross gain (BIT(10), 8.5 dB = 0x08 << 5).
-    // Without Halo DSP excursion/limiter firmware, <=10.5 dB (0x0A) prevents analog clipping across 8 amps.
+    // Route DAC PCM1 input from ASP RX1 (0x08) and enable zero-cross gain (BIT(10), 5.5 dB = 0x05 << 5).
+    // Without Halo DSP excursion/limiter firmware, 4.5-6.5 dB provides clean headroom across 8 parallel amps.
     rc = cs35l41_reg_update_bits(amp, CS35L41_REG_DAC_PCM1_SRC, 0x3Fu, 0x08u);
     if (rc != CS35L41_OK) return rc;
     rc = cs35l41_reg_update_bits(amp, CS35L41_REG_AMP_GAIN_CTRL,
                                  (0x1Fu << 5) | CS35L41_AMP_GAIN_ZC_BIT,
-                                 (0x08u << 5) | CS35L41_AMP_GAIN_ZC_BIT);
+                                 (0x05u << 5) | CS35L41_AMP_GAIN_ZC_BIT);
     if (rc != CS35L41_OK) return rc;
 
     // Enable ASP RX1 and TX1.
@@ -536,8 +559,7 @@ int cs35l41_set_power(struct cs35l41_amp *amp, int enable)
         if (rc != CS35L41_OK) return rc;
 
         rc = cs35l41_reg_update_bits(amp, CS35L41_REG_PWR_CTRL2,
-                                     CS35L41_BST_EN_MASK | CS35L41_AMP_EN_MASK,
-                                     CS35L41_BST_EN_ENABLE | CS35L41_AMP_EN_MASK);
+                                     CS35L41_BST_EN_MASK, CS35L41_BST_EN_ENABLE);
         if (rc != CS35L41_OK) return rc;
         rc = cs35l41_reg_update_bits(amp, CS35L41_REG_PWR_CTRL1,
                                      CS35L41_GLOBAL_EN_MASK, CS35L41_GLOBAL_EN_MASK);
@@ -561,15 +583,23 @@ int cs35l41_set_power(struct cs35l41_amp *amp, int enable)
         if (!pup_done) {
             return CS35L41_ERR_TIMEOUT;
         }
+        // Enable AMP_EN AFTER PUP_DONE (matching Linux cs35l41.c & pdx203 ampStart()).
+        rc = cs35l41_reg_update_bits(amp, CS35L41_REG_PWR_CTRL2,
+                                     CS35L41_AMP_EN_MASK, CS35L41_AMP_EN_MASK);
+        if (rc != CS35L41_OK) return rc;
         amp->powered = 1u;
     } else {
         uint32_t cur_pwr1 = 0u;
         rc = cs35l41_reg_read32(amp, CS35L41_REG_PWR_CTRL1, &cur_pwr1);
         if (rc != CS35L41_OK) return rc;
+        // Clear AMP_EN first, then GLOBAL_EN, wait PDN_DONE, then apply pdn_patch 0x002F1AA3.
+        // Keep BST_EN=0x20 intact across power cycles (matching Linux cs35l41.c & pdx203 ampStop()).
+        rc = cs35l41_reg_update_bits(amp, CS35L41_REG_PWR_CTRL2,
+                                     CS35L41_AMP_EN_MASK, 0u);
+        if (rc != CS35L41_OK) return rc;
         rc = cs35l41_reg_update_bits(amp, CS35L41_REG_PWR_CTRL1,
                                      CS35L41_GLOBAL_EN_MASK, 0u);
         if (rc != CS35L41_OK) return rc;
-        // Pop-free shutdown: poll IRQ1_STATUS1 & PDN_DONE (BIT 23) and W1C when powering down from active.
         if ((cur_pwr1 & CS35L41_GLOBAL_EN_MASK) != 0u) {
             for (unsigned i = 0u; i < 30u; ++i) {
                 uint32_t st1 = 0u;
@@ -583,9 +613,11 @@ int cs35l41_set_power(struct cs35l41_amp *amp, int enable)
                 }
             }
         }
-        rc = cs35l41_reg_update_bits(amp, CS35L41_REG_PWR_CTRL2,
-                                     CS35L41_BST_EN_MASK | CS35L41_AMP_EN_MASK, 0u);
-        if (rc != CS35L41_OK) return rc;
+        (void)cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0x00000055u);
+        (void)cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0x000000AAu);
+        (void)cs35l41_reg_write32(amp, CS35L41_REG_PUP_PATCH, 0x002F1AA3u);
+        (void)cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0x000000CCu);
+        (void)cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0x00000033u);
         amp->powered = 0u;
     }
     return CS35L41_OK;

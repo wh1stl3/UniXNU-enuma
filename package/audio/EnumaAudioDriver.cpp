@@ -74,6 +74,7 @@ volatile uint32_t enuma_audio_diag[8] = {};
 volatile uint32_t enuma_audio_uc_diag[6] = {};
 // [0] = otp_ok_count, [1] = first_otp_id, [2] = amps_powered (0/1), [3] = io_active_count
 volatile uint32_t enuma_audio_otp_diag[4] = {};
+extern volatile uint64_t enuma_last_touch_ns __attribute__((weak_import));
 char enuma_audio_adsp_crash[128] = {};
 vm_offset_t phystokv(uint64_t pa);
 uint64_t pmap_find_pa(void *pmap, uint64_t va);
@@ -918,6 +919,11 @@ private:
     static constexpr uint32_t kPcmDmaBytes = kPcmNumPeriods * kPcmPeriodBytes; // 32 KiB
     static constexpr uint32_t kStreamChunkFrames = 256u;
     int16_t m_tdm8Scratch[kStreamChunkFrames * ENUMA_AUDIO_CHANNELS] = {};
+    // 1st-order ~2.0 kHz integer HPF state (alpha = 203/256 @ 48 kHz) for the 4 tweeter slots (BRH/BLH/TRH/TLH).
+    int32_t m_twPrevInL = 0;
+    int32_t m_twPrevOutL = 0;
+    int32_t m_twPrevInR = 0;
+    int32_t m_twPrevOutR = 0;
     uint32_t m_streamPeriodIdx = 0u;
 
     bool mapMmio(uint64_t phys, uint64_t size, IOMemoryDescriptor **outDesc,
@@ -1610,19 +1616,30 @@ int EnumaAudioDriver::playTestTone(uint32_t freq_hz, uint32_t duration_ms)
             }
             (void)cs35l41_array_set_mute(m_amps, 0);
             uint32_t chunks = (duration_ms + 19u) / 20u;
+            uint32_t submitted = 0u;
+            uint32_t start_done = m_lpass.frames_completed;
+            // Pipeline up to 2 chunks in flight so Q6ASM never starves between 20ms buffers.
             for (uint32_t i = 0; i < chunks; ++i) {
-                uint32_t prev_done = m_lpass.frames_completed;
                 rc = sm8250_lpass_audio_submit_pcm(&m_lpass, pcmPhys, static_cast<uint32_t>(chunkBytes));
                 if (rc != LPASS_OK) break;
-                for (unsigned w = 0; w < 50u && m_lpass.frames_completed == prev_done; ++w) {
-                    drainGlinkResponses(8u);
-                    if (m_lpass.frames_completed != prev_done) {
-                        break;
+                submitted++;
+                if ((submitted - (m_lpass.frames_completed - start_done)) >= 2u) {
+                    uint32_t target_done = start_done + submitted - 1u;
+                    for (unsigned w = 0; w < 50u && m_lpass.frames_completed < target_done; ++w) {
+                        drainGlinkResponses(8u);
+                        if (m_lpass.frames_completed >= target_done) break;
+                        IOLockUnlock(m_lock);
+                        IOSleep(2u);
+                        IOLockLock(m_lock);
                     }
-                    IOLockUnlock(m_lock);
-                    IOSleep(2u);
-                    IOLockLock(m_lock);
                 }
+            }
+            for (unsigned w = 0; w < 80u && (m_lpass.frames_completed - start_done) < submitted; ++w) {
+                drainGlinkResponses(8u);
+                if ((m_lpass.frames_completed - start_done) >= submitted) break;
+                IOLockUnlock(m_lock);
+                IOSleep(2u);
+                IOLockLock(m_lock);
             }
             (void)cs35l41_array_set_mute(m_amps, m_muted ? 1 : 0);
             if (m_ioActiveCount == 0u && m_ampsPowered) {
@@ -1784,9 +1801,40 @@ void EnumaAudioDriver::submitStereoPcm(const int16_t *stereo_in, uint32_t frames
                 }
             } else {
                 byteLen = chunk * ENUMA_AUDIO_CHANNELS * sizeof(int16_t);
-                sm8250_audio_stereo_to_tdm8(stereo_in + static_cast<size_t>(offset) * 2u,
-                                            m_tdm8Scratch, chunk, m_muted ? 1 : 0);
+                if (m_muted) {
+                    memset(m_tdm8Scratch, 0, byteLen);
+                    m_twPrevInL = m_twPrevOutL = m_twPrevInR = m_twPrevOutR = 0;
+                } else {
+                    const int16_t *src = stereo_in + static_cast<size_t>(offset) * 2u;
+                    for (uint32_t f = 0u; f < chunk; ++f) {
+                        const int32_t xl = src[static_cast<size_t>(f) * 2u + 0u];
+                        const int32_t xr = src[static_cast<size_t>(f) * 2u + 1u];
+                        // 1st-order ~2.0 kHz HPF (alpha=203/256) for 4 tweeters (slots 0,1,4,5: BRH/BLH/TRH/TLH)
+                        // to prevent low-frequency excursion buzz when Halo DSP crossover is halted.
+                        int32_t yl = (203 * (m_twPrevOutL + xl - m_twPrevInL)) >> 8;
+                        int32_t yr = (203 * (m_twPrevOutR + xr - m_twPrevInR)) >> 8;
+                        m_twPrevInL = xl; m_twPrevOutL = yl;
+                        m_twPrevInR = xr; m_twPrevOutR = yr;
+                        if (yl > 32767) yl = 32767; else if (yl < -32768) yl = -32768;
+                        if (yr > 32767) yr = 32767; else if (yr < -32768) yr = -32768;
+                        int16_t *out8 = m_tdm8Scratch + static_cast<size_t>(f) * 8u;
+                        out8[0] = static_cast<int16_t>(yl); // BRH (tweeter)
+                        out8[1] = static_cast<int16_t>(yl); // BLH (tweeter)
+                        out8[2] = static_cast<int16_t>(xl); // BRL (woofer)
+                        out8[3] = static_cast<int16_t>(xl); // BLL (woofer)
+                        out8[4] = static_cast<int16_t>(yr); // TRH (tweeter)
+                        out8[5] = static_cast<int16_t>(yr); // TLH (tweeter)
+                        out8[6] = static_cast<int16_t>(xr); // TLL (woofer)
+                        out8[7] = static_cast<int16_t>(xr); // TRL (woofer)
+                    }
+                }
                 memcpy(dst, m_tdm8Scratch, byteLen);
+            }
+            if (&enuma_last_touch_ns) {
+                uint64_t ticks = 0ULL, now_ns = 0ULL;
+                clock_get_uptime(&ticks);
+                absolutetime_to_nanoseconds(ticks, &now_ns);
+                __atomic_store_n(&enuma_last_touch_ns, now_ns, __ATOMIC_RELEASE);
             }
             clean_dcache_range(dst, byteLen);
             int rc = sm8250_lpass_audio_submit_pcm(&m_lpass,
@@ -1834,7 +1882,7 @@ IOReturn EnumaAudioDriver::setProperties(OSObject *properties)
     }
     if (OSBoolean *toneBool = OSDynamicCast(OSBoolean, dict->getObject("test-tone"))) {
         if (toneBool->getValue()) {
-            (void)playTestTone(440u, 200u);
+            (void)playTestTone(450u, 200u);
         }
     }
     return kIOReturnSuccess;
@@ -1941,14 +1989,15 @@ static void audio_start_worker(void *, wait_result_t)
         IOSleep(15000u);
         for (unsigned attempt = 0u;
              attempt < 12u && g_enumaAudioInstance &&
-             static_cast<int32_t>(enuma_audio_diag[4]) == LPASS_ERR_NOENT;
+             (static_cast<int32_t>(enuma_audio_diag[4]) == LPASS_ERR_NOENT ||
+              static_cast<int32_t>(enuma_audio_diag[4]) == -16);
              ++attempt) {
             int rc = LPASS_ERR_NOENT;
             {
                 AppsSmmuLock smmuGuard;
                 rc = g_enumaAudioInstance->tryBringupLpass();
             }
-            if (rc == LPASS_OK || rc != LPASS_ERR_NOENT) {
+            if (rc == LPASS_OK || (rc != LPASS_ERR_NOENT && rc != -16)) {
                 break;
             }
             IOSleep(4000u);

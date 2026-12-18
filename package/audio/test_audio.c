@@ -213,7 +213,7 @@ static void test_cs35l41_octa_probe_and_config(void)
         assert(((pll_ctrl >> CS35L41_PLL_REFCLK_FREQ_SHIFT) & 0x3Fu) == CS35L41_PLL_REFCLK_12P288MHZ);
         assert((pll_ctrl & CS35L41_PLL_CLK_EN_BIT) != 0u);
         assert((pll_ctrl & CS35L41_PLL_OPENLOOP_BIT) == 0u);
-        assert(mock_chip_rd(c, CS35L41_REG_ASP_CONTROL1) == 0u);
+        assert((mock_chip_rd(c, CS35L41_REG_ASP_CONTROL1) & 0x3Fu) == CS35L41_PLL_REFCLK_12P288MHZ);
         uint32_t sp_fmt = mock_chip_rd(c, CS35L41_REG_ASP_CONTROL2);
         assert((sp_fmt & CS35L41_SP_LRCLK_INV_BIT) != 0u);
         assert((sp_fmt & (1u << 13)) == 0u);
@@ -221,7 +221,7 @@ static void test_cs35l41_octa_probe_and_config(void)
         assert((mock_chip_rd(c, CS35L41_REG_ASP_DATA_CONTROL1) & 0x3Fu) == 16u);
         assert((mock_chip_rd(c, CS35L41_REG_ASP_DATA_CONTROL5) & 0x3Fu) == 16u);
         assert(mock_chip_rd(c, CS35L41_REG_AMP_GAIN_CTRL) ==
-               ((0x08u << 5) | CS35L41_AMP_GAIN_ZC_BIT));
+               ((0x05u << 5) | CS35L41_AMP_GAIN_ZC_BIT));
         assert(amps[i].otp_id == 0x08u);
         assert(amps[i].otp_trimmed == 1u);
         assert((mock_chip_rd(c, CS35L41_REG_TRIM_OSC) & (CS35L41_TRIM_OSC_DONE_BIT | 0xFu)) ==

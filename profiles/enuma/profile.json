@@ -4536,6 +4536,18 @@
           "kind": "source"
         },
         {
+          "path": "package/audio/Cs35l41Amp.h",
+          "kind": "source"
+        },
+        {
+          "path": "package/audio/Cs35l41Amp.c",
+          "kind": "source"
+        },
+        {
+          "path": "package/audio/EnumaAudioDriver.cpp",
+          "kind": "source"
+        },
+        {
           "path": "package/wifi/EnumaWifiDriver.cpp",
           "sha256": "e163ec759851c0269cb77aec0e4ecdf4da094dd7fd54e6e919ac31d372048272",
           "kind": "source"
