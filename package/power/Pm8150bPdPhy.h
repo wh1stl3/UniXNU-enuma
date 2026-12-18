@@ -312,6 +312,8 @@ void enuma_compute_pc_usb_buck_limits(uint8_t apsd_done,
 #define ENUMA_JEITA_HOT_FV_MIN_C         48
 #define ENUMA_JEITA_TOO_HOT_C            58
 #define ENUMA_PMIC_CHGR_STAGE_TERMINATE  5u
+#define ENUMA_BUCK_TERMINATE_KICK_COOLDOWN_MS 60000u
+#define ENUMA_BUCK_TERMINATE_KICK_MARGIN_MV   40u
 
 // Apply mandatory dual-pack JEITA, voltage & full-stop safety guards to PM8150B Buck targets
 // strictly aligned to stock Xiaomi k81 DTS + hardware thermal/imbalance guards.
@@ -324,6 +326,20 @@ void enuma_buck_apply_safety_guards(uint8_t latched_full,
                                     uint32_t *io_fcc_ma,
                                     uint32_t *out_fv_mv,
                                     uint8_t *out_chg_en);
+
+// Returns 1 when PM8150B is stuck in hardware TERMINATE (5) below target_fv_mv (e.g. booted
+// after previous 4450mV cutoff) and should toggle PMIC_CHGR_ENABLE_CMD 0->1 (max once/60s).
+int enuma_buck_should_kick_terminate(uint8_t ext,
+                                     uint8_t target_chg_en,
+                                     uint8_t latched_full,
+                                     uint8_t chgr_ok,
+                                     uint8_t chgr_sts,
+                                     uint8_t usbin_healthy,
+                                     uint32_t soc_pct,
+                                     uint32_t max_volt_mv,
+                                     uint32_t target_fv_mv,
+                                     uint64_t now_ms,
+                                     uint64_t last_kick_ms);
 
 // Resolve iOS FullyCharged and raw_charging state consistently, including PM8150B hardware
 // TERMINATE (chgr_sts & 0x07 == 5) when external power is healthy and soc_pct >= 98%.

@@ -1058,6 +1058,39 @@ static void test_buck_4500mv_and_terminate_status(void)
     printf("PASS: test_buck_4500mv_and_terminate_status\n");
 }
 
+static void test_terminate_auto_kick_recharge(void)
+{
+    // Stuck in TERMINATE (0x45) at 98%, vmax=4445mV < 4500-40=4460mV -> kick!
+    assert(enuma_buck_should_kick_terminate(1u, 1u, 0u, 1u, 0x45u, 1u,
+                                            98u, 4445u, 4500u, 10000u, 0u) == 1);
+
+    // Cooldown: < 60s since last kick -> suppress; >= 60s -> allow again
+    assert(enuma_buck_should_kick_terminate(1u, 1u, 0u, 1u, 0x45u, 1u,
+                                            98u, 4445u, 4500u, 69999u, 10000u) == 0);
+    assert(enuma_buck_should_kick_terminate(1u, 1u, 0u, 1u, 0x45u, 1u,
+                                            98u, 4445u, 4500u, 70000u, 10000u) == 1);
+
+    // Already near target FV (4460..4500mV) or 100% or latched_full -> never kick
+    assert(enuma_buck_should_kick_terminate(1u, 1u, 0u, 1u, 0x45u, 1u,
+                                            98u, 4460u, 4500u, 100000u, 0u) == 0);
+    assert(enuma_buck_should_kick_terminate(1u, 1u, 0u, 1u, 0x45u, 1u,
+                                            100u, 4400u, 4500u, 100000u, 0u) == 0);
+    assert(enuma_buck_should_kick_terminate(1u, 1u, 1u, 1u, 0x45u, 1u,
+                                            98u, 4400u, 4500u, 100000u, 0u) == 0);
+
+    // Non-TERMINATE stage (TAPER=4), unplugged, unhealthy USBIN, or target_chg_en=0 -> never kick
+    assert(enuma_buck_should_kick_terminate(1u, 1u, 0u, 1u, 0x44u, 1u,
+                                            98u, 4400u, 4500u, 100000u, 0u) == 0);
+    assert(enuma_buck_should_kick_terminate(0u, 1u, 0u, 1u, 0x45u, 1u,
+                                            98u, 4400u, 4500u, 100000u, 0u) == 0);
+    assert(enuma_buck_should_kick_terminate(1u, 1u, 0u, 1u, 0x45u, 0u,
+                                            98u, 4400u, 4500u, 100000u, 0u) == 0);
+    assert(enuma_buck_should_kick_terminate(1u, 0u, 0u, 1u, 0x45u, 1u,
+                                            98u, 4400u, 4500u, 100000u, 0u) == 0);
+
+    printf("PASS: test_terminate_auto_kick_recharge\n");
+}
+
 int main(void)
 {
     test_bq25970_init_adc_and_faults();
@@ -1073,6 +1106,7 @@ int main(void)
     test_hotplug_pc_usb_to_cuktech10_transition();
     test_pc_usb_buck_icl_decoupling();
     test_buck_4500mv_and_terminate_status();
-    printf("ALL 13 FASTCHG TIER3 UNIT TESTS PASSED\n");
+    test_terminate_auto_kick_recharge();
+    printf("ALL 14 FASTCHG TIER3 UNIT TESTS PASSED\n");
     return 0;
 }

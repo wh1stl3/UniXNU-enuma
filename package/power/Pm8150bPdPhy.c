@@ -912,3 +912,37 @@ void enuma_chg_resolve_status(uint8_t ext,
     if (out_full)         *out_full = full;
     if (out_raw_charging) *out_raw_charging = raw_chg;
 }
+
+int enuma_buck_should_kick_terminate(uint8_t ext,
+                                     uint8_t target_chg_en,
+                                     uint8_t latched_full,
+                                     uint8_t chgr_ok,
+                                     uint8_t chgr_sts,
+                                     uint8_t usbin_healthy,
+                                     uint32_t soc_pct,
+                                     uint32_t max_volt_mv,
+                                     uint32_t target_fv_mv,
+                                     uint64_t now_ms,
+                                     uint64_t last_kick_ms)
+{
+    if (!ext || !target_chg_en || latched_full || !chgr_ok || !usbin_healthy) {
+        return 0;
+    }
+    if ((uint8_t)(chgr_sts & 0x07u) != ENUMA_PMIC_CHGR_STAGE_TERMINATE) {
+        return 0;
+    }
+    if (soc_pct >= 100u) {
+        return 0;
+    }
+    if (target_fv_mv <= ENUMA_BUCK_TERMINATE_KICK_MARGIN_MV ||
+        max_volt_mv + ENUMA_BUCK_TERMINATE_KICK_MARGIN_MV >= target_fv_mv) {
+        return 0;
+    }
+    if (last_kick_ms != 0u) {
+        if (now_ms < last_kick_ms ||
+            (now_ms - last_kick_ms) < ENUMA_BUCK_TERMINATE_KICK_COOLDOWN_MS) {
+            return 0;
+        }
+    }
+    return 1;
+}

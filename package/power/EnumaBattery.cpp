@@ -393,6 +393,7 @@ private:
     uint32_t m_appliedFvMv = 0u;
     bool m_appliedChgEn = false;
     uint8_t m_appliedApsdRes = 0u;
+    uint64_t m_lastTerminateKickMs = 0u;
     struct bq_pack_sample m_lastM = {};
     struct bq_pack_sample m_lastS = {};
     bool m_hasLastM = false;
@@ -1345,6 +1346,7 @@ void EnumaBattery::updateFastCharging(bool ext, const struct usbin_spmi_sample &
         m_hvdcpConfigured = false;
         m_hasAppliedFastchg = false;
         m_appliedApsdRes = 0u;
+        m_lastTerminateKickMs = 0u;
         m_wdogEnabled = false;
     }
 
@@ -1369,6 +1371,7 @@ void EnumaBattery::updateFastCharging(bool ext, const struct usbin_spmi_sample &
         m_appliedApsdRes = 0u;
         m_wdogEnabled = false;
         m_hasAppliedFastchg = false;
+        m_lastTerminateKickMs = 0u;
         if (out_icl_ma) *out_icl_ma = 0u;
         if (out_volt_mv) *out_volt_mv = 0u;
         if (out_spmi_ok) *out_spmi_ok = true;
@@ -1643,6 +1646,30 @@ void EnumaBattery::updateFastCharging(bool ext, const struct usbin_spmi_sample &
             m_appliedChgEn = true;
         else
             all_ok = false;
+    }
+
+    // Auto-kick PM8150B hardware TERMINATE latch (e.g. after boot/FV raise) by toggling
+    // PMIC_CHGR_ENABLE_CMD 0->1 (max once per 60s) when cell voltage is still >40 mV below FV.
+    if (target_chg_en && m_chgrChnl.va && m_chgrApid >= 0) {
+        uint8_t chgr_sts = 0u;
+        const bool chgr_ok = spmiReadByte(m_chgrApid, PMIC_CHGR_STATUS, &chgr_sts);
+        const bool usbin_healthy = !spmi.usbin_ok ||
+            ((spmi.usbin_rt & (PMIC_USBIN_UV_BIT | PMIC_USBIN_COLLAPSE_BIT)) == 0u);
+        const uint64_t now_ms = pdphyGetTimeMsCb(this);
+        if (enuma_buck_should_kick_terminate(1u, 1u, m_latchedFull,
+                                             chgr_ok ? 1u : 0u, chgr_sts,
+                                             usbin_healthy ? 1u : 0u,
+                                             soc_pct, max_volt_mv, target_fv_mv,
+                                             now_ms, m_lastTerminateKickMs)) {
+            m_lastTerminateKickMs = now_ms ? now_ms : 1u;
+            (void)spmiWriteByte(m_chgrChnl.va, PMIC_CHGR_ENABLE_CMD, 0x00u);
+            IOSleep(20);
+            if (spmiWriteByte(m_chgrChnl.va, PMIC_CHGR_ENABLE_CMD, 0x01u)) {
+                m_appliedChgEn = true;
+            }
+            printf("enuma battery: terminate auto-kick soc=%u%% vmax=%u fv=%u chgr=0x%02x\n",
+                   soc_pct, max_volt_mv, target_fv_mv, chgr_sts);
+        }
     }
 
     if (changed) {
