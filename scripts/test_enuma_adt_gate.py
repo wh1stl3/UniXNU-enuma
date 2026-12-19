@@ -130,6 +130,42 @@ class EnumaAdtGateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"/arm-io/wlan.*missing"):
             gate.validate_adt_gate(adt_bytes=mutated, dts_path=DTS, board_toml_path=BOARD_TOML)
 
+    def test_fullscreen_gesture_adt_properties(self) -> None:
+        product = self.real_adt_tree.lookup("/product")
+        self.assertIsNotNone(product)
+        self.assertEqual(struct.unpack("<I", product.prop_map()["thin-bezel"])[0], 1)
+
+        buttons = self.real_adt_tree.lookup("/buttons")
+        self.assertIsNotNone(buttons)
+        bprops = buttons.prop_map()
+        self.assertEqual(struct.unpack("<I", bprops["home-button-type"])[0], 2)
+        names = [s.decode("ascii") for s in bprops["button-names"].split(b"\0") if s]
+        self.assertEqual(names, ["hold", "voldown", "volup"])
+
+        # Negative: thin-bezel != 1 fails
+        t1 = copy.deepcopy(self.real_adt_tree)
+        p1 = t1.lookup("/product")
+        p1.properties = [(k, struct.pack("<I", 0) if k == "thin-bezel" else v) for k, v in p1.properties]
+        with self.assertRaisesRegex(ValueError, r"thin-bezel=0"):
+            gate.validate_adt_gate(adt_bytes=gate.serialize_adt(t1), dts_path=DTS, board_toml_path=BOARD_TOML)
+
+        # Negative: home-button-type != 2 fails
+        t2 = copy.deepcopy(self.real_adt_tree)
+        b2 = t2.lookup("/buttons")
+        b2.properties = [(k, struct.pack("<I", 0) if k == "home-button-type" else v) for k, v in b2.properties]
+        with self.assertRaisesRegex(ValueError, r"home-button-type=0"):
+            gate.validate_adt_gate(adt_bytes=gate.serialize_adt(t2), dts_path=DTS, board_toml_path=BOARD_TOML)
+
+        # Negative: button-names containing 'menu' fails
+        t3 = copy.deepcopy(self.real_adt_tree)
+        b3 = t3.lookup("/buttons")
+        b3.properties = [
+            (k, b"hold\0voldown\0volup\0menu\0" if k == "button-names" else v)
+            for k, v in b3.properties
+        ]
+        with self.assertRaisesRegex(ValueError, r"must not contain 'menu'"):
+            gate.validate_adt_gate(adt_bytes=gate.serialize_adt(t3), dts_path=DTS, board_toml_path=BOARD_TOML)
+
     def test_panic_fastboot_boot_arg_and_hooks(self) -> None:
         pkg = _load_module("enuma_pkg", DEVICE / "profiles/enuma/package.py")
         # Default-ON with zero BOOT_ARGS overhead (no enuma-panic-fastboot=1 in KERNEL_ARGS).

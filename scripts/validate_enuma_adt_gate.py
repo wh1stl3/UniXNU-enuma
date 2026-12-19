@@ -344,6 +344,38 @@ def validate_adt_gate(
     if check_payload_pairing:
         _check_memory_map_placeholder(root, "GpuAddon", gpu_addon_bytes is not None)
 
+    # Gate 6: Fullscreen gesture ADT attributes (/product/thin-bezel=1, /buttons/home-button-type=2, no menu key)
+    product_node = root.lookup("/product")
+    if product_node is None:
+        raise ValueError("ADT gate failure: missing /product node in generated ADT")
+    product_props = product_node.prop_map()
+    thin_bezel_raw = product_props.get("thin-bezel")
+    if thin_bezel_raw is None or len(thin_bezel_raw) != 4:
+        raise ValueError("ADT gate failure: /product/thin-bezel missing or not 4-byte u32")
+    thin_bezel = struct.unpack("<I", thin_bezel_raw)[0]
+    if thin_bezel != 1:
+        raise ValueError(f"ADT gate failure: /product/thin-bezel={thin_bezel} (expected 1)")
+
+    buttons_node = root.lookup("/buttons")
+    if buttons_node is None:
+        raise ValueError("ADT gate failure: missing /buttons node in generated ADT")
+    buttons_props = buttons_node.prop_map()
+    home_btn_raw = buttons_props.get("home-button-type")
+    if home_btn_raw is None or len(home_btn_raw) != 4:
+        raise ValueError("ADT gate failure: /buttons/home-button-type missing or not 4-byte u32")
+    home_btn = struct.unpack("<I", home_btn_raw)[0]
+    if home_btn != 2:
+        raise ValueError(f"ADT gate failure: /buttons/home-button-type={home_btn} (expected 2)")
+    btn_names_raw = buttons_props.get("button-names")
+    if not btn_names_raw:
+        raise ValueError("ADT gate failure: /buttons/button-names missing or empty")
+    btn_names = [s.decode("ascii", errors="strict") for s in btn_names_raw.split(b"\0") if s]
+    for required in ("hold", "voldown", "volup"):
+        if required not in btn_names:
+            raise ValueError(f"ADT gate failure: /buttons/button-names missing {required!r} ({btn_names!r})")
+    if "menu" in btn_names:
+        raise ValueError(f"ADT gate failure: /buttons/button-names must not contain 'menu' ({btn_names!r})")
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
