@@ -73,6 +73,22 @@ def build(headers, output, diag_level=2):
     )
     exec_text = one(
         exec_text,
+        "#include <sys/codesign.h>\n",
+        "#include <sys/codesign.h>\n"
+        "extern int appsync_enabled(void);\n"
+        "extern int appsync_is_user_code(struct vnode *vp);\n",
+    )
+    exec_text = one(
+        exec_text,
+        "\tproc_unlock(p);\n\n\t/*\n\t * Set TPRO flags if enabled\n\t */\n",
+        "\tproc_unlock(p);\n\n"
+        "\tif (load_result.platform_binary && appsync_enabled() && appsync_is_user_code(imgp->ip_vp)) {\n"
+        "\t\tload_result.platform_binary = FALSE;\n"
+        "\t}\n\n"
+        "\t/*\n\t * Set TPRO flags if enabled\n\t */\n",
+    )
+    exec_text = one(
+        exec_text,
         "\tnative_cryptex_os_view(p, scratch);\n",
         "\t{\n"
         "\t\tuint32_t wifi_en = 0, wifi_legacy = 0;\n"
@@ -92,8 +108,45 @@ def build(headers, output, diag_level=2):
         "\t\t\tprintf(\"[ENUMA wifi] overlay mount xpc=%d/%d bin=%d/%d\\n\",\n"
         "\t\t\t    wifi_xpc_st, wifi_xpc_rc, wifi_bin_st, wifi_bin_rc);\n"
         "\t\t}\n"
+        "\t\tif (appsync_enabled()) {\n"
+        "\t\t\tstatic const char as_lib_src[] = \"/private/var/ngpu/appsync-lib\", as_lib_pt[] = \"/usr/lib\";\n"
+        "\t\t\tstatic volatile int as_lib_st, as_lib_rc;\n"
+        "\t\t\tnative_gpu_addon_mount(p, scratch, 0x600, as_lib_src, sizeof(as_lib_src),\n"
+        "\t\t\t    as_lib_pt, sizeof(as_lib_pt), \"/usr/lib/libmis.dylib\",\n"
+        "\t\t\t    \"/usr/lib/UniXNUAppSync.dylib\", &as_lib_st, &as_lib_rc);\n"
+        "\t\t\tif (!(wifi_en >= 1 && !wifi_legacy)) {\n"
+        "\t\t\t\tstatic const char as_bin_src[] = \"/private/var/ngpu/wifi-bin\", as_bin_pt[] = \"/usr/libexec\";\n"
+        "\t\t\t\tstatic volatile int as_bin_st, as_bin_rc;\n"
+        "\t\t\t\tnative_gpu_addon_mount(p, scratch, 0x600, as_bin_src, sizeof(as_bin_src),\n"
+        "\t\t\t\t    as_bin_pt, sizeof(as_bin_pt), \"/usr/libexec/launchd_cache_loader\",\n"
+        "\t\t\t\t    \"/usr/libexec/installd\", &as_bin_st, &as_bin_rc);\n"
+        "\t\t\t}\n"
+        "\t\t\tstatic const char as_hlp_src[] = \"/private/var/ngpu/appsync-helper\",\n"
+        "\t\t\t    as_hlp_pt[] = \"/System/Library/PrivateFrameworks/MobileInstallation.framework/XPCServices/com.apple.MobileInstallationHelperService.xpc\";\n"
+        "\t\t\tstatic volatile int as_hlp_st, as_hlp_rc;\n"
+        "\t\t\tnative_gpu_addon_mount(p, scratch, 0x600, as_hlp_src, sizeof(as_hlp_src),\n"
+        "\t\t\t    as_hlp_pt, sizeof(as_hlp_pt),\n"
+        "\t\t\t    \"/System/Library/PrivateFrameworks/MobileInstallation.framework/XPCServices/com.apple.MobileInstallationHelperService.xpc/Info.plist\",\n"
+        "\t\t\t    \"/System/Library/PrivateFrameworks/MobileInstallation.framework/XPCServices/com.apple.MobileInstallationHelperService.xpc/com.apple.MobileInstallationHelperService\",\n"
+        "\t\t\t    &as_hlp_st, &as_hlp_rc);\n"
+        "\t\t\tstatic const char as_cs_src[] = \"/private/var/ngpu/appsync-coreservices\",\n"
+        "\t\t\t    as_cs_pt[] = \"/System/Library/CoreServices\";\n"
+        "\t\t\tstatic volatile int as_cs_st, as_cs_rc;\n"
+        "\t\t\tnative_gpu_addon_mount(p, scratch, 0x600, as_cs_src, sizeof(as_cs_src),\n"
+        "\t\t\t    as_cs_pt, sizeof(as_cs_pt),\n"
+        "\t\t\t    \"/System/Library/CoreServices/SpringBoard.app/Info.plist\",\n"
+        "\t\t\t    \"/System/Library/CoreServices/SpringBoard.app/SpringBoard\",\n"
+        "\t\t\t    &as_cs_st, &as_cs_rc);\n"
+        "\t\t\tprintf(\"[ENUMA appsync] overlay lib=%d/%d hlp=%d/%d cs=%d/%d\\n\",\n"
+        "\t\t\t    as_lib_st, as_lib_rc, as_hlp_st, as_hlp_rc, as_cs_st, as_cs_rc);\n"
+        "\t\t}\n"
         "\t}\n"
         "\tnative_cryptex_os_view(p, scratch);\n",
+    )
+    exec_text = one(
+        exec_text,
+        "\tif (!error && native_staged_apps_stage != 5) native_staged_apps_prepare(p, scratch, data_mount);\n",
+        "\tif (!error && native_staged_apps_stage != 5) native_staged_apps_prepare(p, scratch, data_mount);\n",
     )
     if diag_level < 2:
         exec_text = one(

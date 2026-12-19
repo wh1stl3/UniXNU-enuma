@@ -50,6 +50,11 @@ enuma_ensure_ls_dirs(proc_t p, uint64_t scratch)
         {"/private/var/mobile/Library/Caches/com.apple.IconsCache", 501, 501, 0777},
         {"/private/var/mobile/Library/Caches/org.unixnu.metal", 501, 501, 0777},
         {"/private/var/mobile/Library/Caches/mesa_shader_cache", 501, 501, 0777},
+        {"/private/var/installd", 64, 64, 0755},
+        {"/private/var/installd/Library", 64, 64, 0755},
+        {"/private/var/installd/Library/Caches", 64, 64, 0755},
+        {"/private/var/installd/Library/Caches/com.apple.mobile.installd.staging", 64, 64, 0777},
+        {"/private/var/installd/Library/MobileInstallation", 64, 64, 0755},
     };
     unsigned created = 0, existed = 0, failed = 0;
 

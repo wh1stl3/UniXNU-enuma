@@ -148,14 +148,16 @@ static const char *const k_allowed_prefixes[] = {
     "/private/var/log",
     "/private/var/mobile/Library/Logs",
     "/Library/Logs",
-    "/private/var/db/diagnostics"
+    "/private/var/db/diagnostics",
+    "/private/var/installd"
 };
 
 static const char *const k_ls_extra_prefixes[] = {
     "/private/var/staged_system_apps",
     "/private/var/containers/Bundle/Application",
     "/private/var/db",
-    "/Applications"
+    "/Applications",
+    "/private/var/installd"
 };
 
 static int path_syntax_valid(const char *path)

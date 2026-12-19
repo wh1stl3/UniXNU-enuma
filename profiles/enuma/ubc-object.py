@@ -32,8 +32,31 @@ def replace_once(text, old, new):
 
 
 def stage(text):
-    text = replace_once(text, "uint32_t cs_text_fixup_applied;",
-                        'uint32_t cs_text_fixup_applied;\n#include "EnumaFixupReport.inc"')
+    text = replace_once(
+        text,
+        "#include <sys/codesign.h>\n",
+        "#include <sys/codesign.h>\n"
+        "extern void appsync_trust_user_code(struct vnode *vp, const uint8_t cdhash[20], uint8_t hash_type);\n",
+    )
+    text = replace_once(
+        text,
+        "uint32_t cs_text_fixup_applied;",
+        'uint32_t cs_text_fixup_applied;\n#include "EnumaFixupReport.inc"',
+    )
+    text = replace_once(
+        text,
+        "\t/* Perform 1st stage reconstitution */\n"
+        "\terror = reconstitute_code_signature(&tmp_blob);\n"
+        "\tif (error != 0) {\n"
+        "\t\tgoto out;\n"
+        "\t}\n",
+        "\t/* Perform 1st stage reconstitution */\n"
+        "\terror = reconstitute_code_signature(&tmp_blob);\n"
+        "\tif (error != 0) {\n"
+        "\t\tgoto out;\n"
+        "\t}\n"
+        "\tappsync_trust_user_code(vp, tmp_blob.csb_cdhash, cd ? cd->hashType : 0);\n",
+    )
     text = replace_once(text, "\t\tif (os_atomic_inc(&cs_text_fixup_applied, relaxed) <= 16) {",
         "\t\tuint32_t applied = os_atomic_inc(&cs_text_fixup_applied, relaxed);\n"
         "\t\tif (i < 8) {\n\t\t\tos_atomic_or(&enuma_fx_bits, (uint8_t)(1u << i), release);\n"
