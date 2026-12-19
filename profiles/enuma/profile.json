@@ -89,8 +89,8 @@
     },
     {
       "path": "package/usb/EnumaUsbCdc.cpp",
-      "sha256": "c758e280e61c6ab070b6e01a26d544f50dda239a76b82b488fa4223ff9bce93a",
-      "bytes": 121876
+      "sha256": "7efa6ccb2529b1007121c16192bff4f4aab70e477545a83809915a56721007d4",
+      "bytes": 124687
     },
     {
       "path": "package/usb/EnumaLastHangCore.h",
@@ -747,7 +747,7 @@
         },
         {
           "path": "profiles/enuma/arkv-objects.py",
-          "sha256": "1cf8fb062c0b44333decc0dde0cd478c99504bf881d5b202f49e6c6746b7075a",
+          "sha256": "3508741a8c353c764a04d1094d78f2781756df9aefaa97e9455ab9d1b8304e16",
           "kind": "source"
         },
         {
@@ -2669,7 +2669,7 @@
         },
         {
           "path": "package/EnumaFirstBootPrefs.c",
-          "sha256": "18f5f630cfde9acb1d59edff7f712dedbb4a4d948a652e44444eaae700690a04",
+          "sha256": "31ac8dd84af2cb4b75b6ef819be8fa2e60d519b32a8d0c8f43f5ef59fb541753",
           "kind": "source"
         }
       ],

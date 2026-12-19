@@ -149,7 +149,9 @@ static const char *const k_allowed_prefixes[] = {
     "/private/var/mobile/Library/Logs",
     "/Library/Logs",
     "/private/var/db/diagnostics",
-    "/private/var/installd"
+    "/private/var/installd",
+    "/private/var/tmp",
+    "/private/var/mobile/Library/Caches/com.apple.appstored"
 };
 
 static const char *const k_ls_extra_prefixes[] = {

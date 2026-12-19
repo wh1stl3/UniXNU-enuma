@@ -1155,6 +1155,8 @@ static void handle_fw_open(UsbCdcContext *c, const char *path)
 {
     static const char kFwPrefix[] = "/private/var/ngpu/firmware/";
     static constexpr size_t kFwPrefixLen = sizeof(kFwPrefix) - 1u;
+    static const char kApnsPrimary[] = "/private/var/hakios_sapd/apns_identity.p12";
+    static const char kApnsFallback[] = "/private/var/mobile/Library/ApplePushService/apns_identity.p12";
     const size_t len = strlen(path);
     bool has_dotdot = false;
     for (size_t i = 0; i + 1u < len; ++i) {
@@ -1163,8 +1165,10 @@ static void handle_fw_open(UsbCdcContext *c, const char *path)
             break;
         }
     }
-    if (len <= kFwPrefixLen || strncmp(path, kFwPrefix, kFwPrefixLen) != 0 ||
-        has_dotdot || path[len - 1u] == '/') {
+    const bool is_fw = (len > kFwPrefixLen && strncmp(path, kFwPrefix, kFwPrefixLen) == 0 &&
+                        !has_dotdot && path[len - 1u] != '/');
+    const bool is_apns = (strcmp(path, kApnsPrimary) == 0 || strcmp(path, kApnsFallback) == 0);
+    if (!is_fw && !is_apns) {
         tx_enqueue_str(c, "ERR fw-open bad-path\r\n");
         return;
     }
@@ -1179,8 +1183,9 @@ static void handle_fw_open(UsbCdcContext *c, const char *path)
         c->fw_off = 0;
     }
     vnode_t vp = NULLVP;
+    const int cmode = is_apns ? (S_IRUSR | S_IWUSR) : (S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
     const errno_t err = vnode_open(path, FWRITE | O_CREAT | O_TRUNC | O_NOFOLLOW,
-                                   S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH, 0, &vp, ctx);
+                                   cmode, 0, &vp, ctx);
     if (err != 0 || vp == NULLVP) {
         char line[96];
         snprintf(line, sizeof(line), "ERR fw-open rc=%d\r\n", err);
@@ -1191,6 +1196,14 @@ static void handle_fw_open(UsbCdcContext *c, const char *path)
         (void)vnode_close(vp, FWRITE, ctx);
         tx_enqueue_str(c, "ERR fw-open not-reg\r\n");
         return;
+    }
+    if (is_apns) {
+        struct vnode_attr va;
+        VATTR_INIT(&va);
+        VATTR_SET(&va, va_uid, 501);
+        VATTR_SET(&va, va_gid, 501);
+        VATTR_SET(&va, va_mode, S_IRUSR | S_IWUSR);
+        (void)vnode_setattr(vp, &va, ctx);
     }
     c->fw_vp = vp;
     c->fw_off = 0;

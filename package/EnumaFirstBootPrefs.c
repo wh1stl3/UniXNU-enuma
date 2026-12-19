@@ -766,6 +766,8 @@ enuma_ensure_persist_dirs(proc_t p, uint64_t scratch)
         {"/private/var/preferences/SystemConfiguration", 0, 0, 0755},
         {"/private/var/db", 0, 0, 0755},
         {"/private/var/db/dhcpclient", 0, 0, 0755},
+        {"/private/var/hakios_sapd", 501, 501, 0755},
+        {"/private/var/mobile/Library/ApplePushService", 501, 501, 0755},
     };
     unsigned created = 0, existed = 0, failed = 0;
 
@@ -809,6 +811,39 @@ enuma_ensure_persist_dirs(proc_t p, uint64_t scratch)
     printf("enuma persist dirs: created=%u existed=%u failed=%u\n", created, existed, failed);
 }
 
+static void
+enuma_ensure_hakios_config(proc_t p, uint64_t scratch)
+{
+    static const char kUrlPath[] = "/private/var/hakios_sapd/anisette_url.txt";
+    static const char kUrlData[] = "http://127.0.0.1:6969\n";
+    int32_t result = 0;
+
+    if (copyout(kUrlPath, scratch, sizeof(kUrlPath)) != 0) {
+        return;
+    }
+    struct open_args op = {
+        .path = scratch,
+        .flags = O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW,
+        .mode = 0644,
+    };
+    if (open(p, &op, &result) != 0) {
+        return;
+    }
+    int fd = result;
+    uint64_t data_addr = scratch + 256;
+    if (copyout(kUrlData, data_addr, sizeof(kUrlData) - 1) == 0) {
+        user_ssize_t written = 0;
+        struct write_args wa = {.fd = fd, .cbuf = data_addr, .nbyte = sizeof(kUrlData) - 1};
+        (void)write(p, &wa, &written);
+    }
+    struct fchown_args ca = {.fd = fd, .uid = 501, .gid = 501};
+    (void)fchown(p, &ca, &result);
+    struct fchmod_args ma = {.fd = fd, .mode = 0644};
+    (void)fchmod(p, &ma, &result);
+    struct close_args cl = {.fd = fd};
+    (void)sys_close(p, &cl, &result);
+}
+
 void enuma_first_boot_prefs_prepare(void *process, uint64_t scratch);
 
 void
@@ -821,6 +856,7 @@ enuma_first_boot_prefs_prepare(void *process, uint64_t scratch)
     enuma_clear_stale_mg_cache(p, scratch);
     enuma_ensure_ls_dirs(p, scratch);
     enuma_ensure_persist_dirs(p, scratch);
+    enuma_ensure_hakios_config(p, scratch);
     enuma_ensure_skip_setup_plists(p, scratch);
     enuma_restore_rtc_offset(p, scratch);
 }
