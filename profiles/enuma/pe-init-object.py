@@ -189,9 +189,10 @@ enuma_panic_fastboot_reboot(void)
 	/* 4. Halt PMIC arbiter + deassert MPM_PS_HOLD + PSCI 0.2 SYSTEM_RESET via smc #0. */
 	{
 		register uint64_t x0 __asm__("x0") = ENUMA_SCM_HALT_PMIC_ARB;
-		register uint64_t x1 __asm__("x1") = 0ULL;
-		__asm__ volatile("smc #0" : "+r"(x0), "+r"(x1)
-		                 :: "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9",
+		register uint64_t x1 __asm__("x1") = 1ULL;
+		register uint64_t x2 __asm__("x2") = 0ULL;
+		__asm__ volatile("smc #0" : "+r"(x0), "+r"(x1), "+r"(x2)
+		                 :: "x3", "x4", "x5", "x6", "x7", "x8", "x9",
 		                    "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "memory");
 	}
 	if (enuma_panic_pshold_reg == NULL) {

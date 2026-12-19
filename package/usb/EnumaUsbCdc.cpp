@@ -31,6 +31,7 @@ extern "C" {
 extern "C" volatile uint32_t enuma_gpu_diag[6] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_gpu_diag2[6] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_gpu_diag3[6] __attribute__((weak_import));
+extern "C" volatile uint32_t enuma_gpu_smmu_fault[4] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_cpufreq_mhz[4] __attribute__((weak_import));
 extern "C" volatile uint32_t native_gpu_dcvs[15] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_batt_diag[6] __attribute__((weak_import));
@@ -62,6 +63,7 @@ extern "C" volatile uint32_t enuma_baseband_diag[8] __attribute__((weak_import))
 extern "C" volatile uint32_t enuma_cam_diag[8] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_audio_diag[8] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_audio_uc_diag[6] __attribute__((weak_import));
+extern "C" uint32_t enuma_appsync_count __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_audio_otp_diag[4] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_audio_hal_diag[6] __attribute__((weak_import));
 extern "C" int enuma_audio_retry_lpass(void) __attribute__((weak_import));
@@ -679,12 +681,14 @@ extern "C" void enuma_lasthang_capture_lockless(uint32_t reason)
     r->lr = lr;
     r->sp = sp;
 #endif
-    // Lockless direct GPU MMIO snapshot (only if GPU window is already pre-mapped).
+    // Lockless direct GPU MMIO snapshot (only if GPU window is already pre-mapped and not normal reboot/fastboot where GMU IFPC may have collapsed GX).
+    const bool allow_gpu_mmio =
+        (reason != ENUMA_LH_REASON_REBOOT && reason != ENUMA_LH_REASON_REBOOT_FASTBOOT);
     volatile uint8_t *gm = (&enuma_gpu_mmio_base)
         ? __atomic_load_n(&enuma_gpu_mmio_base, __ATOMIC_ACQUIRE) : nullptr;
     const size_t gm_sz = (&enuma_gpu_mmio_bytes)
         ? __atomic_load_n(&enuma_gpu_mmio_bytes, __ATOMIC_RELAXED) : 0u;
-    if (gm && gm_sz >= (0x0945u * 4u)) {
+    if (allow_gpu_mmio && gm && gm_sz >= (0x0945u * 4u)) {
         auto rd = [gm](uint32_t reg) -> uint32_t {
             return *reinterpret_cast<volatile uint32_t *>(gm + reg * 4u);
         };
@@ -816,9 +820,6 @@ static void handle_lasthang_cmd(UsbCdcContext *c, bool with_klog)
 
 static void trigger_psci_reboot(bool to_fastboot, uint32_t lh_reason = 0u)
 {
-    enuma_lasthang_capture_lockless(
-        lh_reason ? lh_reason
-                  : (to_fastboot ? ENUMA_LH_REASON_REBOOT_FASTBOOT : ENUMA_LH_REASON_REBOOT));
     if (to_fastboot) {
         if (&enuma_panic_spmi_premap &&
             __atomic_load_n(&enuma_panic_spmi_premap.ready, __ATOMIC_ACQUIRE) == 1u) {
@@ -840,11 +841,15 @@ static void trigger_psci_reboot(bool to_fastboot, uint32_t lh_reason = 0u)
             imem.release();
         }
     }
+    enuma_lasthang_capture_lockless(
+        lh_reason ? lh_reason
+                  : (to_fastboot ? ENUMA_LH_REASON_REBOOT_FASTBOOT : ENUMA_LH_REASON_REBOOT));
     // Halt PMIC arbiter via QCOM SCM (matching uefi-enuma RamoopsLogLib.c) before deasserting MPM_PS_HOLD.
     {
         register uint64_t x0 __asm__("x0") = 0xC2000901ULL; // SCM_HALT_PMIC_ARB (SIP_SVC_CALL_ID)
-        register uint64_t x1 __asm__("x1") = 0ULL;
-        __asm__ volatile("smc #0" : "+r"(x0), "+r"(x1) :: "x2", "x3", "memory");
+        register uint64_t x1 __asm__("x1") = 1ULL;          // ArgInfo = 1 arg
+        register uint64_t x2 __asm__("x2") = 0ULL;          // Arg0 = 0
+        __asm__ volatile("smc #0" : "+r"(x0), "+r"(x1), "+r"(x2) :: "x3", "memory");
     }
     // Deassert MPM_PS_HOLD (0x0C264000 = 0), with PSCI SYSTEM_RESET fallback.
     {
@@ -910,14 +915,16 @@ static void emit_status_line(UsbCdcContext *c)
         ? __atomic_load_n(&native_staged_apps_failed, __ATOMIC_RELAXED) : 0;
     const int sa_err = (&native_staged_apps_error != nullptr)
         ? __atomic_load_n(&native_staged_apps_error, __ATOMIC_RELAXED) : 0;
+    const uint32_t appsync_cnt = (&enuma_appsync_count != nullptr)
+        ? __atomic_load_n(&enuma_appsync_count, __ATOMIC_RELAXED) : 0u;
 
     char line[384];
     snprintf(line, sizeof(line),
-             "[%u.%03us] CPU=%u/%u/%u L3=%u | GPU st=%u pub=%u lvl=%u busy=%u ok=%u err=%u rc=%u | T=%d/%d/%d th=%u | BATT icl=%u rb=%u aps=0x%x ch=0x%x | USB ev=%u tx=%u rx=%u | SPMI=%u/%u | sa=%d/%d/%d/%d\r\n",
+             "[%u.%03us] CPU=%u/%u/%u L3=%u | GPU st=%u pub=%u lvl=%u busy=%u ok=%u err=%u rc=%u | T=%d/%d/%d th=%u | BATT icl=%u rb=%u aps=0x%x ch=0x%x | USB ev=%u tx=%u rx=%u | SPMI=%u/%u | sa=%d/%d/%d/%d | appsync=%u\r\n",
              up_s, up_ms, c0, c1, c2, c3, g_st, g_pub, g_lvl, g_busy, g_ok, g_err, g_rc,
              t_cpu, t_gpu, t_bat, th_lvl, b_icl, b_rb, b_aps, b_ch,
              c->dev.events_total, c->dev.tx_bytes, c->dev.rx_bytes, spmi_rdy, spmi_apid,
-             sa_st, sa_files, sa_fail, sa_err);
+             sa_st, sa_files, sa_fail, sa_err, appsync_cnt);
     (void)g_vs; (void)g_ve; (void)g_q0; (void)g_q1; (void)g_pw; (void)g_in;
     tx_enqueue_str(c, line);
     if (&enuma_ufs_gate_diag) {
@@ -2285,6 +2292,12 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
                      enuma_gpu_diag2[3], enuma_gpu_diag2[4], enuma_gpu_diag2[5],
                      enuma_gpu_diag3[1], enuma_gpu_diag3[4],
                      (enuma_gpu_diag3[5] >> 16) & 0xFFFFu, enuma_gpu_diag3[5] & 0xFFFFu);
+            tx_enqueue_str(c, line);
+        }
+        if (&enuma_gpu_smmu_fault) {
+            const uint64_t far64 = (static_cast<uint64_t>(enuma_gpu_smmu_fault[1]) << 32) | enuma_gpu_smmu_fault[0];
+            snprintf(line, sizeof(line), "GPU_SMMU far=0x%llx syn0=0x%x syn1=0x%x\r\n",
+                     static_cast<unsigned long long>(far64), enuma_gpu_smmu_fault[2], enuma_gpu_smmu_fault[3]);
             tx_enqueue_str(c, line);
         }
         if (&native_adreno_table_switches) {
