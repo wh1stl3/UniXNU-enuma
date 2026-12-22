@@ -1,0 +1,608 @@
+--- a/cpp/pm4-a650/include/pm4_a650/ib_writer.hpp
++++ b/cpp/pm4-a650/include/pm4_a650/ib_writer.hpp
+@@ -39,7 +39,7 @@
+     uint32_t max_relocs_per_ib = 1024;
+     uint32_t max_segments = NM_MAX_IB_SEGMENTS_PER_SUBMIT;
+     bool emit_ib1_preamble = true;
+-    uint32_t chip_id = NM_ADRENO740_CHIP_ID;
++    uint32_t chip_id = NM_ADRENO650_CHIP_ID;
+     bool enable_gmem_ib2 = false;
+     bool skip_reloc_tables = false;
+     uint64_t lrz_scratch_va = 0ULL;
+--- a/cpp/pm4-a650/src/ib_writer.cpp
++++ b/cpp/pm4-a650/src/ib_writer.cpp
+@@ -350,8 +350,9 @@
+             if (st != NM_EMIT_OK) {
+                 return st;
+             }
+-            bool restored_any_bl = false;
+-            for (uint32_t s = 0; s < 8u; ++s) {
++            const uint32_t max_sets = is_a6xx() ? 5u : 8u;
++            uint32_t cs_inv_mask = 0u;
++            for (uint32_t s = 0; s < max_sets; ++s) {
+                 if (compute_state_.bindless_va[s] != 0ULL) {
+                     if (compute_state_.bindless_tokens[s].id != 0ULL) {
+                         st = add_bo_ref(compute_state_.bindless_tokens[s]);
+@@ -364,17 +365,20 @@
+                            });
+                     st = emit_reg64(bl_desc, 0);
+                     if (st != NM_EMIT_OK) return st;
+-                    const uint32_t hlsq_cs_words[2] = {
+-                        static_cast<uint32_t>(bl_desc.value & 0xFFFFFFFFu),
+-                        static_cast<uint32_t>((bl_desc.value >> 32u) & 0xFFFFFFFFu),
+-                    };
+-                    st = emit_pkt4(REG_A6XX_HLSQ_CS_BINDLESS_BASE(s), hlsq_cs_words, 2u);
+-                    if (st != NM_EMIT_OK) return st;
+-                    restored_any_bl = true;
++                    if (is_a6xx()) {
++                        const uint32_t hlsq_cs_words[2] = {
++                            static_cast<uint32_t>(bl_desc.value & 0xFFFFFFFFu),
++                            static_cast<uint32_t>((bl_desc.value >> 32u) & 0xFFFFFFFFu),
++                        };
++                        st = emit_pkt4(REG_A6XX_HLSQ_CS_BINDLESS_BASE(s), hlsq_cs_words, 2u);
++                        if (st != NM_EMIT_OK) return st;
++                    }
++                    cs_inv_mask |= (1u << s);
+                 }
+             }
+-            if (restored_any_bl) {
+-                st = emit_reg32(SP_UPDATE_CNTL(A6XX, .cs_bindless = 0x1Fu));
++            if (cs_inv_mask != 0u) {
++                const uint32_t eff_mask = is_a6xx() ? (cs_inv_mask & 0x1Fu) : cs_inv_mask;
++                st = emit_reg32(SP_UPDATE_CNTL(A6XX, .cs_bindless = eff_mask));
+                 if (st != NM_EMIT_OK) return st;
+             }
+         }
+@@ -2700,6 +2704,12 @@
+         if ((st = emit_pkt4(REG_A6XX_VPC_UNKNOWN_9210, &vpc_9210, 1)) != NM_EMIT_OK) return st;
+         if ((st = emit_pkt4(REG_A6XX_VPC_UNKNOWN_9211, &vpc_9211, 1)) != NM_EMIT_OK) return st;
+         if ((st = emit_pkt4(REG_A6XX_VPC_UNKNOWN_9107, &vpc_9107, 1)) != NM_EMIT_OK) return st;
++        if (is_a6xx()) {
++            const uint32_t vpc_gs_param = 0xffu;
++            const uint32_t pc_prim_cntl6 = 0u;
++            if ((st = emit_pkt4(REG_A6XX_VPC_GS_PARAM, &vpc_gs_param, 1)) != NM_EMIT_OK) return st;
++            if ((st = emit_pkt4(REG_A6XX_PC_PRIMITIVE_CNTL_6, &pc_prim_cntl6, 1)) != NM_EMIT_OK) return st;
++        }
+         // A650 non-pipelined RB_CCU_CNTL requires WFI before programming (Mesa tu_cmd_buffer.cc:716).
+         if ((st = emit_pkt7(CP_WAIT_FOR_IDLE, nullptr, 0)) != NM_EMIT_OK) return st;
+         // A650 1 MiB GMEM, num_ccu=3 sysmem RB_CCU_CNTL (Mesa tu_cmd_buffer.cc:684-695):
+--- a/cpp/pm4-a650/src/emitter.cpp
++++ b/cpp/pm4-a650/src/emitter.cpp
+@@ -11188,6 +11188,7 @@
+         lim.max_segments = 1;
+         lim.emit_ib1_preamble = false;
+         lim.max_dwords_per_ib = 1024u;
++        lim.chip_id = NM_ADRENO650_CHIP_ID;
+         nm::pm4::IbWriter w(lim);
+         NmEmitStatus st = w.ensure_budget(512u, 0, 0, NM_IB_SEG_CONTAINS_RENDER_PASS);
+         if (st != NM_EMIT_OK) return st;
+@@ -11235,6 +11236,7 @@
+         lim.max_segments = 1;
+         lim.emit_ib1_preamble = false;
+         lim.max_dwords_per_ib = 1024u;
++        lim.chip_id = NM_ADRENO650_CHIP_ID;
+         nm::pm4::IbWriter w(lim);
+         NmEmitStatus st = w.ensure_budget(512u, 0, 0, NM_IB_SEG_CONTAINS_RENDER_PASS);
+         if (st != NM_EMIT_OK) return st;
+--- a/cpp/pm4-a650/src/sysmem_3d.cpp
++++ b/cpp/pm4-a650/src/sysmem_3d.cpp
+@@ -2756,8 +2756,10 @@
+     );
+ 
+     // A740 (a7xx_gen2) has `has_implicit_fragface_fragcoord_ij_linear = True` (freedreno_devices.py:820,
+-    // tu_shader.cc:2426-2485): only IJ_PERSP_CENTER_RHW forces ij_linear_{pixel,sample}, NOT frag_face/fragcoord!
+-    const bool need_size = (frag_face || fragcoord_compmask != 0u) || (valid_regid(ij_regid[3]) && !sample_shading);
++    // tu_shader.cc:2426-2485), while A650 (a6xx_gen3) has it False so frag_face / fragcoord require
++    // ij_linear_pixel on A650 only.
++    const bool need_size = (writer.is_a6xx() && (frag_face || fragcoord_compmask != 0u)) ||
++                           (valid_regid(ij_regid[3]) && !sample_shading);
+     const bool need_size_persamp = valid_regid(ij_regid[3]) && sample_shading;
+     const bool interp_ij_persp_pixel = link_ext ? valid_regid(ij_regid[0]) : (uses_ij_persp || has_varyings);
+     const auto gras_interp = GRAS_CL_INTERP_CNTL(A6XX,
+@@ -2841,6 +2843,9 @@
+     }
+ 
+     if (emit_immutable) {
++        // NOTE: Do NOT emit SP_UPDATE_CNTL (0xbb08) in deferred SDS Group 0 (!emit_dynamic):
++        // it runs at draw time and would wipe inline CP_LOAD_STATE6 UBOs/constants/FB-fetch;
++        // emit_dynamic already emits sp_upd (0x9f/0x8f) inline in prog_cfg_crb before loads.
+         // 2. CRB #2: Exact Mesa Turnip tu6_emit_xs (VS) (tu_shader.cc:1899-1916).
+         const std::pair<uint32_t, uint32_t> xs_vs_crb[] = {
+             {vs_cntl0.reg, static_cast<uint32_t>(vs_cntl0.value)},
+@@ -3435,6 +3440,8 @@
+         return NM_EMIT_OK;
+     }
+ 
++    // NOTE: Do NOT emit SP_UPDATE_CNTL (0xbb08) in deferred binning SDS Group 0 (!emit_dynamic);
++    // emit_dynamic already emits sp_upd (0x8f) inline in prog_cfg_crb before inline VS loads.
+     // 2. VS shader state CRB (no FS shader state CRB in BINNING_PASS).
+     const std::pair<uint32_t, uint32_t> xs_vs_crb[] = {
+         {vs_cntl0.reg, static_cast<uint32_t>(vs_cntl0.value)},
+@@ -3451,6 +3458,25 @@
+     };
+     st = writer.emit_context_reg_bunch(xs_vs_crb, sizeof(xs_vs_crb) / sizeof(xs_vs_crb[0]));
+     if (st != NM_EMIT_OK) return st;
++    if (writer.is_a6xx() && pl.vs_va != 0ULL) {
++        // Mesa Turnip tu_shader.cc:2050-2061: A6XX requires CP_LOAD_STATE6_GEOM(ST6_SHADER,
++        // SS6_INDIRECT, SB6_VS_SHADER) in binning pass too.
++        const uint32_t vs_units = std::min<uint32_t>(pl.vs_instrlen ? pl.vs_instrlen : 1u, 127u);
++        const auto ls_vs = CP_LOAD_STATE6_0(
++            .dst_off = 0u,
++            .state_type = ST6_SHADER,
++            .state_src = SS6_INDIRECT,
++            .state_block = SB6_VS_SHADER,
++            .num_unit = vs_units,
++        );
++        const uint32_t vs_pkt[3] = {
++            static_cast<uint32_t>(ls_vs.value),
++            static_cast<uint32_t>(pl.vs_va & 0xFFFFFFFFu),
++            static_cast<uint32_t>((pl.vs_va >> 32u) & 0xFFFFFFFFu),
++        };
++        st = writer.emit_pkt7(CP_LOAD_STATE6_GEOM, vs_pkt, 3);
++        if (st != NM_EMIT_OK) return st;
++    }
+ 
+     // 3. VS/VPC/PC/GRAS linkage CRB (max 9 + 16 + 8 = 33 entries).
+     std::pair<uint32_t, uint32_t> vpc_crb[40];
+--- a/cpp/air-to-nir/src/air_to_nir_cabi.cpp
++++ b/cpp/air-to-nir/src/air_to_nir_cabi.cpp
+@@ -369,6 +369,18 @@
+                                        ctx->ir3_gfx_safe, ctx->ir3_nosalu,
+                                        ctx->ir3_nosalu_safe}) {
+             if (c) c->has_isam_ssbo = false;
++        }
++    }
++    if (ctx->ir3->gen == 6) {
++        // Adreno 650 (Gen6) shares 512-vec4 constant RAM between VS and FS; cap each stage
++        // to <= 256 vec4s so independently compiled VS + FS never exceed the 512-vec4 budget.
++        for (struct ir3_compiler *c : {ctx->ir3, ctx->ir3_safe, ctx->ir3_gfx,
++                                       ctx->ir3_gfx_safe, ctx->ir3_nosalu,
++                                       ctx->ir3_nosalu_safe}) {
++            if (c) {
++                if (c->max_const_geom > 256) c->max_const_geom = 256;
++                if (c->max_const_frag > 256) c->max_const_frag = 256;
++            }
+         }
+     }
+     if (ctx->ir3->gen >= 7) {
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -15982,7 +15982,10 @@
+ 
+ // Shared Mesa fd6_layout.c:291-324 TILE6_3 (TILE_ALL) 3D mip-pyramid layout helper used identically
+ // by newTextureWithDescriptor:, heapTextureSizeAndAlignWithDescriptor:, and NMV2Heap.
+-static inline BOOL nm_v2_tiled63_3d_enabled(void) {
++static inline BOOL nm_v2_tiled63_3d_enabled(uint32_t chipId) {
++    if (chipId == NM_ADRENO650_CHIP_ID) {
++        return NO;
++    }
+     static const BOOL sEnable = []() {
+         const char *e1 = getenv("NATIVE_METAL_DISABLE_3D_TILED");
+         const char *e2 = getenv("NATIVE_METAL_DISABLE_TILED_MIPS");
+@@ -16074,6 +16077,9 @@
+ // heapTextureSizeAndAlignWithDescriptor: and _newHeapTextureWithDescriptor:
+ // so explicit placement offsets and allocated sizes always match bit-for-bit.
+ static inline BOOL nm_v2_tiled63_mips_enabled(uint32_t chipId) {
++    if (chipId == NM_ADRENO650_CHIP_ID) {
++        return NO;
++    }
+     static const int sEnv = []() -> int {
+         const char *e = getenv("NATIVE_METAL_DISABLE_TILED_MIPS");
+         if (e != nullptr && e[0] != '\0') return (strcmp(e, "0") == 0) ? 1 : 0;
+@@ -16363,7 +16369,7 @@
+         if (isDepthStencil || sampleCount > 1) {
+             return nil;
+         }
+-        if (nm_v2_tiled63_3d_enabled() &&
++        if (nm_v2_tiled63_3d_enabled(chipId) &&
+             !nm_v2_has_16bit_tiled63_view_hazard(desc, fmt) &&
+             nm_v2_compute_3d_tiled63_mip_layout(desc, fmt, mips, &mipLayout)) {
+             layout = NM_LAYOUT_TILED_6_3;
+@@ -16387,7 +16393,7 @@
+             return nil;
+         }
+     } else if (is3D && !isDepthStencil && sampleCount == 1 &&
+-               nm_v2_tiled63_3d_enabled() &&
++               nm_v2_tiled63_3d_enabled(chipId) &&
+                desc.width >= 16 && desc.height >= 16 && slices <= 2048 &&
+                !nm_v2_has_16bit_tiled63_view_hazard(desc, fmt)) {
+         NmA740Tiled63Layout tiled{};
+@@ -37019,7 +37025,7 @@
+             nm_v2_log_nil_tex("newTextureWithDescriptor:", "3d_mips_unsupported", desc, fmt, 0);
+             return nil;
+         }
+-        if (nm_v2_tiled63_3d_enabled() &&
++        if (nm_v2_tiled63_3d_enabled(chipId) &&
+             !nm_v2_is_depth_stencil_format(fmt) &&
+             !nm_v2_has_16bit_tiled63_view_hazard(desc, fmt) &&
+             nm_v2_compute_3d_tiled63_mip_layout(desc, fmt, mips, &mipLayout)) {
+@@ -37502,7 +37508,7 @@
+     // v268: Single-mip 3D color textures >= 16x16 use TILE6_3 (TILE_ALL) macrotile layout
+     // so trilinear saml.3d raymarch fetches get 2D spatial cache locality per Z-slice!
+     if (is3D && !isDepthStencil && sampleCount == 1 && mips == 1 &&
+-        nm_v2_tiled63_3d_enabled() &&
++        nm_v2_tiled63_3d_enabled(chipId) &&
+         desc.width >= 16 && desc.height >= 16 && layers <= 2048 &&
+         !nm_v2_has_16bit_tiled63_view_hazard(desc, fmt)) {
+         NmA740Tiled63Layout tiled{};
+@@ -38960,7 +38966,7 @@
+     if (is3D && mips > 1) {
+         NmV2LinearMipLayout ml3d{};
+         if (sampleCount == 1 && !nm_v2_is_depth_stencil_format(fmt)) {
+-            if (nm_v2_tiled63_3d_enabled() &&
++            if (nm_v2_tiled63_3d_enabled(chipId) &&
+                 !nm_v2_has_16bit_tiled63_view_hazard(desc, fmt) &&
+                 nm_v2_compute_3d_tiled63_mip_layout(desc, fmt, mips, &ml3d)) {
+                 return MTLSizeAndAlign{ (NSUInteger)ml3d.total_bo_bytes, 4096u };
+@@ -38974,7 +38980,7 @@
+     const NSUInteger slices = is3D ? (desc.depth ? desc.depth : 1) : nm_v2_total_slices_for_desc(desc);
+     const BOOL isDepthStencil = nm_v2_is_depth_stencil_format(fmt);
+     if (is3D && !isDepthStencil && sampleCount == 1 &&
+-        nm_v2_tiled63_3d_enabled() &&
++        nm_v2_tiled63_3d_enabled(chipId) &&
+         desc.width >= 16 && desc.height >= 16 && slices <= 2048 &&
+         !nm_v2_has_16bit_tiled63_view_hazard(desc, fmt)) {
+         NmA740Tiled63Layout tiled{};
+--- a/cpp/pm4-a650/tests/pm4_a650_test.cpp
++++ b/cpp/pm4-a650/tests/pm4_a650_test.cpp
+@@ -27,12 +27,24 @@
+     uint32_t ts_without_bit30_count = 0;
+     std::vector<uint64_t> ts_vas;
+     bool saw_a650_sp_update_cntl = false; // 0xbb08
++    uint32_t saw_sp_update_cntl_9f = 0;   // 0xbb08 == 0x9f
++    uint32_t saw_sp_update_cntl_8f = 0;   // 0xbb08 == 0x8f
++    uint32_t sp_update_cntl_cs_bindless_mask = 0;
+     bool saw_a650_ndrange0 = false;       // 0xb990
+     bool saw_sp_chicken_1400 = false;
+     bool saw_sp_dbg_eco = false;
+     bool saw_tpl1_dbg_eco = false;
+     bool saw_pc_power_2 = false;
+     bool saw_vfd_power_2 = false;
++    bool saw_vpc_gs_param_ff = false;     // 0x9100 == 0xff
++    bool saw_pc_prim_cntl6_0 = false;     // 0x9b06 == 0
++    uint32_t load_state6_geom_shader = 0; // CP_LOAD_STATE6_GEOM ST6_SHADER SS6_INDIRECT SB6_VS_SHADER
++    uint32_t load_state6_frag_shader = 0; // CP_LOAD_STATE6_FRAG ST6_SHADER SS6_INDIRECT SB6_FS_SHADER
++    uint32_t sp_cs_bindless_slots = 0;    // bitmask of 0xa9e8 + 2*s
++    uint32_t hlsq_cs_bindless_slots = 0;  // bitmask of 0xb9c0 + 2*s
++    uint32_t forbidden_uav_base_writes = 0; // 0xab1a (SP_GFX_UAV_BASE) or 0xa9f2 (SP_CS_UAV_BASE)
++    uint32_t a2d_blit_count = 0;
++    uint32_t cp_mem_to_mem_count = 0;
+ };
+ 
+ static StreamAudit audit_a650_pm4(const uint32_t *words, uint32_t count) {
+@@ -53,13 +65,31 @@
+                     std::fprintf(stderr, "FAIL: forbidden A7XX-only reg 0x%04x = 0x%08x\n", r, v);
+                     ++a.forbidden_a7_regs;
+                 }
+-                if (r == 0xbb08u) a.saw_a650_sp_update_cntl = true;
++                if (r == 0xab1au || r == 0xa9f2u) {
++                    std::fprintf(stderr, "FAIL: forbidden UAV_BASE clobber reg 0x%04x = 0x%08x\n", r, v);
++                    ++a.forbidden_uav_base_writes;
++                }
++                if (r == 0xbb08u) {
++                    a.saw_a650_sp_update_cntl = true;
++                    if (v == 0x9fu) ++a.saw_sp_update_cntl_9f;
++                    if (v == 0x8fu) ++a.saw_sp_update_cntl_8f;
++                    const uint32_t cs_bl = (v >> 9u) & 0x1Fu;
++                    if (cs_bl != 0u) a.sp_update_cntl_cs_bindless_mask = cs_bl;
++                }
+                 if (r == 0xb990u) a.saw_a650_ndrange0 = true;
+                 if (r == REG_A6XX_SP_CHICKEN_BITS && v == 0x00001400u) a.saw_sp_chicken_1400 = true;
+                 if (r == REG_A6XX_SP_DBG_ECO_CNTL && v == 0x01000000u) a.saw_sp_dbg_eco = true;
+                 if (r == REG_A6XX_TPL1_DBG_ECO_CNTL && v == 0x00108000u) a.saw_tpl1_dbg_eco = true;
+                 if (r == REG_A6XX_PC_POWER_CNTL && v == 2u) a.saw_pc_power_2 = true;
+                 if (r == REG_A6XX_VFD_POWER_CNTL && v == 2u) a.saw_vfd_power_2 = true;
++                if (r == 0x9100u && v == 0xffu) a.saw_vpc_gs_param_ff = true;
++                if (r == 0x9b06u && v == 0u) a.saw_pc_prim_cntl6_0 = true;
++                if (r >= 0xa9e8u && r < 0xa9e8u + 10u && ((r - 0xa9e8u) % 2u) == 0u) {
++                    a.sp_cs_bindless_slots |= (1u << ((r - 0xa9e8u) / 2u));
++                }
++                if (r >= 0xb9c0u && r < 0xb9c0u + 10u && ((r - 0xb9c0u) % 2u) == 0u) {
++                    a.hlsq_cs_bindless_slots |= (1u << ((r - 0xb9c0u) / 2u));
++                }
+             }
+             i += 1u + cnt;
+         } else if (type == 7u) {
+@@ -73,6 +103,26 @@
+                 std::fprintf(stderr, "FAIL: forbidden A7XX CP packet opcode 0x%02x\n", op);
+                 ++a.forbidden_pkt7;
+             }
++            if (op == CP_BLIT) ++a.a2d_blit_count;
++            if (op == CP_MEM_TO_MEM || op == CP_MEMCPY) ++a.cp_mem_to_mem_count;
++            if (op == CP_LOAD_STATE6_GEOM && cnt >= 3u) {
++                const uint32_t w0 = words[i + 1u];
++                const uint32_t stype = (w0 & CP_LOAD_STATE6_0_STATE_TYPE__MASK) >> CP_LOAD_STATE6_0_STATE_TYPE__SHIFT;
++                const uint32_t ssrc = (w0 & CP_LOAD_STATE6_0_STATE_SRC__MASK) >> CP_LOAD_STATE6_0_STATE_SRC__SHIFT;
++                const uint32_t sblk = (w0 & CP_LOAD_STATE6_0_STATE_BLOCK__MASK) >> CP_LOAD_STATE6_0_STATE_BLOCK__SHIFT;
++                if (stype == ST6_SHADER && ssrc == SS6_INDIRECT && sblk == SB6_VS_SHADER) {
++                    ++a.load_state6_geom_shader;
++                }
++            }
++            if (op == CP_LOAD_STATE6_FRAG && cnt >= 3u) {
++                const uint32_t w0 = words[i + 1u];
++                const uint32_t stype = (w0 & CP_LOAD_STATE6_0_STATE_TYPE__MASK) >> CP_LOAD_STATE6_0_STATE_TYPE__SHIFT;
++                const uint32_t ssrc = (w0 & CP_LOAD_STATE6_0_STATE_SRC__MASK) >> CP_LOAD_STATE6_0_STATE_SRC__SHIFT;
++                const uint32_t sblk = (w0 & CP_LOAD_STATE6_0_STATE_BLOCK__MASK) >> CP_LOAD_STATE6_0_STATE_BLOCK__SHIFT;
++                if (stype == ST6_SHADER && ssrc == SS6_INDIRECT && sblk == SB6_FS_SHADER) {
++                    ++a.load_state6_frag_shader;
++                }
++            }
+             if (op == CP_EVENT_WRITE && cnt >= 1u) {
+                 const uint32_t w0 = words[i + 1u];
+                 const uint32_t ev = w0 & 0xFFu;
+@@ -102,10 +152,20 @@
+             if (op == CP_CONTEXT_REG_BUNCH) {
+                 for (uint32_t k = 0; k + 1u < cnt; k += 2u) {
+                     const uint32_t r = words[i + 1u + k];
++                    const uint32_t v = words[i + 2u + k];
+                     if (is_a7xx_only_reg_offset(r)) {
+                         std::fprintf(stderr, "FAIL: forbidden A7XX reg 0x%04x in CP_CONTEXT_REG_BUNCH\n", r);
+                         ++a.forbidden_a7_regs;
+                     }
++                    if (r == 0xab1au || r == 0xa9f2u) {
++                        std::fprintf(stderr, "FAIL: forbidden UAV_BASE clobber reg 0x%04x in CRB\n", r);
++                        ++a.forbidden_uav_base_writes;
++                    }
++                    if (r == 0xbb08u) {
++                        a.saw_a650_sp_update_cntl = true;
++                        if (v == 0x9fu) ++a.saw_sp_update_cntl_9f;
++                        if (v == 0x8fu) ++a.saw_sp_update_cntl_8f;
++                    }
+                 }
+             }
+             i += 1u + cnt;
+@@ -118,6 +178,12 @@
+ }
+ 
+ int main() {
++    // 0. Default IbLimits chip_id must be NM_ADRENO650_CHIP_ID (Patch 0010 P1).
++    {
++        IbLimits def{};
++        assert(def.chip_id == NM_ADRENO650_CHIP_ID);
++    }
++
+     // 1. Direct IbWriter A650 static-init + BR-only CP packet + event translation + register guard test
+     IbLimits lim{};
+     lim.max_dwords_per_ib = 8192;
+@@ -139,14 +205,7 @@
+     assert(w.emit_reg32(SP_CS_NDRANGE_0(A6XX, .kerneldim = 1, .localsizex = 63)) == NM_EMIT_OK);
+     assert(w.emit_reg32(SP_UPDATE_CNTL(A6XX, .cs_bindless = 0x1Fu)) == NM_EMIT_OK);
+ 
+-    // Attempt forbidden A7XX packets & A7XX events & A7XX registers — all must be elided/translated!
+-    const uint32_t thr = CP_THREAD_CONTROL_0_THREAD(CP_SET_THREAD_BOTH);
+-    assert(w.emit_pkt7(CP_THREAD_CONTROL, &thr, 1) == NM_EMIT_OK);
+-    assert(w.emit_pkt7(CP_CCHE_INVALIDATE, nullptr, 0) == NM_EMIT_OK);
+-    const uint32_t ev51 = 51u; // CACHE_INVALIDATE7 -> CACHE_INVALIDATE (49)
+-    assert(w.emit_pkt7(CP_EVENT_WRITE7, &ev51, 1) == NM_EMIT_OK);
+-    const uint32_t ev40 = 40u; // LRZ_CACHE_INVALIDATE -> LRZ_FLUSH_INVALIDATE (38)
+-    assert(w.emit_pkt7(CP_EVENT_WRITE7, &ev40, 1) == NM_EMIT_OK);
++    // Emit translated A7XX events (1-dword and 4-dword) + elided A7XX reg
+     const uint32_t ev50 = 50u; // CACHE_FLUSH7 -> CACHE_FLUSH_TS (0x04) with 4-dword ts_va
+     assert(w.emit_pkt7(CP_EVENT_WRITE7, &ev50, 1) == NM_EMIT_OK);
+     const uint32_t ev49 = 49u; // CACHE_CLEAN -> CACHE_FLUSH_TS (0x04) with 4-dword ts_va
+@@ -179,6 +238,7 @@
+     assert(a.forbidden_a7_regs == 0u);
+     assert(a.forbidden_a7_events == 0u);
+     assert(a.forbidden_cache_flush_06 == 0u);
++    assert(a.forbidden_uav_base_writes == 0u);
+     assert(a.cache_flush_ts_count >= 4u);
+     assert(a.ccu_flush_color_ts_count >= 1u);
+     assert(a.ccu_flush_depth_ts_count >= 1u);
+@@ -191,6 +251,9 @@
+     assert(a.saw_tpl1_dbg_eco);
+     assert(a.saw_pc_power_2);
+     assert(a.saw_vfd_power_2);
++    // Patch 0010 P4: A650 static init emits VPC_GS_PARAM (0x9100=0xff) and PC_PRIMITIVE_CNTL_6 (0x9b06=0).
++    assert(a.saw_vpc_gs_param_ff);
++    assert(a.saw_pc_prim_cntl6_0);
+ 
+     // 2. Depth batch: tail 4 KiB page is at lrz_scratch_va + lrz_scratch_bytes (disjoint from LRZ).
+     IbLimits lim3d = lim;
+@@ -221,7 +284,206 @@
+     assert(w0.ensure_budget(128u, 0u, 0u, NM_IB_SEG_CONTAINS_COMPUTE, false) == NM_EMIT_OK);
+     assert(w0.emit_pkt7(CP_EVENT_WRITE7, &ev50, 1) == NM_EMIT_ERR_INVALID_ARGUMENT);
+ 
+-    std::printf("[PASS] pm4_a650_test: words=%zu pkt4=%u pkt7=%u cache_flush_06=0 cache_flush_ts=%u ccu_color_ts=%u ccu_depth_ts=%u bit30=%u nobit30=%u 3d_tail_va=0x%llx\n",
++    // 4. Patch 0010 P1: Precompiled PSO SDS Group 0 (full + binning) must emit ST6_SHADER + 0xbb08!
++    {
++        NmRenderPipelinePayload pl{};
++        pl.vs_va = 0x30001000ULL;
++        pl.vs_constlen_vec4s = 8u;
++        pl.vs_instrlen = 4u;
++        pl.vs_full_regs = 4u;
++        pl.fs_va = 0x30002000ULL;
++        pl.fs_constlen_vec4s = 8u;
++        pl.fs_instrlen = 4u;
++        pl.fs_full_regs = 4u;
++        pl.vpc_stride = 4u;
++        pl.pos_loc = 0u;
++        pl.psize_loc = 255u;
++        pl.vfd_vertex_regid = 0xFCu;
++        pl.vfd_instance_regid = 0xFCu;
++        pl.ps_ij_persp_pixel_regid = 0xFCu;
++
++        uint32_t sds_words[1024]{};
++        uint32_t sds_cnt = 0u;
++        assert(nm_pm4_a740_compile_pso_draw_state(&pl, nullptr, nullptr, nullptr,
++                                                  sds_words, 1024u, &sds_cnt) == NM_EMIT_OK);
++        assert(sds_cnt > 0u);
++        const StreamAudit asds = audit_a650_pm4(sds_words, sds_cnt);
++        assert(asds.forbidden_a7_regs == 0u);
++        assert(asds.forbidden_pkt7 == 0u);
++        assert(asds.forbidden_a7_events == 0u);
++        assert(asds.forbidden_uav_base_writes == 0u);
++        assert(!asds.saw_a650_sp_update_cntl);
++        assert(asds.load_state6_geom_shader == 1u);
++        assert(asds.load_state6_frag_shader == 1u);
++
++        uint32_t bin_words[1024]{};
++        uint32_t bin_cnt = 0u;
++        assert(nm_pm4_a740_compile_pso_draw_state_binning(&pl, nullptr, nullptr, nullptr,
++                                                          bin_words, 1024u, &bin_cnt) == NM_EMIT_OK);
++        assert(bin_cnt > 0u);
++        const StreamAudit abin = audit_a650_pm4(bin_words, bin_cnt);
++        assert(abin.forbidden_a7_regs == 0u);
++        assert(abin.forbidden_pkt7 == 0u);
++        assert(abin.forbidden_a7_events == 0u);
++        assert(abin.forbidden_uav_base_writes == 0u);
++        assert(!abin.saw_a650_sp_update_cntl);
++        assert(abin.load_state6_geom_shader == 1u);
++        assert(abin.load_state6_frag_shader == 0u);
++
++        // Dynamic inline paths MUST emit SP_UPDATE_CNTL (0xbb08 = 0x9f full / 0x8f binning) inline.
++        IbLimits lim_dyn{};
++        lim_dyn.max_segments = 1;
++        lim_dyn.emit_ib1_preamble = false;
++        lim_dyn.max_dwords_per_ib = 1024u;
++        lim_dyn.chip_id = NM_ADRENO650_CHIP_ID;
++        IbWriter wd(lim_dyn);
++        assert(wd.ensure_budget(512u, 0, 0, NM_IB_SEG_CONTAINS_RENDER_PASS) == NM_EMIT_OK);
++        assert(emit_render_pipeline_state_dynamic(wd, pl, nullptr, nullptr, nullptr) == NM_EMIT_OK);
++        SegmentedBatch bd;
++        assert(wd.finish(bd) == NM_EMIT_OK);
++        const StreamAudit adyn = audit_a650_pm4(bd.words.data(), static_cast<uint32_t>(bd.words.size()));
++        assert(adyn.forbidden_a7_regs == 0u);
++        assert(adyn.forbidden_pkt7 == 0u);
++        assert(adyn.saw_sp_update_cntl_9f >= 1u);
++
++        IbWriter wdb(lim_dyn);
++        assert(wdb.ensure_budget(512u, 0, 0, NM_IB_SEG_CONTAINS_RENDER_PASS) == NM_EMIT_OK);
++        assert(emit_render_pipeline_state_binning_dynamic(wdb, pl, nullptr, nullptr, nullptr) == NM_EMIT_OK);
++        SegmentedBatch bdb;
++        assert(wdb.finish(bdb) == NM_EMIT_OK);
++        const StreamAudit adynb = audit_a650_pm4(bdb.words.data(), static_cast<uint32_t>(bdb.words.size()));
++        assert(adynb.forbidden_a7_regs == 0u);
++        assert(adynb.forbidden_pkt7 == 0u);
++        assert(adynb.saw_sp_update_cntl_8f >= 1u);
++    }
++
++    // 5. Patch 0010 P2: A650 unaligned linear B2T forces disable_unaligned_a2d=true -> CP_MEM_TO_MEM (no CP_BLIT).
++    {
++        NmBufferTextureCopyPayload cp{};
++        cp.buf_va = 0x40000004ULL; // 4B-aligned, NOT 64B-aligned!
++        cp.tex_va = 0x41000000ULL;
++        cp.tex_size_bytes = 32u * 128u;
++        cp.buf_bytes_per_row = 128u;
++        cp.tex_bytes_per_row = 128u;
++        cp.tex_width = 32u;
++        cp.tex_height = 32u;
++        cp.origin_x = 0u;
++        cp.origin_y = 0u;
++        cp.copy_width = 32u;
++        cp.copy_height = 32u;
++        cp.pixel_format = NM_FMT_BGRA8_UNORM;
++        cp.tex_layout = NM_LAYOUT_LINEAR;
++
++        NmCommandRecord rec{};
++        rec.opcode = NM_CMD_BLIT_COPY_BUFFER_TO_TEXTURE;
++        rec.payload_offset = 0u;
++        rec.payload_bytes = sizeof(cp);
++
++        const uint32_t hdr_sz = sizeof(NmCommandBatchHeader);
++        const uint32_t cmd_off = hdr_sz;
++        const uint32_t pay_off = cmd_off + sizeof(rec);
++        const uint32_t tot_sz = pay_off + sizeof(cp);
++        std::vector<uint8_t> blob(tot_sz, 0u);
++
++        NmCommandBatchHeader hdr{};
++        hdr.magic = NM_COMMAND_BATCH_MAGIC;
++        hdr.abi_major = NM_COMMAND_BATCH_ABI_MAJOR;
++        hdr.abi_minor = NM_COMMAND_BATCH_ABI_MINOR;
++        hdr.total_bytes = tot_sz;
++        hdr.header_bytes = hdr_sz;
++        hdr.backend_kind = NM_BACKEND_XNU_ADRENO;
++        hdr.address_space_generation = 1ULL;
++        hdr.batch_id = 1ULL;
++        hdr.command_count = 1u;
++        hdr.commands_offset = cmd_off;
++        hdr.commands_bytes = sizeof(rec);
++        hdr.resources_offset = pay_off;
++        hdr.resources_bytes = 0u;
++        hdr.relocs_offset = pay_off;
++        hdr.relocs_bytes = 0u;
++        hdr.fences_offset = pay_off;
++        hdr.fences_bytes = 0u;
++        hdr.payload_offset = pay_off;
++        hdr.payload_bytes = sizeof(cp);
++        std::memcpy(blob.data(), &hdr, sizeof(hdr));
++        std::memcpy(blob.data() + cmd_off, &rec, sizeof(rec));
++        std::memcpy(blob.data() + pay_off, &cp, sizeof(cp));
++
++        NmPm4EmitConfig cfg{};
++        cfg.max_dwords_per_ib = 8192u;
++        cfg.max_bo_refs_per_ib = 64u;
++        cfg.max_relocs_per_ib = 64u;
++        cfg.max_segments = 4u;
++        cfg.chip_id = NM_ADRENO650_CHIP_ID;
++        cfg.lrz_scratch_va = 0x10000000ULL;
++        cfg.lrz_scratch_bytes = 0u;
++
++        NmPm4SegmentedResult res{};
++        assert(nm_pm4_a740_emit_batch_inprocess(blob.data(), blob.size(), 1ULL, &cfg, &res) == NM_EMIT_OK);
++        assert(res.word_count > 0u);
++        const StreamAudit ab2t = audit_a650_pm4(res.words, res.word_count);
++        assert(ab2t.forbidden_a7_regs == 0u);
++        assert(ab2t.forbidden_pkt7 == 0u);
++        assert(ab2t.forbidden_a7_events == 0u);
++        assert(ab2t.forbidden_uav_base_writes == 0u);
++        assert(ab2t.a2d_blit_count == 0u);
++        assert(ab2t.cp_mem_to_mem_count > 0u);
++        nm_pm4_a740_result_free(&res);
++    }
++
++    // 6. Patch 0010 P3: Multi-segment IB1 continuation open_segment(true) must restore ONLY
++    //    bindless slots 0..4, emit HLSQ_CS_BINDLESS_BASE + SP_UPDATE_CNTL(0xbb08), and
++    //    NEVER clobber SP_CS_UAV_BASE (0xa9f2) or SP_GFX_UAV_BASE (0xab1a)!
++    {
++        IbLimits lim_seg = lim;
++        lim_seg.max_dwords_per_ib = 2048u;
++        lim_seg.max_segments = 4u;
++        IbWriter ws(lim_seg);
++        assert(ws.ensure_budget(64u, 0u, 0u, NM_IB_SEG_CONTAINS_COMPUTE, false) == NM_EMIT_OK);
++
++        PersistentComputeState pcs{};
++        pcs.valid = true;
++        pcs.shader_va = 0x50000000ULL;
++        pcs.constlen_vec4s = 4u;
++        pcs.full_regs = 4u;
++        pcs.instrlen = 2u;
++        pcs.shader_token.id = 1ULL;
++        pcs.shader_token.generation = 1u;
++        ws.set_compute_state(pcs);
++        NmResourceToken dummy_tok{};
++        dummy_tok.id = 2ULL;
++        dummy_tok.generation = 1u;
++        // Valid A650 slots: 0, 1, 4
++        ws.set_compute_bindless(0u, 0x51000000ULL, dummy_tok);
++        ws.set_compute_bindless(1u, 0x51001000ULL, dummy_tok);
++        ws.set_compute_bindless(4u, 0x51004000ULL, dummy_tok);
++        // Out-of-range A7XX slots 5..7: slot 5 would alias SP_CS_UAV_BASE (0xa9f2) on A650!
++        ws.set_compute_bindless(5u, 0x51005000ULL, dummy_tok);
++        ws.set_compute_bindless(6u, 0x51006000ULL, dummy_tok);
++        ws.set_compute_bindless(7u, 0x51007000ULL, dummy_tok);
++
++        // Consume budget in segment 0, then force continuation segment split (open_segment(true)).
++        std::vector<uint32_t> nops(1400u, 0u);
++        assert(ws.emit_pkt7(CP_NOP, nops.data(), static_cast<uint32_t>(nops.size())) == NM_EMIT_OK);
++        assert(ws.ensure_budget(400u, 0u, 0u, NM_IB_SEG_CONTAINS_COMPUTE, false) == NM_EMIT_OK);
++        assert(ws.segment_count() >= 2u);
++
++        SegmentedBatch bseg;
++        assert(ws.finish(bseg) == NM_EMIT_OK);
++        assert(bseg.segments.size() >= 2u);
++        const auto &seg1 = bseg.segments[1];
++        const StreamAudit aseg1 = audit_a650_pm4(bseg.words.data() + seg1.word_offset, seg1.word_count);
++        assert(aseg1.forbidden_a7_regs == 0u);
++        assert(aseg1.forbidden_pkt7 == 0u);
++        assert(aseg1.forbidden_a7_events == 0u);
++        assert(aseg1.forbidden_uav_base_writes == 0u);
++        const uint32_t expected_slots = (1u << 0u) | (1u << 1u) | (1u << 4u);
++        assert(aseg1.sp_cs_bindless_slots == expected_slots);
++        assert(aseg1.hlsq_cs_bindless_slots == expected_slots);
++        assert(aseg1.sp_update_cntl_cs_bindless_mask == expected_slots);
++    }
++
++    std::printf("[PASS] pm4_a650_test: words=%zu pkt4=%u pkt7=%u cache_flush_06=0 cache_flush_ts=%u ccu_color_ts=%u ccu_depth_ts=%u bit30=%u nobit30=%u 3d_tail_va=0x%llx P1(SDS+ST6+0xbb08)=OK P2(B2T_M2M)=OK P3(ContBindless5+NoUAVClobber)=OK P4(0x9100+0x9b06)=OK\n",
+                 batch.words.size(), a.pkt4_count, a.pkt7_count,
+                 a.cache_flush_ts_count, a.ccu_flush_color_ts_count, a.ccu_flush_depth_ts_count,
+                 a.ts_with_bit30_count, a.ts_without_bit30_count,

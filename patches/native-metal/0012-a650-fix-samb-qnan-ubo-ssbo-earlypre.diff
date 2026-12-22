@@ -1,0 +1,430 @@
+--- a/cpp/air-to-nir/src/air_to_nir.cpp
++++ b/cpp/air-to-nir/src/air_to_nir.cpp
+@@ -3779,9 +3779,25 @@
+         std::unordered_map<uint32_t, uint64_t> ptr_off;
+         ptr_off.emplace(arg_vid, 0ULL);
+ 
++        auto is_const_or_global_ptr = [&](uint32_t v) -> bool {
++            if (cur_mod_->lookup_constant(&fn, v) != nullptr) return true;
++            if (const AirValueRef *vr = cur_mod_->lookup_value(&fn, v)) {
++                return vr->kind == ValueKind::GlobalVar;
++            }
++            return false;
++        };
++
+         auto try_const_gep_off = [&](const AirInst &inst, uint64_t base_off, uint64_t &res_off) -> bool {
+             uint64_t off = base_off;
+             uint32_t cur_tid = inst.aux_type_id;
++            if (cur_tid == 0u && !inst.operands.empty()) {
++                if (const AirValueRef *op0 = cur_mod_->lookup_value(&fn, inst.operands[0]);
++                    op0 && op0->type_id < cur_mod_->types.size() &&
++                    cur_mod_->types[op0->type_id].kind == TypeKind::Pointer &&
++                    !cur_mod_->types[op0->type_id].is_opaque_ptr) {
++                    cur_tid = cur_mod_->types[op0->type_id].elem_type;
++                }
++            }
+             for (size_t i = 1; i < inst.operands.size(); ++i) {
+                 const AirConstant *ic = cur_mod_->lookup_constant(&fn, inst.operands[i]);
+                 int64_t idx_val = 0;
+@@ -3837,14 +3853,28 @@
+         };
+ 
+         bool changed = true;
+-        for (int iter = 0; iter < 8 && changed; ++iter) {
++        for (int iter = 0; iter < 16 && changed; ++iter) {
+             changed = false;
+             for (const auto &bb : fn.blocks) {
+                 for (const auto &inst : bb.insts) {
+                     if (inst.value_id == 0u || inst.operands.empty()) continue;
++                    if (inst.kind == InstKind::Select && inst.operands.size() == 3u &&
++                        !ptr_off.count(inst.operands[0])) {
++                        auto it1 = ptr_off.find(inst.operands[1]);
++                        auto it2 = ptr_off.find(inst.operands[2]);
++                        if (it1 != ptr_off.end() && it2 == ptr_off.end() &&
++                            is_const_or_global_ptr(inst.operands[2])) {
++                            if (ptr_off.emplace(inst.value_id, it1->second).second) changed = true;
++                        } else if (it2 != ptr_off.end() && it1 == ptr_off.end() &&
++                                   is_const_or_global_ptr(inst.operands[1])) {
++                            if (ptr_off.emplace(inst.value_id, it2->second).second) changed = true;
++                        }
++                        continue;
++                    }
+                     auto it = ptr_off.find(inst.operands[0]);
+                     if (it == ptr_off.end()) continue;
+-                    if (inst.kind == InstKind::Cast && (inst.opcode == 11u || inst.opcode == 12u) &&
++                    if (inst.kind == InstKind::Cast &&
++                        (inst.opcode == 11u || inst.opcode == 12u || inst.opcode == 0xFFFFu) &&
+                         inst.type_id < cur_mod_->types.size() &&
+                         cur_mod_->types[inst.type_id].kind == TypeKind::Pointer) {
+                         if (ptr_off.emplace(inst.value_id, it->second).second) changed = true;
+@@ -3856,6 +3886,7 @@
+                 }
+             }
+         }
++        if (changed) return false;
+ 
+         uint64_t max_end = 0;
+         bool saw_load = false;
+@@ -3894,8 +3925,14 @@
+                         if (ptr_off.count(inst.operands[i])) return false;
+                     }
+                 } else if (inst.kind == InstKind::Cast && inst.operands.size() == 1u &&
++                           (inst.opcode == 11u || inst.opcode == 12u || inst.opcode == 0xFFFFu) &&
++                           inst.type_id < cur_mod_->types.size() &&
++                           cur_mod_->types[inst.type_id].kind == TypeKind::Pointer &&
+                            ptr_off.count(inst.operands[0]) && ptr_off.count(inst.value_id)) {
+                     // Tracked BitCast / AddrSpaceCast.
++                } else if (inst.kind == InstKind::Select && inst.operands.size() == 3u &&
++                           !ptr_off.count(inst.operands[0]) && ptr_off.count(inst.value_id)) {
++                    // Tracked Select between tracked pointer and constant/global pointer.
+                 } else {
+                     return false;
+                 }
+@@ -6710,16 +6747,98 @@
+             return true;
+         }
+ 
+-        auto is_const_zero_vec = [](nir_def *d) -> bool {
+-            if (!d) return true;
+-            nir_instr *ins = nir_def_instr(d);
+-            if (!ins || ins->type != nir_instr_type_load_const) return false;
+-            auto *lc = nir_instr_as_load_const(ins);
+-            for (unsigned ci = 0; ci < d->num_components; ++ci) {
+-                if (lc->value[ci].u64 != 0) return false;
++        auto is_const_nan_scalar = [](const nir_const_value &v, unsigned bit_size) -> bool {
++            if (bit_size == 32u) return (v.u32 & 0x7FFFFFFFu) > 0x7F800000u;
++            if (bit_size == 16u) return (v.u16 & 0x7FFFu) > 0x7C00u;
++            if (bit_size == 64u) return (v.u64 & 0x7FFFFFFFFFFFFFFFULL) > 0x7FF0000000000000ULL;
++            return false;
++        };
++
++        auto is_undef_vec = [&](auto &&self, nir_def *d, int depth = 0) -> bool {
++            if (!d || depth > 8) return false;
++            nir_instr *ins = nir_def_instr(d);
++            if (!ins) return false;
++            if (ins->type == nir_instr_type_undef) return true;
++            if (ins->type == nir_instr_type_load_const) {
++                auto *lc = nir_instr_as_load_const(ins);
++                for (unsigned ci = 0; ci < d->num_components; ++ci) {
++                    if (!is_const_nan_scalar(lc->value[ci], d->bit_size)) return false;
++                }
++                return d->num_components > 0;
+             }
+-            return true;
++            if (ins->type == nir_instr_type_alu) {
++                auto *alu = nir_instr_as_alu(ins);
++                switch (alu->op) {
++                    case nir_op_mov:
++                    case nir_op_f2f32:
++                    case nir_op_f2f16:
++                    case nir_op_i2i32:
++                    case nir_op_i2i16:
++                    case nir_op_i2i8:
++                    case nir_op_u2u32:
++                    case nir_op_u2u16:
++                    case nir_op_u2u8:
++                    case nir_op_vec2:
++                    case nir_op_vec3:
++                    case nir_op_vec4: {
++                        const unsigned nsrc = nir_op_infos[alu->op].num_inputs;
++                        for (unsigned si = 0; si < nsrc; ++si) {
++                            if (!self(self, alu->src[si].src.ssa, depth + 1)) return false;
++                        }
++                        return nsrc > 0;
++                    }
++                    default:
++                        return false;
++                }
++            }
++            return false;
++        };
++
++        auto is_const_zero_vec_rec = [&](auto &&self, nir_def *d, int depth) -> bool {
++            if (!d) return true;
++            if (depth > 8) return false;
++            nir_instr *ins = nir_def_instr(d);
++            if (!ins) return false;
++            if (ins->type == nir_instr_type_undef) return true;
++            if (ins->type == nir_instr_type_load_const) {
++                auto *lc = nir_instr_as_load_const(ins);
++                for (unsigned ci = 0; ci < d->num_components; ++ci) {
++                    if (lc->value[ci].u64 != 0 && !is_const_nan_scalar(lc->value[ci], d->bit_size)) {
++                        return false;
++                    }
++                }
++                return true;
++            }
++            if (ins->type == nir_instr_type_alu) {
++                auto *alu = nir_instr_as_alu(ins);
++                switch (alu->op) {
++                    case nir_op_mov:
++                    case nir_op_f2f32:
++                    case nir_op_f2f16:
++                    case nir_op_i2i32:
++                    case nir_op_i2i16:
++                    case nir_op_i2i8:
++                    case nir_op_u2u32:
++                    case nir_op_u2u16:
++                    case nir_op_u2u8:
++                    case nir_op_vec2:
++                    case nir_op_vec3:
++                    case nir_op_vec4: {
++                        const unsigned nsrc = nir_op_infos[alu->op].num_inputs;
++                        for (unsigned si = 0; si < nsrc; ++si) {
++                            if (!self(self, alu->src[si].src.ssa, depth + 1)) return false;
++                        }
++                        return nsrc > 0;
++                    }
++                    default:
++                        return false;
++                }
++            }
++            return false;
+         };
++        auto is_const_zero_vec = [&](nir_def *d) -> bool {
++            return is_const_zero_vec_rec(is_const_zero_vec_rec, d, 0);
++        };
+ 
+         // 3. Read texture / depth -> txf / txf_ms
+         if (starts_with(name, "air.read_texture_") || starts_with(name, "air.read_depth_")) {
+@@ -6935,7 +7054,7 @@
+                     if (has_const_is_lod) {
+                         if (is_lod_const) {
+                             op = nir_texop_txl;
+-                            lod_val = val ? val : nir_imm_float(&b_, 0.0f);
++                            lod_val = (val && !is_undef_vec(is_undef_vec, val)) ? val : nir_imm_float(&b_, 0.0f);
+                         } else {
+                             if (val && !is_const_zero_vec(val)) {
+                                 op = nir_texop_txb;
+@@ -6945,7 +7064,7 @@
+                         }
+                     } else {
+                         dyn_is_lod = args[is_lod_idx].ssa;
+-                        dyn_lod_or_bias = val ? val : nir_imm_float(&b_, 0.0f);
++                        dyn_lod_or_bias = (val && !is_undef_vec(is_undef_vec, val)) ? val : nir_imm_float(&b_, 0.0f);
+                         if (ml) min_lod_val = ml;
+                     }
+                 }
+--- a/cpp/air-to-nir/src/ir3_pipeline.cpp
++++ b/cpp/air-to-nir/src/ir3_pipeline.cpp
+@@ -3735,6 +3735,68 @@
+ // or `ACCESS_NON_UNIFORM` is set in NIR. Without it, Adreno A7xx executes `.uniform.base2`
+ // fetches using a single lane's descriptor index (including stale GPR contents from inactive lanes
+ // inside divergent control flow), causing out-of-bounds descriptor table reads / SMMU faults.
++// Patch 0012 (Rank #1 post-opt): after NIR constant folding / phi elimination, eliminate
++// any remaining undef / NaN (0x7fc00000) / zero bias on nir_texop_txb (-> nir_texop_tex)
++// and replace undef / NaN lod on nir_texop_txl with 0.0f so Adreno never executes samb(NaN).
++static void sanitize_tex_undef_nan(nir_shader *nir) {
++    auto is_undef_or_nan = [](nir_def *d, bool treat_zero_as_true) -> bool {
++        if (!d) return false;
++        nir_instr *ins = nir_def_instr(d);
++        if (!ins) return false;
++        if (ins->type == nir_instr_type_undef) return true;
++        if (ins->type == nir_instr_type_load_const) {
++            auto *lc = nir_instr_as_load_const(ins);
++            for (unsigned ci = 0; ci < d->num_components; ++ci) {
++                const bool is_zero = (lc->value[ci].u64 == 0ULL);
++                const bool is_nan = (d->bit_size == 32u)
++                                        ? ((lc->value[ci].u32 & 0x7FFFFFFFu) > 0x7F800000u)
++                                        : (d->bit_size == 16u)
++                                              ? ((lc->value[ci].u16 & 0x7FFFu) > 0x7C00u)
++                                              : false;
++                if (!(is_nan || (treat_zero_as_true && is_zero))) return false;
++            }
++            return d->num_components > 0;
++        }
++        return false;
++    };
++    bool tex_sanitized = false;
++    nir_foreach_function_impl(impl, nir) {
++        nir_builder tb = nir_builder_create(impl);
++        bool impl_prog = false;
++        nir_foreach_block(block, impl) {
++            nir_foreach_instr_safe(instr, block) {
++                if (instr->type != nir_instr_type_tex) continue;
++                nir_tex_instr *tex = nir_instr_as_tex(instr);
++                if (tex->op == nir_texop_txb) {
++                    int bidx = nir_tex_instr_src_index(tex, nir_tex_src_bias);
++                    if (bidx >= 0 && is_undef_or_nan(tex->src[bidx].src.ssa, true)) {
++                        nir_tex_instr_remove_src(tex, static_cast<unsigned>(bidx));
++                        tex->op = nir_texop_tex;
++                        impl_prog = true;
++                    }
++                } else if (tex->op == nir_texop_txl) {
++                    int lidx = nir_tex_instr_src_index(tex, nir_tex_src_lod);
++                    if (lidx >= 0 && is_undef_or_nan(tex->src[lidx].src.ssa, false)) {
++                        tb.cursor = nir_before_instr(instr);
++                        nir_def *z = (tex->src[lidx].src.ssa->bit_size == 16u)
++                                         ? nir_imm_float16(&tb, 0.0f)
++                                         : nir_imm_float(&tb, 0.0f);
++                        nir_src_rewrite(&tex->src[lidx].src, z);
++                        impl_prog = true;
++                    }
++                }
++            }
++        }
++        if (impl_prog) {
++            nir_progress(true, impl, nir_metadata_control_flow);
++            tex_sanitized = true;
++        }
++    }
++    if (tex_sanitized) {
++        nir_opt_dce(nir);
++    }
++}
++
+ void mark_nonuniform_bindless_accesses(nir_shader *nir) {
+     for (int iter = 0; iter < 4; ++iter) {
+         nir_divergence_analysis(nir);
+@@ -7582,6 +7644,7 @@
+     lower_ssbo_aligned_offset_shift(nir);
+     if (!legacy_v34_mode()) loop_iv_strength_reduce(nir);
+     mark_nonuniform_bindless_accesses(nir);
++    sanitize_tex_undef_nan(nir);
+ 
+     // Hard compile-time safety invariant (v9): ensure no 8-bit or align-1 SSBO intrinsic reaches
+     // ir3_shader_from_nir / ir3_mem_access_size_align (which would emit ldib/stib.b.typed.1d.u16
+@@ -7908,6 +7971,7 @@
+             lower_ssbo_aligned_offset_shift(pre_global_ir3_nir);
+             if (!legacy_v34_mode()) loop_iv_strength_reduce(pre_global_ir3_nir);
+             mark_nonuniform_bindless_accesses(pre_global_ir3_nir);
++            sanitize_tex_undef_nan(pre_global_ir3_nir);
+             nir_shader *alt_safe_clone =
+                 (safe_delay_nir != nullptr) ? nir_shader_clone(nullptr, pre_global_ir3_nir) : nullptr;
+             nir_shader *alt_w128_clone =
+@@ -7988,6 +8052,7 @@
+                 lower_ssbo_aligned_offset_shift(mid_nir);
+                 if (!legacy_v34_mode()) loop_iv_strength_reduce(mid_nir);
+                 mark_nonuniform_bindless_accesses(mid_nir);
++                sanitize_tex_undef_nan(mid_nir);
+                 nir_shader *mid_safe = (safe_delay_nir != nullptr) ? nir_shader_clone(nullptr, mid_nir) : nullptr;
+                 nir_shader *mid_w128 = eligible_occ_clone ? nir_shader_clone(nullptr, mid_nir) : nullptr;
+                 struct ir3_shader *s_mid = ir3_shader_from_nir(compiler, mid_nir, &sh_opts);
+@@ -8051,6 +8116,7 @@
+             lower_ssbo_aligned_offset_shift(pre_hoist_nir);
+             if (!legacy_v34_mode()) loop_iv_strength_reduce(pre_hoist_nir);
+             mark_nonuniform_bindless_accesses(pre_hoist_nir);
++            sanitize_tex_undef_nan(pre_hoist_nir);
+             nir_shader *cons_safe_clone =
+                 (safe_delay_nir != nullptr) ? nir_shader_clone(nullptr, pre_hoist_nir) : nullptr;
+             nir_shader *cons_w128_clone =
+@@ -8144,6 +8210,7 @@
+                 lower_ssbo_aligned_offset_shift(fb_nir);
+                 if (!legacy_v34_mode()) loop_iv_strength_reduce(fb_nir);
+                 mark_nonuniform_bindless_accesses(fb_nir);
++                sanitize_tex_undef_nan(fb_nir);
+                 nir_shader *fb_safe = (safe_delay_nir != nullptr) ? nir_shader_clone(nullptr, fb_nir) : nullptr;
+                 nir_shader *fb_w128 = eligible_occ_clone ? nir_shader_clone(nullptr, fb_nir) : nullptr;
+                 struct ir3_shader *s_fb = ir3_shader_from_nir(compiler, fb_nir, &sh_opts);
+@@ -8227,6 +8294,7 @@
+             lower_ssbo_aligned_offset_shift(fb_nir);
+             if (!legacy_v34_mode()) loop_iv_strength_reduce(fb_nir);
+             mark_nonuniform_bindless_accesses(fb_nir);
++            sanitize_tex_undef_nan(fb_nir);
+             nir_shader *fb_safe = (safe_delay_nir != nullptr) ? nir_shader_clone(nullptr, fb_nir) : nullptr;
+             nir_shader *fb_w128 = eligible_occ_clone ? nir_shader_clone(nullptr, fb_nir) : nullptr;
+             struct ir3_shader *s_fb = ir3_shader_from_nir(compiler, fb_nir, &sh_opts);
+@@ -8422,6 +8490,7 @@
+                     lower_ssbo_aligned_offset_shift(base_nir);
+                     if (!legacy_v34_mode()) loop_iv_strength_reduce(base_nir);
+                     mark_nonuniform_bindless_accesses(base_nir);
++                    sanitize_tex_undef_nan(base_nir);
+ 
+                     const int caps[3] = {0, 6, 4};
+                     const int num_caps = s_no_tight_sy_w128 ? 1 : 3;
+@@ -8592,6 +8661,7 @@
+                     lower_ssbo_aligned_offset_shift(base_nir);
+                     if (!legacy_v34_mode()) loop_iv_strength_reduce(base_nir);
+                     mark_nonuniform_bindless_accesses(base_nir);
++                    sanitize_tex_undef_nan(base_nir);
+ 
+                     const int caps[3] = {0, 6, 4};
+                     const int num_caps = s_no_tight_sy_w128 ? 1 : 3;
+--- a/cpp/pm4-a650/src/descriptors_a740.cpp
++++ b/cpp/pm4-a650/src/descriptors_a740.cpp
+@@ -898,12 +898,9 @@
+     out_dwords[4] = static_cast<uint32_t>(base_iova & 0xFFFFFFFFULL);
+     out_dwords[5] = static_cast<uint32_t>((base_iova >> 32u) & 0x1FFFFULL);
+ 
+-    // A7XX SSBO emulation metadata (resinfo / bounds-checked 64-bit pointer fallback):
+-    const uint64_t encoded_size = size_bytes << 6u;
+-    out_dwords[7] = static_cast<uint32_t>(encoded_size & 0x07FFFFFFULL);
+-    out_dwords[8] = static_cast<uint32_t>((encoded_size >> 26u) & 0xFFFFFFFFULL);
+-    out_dwords[11] = static_cast<uint32_t>(gpu_va & 0xFFFFFFFFULL);
+-    out_dwords[12] = static_cast<uint32_t>((gpu_va >> 32u) & 0xFFFFFFFFULL);
++    // Adreno 650 (<A6XX>): do NOT write A7XX ssbo_emulation metadata to dwords[7,8,11,12].
++    // On A6XX, dwords[7..8] are FLAG_LO/HI (UBWC flag buffer address) and must remain 0
++    // (already zeroed by std::memset above; see Mesa tu_device.cc:1739-1749 & fd6_view.cc:621-632).
+     return NM_EMIT_OK;
+ }
+ 
+--- a/cpp/air-to-nir/src/air_to_nir_cabi.cpp
++++ b/cpp/air-to-nir/src/air_to_nir_cabi.cpp
+@@ -77,13 +77,13 @@
+     "air-to-nir-v34-a750r3-up67-noaliasrt-nopreimm+mesa-85fda3b36405bcaea8bffc64aa4f2651dc90770d";
+ 
+ constexpr const char *kRevisionAliasRtPre =
+-    "air-to-nir-v39-a650noisam-a750r3-up67-aliasrt-preimm-ldga-ldgk-ubo19-earlypre+mesa-85fda3b36405bcaea8bffc64aa4f2651dc90770d";
++    "air-to-nir-v40b-a650fixtexubo-a750r3-up67-aliasrt-preimm-ldga-ldgk-ubo19-noa650earlypre+mesa-85fda3b36405bcaea8bffc64aa4f2651dc90770d";
+ constexpr const char *kRevisionNoAliasRtPre =
+-    "air-to-nir-v39-a650noisam-a750r3-up67-noaliasrt-preimm-ldga-ldgk-ubo19-earlypre+mesa-85fda3b36405bcaea8bffc64aa4f2651dc90770d";
++    "air-to-nir-v40b-a650fixtexubo-a750r3-up67-noaliasrt-preimm-ldga-ldgk-ubo19-noa650earlypre+mesa-85fda3b36405bcaea8bffc64aa4f2651dc90770d";
+ constexpr const char *kRevisionAliasRtNoPre =
+-    "air-to-nir-v39-a650noisam-a750r3-up67-aliasrt-nopreimm-ldga-ldgk-ubo19-earlypre+mesa-85fda3b36405bcaea8bffc64aa4f2651dc90770d";
++    "air-to-nir-v40b-a650fixtexubo-a750r3-up67-aliasrt-nopreimm-ldga-ldgk-ubo19-noa650earlypre+mesa-85fda3b36405bcaea8bffc64aa4f2651dc90770d";
+ constexpr const char *kRevisionNoAliasRtNoPre =
+-    "air-to-nir-v39-a650noisam-a750r3-up67-noaliasrt-nopreimm-ldga-ldgk-ubo19-earlypre+mesa-85fda3b36405bcaea8bffc64aa4f2651dc90770d";
++    "air-to-nir-v40b-a650fixtexubo-a750r3-up67-noaliasrt-nopreimm-ldga-ldgk-ubo19-noa650earlypre+mesa-85fda3b36405bcaea8bffc64aa4f2651dc90770d";
+ 
+ char *dup_string(const std::string &s, size_t *out_len = nullptr) {
+     if (s.empty()) {
+@@ -293,8 +293,9 @@
+         // Adreno 750 (a7xx_gen3) keeps early preambles enabled by default; allow opt-out via
+         // NM_AIR_DISABLE_EARLY_PREAMBLE=1 for A/B debugging.
+         ctx->dev_info.props.has_early_preamble = !early_preamble_disabled();
+-    } else if (chip_id == NM_AIR_CHIP_ADRENO_740 &&
+-               (!a740_early_preamble_enabled() || early_preamble_disabled())) {
++    } else if (chip_id == NM_AIR_CHIP_ADRENO_650 ||
++               (chip_id == NM_AIR_CHIP_ADRENO_740 &&
++                (!a740_early_preamble_enabled() || early_preamble_disabled()))) {
+         // On Adreno 740 (a7xx_gen2), keep standard wave-0 preambles (`has_early_preamble = false`)
+         // unless opted in via NM_AIR_A740_EARLY_PREAMBLE=1 (HW-VSC culled draws trigger the A740
+         // early-preamble HW erratum). Both dev_info and dev_info_gfx inherit this setting.
+--- a/cpp/pm4-a650/tests/pm4_a650_test.cpp
++++ b/cpp/pm4-a650/tests/pm4_a650_test.cpp
+@@ -2,6 +2,7 @@
+ // Host unit & PM4 packet-stream invariant test for Adreno 650 (Gen6 BR-only) emitter.
+ #include "pm4_a650/ib_writer.hpp"
+ #include "pm4_a650/pm4_a740_cabi.h"
++#include "pm4_a650/descriptors_a740.h"
+ #include "pm4_a650/a650_reg_guard.hpp"
+ 
+ #include <cassert>
+@@ -789,7 +790,26 @@
+         assert(au.cache_flush_ts_count >= 1u);
+     }
+ 
+-    std::printf("[PASS] pm4_a650_test: words=%zu pkt4=%u pkt7=%u cache_flush_06=0 cache_flush_ts=%u ccu_color_ts=%u ccu_depth_ts=%u bit30=%u nobit30=%u 3d_tail_va=0x%llx P1(SDS+ST6+0xbb08)=OK P2(B2T_M2M)=OK P3(ContBindless5+NoUAVClobber)=OK P4(0x9100+0x9b06)=OK 0011(T2B+B2T+T2T+Overlap+Coalesce+DirtyUCHE)=OK\n",
++    // 12. Patch 0012: nm_a740_pack_buffer_descriptor on A650 must keep dwords[7..8,11..12] == 0
++    // (no A7XX ssbo_emulation metadata clobbering A6XX FLAG_LO/HI).
++    {
++        uint32_t dwords[16];
++        std::memset(dwords, 0xA5, sizeof(dwords));
++        const uint64_t va = 0x10023480ULL;
++        const uint64_t sz = 4096ULL;
++        assert(nm_a740_pack_buffer_descriptor(va, sz, dwords) == NM_EMIT_OK);
++        assert(dwords[0] != 0u);
++        assert(dwords[1] != 0u);
++        assert(dwords[2] != 0u);
++        assert(dwords[4] == static_cast<uint32_t>((va & ~0x3FULL) & 0xFFFFFFFFULL));
++        assert(dwords[5] == static_cast<uint32_t>(((va & ~0x3FULL) >> 32u) & 0x1FFFFULL));
++        assert(dwords[7] == 0u);
++        assert(dwords[8] == 0u);
++        assert(dwords[11] == 0u);
++        assert(dwords[12] == 0u);
++    }
++
++    std::printf("[PASS] pm4_a650_test: words=%zu pkt4=%u pkt7=%u cache_flush_06=0 cache_flush_ts=%u ccu_color_ts=%u ccu_depth_ts=%u bit30=%u nobit30=%u 3d_tail_va=0x%llx P1(SDS+ST6+0xbb08)=OK P2(B2T_M2M)=OK P3(ContBindless5+NoUAVClobber)=OK P4(0x9100+0x9b06)=OK 0011(T2B+B2T+T2T+Overlap+Coalesce+DirtyUCHE)=OK 0012(SSBO_NoFlagClobber)=OK\n",
+                 batch.words.size(), a.pkt4_count, a.pkt7_count,
+                 a.cache_flush_ts_count, a.ccu_flush_color_ts_count, a.ccu_flush_depth_ts_count,
+                 a.ts_with_bit30_count, a.ts_without_bit30_count,

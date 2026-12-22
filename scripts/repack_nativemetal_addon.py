@@ -18,13 +18,14 @@ def main():
     ap.add_argument("--mode", choices=("native", "adreno"), required=True)
     ap.add_argument("--bundle", type=Path, default=DEFAULT_BUNDLE)
     ap.add_argument("--firmware-dir", type=Path, default=FW_DIR)
+    ap.add_argument("--base-suffix", default="v63-adreno.bak")
     args = ap.parse_args()
 
     fw = args.firmware_dir.resolve()
-    addon = fw / "gpuaddon.bin"
-    trust = fw / "owner-trust.bundle"
-    addon_bak = fw / "gpuaddon.bin.v63-adreno.bak"
-    trust_bak = fw / "owner-trust.bundle.v63-adreno.bak"
+    addon = fw / ("gpuaddon-nativemetal.bin" if args.mode == "native" else "gpuaddon.bin")
+    trust = fw / ("owner-trust-nativemetal.bundle" if args.mode == "native" else "owner-trust.bundle")
+    addon_bak = fw / f"gpuaddon.bin.{args.base_suffix}"
+    trust_bak = fw / f"owner-trust.bundle.{args.base_suffix}"
 
     if not addon_bak.is_file() or not trust_bak.is_file():
         raise FileNotFoundError(f"Missing AdrenoMetal backups in {fw}")

@@ -1,0 +1,1049 @@
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -1217,6 +1217,7 @@
+ // use direct CPU linear replaceRegion:/getBytes: instead of unordered cross-queue _internalUploadQueue A2D
+ // blits over shared 64x16 UBWC tiles (while Private/Memoryless RTs keep UBWC 4.0 ON), and ON on A750.
+ static inline BOOL nm_v2_shared_rt_ubwc_allowed(uint32_t chipId) {
++    if (chipId == NM_ADRENO650_CHIP_ID) return NO;
+     const char *e = getenv("NATIVE_METAL_DISABLE_SHARED_RT_UBWC");
+     if (e != nullptr && e[0] != '\0') {
+         return (strcmp(e, "0") == 0) ? YES : NO;
+@@ -1455,6 +1456,50 @@
+     if (n <= 0) return;
+     // Driver messages carry formats, sizes, selectors and error text only, so they are public.
+     os_log(nm_v2_os_log(), "nmv2-err #%u: %{public}s", seq, msg);
++}
++
++struct NMV2DiagCounters {
++    std::atomic<uint64_t> texLin{0};
++    std::atomic<uint64_t> texUbwc{0};
++    std::atomic<uint64_t> texT63{0};
++    std::atomic<uint64_t> packFail{0};
++    std::atomic<uint64_t> jitHitPack{0};
++    std::atomic<uint64_t> jitHitDisk{0};
++    std::atomic<uint64_t> jitColdFc{0};
++    std::atomic<uint64_t> blitB2t{0};
++    std::atomic<uint64_t> blitT2t{0};
++    std::atomic<uint64_t> blitShd{0};
++    std::atomic<uint64_t> commits{0};
++};
++static NMV2DiagCounters gNmv2Diag;
++
++static inline void nm_v2_diag_count_tex_layout(uint16_t layout) {
++    if (layout == NM_LAYOUT_UBWC_4) {
++        gNmv2Diag.texUbwc.fetch_add(1u, std::memory_order_relaxed);
++    } else if (layout == NM_LAYOUT_TILED_6_3) {
++        gNmv2Diag.texT63.fetch_add(1u, std::memory_order_relaxed);
++    } else {
++        gNmv2Diag.texLin.fetch_add(1u, std::memory_order_relaxed);
++    }
++}
++
++static inline void nm_v2_diag_on_commit(void) {
++    const uint64_t c = gNmv2Diag.commits.fetch_add(1u, std::memory_order_relaxed) + 1u;
++    if (c <= 5u || (c % 120u) == 0u) {
++        os_log(nm_v2_os_log(),
++               "nmv2-diag c=%llu tex_alloc(lin=%llu,ubwc=%llu,t63=%llu) pack_fail=%llu jit(hit_pack=%llu,hit_disk=%llu,cold_fc=%llu) blit(b2t=%llu,t2t=%llu,shd=%llu)",
++               (unsigned long long)c,
++               (unsigned long long)gNmv2Diag.texLin.load(std::memory_order_relaxed),
++               (unsigned long long)gNmv2Diag.texUbwc.load(std::memory_order_relaxed),
++               (unsigned long long)gNmv2Diag.texT63.load(std::memory_order_relaxed),
++               (unsigned long long)gNmv2Diag.packFail.load(std::memory_order_relaxed),
++               (unsigned long long)gNmv2Diag.jitHitPack.load(std::memory_order_relaxed),
++               (unsigned long long)gNmv2Diag.jitHitDisk.load(std::memory_order_relaxed),
++               (unsigned long long)gNmv2Diag.jitColdFc.load(std::memory_order_relaxed),
++               (unsigned long long)gNmv2Diag.blitB2t.load(std::memory_order_relaxed),
++               (unsigned long long)gNmv2Diag.blitT2t.load(std::memory_order_relaxed),
++               (unsigned long long)gNmv2Diag.blitShd.load(std::memory_order_relaxed));
++    }
+ }
+ 
+ // Log each distinct (code, message) error once per process, so a refusal is visible even when the
+@@ -15581,6 +15626,7 @@
+     // must never write the shared cache while another thread copies it.
+     uint32_t localDesc[16];
+     if (nm_a740_pack_texture_descriptor_ex(&p, _swizzle, _minLodClamp, localDesc) != NM_EMIT_OK) {
++        gNmv2Diag.packFail.fetch_add(1u, std::memory_order_relaxed);
+         return NO;
+     }
+     uint8_t expected = 0u;
+@@ -16088,7 +16134,8 @@
+     return (sEnv >= 0) ? (sEnv != 0 ? YES : NO) : ((chipId == NM_ADRENO750_CHIP_ID) ? YES : NO);
+ }
+ 
+-static inline BOOL nm_v2_multimip_ubwc_enabled(void) {
++static inline BOOL nm_v2_multimip_ubwc_enabled(uint32_t chipId) {
++    if (chipId == NM_ADRENO650_CHIP_ID) return NO;
+     static const BOOL sEnable = []() {
+         const char *e1 = getenv("NATIVE_METAL_DISABLE_MULTIMIP_UBWC");
+         const char *e2 = getenv("NATIVE_METAL_DISABLE_UBWC");
+@@ -16125,6 +16172,7 @@
+ }
+ 
+ static inline BOOL nm_v2_small_cs_tile63_enabled(uint32_t chipId) {
++    if (chipId == NM_ADRENO650_CHIP_ID) return NO;
+     static const int sEnv = []() -> int {
+         const char *e = getenv("NM_A750_SMALL_CS_TILE63");
+         if (e != nullptr && e[0] != '\0') return (strcmp(e, "0") != 0) ? 1 : 0;
+@@ -16231,7 +16279,7 @@
+         desc.width <= 512 && desc.height <= 512;
+     const BOOL isSmallHeapMipRt =
+         ((uint64_t)desc.width * (uint64_t)desc.height) < 32768ULL;
+-    if (nm_v2_multimip_ubwc_enabled() && !sDisableHeapUbwc && !isSmallHeapMipRt &&
++    if (nm_v2_multimip_ubwc_enabled(chipId) && !sDisableHeapUbwc && !isSmallHeapMipRt &&
+         (mips > 1 || slices > 1) &&
+         nm_v2_is_tiled63_color_tex_type(desc.textureType) &&
+         (desc.storageMode == MTLStorageModePrivate || desc.storageMode == MTLStorageModeMemoryless || sharedRtAllowed) &&
+@@ -16279,6 +16327,7 @@
+                                         uint16_t fmt,
+                                         uint16_t layout,
+                                         uint64_t bytes) {
++    nm_v2_diag_count_tex_layout(layout);
+     static const BOOL sLogTexLayout = []() {
+         const char *e = getenv("NATIVE_METAL_LOG_TEX_LAYOUT");
+         return (e && e[0] != '\0' && e[0] != '0') ? YES : NO;
+@@ -16321,7 +16370,7 @@
+         (slices > 1 && slices <= 2048 && nm_v2_depth_array_ubwc_enabled() &&
+          desc.textureType == MTLTextureType2DArray &&
+          (fmt == NM_FMT_DEPTH16_UNORM || fmt == NM_FMT_DEPTH32_FLOAT));
+-    if (!sDisableHeapDepthUbwc && !is3D && mips == 1 && (slices == 1 || allowMultiSliceDepthUbwc) &&
++    if (chipId != NM_ADRENO650_CHIP_ID && !sDisableHeapDepthUbwc && !is3D && mips == 1 && (slices == 1 || allowMultiSliceDepthUbwc) &&
+         sampleCount == 1 &&
+         desc.width >= NM_A740_UBWC_MIN_WIDTH && desc.height >= 16 &&
+         nm_v2_is_depth_ubwc_format(fmt) && (isPrivOrMem || isSharedAllowed)) {
+@@ -18517,6 +18566,7 @@
+                 ast = NM_AIR_OK;
+                 cacheHit = true;
+                 sAirCacheWritableHits.fetch_add(1u, std::memory_order_relaxed);
++                gNmv2Diag.jitHitDisk.fetch_add(1u, std::memory_order_relaxed);
+             }
+         }
+         if (!cacheHit && haveKey && seedPack) {
+@@ -18525,6 +18575,7 @@
+                 ast = NM_AIR_OK;
+                 cacheHit = true;
+                 sAirCachePackHits.fetch_add(1u, std::memory_order_relaxed);
++                gNmv2Diag.jitHitPack.fetch_add(1u, std::memory_order_relaxed);
+             }
+         }
+         if (!cacheHit && haveKey && sysCacheDir && (!cacheDir || strcmp(sysCacheDir, cacheDir) != 0)) {
+@@ -18532,6 +18583,7 @@
+                 ast = NM_AIR_OK;
+                 cacheHit = true;
+                 sAirCacheSysHits.fetch_add(1u, std::memory_order_relaxed);
++                gNmv2Diag.jitHitDisk.fetch_add(1u, std::memory_order_relaxed);
+             }
+         }
+         if (!cacheHit && haveKey && seedDir && (!cacheDir || strcmp(seedDir, cacheDir) != 0)) {
+@@ -18539,6 +18591,7 @@
+                 ast = NM_AIR_OK;
+                 cacheHit = true;
+                 sAirCacheSeedHits.fetch_add(1u, std::memory_order_relaxed);
++                gNmv2Diag.jitHitDisk.fetch_add(1u, std::memory_order_relaxed);
+                 static const bool sLogSeed = []() {
+                     const char *e = getenv("NATIVE_METAL_LOG_SEED_CACHE");
+                     return e && e[0] != '\0' && e[0] != '0';
+@@ -18554,6 +18607,7 @@
+         }
+         if (!cacheHit) {
+             sAirCacheColdMisses.fetch_add(1u, std::memory_order_relaxed);
++            gNmv2Diag.jitColdFc.fetch_add(1u, std::memory_order_relaxed);
+         }
+         {
+             const uint32_t q = sAirCacheTotalQueries.fetch_add(1u, std::memory_order_relaxed) + 1u;
+@@ -24129,6 +24183,9 @@
+                     uint64_t segLeaseId = 0ULL;
+                     BOOL segResHeld = NO;
+                     if (seg->_shadowSyncs.count > 0 || !seg->_directAccesses.empty()) {
++                        if (seg->_shadowSyncs.count > 0) {
++                            gNmv2Diag.blitShd.fetch_add((uint64_t)seg->_shadowSyncs.count, std::memory_order_relaxed);
++                        }
+                         BOOL faulted = NO;
+                         if (![st _acquireShadowReservationsForEntries:seg->_shadowSyncs
+                                                        directAccesses:seg->_directAccesses
+@@ -24306,6 +24363,9 @@
+                     uint64_t cpuLeaseId = 0ULL;
+                     BOOL cpuResHeld = NO;
+                     if (seg->_shadowSyncs.count > 0 || !cpuDirect.empty()) {
++                        if (seg->_shadowSyncs.count > 0) {
++                            gNmv2Diag.blitShd.fetch_add((uint64_t)seg->_shadowSyncs.count, std::memory_order_relaxed);
++                        }
+                         BOOL faulted = NO;
+                         if (![st _acquireShadowReservationsForEntries:seg->_shadowSyncs
+                                                        directAccesses:cpuDirect
+@@ -25351,6 +25411,7 @@
+ }
+ - (void)commit {
+     if (_queue) {
++        nm_v2_diag_on_commit();
+         static dispatch_once_t inlineCommitOnce;
+         static BOOL inlineCommitEnabled = YES;
+         dispatch_once(&inlineCommitOnce, ^{
+@@ -28071,6 +28132,7 @@
+         if (![_cmdBuf _recordCommandAccesses:acc allowSplit:YES outDidSplit:nullptr]) return;
+         [_cmdBuf->_retainedObjects addObject:s];
+         [_cmdBuf->_retainedObjects addObject:d];
++        gNmv2Diag.blitT2t.fetch_add(1u, std::memory_order_relaxed);
+         const int32_t crc = nm_v2_batch_blit_copy_texture(
+             _cmdBuf->_batch, s->_res.token_id, s->_res.token_generation,
+             s->_res.token_kind, s->_res.token_flags,
+@@ -29055,6 +29117,7 @@
+                                 (unsigned long)d->_desc.textureType, (unsigned long)d->_baseMipLevel,
+                                 (int)d->_hasMipLayout, (unsigned)d->_layerSizeBytes);
+             }
++            gNmv2Diag.blitB2t.fetch_add(1u, std::memory_order_relaxed);
+             const int32_t rc = nm_v2_batch_blit_copy_buffer_to_texture(
+                 _cmdBuf->_batch,
+                 s->_res.token_id, s->_res.token_generation, s->_res.token_kind, s->_res.token_flags,
+@@ -36983,6 +37046,7 @@
+     }
+     const uint32_t chipId = nm_v2_state_chip_id(st);
+     const BOOL isA750 = (chipId == NM_ADRENO750_CHIP_ID);
++    const BOOL isA650 = (chipId == NM_ADRENO650_CHIP_ID);
+     const NSUInteger sampleCount = nm_v2_effective_sample_count(reqSampleCount, chipId);
+ 
+     // Phase 3 Layer 3: Automatically enable Adreno 740 UBWC 4.0 lossless bandwidth compression
+@@ -37132,7 +37196,7 @@
+     // noise volumes) use Adreno 750 UBWC 4.0 (Mesa fd6_layout.c:140-144) instead of uncompressed
+     // TILE6_3, cutting TPL1 DRAM read bandwidth in raymarching compute passes!
+     const BOOL is3dUbwc =
+-        (!sDisable3dUbwc && is3D && !isDepthStencil && sampleCount == 1 && mips == 1 &&
++        (!isA650 && !sDisable3dUbwc && is3D && !isDepthStencil && sampleCount == 1 && mips == 1 &&
+          layers > 1 && layers <= 2048 &&
+          desc.width >= NM_A740_UBWC_MIN_WIDTH && desc.height >= 16 &&
+          nm_v2_is_bc_format(fmt) == 0u &&
+@@ -37141,7 +37205,7 @@
+                          MTLTextureUsagePixelFormatView)) == 0));
+     NmA740Ubwc4Layout ubwc{};
+     const BOOL ubwcEligible =
+-        !sDisableUbwc &&
++        !isA650 && !sDisableUbwc &&
+         (is2dOrMsaa || isDepthArrayUbwc || is3dUbwc) &&
+         mips == 1 && (layers == 1 || isDepthArrayUbwc || is3dUbwc) &&
+         desc.width >= NM_A740_UBWC_MIN_WIDTH &&
+@@ -37385,7 +37449,7 @@
+             nm_v2_small_cs_tile63_enabled(chipId) &&
+             desc.width <= 512 && desc.height <= 512;
+         NmA740Ubwc4MipLayout ubwcMip{};
+-        if (nm_v2_multimip_ubwc_enabled() && !sDisableUbwc &&
++        if (!isA650 && nm_v2_multimip_ubwc_enabled(chipId) && !sDisableUbwc &&
+             isRtOrStorage && !isSmallCsOnlyMip && (isPrivOrMem || isSharedRtUbwc) &&
+             nm_v2_is_tiled63_color_tex_type(desc.textureType) &&
+             desc.width >= NM_A740_UBWC_MIN_WIDTH && desc.height >= 16 &&
+@@ -37437,6 +37501,7 @@
+                     tex->_layout = NM_LAYOUT_UBWC_4;
+                     tex->_hwSampleCount = (uint32_t)sampleCount;
+                     nm_v2_init_swizzle_from_channels(desc.swizzle, tex->_swizzle);
++                    nm_v2_log_tex_layout("st_ubwc_mip", desc, fmt, NM_LAYOUT_UBWC_4, ubwcMip.base.total_bo_bytes);
+                     return tex;
+                 }
+                 nm_v2_resource_destroy(st->_dev, info.token_id, info.token_generation,
+@@ -38111,6 +38176,7 @@
+         uint32_t dbgPairedId = 0u, dbgNewCompId = 0u;
+         BOOL dbgProdElig = NO, dbgFitsInPlace = NO;
+         if (geomUbwcScanoutEligible &&
++            nm_v2_state_chip_id(st) != NM_ADRENO650_CHIP_ID &&
+             nm_a740_compute_ubwc4_layout((uint32_t)desc.width, (uint32_t)desc.height,
+                                          fmt, 1u, 1u, 1u, &ubwcScanoutLayout) == NM_EMIT_OK &&
+             ubwcScanoutLayout.pixel_pitch == (uint32_t)bpr &&
+--- a/cpp/pm4-a650/src/ib_writer.cpp
++++ b/cpp/pm4-a650/src/ib_writer.cpp
+@@ -2114,7 +2114,7 @@
+         const uint32_t w0 = static_cast<uint32_t>(ev0.value);
+         return emit_pkt7(CP_EVENT_WRITE7, &w0, 1);
+     };
+-    if (is_a750() && has_dirty_uche()) {
++    if ((is_a750() || is_a6xx()) && has_dirty_uche()) {
+         NmEmitStatus st = emit_ev(CACHE_CLEAN);
+         if (st != NM_EMIT_OK) return st;
+         st = emit_pkt7(CP_WAIT_MEM_WRITES, nullptr, 0);
+--- a/cpp/pm4-a650/src/emitter.cpp
++++ b/cpp/pm4-a650/src/emitter.cpp
+@@ -1032,10 +1032,18 @@
+                       uint32_t bpp,
+                       bool disable_unaligned_a2d,
+                       uint64_t unaligned_min_bytes,
+-                      B2tA2dPlan &out) {
++                      B2tA2dPlan &out,
++                      bool prefer_cp_linear = false) {
+     out = B2tA2dPlan{};
+     const uint64_t row_bytes = static_cast<uint64_t>(cp.copy_width) * static_cast<uint64_t>(bpp);
+     const uint64_t total_bytes = row_bytes * static_cast<uint64_t>(cp.copy_height);
++    const uint64_t x_off_bytes_cp = static_cast<uint64_t>(cp.origin_x) * static_cast<uint64_t>(bpp);
++    if (prefer_cp_linear && cp.tex_layout == NM_LAYOUT_LINEAR &&
++        (((cp.buf_va | cp.tex_va | x_off_bytes_cp | row_bytes |
++           static_cast<uint64_t>(cp.buf_bytes_per_row) |
++           static_cast<uint64_t>(cp.tex_bytes_per_row)) & 3ULL) == 0ULL)) {
++        return false;
++    }
+     const bool a2d_aligned =
+         ((cp.buf_va & 0x3FULL) == 0ULL) &&
+         ((cp.tex_va & 0x3FULL) == 0ULL) &&
+@@ -3494,9 +3502,11 @@
+         const uint32_t bpp = pixel_format_bpp(cp.pixel_format);
+         if (hw_fmt == FMT6_NONE || bpp == 0u) return false;
+         B2tA2dPlan plan{};
+-        const bool disable_unaligned_b2t = sDisableB2tUnalignedA2d || ((limits.chip_id >> 24) == 0x06u);
++        const bool is_a6xx_chip = ((limits.chip_id >> 24) == 0x06u);
++        const bool disable_unaligned_b2t = sDisableB2tUnalignedA2d || is_a6xx_chip;
+         return plan_b2t_t2b_a2d(c.opcode == NM_CMD_BLIT_COPY_BUFFER_TO_TEXTURE, cp, hw_fmt, sw, ifmt, bpp,
+-                                disable_unaligned_b2t, sB2tUnalignedA2dMinBytes, plan);
++                                disable_unaligned_b2t, sB2tUnalignedA2dMinBytes, plan,
++                                is_a6xx_chip && !sDisableCpMemcpy);
+     };
+     auto is_cp_memcpy_blit_rec = [&](const NmCommandRecord &c) -> bool {
+         if (sDisableCpMemcpy) return false;
+@@ -3542,7 +3552,38 @@
+             const bool contig = (eff_ch == 1u) || (cp.buf_bytes_per_row == rb && cp.tex_bytes_per_row == rb);
+             const uint64_t cdw = (rb * static_cast<uint64_t>(eff_ch)) / 4ULL;
+             const uint64_t rdw = rb / 4ULL;
+-            return (contig && cdw >= 8ULL) || (!contig && rdw >= 8ULL);
++            const uint64_t min_dw = ((limits.chip_id >> 24) == 0x06u) ? 1ULL : 8ULL;
++            return (contig && cdw >= min_dw) || (!contig && rdw >= min_dw);
++        }
++        if (c.opcode == NM_CMD_BLIT_COPY_TEXTURE && ((limits.chip_id >> 24) == 0x06u)) {
++            const uint64_t s_va = c.inline_args[0];
++            const uint64_t d_va = c.inline_args[1];
++            uint32_t w = static_cast<uint32_t>(c.inline_args[2] & 0xFFFFFFFFu);
++            uint32_t h = static_cast<uint32_t>(c.inline_args[2] >> 32);
++            const uint32_t s_stride = static_cast<uint32_t>(c.inline_args[3] & 0xFFFFFFFFu);
++            const uint32_t d_stride = static_cast<uint32_t>(c.inline_args[3] >> 32);
++            uint16_t s_fmt = static_cast<uint16_t>(c.inline_args[4] & 0xFFFFu);
++            uint16_t d_fmt = static_cast<uint16_t>((c.inline_args[4] >> 16) & 0xFFFFu);
++            const uint16_t s_lay = static_cast<uint16_t>((c.inline_args[4] >> 32) & 0xFFFFu);
++            const uint16_t d_lay = static_cast<uint16_t>((c.inline_args[4] >> 48) & 0xFFFFu);
++            if (s_lay != NM_LAYOUT_LINEAR || d_lay != NM_LAYOUT_LINEAR || s_fmt != d_fmt ||
++                s_va == 0ULL || d_va == 0ULL || (s_va & 0x3Fu) != 0u || (d_va & 0x3Fu) != 0u ||
++                w == 0u || h == 0u || s_stride == 0u || d_stride == 0u ||
++                (s_stride & 0x3Fu) != 0u || (d_stride & 0x3Fu) != 0u) return false;
++            uint32_t bc_bw = 1u, bc_bh = 1u;
++            const uint16_t bc_alias = bc_raw_copy_alias_format(s_fmt, bc_bw, bc_bh);
++            if (bc_alias != NM_FMT_NONE) {
++                s_fmt = bc_alias;
++                w = (w + bc_bw - 1u) / bc_bw;
++                h = (h + bc_bh - 1u) / bc_bh;
++            }
++            const uint32_t bpp = pixel_format_bpp(s_fmt);
++            if (bpp == 0u) return false;
++            const uint64_t rb = static_cast<uint64_t>(w) * static_cast<uint64_t>(bpp);
++            if (rb < 4ULL || (rb & 3ULL) != 0ULL || rb > s_stride || rb > d_stride) return false;
++            const uint64_t s_span = (h > 1u) ? (static_cast<uint64_t>(h - 1u) * s_stride + rb) : rb;
++            const uint64_t d_span = (h > 1u) ? (static_cast<uint64_t>(h - 1u) * d_stride + rb) : rb;
++            return (d_va >= s_va + s_span) || (s_va >= d_va + d_span);
+         }
+         return false;
+     };
+@@ -9227,7 +9268,7 @@
+                     }
+                     // Wait for CP writes to land and invalidate UCHE once at the end of a CP_MEMCPY run.
+                     if (!next_is_cp_copy) {
+-                        st = writer.ensure_budget(10, 0, 0, NM_IB_SEG_CONTAINS_BLIT);
++                        st = writer.ensure_budget(12, 0, 0, NM_IB_SEG_CONTAINS_BLIT);
+                         if (st != NM_EMIT_OK) return st;
+                         if (sDisableBlitCoalesce) {
+                             st = writer.emit_pkt7(CP_WAIT_MEM_WRITES, nullptr, 0);
+@@ -9238,6 +9279,10 @@
+                             if (st != NM_EMIT_OK) return st;
+                         } else {
+                             st = writer.emit_a740_cp_blit_post_sync();
++                            if (st != NM_EMIT_OK) return st;
++                        }
++                        if (writer.is_a6xx()) {
++                            st = writer.emit_pkt7(CP_WAIT_FOR_ME, nullptr, 0);
+                             if (st != NM_EMIT_OK) return st;
+                         }
+                     }
+@@ -9497,10 +9542,11 @@
+ 
+                 const bool b2t = (cmd.opcode == NM_CMD_BLIT_COPY_BUFFER_TO_TEXTURE);
+                 B2tA2dPlan b2t_plan{};
+-                const bool disable_unaligned_b2t = sDisableB2tUnalignedA2d || ((limits.chip_id >> 24) == 0x06u);
++                const bool disable_unaligned_b2t = sDisableB2tUnalignedA2d || writer.is_a6xx();
+                 const bool use_a2d = plan_b2t_t2b_a2d(
+                     b2t, cp, hw_fmt, fmt_swap, fmt_ifmt, bpp,
+-                    disable_unaligned_b2t, sB2tUnalignedA2dMinBytes, b2t_plan);
++                    disable_unaligned_b2t, sB2tUnalignedA2dMinBytes, b2t_plan,
++                    writer.is_a6xx() && !sDisableCpMemcpy);
+                 static const bool log_b2t_stats = []() {
+                     const char *v = getenv("NATIVE_METAL_LOG_BLIT_STATS");
+                     return v && v[0] && v[0] != '0';
+@@ -9570,32 +9616,62 @@
+                     const uint64_t contiguous_dwords =
+                         (row_bytes * static_cast<uint64_t>(cp.copy_height)) / 4ULL;
+                     const uint64_t row_dwords = row_bytes / 4ULL;
++                    const uint64_t min_cp_dwords = writer.is_a6xx() ? 1ULL : 8ULL;
+                     const bool use_b2t_cp_memcpy =
+                         !disable_b2t_cp_memcpy && b2t_non_overlapping &&
+-                        ((b2t_contiguous && contiguous_dwords >= 8ULL) ||
+-                         (!b2t_contiguous && row_dwords >= 8ULL));
++                        ((b2t_contiguous && contiguous_dwords >= min_cp_dwords) ||
++                         (!b2t_contiguous && row_dwords >= min_cp_dwords));
+ 
+                     if (use_b2t_cp_memcpy) {
+-                        // Adreno 7xx CP_MEMCPY (0x75): 4B-aligned bulk DMA copy (6 dwords per up-to-256KiB chunk).
+-                        // Coalesce WFI + UCHE invalidate across consecutive CopyBuf/B2T/T2B CP_MEMCPY runs.
++                        // Adreno 6xx/7xx CP_MEMCPY (0x75): 4B-aligned bulk DMA copy (6 dwords per up-to-256KiB chunk).
++                        // Coalesce WFI + UCHE invalidate across consecutive CopyBuf/B2T/T2B/T2T CP_MEMCPY runs.
+                         const bool prev_is_cp = prev_in_cp_memcpy_run(ci);
+                         const bool next_is_cp = next_in_cp_memcpy_run(ci);
+                         bool attached_once = false;
+                         if (!prev_is_cp) {
+-                            st = writer.ensure_budget(4, n_bos + 2, n_relocs, NM_IB_SEG_CONTAINS_BLIT);
++                            st = writer.ensure_budget(writer.is_a6xx() ? 24u : 16u, n_bos + 2, n_relocs, NM_IB_SEG_CONTAINS_BLIT);
+                             if (st != NM_EMIT_OK) return st;
+                             st = attach_cmd_refs();
+                             if (st != NM_EMIT_OK) return st;
+                             attached_once = true;
+-                            if (sDisableBlitCoalesce) {
++                            if (writer.is_a6xx()) {
++                                // Flush & invalidate dirty CCU Color and dirty UCHE before CP DMA reads/writes DRAM.
++                                st = writer.emit_a740_sysmem_pre_color_clear_sync();
++                                if (st != NM_EMIT_OK) return st;
++                                if (writer.has_dirty_uche()) {
++                                    st = writer.emit_a740_safe_uche_invalidate();
++                                    if (st != NM_EMIT_OK) return st;
++                                    st = writer.emit_pkt7(CP_WAIT_FOR_IDLE, nullptr, 0);
++                                    if (st != NM_EMIT_OK) return st;
++                                }
++                                st = writer.emit_pkt7(CP_WAIT_MEM_WRITES, nullptr, 0);
++                                if (st != NM_EMIT_OK) return st;
++                                st = writer.emit_pkt7(CP_WAIT_FOR_ME, nullptr, 0);
++                                if (st != NM_EMIT_OK) return st;
++                            } else if (sDisableBlitCoalesce) {
+                                 st = writer.emit_pkt7(CP_WAIT_FOR_IDLE, nullptr, 0);
+                                 if (st != NM_EMIT_OK) return st;
+                                 st = writer.emit_pkt7(CP_WAIT_MEM_WRITES, nullptr, 0);
+                                 if (st != NM_EMIT_OK) return st;
+                             } else {
+                                 st = writer.emit_a740_cp_blit_pre_sync();
++                                if (st != NM_EMIT_OK) return st;
++                            }
++                        } else if (writer.is_a6xx()) {
++                            st = writer.ensure_budget(24, 0, 0, NM_IB_SEG_CONTAINS_BLIT);
++                            if (st != NM_EMIT_OK) return st;
++                            st = writer.emit_a740_sysmem_pre_color_clear_sync();
++                            if (st != NM_EMIT_OK) return st;
++                            if (writer.has_dirty_uche()) {
++                                st = writer.emit_a740_safe_uche_invalidate();
+                                 if (st != NM_EMIT_OK) return st;
++                                st = writer.emit_pkt7(CP_WAIT_FOR_IDLE, nullptr, 0);
++                                if (st != NM_EMIT_OK) return st;
+                             }
++                            st = writer.emit_pkt7(CP_WAIT_MEM_WRITES, nullptr, 0);
++                            if (st != NM_EMIT_OK) return st;
++                            st = writer.emit_pkt7(CP_WAIT_FOR_ME, nullptr, 0);
++                            if (st != NM_EMIT_OK) return st;
+                         }
+ 
+                         auto emit_cp_memcpy_span = [&](uint64_t s_va, uint64_t d_va, uint64_t total_dw) -> NmEmitStatus {
+@@ -9644,7 +9720,7 @@
+                         }
+ 
+                         if (!next_is_cp) {
+-                            st = writer.ensure_budget(10, 0, 0, NM_IB_SEG_CONTAINS_BLIT);
++                            st = writer.ensure_budget(12, 0, 0, NM_IB_SEG_CONTAINS_BLIT);
+                             if (st != NM_EMIT_OK) return st;
+                             if (sDisableBlitCoalesce) {
+                                 st = writer.emit_pkt7(CP_WAIT_MEM_WRITES, nullptr, 0);
+@@ -9657,47 +9733,113 @@
+                                 st = writer.emit_a740_cp_blit_post_sync();
+                                 if (st != NM_EMIT_OK) return st;
+                             }
++                            if (writer.is_a6xx()) {
++                                st = writer.emit_pkt7(CP_WAIT_FOR_ME, nullptr, 0);
++                                if (st != NM_EMIT_OK) return st;
++                            }
+                         }
+                         break;
+                     }
+ 
++                    const uint64_t m2m_src_base = b2t ? cp.buf_va : tex_base_va;
++                    const uint64_t m2m_dst_base = b2t ? tex_base_va : cp.buf_va;
++                    const uint32_t m2m_src_bpr = b2t ? cp.buf_bytes_per_row : cp.tex_bytes_per_row;
++                    const uint32_t m2m_dst_bpr = b2t ? cp.tex_bytes_per_row : cp.buf_bytes_per_row;
++                    if (m2m_src_base == m2m_dst_base &&
++                        (cp.copy_height <= 1u || m2m_src_bpr == m2m_dst_bpr)) {
++                        break;
++                    }
++                    const bool copy_backward = !b2t_non_overlapping && (m2m_dst_base > m2m_src_base);
+                     bool attached_once = false;
+-                    for (uint32_t y = 0; y < cp.copy_height; ++y) {
++                    if (writer.is_a6xx()) {
++                        st = writer.ensure_budget(24, n_bos + 2, n_relocs, NM_IB_SEG_CONTAINS_BLIT);
++                        if (st != NM_EMIT_OK) return st;
++                        st = attach_cmd_refs();
++                        if (st != NM_EMIT_OK) return st;
++                        attached_once = true;
++                        st = writer.emit_a740_sysmem_pre_color_clear_sync();
++                        if (st != NM_EMIT_OK) return st;
++                        if (writer.has_dirty_uche()) {
++                            st = writer.emit_a740_safe_uche_invalidate();
++                            if (st != NM_EMIT_OK) return st;
++                            st = writer.emit_pkt7(CP_WAIT_FOR_IDLE, nullptr, 0);
++                            if (st != NM_EMIT_OK) return st;
++                        }
++                        st = writer.emit_pkt7(CP_WAIT_MEM_WRITES, nullptr, 0);
++                        if (st != NM_EMIT_OK) return st;
++                        st = writer.emit_pkt7(CP_WAIT_FOR_ME, nullptr, 0);
++                        if (st != NM_EMIT_OK) return st;
++                    }
++                    bool first_m2m = true;
++                    auto emit_m2m_elem = [&](uint64_t csrc, uint64_t cdst, bool use_64) -> NmEmitStatus {
++                        const uint32_t seg_before = writer.segment_count();
++                        NmEmitStatus s = writer.ensure_budget(6, n_bos + 2, n_relocs, NM_IB_SEG_CONTAINS_BLIT);
++                        if (s != NM_EMIT_OK) return s;
++                        if (!attached_once || writer.segment_count() != seg_before) {
++                            s = attach_cmd_refs();
++                            if (s != NM_EMIT_OK) return s;
++                            attached_once = true;
++                        }
++                        const auto m2m0 = CP_MEM_TO_MEM_0(
++                            ._double = use_64,
++                            .wait_for_mem_writes = (first_m2m || copy_backward));
++                        first_m2m = false;
++                        const uint32_t pkt[5] = {
++                            static_cast<uint32_t>(m2m0.value),
++                            static_cast<uint32_t>(cdst & 0xFFFFFFFFu),
++                            static_cast<uint32_t>((cdst >> 32u) & 0xFFFFFFFFu),
++                            static_cast<uint32_t>(csrc & 0xFFFFFFFFu),
++                            static_cast<uint32_t>((csrc >> 32u) & 0xFFFFFFFFu),
++                        };
++                        return writer.emit_pkt7(CP_MEM_TO_MEM, pkt, 5);
++                    };
++                    for (uint32_t yi = 0; yi < cp.copy_height; ++yi) {
++                        const uint32_t y = copy_backward ? (cp.copy_height - 1u - yi) : yi;
+                         const uint64_t row_buf = cp.buf_va + static_cast<uint64_t>(y) * cp.buf_bytes_per_row;
+                         const uint64_t row_tex = cp.tex_va +
+                             static_cast<uint64_t>(cp.origin_y + y) * cp.tex_bytes_per_row + x_off_bytes;
+                         const uint64_t src_row = b2t ? row_buf : row_tex;
+                         const uint64_t dst_row = b2t ? row_tex : row_buf;
+-                        uint64_t off = 0u;
+-                        while (off < row_bytes) {
+-                            const bool use_64 = (((src_row + off) & 7ULL) == 0ULL) &&
+-                                                (((dst_row + off) & 7ULL) == 0ULL) &&
+-                                                (row_bytes - off >= 8ULL);
+-                            const uint64_t step = use_64 ? 8ULL : 4ULL;
+-                            const uint32_t seg_before = writer.segment_count();
+-                            st = writer.ensure_budget(6, n_bos + 2, n_relocs, NM_IB_SEG_CONTAINS_BLIT);
+-                            if (st != NM_EMIT_OK) return st;
+-                            if (!attached_once || writer.segment_count() != seg_before) {
+-                                st = attach_cmd_refs();
+-                                if (st != NM_EMIT_OK) return st;
+-                                attached_once = true;
++                        if (copy_backward) {
++                            uint64_t rem = row_bytes;
++                            while (rem > 0ULL) {
++                                const bool use_64 = (rem >= 8ULL) &&
++                                                    (((src_row + rem - 8ULL) & 7ULL) == 0ULL) &&
++                                                    (((dst_row + rem - 8ULL) & 7ULL) == 0ULL);
++                                const uint64_t step = use_64 ? 8ULL : 4ULL;
++                                rem -= step;
++                                st = emit_m2m_elem(src_row + rem, dst_row + rem, use_64);
++                                if (st != NM_EMIT_OK) return st;
+                             }
+-                            const auto m2m0 = CP_MEM_TO_MEM_0(
+-                                ._double = use_64,
+-                                .wait_for_mem_writes = (y == 0 && off == 0));
+-                            const uint64_t cdst = dst_row + off;
+-                            const uint64_t csrc = src_row + off;
+-                            const uint32_t pkt[5] = {
+-                                static_cast<uint32_t>(m2m0.value),
+-                                static_cast<uint32_t>(cdst & 0xFFFFFFFFu),
+-                                static_cast<uint32_t>((cdst >> 32u) & 0xFFFFFFFFu),
+-                                static_cast<uint32_t>(csrc & 0xFFFFFFFFu),
+-                                static_cast<uint32_t>((csrc >> 32u) & 0xFFFFFFFFu),
+-                            };
+-                            st = writer.emit_pkt7(CP_MEM_TO_MEM, pkt, 5);
++                        } else {
++                            uint64_t off = 0u;
++                            while (off < row_bytes) {
++                                const bool use_64 = (((src_row + off) & 7ULL) == 0ULL) &&
++                                                    (((dst_row + off) & 7ULL) == 0ULL) &&
++                                                    (row_bytes - off >= 8ULL);
++                                const uint64_t step = use_64 ? 8ULL : 4ULL;
++                                st = emit_m2m_elem(src_row + off, dst_row + off, use_64);
++                                if (st != NM_EMIT_OK) return st;
++                                off += step;
++                            }
++                        }
++                    }
++                    if (writer.is_a6xx()) {
++                        st = writer.ensure_budget(16, 0, 0, NM_IB_SEG_CONTAINS_BLIT);
++                        if (st != NM_EMIT_OK) return st;
++                        if (sDisableBlitCoalesce) {
++                            st = writer.emit_pkt7(CP_WAIT_MEM_WRITES, nullptr, 0);
+                             if (st != NM_EMIT_OK) return st;
+-                            off += step;
++                            st = writer.emit_a740_safe_uche_invalidate();
++                            if (st != NM_EMIT_OK) return st;
++                            st = writer.emit_pkt7(CP_WAIT_FOR_IDLE, nullptr, 0);
++                            if (st != NM_EMIT_OK) return st;
++                        } else {
++                            st = writer.emit_a740_cp_blit_post_sync();
++                            if (st != NM_EMIT_OK) return st;
+                         }
++                        st = writer.emit_pkt7(CP_WAIT_FOR_ME, nullptr, 0);
++                        if (st != NM_EMIT_OK) return st;
+                     }
+                     break;
+                 }
+@@ -9956,6 +10098,128 @@
+                         return NM_EMIT_ERR_INVALID_ARGUMENT;
+                     }
+                 }
++
++                // Patch 0011 P2: A650 linear same-format 1x T2T via CP_MEMCPY (avoids A7XX TPL1_A2D_BLT_CNTL / A2D BLIT_OP_SCALE).
++                if (writer.is_a6xx() && !sDisableCpMemcpy &&
++                    src_layout == NM_LAYOUT_LINEAR && dst_layout == NM_LAYOUT_LINEAR &&
++                    src_fmt == dst_fmt) {
++                    const uint32_t t2t_bpp = pixel_format_bpp(src_fmt);
++                    const uint64_t row_bytes = static_cast<uint64_t>(width) * static_cast<uint64_t>(t2t_bpp);
++                    if (t2t_bpp > 0u && row_bytes >= 4ULL && (row_bytes & 3ULL) == 0ULL &&
++                        row_bytes <= src_stride && row_bytes <= dst_stride) {
++                        if (src_va == dst_va && src_stride == dst_stride) {
++                            break;
++                        }
++                        const uint64_t src_span =
++                            (height > 1u) ? (static_cast<uint64_t>(height - 1u) * src_stride + row_bytes) : row_bytes;
++                        const uint64_t dst_span =
++                            (height > 1u) ? (static_cast<uint64_t>(height - 1u) * dst_stride + row_bytes) : row_bytes;
++                        const bool t2t_non_overlapping =
++                            (dst_va >= src_va + src_span) || (src_va >= dst_va + dst_span);
++                        if (t2t_non_overlapping) {
++                            const bool prev_is_cp = prev_in_cp_memcpy_run(ci);
++                            const bool next_is_cp = next_in_cp_memcpy_run(ci);
++                            bool attached_once = false;
++                            if (!prev_is_cp) {
++                                st = writer.ensure_budget(24, n_bos + 2, n_relocs, NM_IB_SEG_CONTAINS_BLIT);
++                                if (st != NM_EMIT_OK) return st;
++                                st = attach_cmd_refs();
++                                if (st != NM_EMIT_OK) return st;
++                                attached_once = true;
++                                st = writer.emit_a740_sysmem_pre_color_clear_sync();
++                                if (st != NM_EMIT_OK) return st;
++                                if (writer.has_dirty_uche()) {
++                                    st = writer.emit_a740_safe_uche_invalidate();
++                                    if (st != NM_EMIT_OK) return st;
++                                    st = writer.emit_pkt7(CP_WAIT_FOR_IDLE, nullptr, 0);
++                                    if (st != NM_EMIT_OK) return st;
++                                }
++                                st = writer.emit_pkt7(CP_WAIT_MEM_WRITES, nullptr, 0);
++                                if (st != NM_EMIT_OK) return st;
++                                st = writer.emit_pkt7(CP_WAIT_FOR_ME, nullptr, 0);
++                                if (st != NM_EMIT_OK) return st;
++                            } else {
++                                st = writer.ensure_budget(24, 0, 0, NM_IB_SEG_CONTAINS_BLIT);
++                                if (st != NM_EMIT_OK) return st;
++                                st = writer.emit_a740_sysmem_pre_color_clear_sync();
++                                if (st != NM_EMIT_OK) return st;
++                                if (writer.has_dirty_uche()) {
++                                    st = writer.emit_a740_safe_uche_invalidate();
++                                    if (st != NM_EMIT_OK) return st;
++                                    st = writer.emit_pkt7(CP_WAIT_FOR_IDLE, nullptr, 0);
++                                    if (st != NM_EMIT_OK) return st;
++                                }
++                                st = writer.emit_pkt7(CP_WAIT_MEM_WRITES, nullptr, 0);
++                                if (st != NM_EMIT_OK) return st;
++                                st = writer.emit_pkt7(CP_WAIT_FOR_ME, nullptr, 0);
++                                if (st != NM_EMIT_OK) return st;
++                            }
++
++                            auto emit_t2t_cp_memcpy_span = [&](uint64_t s_va, uint64_t d_va, uint64_t total_dw) -> NmEmitStatus {
++                                uint64_t copied_dw = 0ULL;
++                                while (copied_dw < total_dw) {
++                                    const uint32_t chunk_dw = static_cast<uint32_t>(
++                                        std::min<uint64_t>(total_dw - copied_dw, 0x10000ULL));
++                                    const uint32_t seg_before = writer.segment_count();
++                                    NmEmitStatus s = writer.ensure_budget(12, n_bos + 2, n_relocs, NM_IB_SEG_CONTAINS_BLIT);
++                                    if (s != NM_EMIT_OK) return s;
++                                    if (!attached_once || writer.segment_count() != seg_before) {
++                                        s = attach_cmd_refs();
++                                        if (s != NM_EMIT_OK) return s;
++                                        attached_once = true;
++                                    }
++                                    const uint64_t cur_s = s_va + copied_dw * 4ULL;
++                                    const uint64_t cur_d = d_va + copied_dw * 4ULL;
++                                    const uint32_t pkt[5] = {
++                                        chunk_dw,
++                                        static_cast<uint32_t>(cur_s & 0xFFFFFFFFu),
++                                        static_cast<uint32_t>((cur_s >> 32u) & 0xFFFFFFFFu),
++                                        static_cast<uint32_t>(cur_d & 0xFFFFFFFFu),
++                                        static_cast<uint32_t>((cur_d >> 32u) & 0xFFFFFFFFu),
++                                    };
++                                    s = writer.emit_pkt7(CP_MEMCPY, pkt, 5);
++                                    if (s != NM_EMIT_OK) return s;
++                                    copied_dw += chunk_dw;
++                                }
++                                return NM_EMIT_OK;
++                            };
++
++                            const bool t2t_contiguous =
++                                (height == 1u) || (src_stride == row_bytes && dst_stride == row_bytes);
++                            if (t2t_contiguous) {
++                                st = emit_t2t_cp_memcpy_span(src_va, dst_va, (row_bytes * static_cast<uint64_t>(height)) / 4ULL);
++                                if (st != NM_EMIT_OK) return st;
++                            } else {
++                                const uint64_t row_dw = row_bytes / 4ULL;
++                                for (uint32_t y = 0; y < height; ++y) {
++                                    const uint64_t s_row = src_va + static_cast<uint64_t>(y) * src_stride;
++                                    const uint64_t d_row = dst_va + static_cast<uint64_t>(y) * dst_stride;
++                                    st = emit_t2t_cp_memcpy_span(s_row, d_row, row_dw);
++                                    if (st != NM_EMIT_OK) return st;
++                                }
++                            }
++
++                            if (!next_is_cp) {
++                                st = writer.ensure_budget(12, 0, 0, NM_IB_SEG_CONTAINS_BLIT);
++                                if (st != NM_EMIT_OK) return st;
++                                if (sDisableBlitCoalesce) {
++                                    st = writer.emit_pkt7(CP_WAIT_MEM_WRITES, nullptr, 0);
++                                    if (st != NM_EMIT_OK) return st;
++                                    st = writer.emit_a740_safe_uche_invalidate();
++                                    if (st != NM_EMIT_OK) return st;
++                                    st = writer.emit_pkt7(CP_WAIT_FOR_IDLE, nullptr, 0);
++                                    if (st != NM_EMIT_OK) return st;
++                                } else {
++                                    st = writer.emit_a740_cp_blit_post_sync();
++                                    if (st != NM_EMIT_OK) return st;
++                                }
++                                st = writer.emit_pkt7(CP_WAIT_FOR_ME, nullptr, 0);
++                                if (st != NM_EMIT_OK) return st;
++                            }
++                            break;
++                        }
++                    }
++                }
+                 enum a3xx_color_swap src_swap{}, dst_swap{};
+                 enum a6xx_2d_ifmt src_ifmt{}, dst_ifmt{};
+                 bool src_srgb = false, dst_srgb = false;
+--- a/cpp/pm4-a650/tests/pm4_a650_test.cpp
++++ b/cpp/pm4-a650/tests/pm4_a650_test.cpp
+@@ -45,6 +45,9 @@
+     uint32_t forbidden_uav_base_writes = 0; // 0xab1a (SP_GFX_UAV_BASE) or 0xa9f2 (SP_CS_UAV_BASE)
+     uint32_t a2d_blit_count = 0;
+     uint32_t cp_mem_to_mem_count = 0;
++    uint32_t wait_for_me_count = 0;
++    uint64_t first_m2m_dst_va = 0;
++    uint64_t last_m2m_dst_va = 0;
+ };
+ 
+ static StreamAudit audit_a650_pm4(const uint32_t *words, uint32_t count) {
+@@ -105,6 +108,13 @@
+             }
+             if (op == CP_BLIT) ++a.a2d_blit_count;
+             if (op == CP_MEM_TO_MEM || op == CP_MEMCPY) ++a.cp_mem_to_mem_count;
++            if (op == CP_MEM_TO_MEM && cnt >= 5u) {
++                const uint64_t dva = static_cast<uint64_t>(words[i + 2u]) |
++                                     (static_cast<uint64_t>(words[i + 3u]) << 32u);
++                if (a.first_m2m_dst_va == 0ULL) a.first_m2m_dst_va = dva;
++                a.last_m2m_dst_va = dva;
++            }
++            if (op == CP_WAIT_FOR_ME) ++a.wait_for_me_count;
+             if (op == CP_LOAD_STATE6_GEOM && cnt >= 3u) {
+                 const uint32_t w0 = words[i + 1u];
+                 const uint32_t stype = (w0 & CP_LOAD_STATE6_0_STATE_TYPE__MASK) >> CP_LOAD_STATE6_0_STATE_TYPE__SHIFT;
+@@ -483,7 +493,303 @@
+         assert(aseg1.sp_update_cntl_cs_bindless_mask == expected_slots);
+     }
+ 
+-    std::printf("[PASS] pm4_a650_test: words=%zu pkt4=%u pkt7=%u cache_flush_06=0 cache_flush_ts=%u ccu_color_ts=%u ccu_depth_ts=%u bit30=%u nobit30=%u 3d_tail_va=0x%llx P1(SDS+ST6+0xbb08)=OK P2(B2T_M2M)=OK P3(ContBindless5+NoUAVClobber)=OK P4(0x9100+0x9b06)=OK\n",
++    // 7. Patch 0011 P2: A650 64B-aligned linear T2B and B2T must use CP_MEMCPY (zero A2D BLIT_OP_SCALE) + CP_WAIT_FOR_ME.
++    for (uint32_t op : {static_cast<uint32_t>(NM_CMD_BLIT_COPY_TEXTURE_TO_BUFFER),
++                        static_cast<uint32_t>(NM_CMD_BLIT_COPY_BUFFER_TO_TEXTURE)}) {
++        NmBufferTextureCopyPayload cp{};
++        cp.buf_va = 0x42000000ULL; // 64B-aligned!
++        cp.tex_va = 0x43000000ULL; // 64B-aligned!
++        cp.tex_size_bytes = 64u * 256u;
++        cp.buf_bytes_per_row = 256u;
++        cp.tex_bytes_per_row = 256u;
++        cp.tex_width = 64u;
++        cp.tex_height = 64u;
++        cp.origin_x = 0u;
++        cp.origin_y = 0u;
++        cp.copy_width = 64u;
++        cp.copy_height = 32u;
++        cp.pixel_format = NM_FMT_BGRA8_UNORM;
++        cp.tex_layout = NM_LAYOUT_LINEAR;
++
++        NmCommandRecord rec{};
++        rec.opcode = op;
++        rec.payload_offset = 0u;
++        rec.payload_bytes = sizeof(cp);
++
++        const uint32_t hdr_sz = sizeof(NmCommandBatchHeader);
++        const uint32_t cmd_off = hdr_sz;
++        const uint32_t pay_off = cmd_off + sizeof(rec);
++        const uint32_t tot_sz = pay_off + sizeof(cp);
++        std::vector<uint8_t> blob(tot_sz, 0u);
++
++        NmCommandBatchHeader hdr{};
++        hdr.magic = NM_COMMAND_BATCH_MAGIC;
++        hdr.abi_major = NM_COMMAND_BATCH_ABI_MAJOR;
++        hdr.abi_minor = NM_COMMAND_BATCH_ABI_MINOR;
++        hdr.total_bytes = tot_sz;
++        hdr.header_bytes = hdr_sz;
++        hdr.backend_kind = NM_BACKEND_XNU_ADRENO;
++        hdr.address_space_generation = 1ULL;
++        hdr.batch_id = 2ULL;
++        hdr.command_count = 1u;
++        hdr.commands_offset = cmd_off;
++        hdr.commands_bytes = sizeof(rec);
++        hdr.resources_offset = pay_off;
++        hdr.resources_bytes = 0u;
++        hdr.relocs_offset = pay_off;
++        hdr.relocs_bytes = 0u;
++        hdr.fences_offset = pay_off;
++        hdr.fences_bytes = 0u;
++        hdr.payload_offset = pay_off;
++        hdr.payload_bytes = sizeof(cp);
++        std::memcpy(blob.data(), &hdr, sizeof(hdr));
++        std::memcpy(blob.data() + cmd_off, &rec, sizeof(rec));
++        std::memcpy(blob.data() + pay_off, &cp, sizeof(cp));
++
++        NmPm4EmitConfig cfg{};
++        cfg.max_dwords_per_ib = 8192u;
++        cfg.max_bo_refs_per_ib = 64u;
++        cfg.max_relocs_per_ib = 64u;
++        cfg.max_segments = 4u;
++        cfg.chip_id = NM_ADRENO650_CHIP_ID;
++        cfg.lrz_scratch_va = 0x10000000ULL;
++
++        NmPm4SegmentedResult res{};
++        assert(nm_pm4_a740_emit_batch_inprocess(blob.data(), blob.size(), 1ULL, &cfg, &res) == NM_EMIT_OK);
++        const StreamAudit au = audit_a650_pm4(res.words, res.word_count);
++        assert(au.forbidden_a7_regs == 0u);
++        assert(au.forbidden_pkt7 == 0u);
++        assert(au.forbidden_a7_events == 0u);
++        assert(au.a2d_blit_count == 0u);
++        assert(au.cp_mem_to_mem_count > 0u);
++        assert(au.wait_for_me_count >= 2u);
++        nm_pm4_a740_result_free(&res);
++    }
++
++    // 8. Patch 0011 P2: A650 linear same-format T2T (contiguous + strided) must use CP_MEMCPY (zero A2D BLIT_OP_SCALE) + CP_WAIT_FOR_ME.
++    for (int mode = 0; mode < 2; ++mode) {
++        const uint32_t w = (mode == 0) ? 64u : 32u;
++        const uint32_t h = (mode == 0) ? 32u : 16u;
++        const uint32_t s_stride = (mode == 0) ? 256u : 256u; // mode 1: row_bytes=128 < stride=256 (strided!)
++        const uint32_t d_stride = (mode == 0) ? 256u : 320u;
++        NmCommandRecord rec{};
++        rec.opcode = NM_CMD_BLIT_COPY_TEXTURE;
++        rec.inline_args[0] = 0x44000000ULL;
++        rec.inline_args[1] = 0x45000000ULL;
++        rec.inline_args[2] = static_cast<uint64_t>(w) | (static_cast<uint64_t>(h) << 32u);
++        rec.inline_args[3] = static_cast<uint64_t>(s_stride) | (static_cast<uint64_t>(d_stride) << 32u);
++        rec.inline_args[4] = static_cast<uint64_t>(NM_FMT_BGRA8_UNORM) |
++                             (static_cast<uint64_t>(NM_FMT_BGRA8_UNORM) << 16u) |
++                             (static_cast<uint64_t>(NM_LAYOUT_LINEAR) << 32u) |
++                             (static_cast<uint64_t>(NM_LAYOUT_LINEAR) << 48u);
++
++        const uint32_t hdr_sz = sizeof(NmCommandBatchHeader);
++        const uint32_t cmd_off = hdr_sz;
++        const uint32_t tot_sz = cmd_off + sizeof(rec);
++        std::vector<uint8_t> blob(tot_sz, 0u);
++
++        NmCommandBatchHeader hdr{};
++        hdr.magic = NM_COMMAND_BATCH_MAGIC;
++        hdr.abi_major = NM_COMMAND_BATCH_ABI_MAJOR;
++        hdr.abi_minor = NM_COMMAND_BATCH_ABI_MINOR;
++        hdr.total_bytes = tot_sz;
++        hdr.header_bytes = hdr_sz;
++        hdr.backend_kind = NM_BACKEND_XNU_ADRENO;
++        hdr.address_space_generation = 1ULL;
++        hdr.batch_id = 3ULL + static_cast<uint64_t>(mode);
++        hdr.command_count = 1u;
++        hdr.commands_offset = cmd_off;
++        hdr.commands_bytes = sizeof(rec);
++        hdr.resources_offset = tot_sz;
++        hdr.relocs_offset = tot_sz;
++        hdr.fences_offset = tot_sz;
++        hdr.payload_offset = tot_sz;
++        std::memcpy(blob.data(), &hdr, sizeof(hdr));
++        std::memcpy(blob.data() + cmd_off, &rec, sizeof(rec));
++
++        NmPm4EmitConfig cfg{};
++        cfg.max_dwords_per_ib = 8192u;
++        cfg.max_bo_refs_per_ib = 64u;
++        cfg.max_relocs_per_ib = 64u;
++        cfg.max_segments = 4u;
++        cfg.chip_id = NM_ADRENO650_CHIP_ID;
++        cfg.lrz_scratch_va = 0x10000000ULL;
++
++        NmPm4SegmentedResult res{};
++        assert(nm_pm4_a740_emit_batch_inprocess(blob.data(), blob.size(), 1ULL, &cfg, &res) == NM_EMIT_OK);
++        const StreamAudit au = audit_a650_pm4(res.words, res.word_count);
++        assert(au.forbidden_a7_regs == 0u);
++        assert(au.forbidden_pkt7 == 0u);
++        assert(au.forbidden_a7_events == 0u);
++        assert(au.a2d_blit_count == 0u);
++        assert(au.cp_mem_to_mem_count == (mode == 0 ? 1u : h));
++        assert(au.wait_for_me_count >= 2u);
++        nm_pm4_a740_result_free(&res);
++    }
++
++    // 9. Patch 0011 Review P0: Overlapping B2T (dst > src) iterates backward + pre/post CP_WAIT_FOR_ME; exact self-copy is a no-op.
++    for (int sub = 0; sub < 2; ++sub) {
++        NmBufferTextureCopyPayload cp{};
++        cp.buf_va = 0x46000000ULL;
++        cp.tex_va = (sub == 0) ? 0x46000040ULL : 0x46000000ULL; // sub 0: overlapping dst > src; sub 1: exact self-copy
++        cp.tex_size_bytes = 4u * 128u;
++        cp.buf_bytes_per_row = 128u;
++        cp.tex_bytes_per_row = 128u;
++        cp.tex_width = 32u;
++        cp.tex_height = 4u;
++        cp.origin_x = 0u;
++        cp.origin_y = 0u;
++        cp.copy_width = 32u;
++        cp.copy_height = 4u;
++        cp.pixel_format = NM_FMT_BGRA8_UNORM;
++        cp.tex_layout = NM_LAYOUT_LINEAR;
++
++        NmCommandRecord rec{};
++        rec.opcode = NM_CMD_BLIT_COPY_BUFFER_TO_TEXTURE;
++        rec.payload_offset = 0u;
++        rec.payload_bytes = sizeof(cp);
++
++        const uint32_t hdr_sz = sizeof(NmCommandBatchHeader);
++        const uint32_t cmd_off = hdr_sz;
++        const uint32_t pay_off = cmd_off + sizeof(rec);
++        const uint32_t tot_sz = pay_off + sizeof(cp);
++        std::vector<uint8_t> blob(tot_sz, 0u);
++
++        NmCommandBatchHeader hdr{};
++        hdr.magic = NM_COMMAND_BATCH_MAGIC;
++        hdr.abi_major = NM_COMMAND_BATCH_ABI_MAJOR;
++        hdr.abi_minor = NM_COMMAND_BATCH_ABI_MINOR;
++        hdr.total_bytes = tot_sz;
++        hdr.header_bytes = hdr_sz;
++        hdr.backend_kind = NM_BACKEND_XNU_ADRENO;
++        hdr.address_space_generation = 1ULL;
++        hdr.batch_id = 10ULL + static_cast<uint64_t>(sub);
++        hdr.command_count = 1u;
++        hdr.commands_offset = cmd_off;
++        hdr.commands_bytes = sizeof(rec);
++        hdr.resources_offset = pay_off;
++        hdr.relocs_offset = pay_off;
++        hdr.fences_offset = pay_off;
++        hdr.payload_offset = pay_off;
++        hdr.payload_bytes = sizeof(cp);
++        std::memcpy(blob.data(), &hdr, sizeof(hdr));
++        std::memcpy(blob.data() + cmd_off, &rec, sizeof(rec));
++        std::memcpy(blob.data() + pay_off, &cp, sizeof(cp));
++
++        NmPm4EmitConfig cfg{};
++        cfg.max_dwords_per_ib = 8192u;
++        cfg.max_bo_refs_per_ib = 64u;
++        cfg.max_relocs_per_ib = 64u;
++        cfg.max_segments = 4u;
++        cfg.chip_id = NM_ADRENO650_CHIP_ID;
++        cfg.lrz_scratch_va = 0x10000000ULL;
++
++        NmPm4SegmentedResult res{};
++        assert(nm_pm4_a740_emit_batch_inprocess(blob.data(), blob.size(), 1ULL, &cfg, &res) == NM_EMIT_OK);
++        const StreamAudit au = audit_a650_pm4(res.words, res.word_count);
++        assert(au.forbidden_a7_regs == 0u);
++        assert(au.forbidden_pkt7 == 0u);
++        assert(au.forbidden_a7_events == 0u);
++        assert(au.a2d_blit_count == 0u);
++        if (sub == 0) {
++            assert(au.cp_mem_to_mem_count > 0u);
++            assert(au.wait_for_me_count >= 2u);
++            assert(au.first_m2m_dst_va > au.last_m2m_dst_va); // strictly backward!
++        } else {
++            assert(au.cp_mem_to_mem_count == 0u); // exact self-copy no-op!
++        }
++        nm_pm4_a740_result_free(&res);
++    }
++
++    // 10. Patch 0011 Review P1: Mixed COPY_BUFFER -> T2T -> COPY_BUFFER coalesced run preserves CP_WAIT_FOR_ME on A650.
++    {
++        NmCommandRecord recs[3]{};
++        // rec[0]: COPY_BUFFER (256B -> CP_MEMCPY)
++        recs[0].opcode = NM_CMD_BLIT_COPY_BUFFER;
++        recs[0].inline_args[0] = 0x47000000ULL;
++        recs[0].inline_args[1] = 0x47100000ULL;
++        recs[0].inline_args[2] = 256ULL;
++        // rec[1]: linear same-format T2T (CP_MEMCPY, prev_is_cp == true!)
++        recs[1].opcode = NM_CMD_BLIT_COPY_TEXTURE;
++        recs[1].inline_args[0] = 0x48000000ULL;
++        recs[1].inline_args[1] = 0x48100000ULL;
++        recs[1].inline_args[2] = 32ULL | (8ULL << 32u);
++        recs[1].inline_args[3] = 128ULL | (128ULL << 32u);
++        recs[1].inline_args[4] = static_cast<uint64_t>(NM_FMT_BGRA8_UNORM) |
++                                 (static_cast<uint64_t>(NM_FMT_BGRA8_UNORM) << 16u) |
++                                 (static_cast<uint64_t>(NM_LAYOUT_LINEAR) << 32u) |
++                                 (static_cast<uint64_t>(NM_LAYOUT_LINEAR) << 48u);
++        // rec[2]: trailing COPY_BUFFER (ends the coalesced run!)
++        recs[2].opcode = NM_CMD_BLIT_COPY_BUFFER;
++        recs[2].inline_args[0] = 0x49000000ULL;
++        recs[2].inline_args[1] = 0x49100000ULL;
++        recs[2].inline_args[2] = 256ULL;
++
++        const uint32_t hdr_sz = sizeof(NmCommandBatchHeader);
++        const uint32_t cmd_off = hdr_sz;
++        const uint32_t tot_sz = cmd_off + sizeof(recs);
++        std::vector<uint8_t> blob(tot_sz, 0u);
++
++        NmCommandBatchHeader hdr{};
++        hdr.magic = NM_COMMAND_BATCH_MAGIC;
++        hdr.abi_major = NM_COMMAND_BATCH_ABI_MAJOR;
++        hdr.abi_minor = NM_COMMAND_BATCH_ABI_MINOR;
++        hdr.total_bytes = tot_sz;
++        hdr.header_bytes = hdr_sz;
++        hdr.backend_kind = NM_BACKEND_XNU_ADRENO;
++        hdr.address_space_generation = 1ULL;
++        hdr.batch_id = 12ULL;
++        hdr.command_count = 3u;
++        hdr.commands_offset = cmd_off;
++        hdr.commands_bytes = sizeof(recs);
++        hdr.resources_offset = tot_sz;
++        hdr.relocs_offset = tot_sz;
++        hdr.fences_offset = tot_sz;
++        hdr.payload_offset = tot_sz;
++        std::memcpy(blob.data(), &hdr, sizeof(hdr));
++        std::memcpy(blob.data() + cmd_off, recs, sizeof(recs));
++
++        NmPm4EmitConfig cfg{};
++        cfg.max_dwords_per_ib = 8192u;
++        cfg.max_bo_refs_per_ib = 64u;
++        cfg.max_relocs_per_ib = 64u;
++        cfg.max_segments = 4u;
++        cfg.chip_id = NM_ADRENO650_CHIP_ID;
++        cfg.lrz_scratch_va = 0x10000000ULL;
++
++        NmPm4SegmentedResult res{};
++        assert(nm_pm4_a740_emit_batch_inprocess(blob.data(), blob.size(), 1ULL, &cfg, &res) == NM_EMIT_OK);
++        const StreamAudit au = audit_a650_pm4(res.words, res.word_count);
++        assert(au.forbidden_a7_regs == 0u);
++        assert(au.forbidden_pkt7 == 0u);
++        assert(au.forbidden_a7_events == 0u);
++        assert(au.a2d_blit_count == 0u);
++        assert(au.cp_mem_to_mem_count >= 3u);
++        assert(au.wait_for_me_count >= 2u); // prev_is_cp before T2T + post-sync after trailing COPY_BUFFER
++        nm_pm4_a740_result_free(&res);
++    }
++
++    // 11. Patch 0011 Review P1: emit_a740_safe_uche_invalidate() cleans dirty UCHE (CACHE_FLUSH_TS) on A650.
++    {
++        IbLimits lim_u = lim;
++        lim_u.emit_ib1_preamble = false;
++        IbWriter wu(lim_u);
++        assert(wu.ensure_budget(64u, 0u, 0u, NM_IB_SEG_CONTAINS_COMPUTE) == NM_EMIT_OK);
++        const uint32_t cs_w[4] = {0u, 1u, 1u, 1u};
++        assert(wu.emit_pkt7(CP_EXEC_CS, cs_w, 4u) == NM_EMIT_OK);
++        assert(wu.has_dirty_uche());
++        assert(wu.emit_a740_safe_uche_invalidate() == NM_EMIT_OK);
++        assert(!wu.has_dirty_uche());
++        SegmentedBatch bu;
++        assert(wu.finish(bu) == NM_EMIT_OK);
++        const StreamAudit au = audit_a650_pm4(bu.words.data(), static_cast<uint32_t>(bu.words.size()));
++        assert(au.forbidden_a7_regs == 0u);
++        assert(au.forbidden_pkt7 == 0u);
++        assert(au.forbidden_a7_events == 0u);
++        assert(au.cache_flush_ts_count >= 1u);
++    }
++
++    std::printf("[PASS] pm4_a650_test: words=%zu pkt4=%u pkt7=%u cache_flush_06=0 cache_flush_ts=%u ccu_color_ts=%u ccu_depth_ts=%u bit30=%u nobit30=%u 3d_tail_va=0x%llx P1(SDS+ST6+0xbb08)=OK P2(B2T_M2M)=OK P3(ContBindless5+NoUAVClobber)=OK P4(0x9100+0x9b06)=OK 0011(T2B+B2T+T2T+Overlap+Coalesce+DirtyUCHE)=OK\n",
+                 batch.words.size(), a.pkt4_count, a.pkt7_count,
+                 a.cache_flush_ts_count, a.ccu_flush_color_ts_count, a.ccu_flush_depth_ts_count,
+                 a.ts_with_bit30_count, a.ts_without_bit30_count,
