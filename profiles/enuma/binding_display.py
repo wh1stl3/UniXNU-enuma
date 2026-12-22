@@ -131,8 +131,13 @@ def transform_display_sources(native_src, enuma_src):
         "        mdp[(sc+0x18)/4]=stepX;mdp[(sc+0x1c)/4]=stepY;\n"
         "        mdp[(sc+0x20)/4]=0x02040204u;\n"
         "        mdp[(sc+0x40)/4]=size;mdp[(sc+0x44)/4]=size;mdp[(sc+0x48)/4]=out;\n"
-        "        for(uint32_t phase=0x90;phase<=0x9c;phase+=4)mdp[(sc+phase)/4]=0;\n"
+        "        // Centered 21-bit signed init phase for downscale/upscale (avoids half-pixel seam/stroke bias).\n"
+        "        const uint32_t initX=uint32_t((int32_t(stepX)-int32_t(1u<<21))/2)&0x1FFFFFu;\n"
+        "        const uint32_t initY=uint32_t((int32_t(stepY)-int32_t(1u<<21))/2)&0x1FFFFFu;\n"
+        "        mdp[(sc+0x90)/4]=initX;mdp[(sc+0x94)/4]=initY;\n"
+        "        mdp[(sc+0x98)/4]=initX;mdp[(sc+0x9c)/4]=initY;\n"
         "        const bool alpha=(mdp[(vig+0x30)/4]&(1u<<8))!=0;\n"
+        "        // Keep LUT-free bilinear (3u<<16) until QSEED3 DIR/CIR/SEP coefficient LUTs are programmed.\n"
         "        mdp[(sc+0x04)/4]=(1u<<31)|(3u<<16)|(1u<<14)|1u|(alpha?((1u<<29)|(1u<<10)):0);\n"
         "    }\n",
     )

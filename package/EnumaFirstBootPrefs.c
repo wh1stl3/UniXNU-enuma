@@ -422,7 +422,7 @@ static void
 enuma_clear_stale_mg_cache(proc_t p, uint64_t scratch)
 {
     static const char sb_dir[] = "/private/var/mobile/Library/SpringBoard";
-    static const char marker[] = "/private/var/mobile/Library/SpringBoard/.enuma-mg-1536x2458-v2";
+    static const char marker[] = "/private/var/mobile/Library/SpringBoard/.enuma-mg-1620x2592-v1";
     static const char src[] =
         "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist";
     static const char dst[] =

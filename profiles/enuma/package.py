@@ -55,15 +55,15 @@ BB_COREACC_TEXT_FIXUP = "backboardd,23bcc,03cd0114,c0035fd6"
 # str x0, [sp, #72] -> str xzr, [sp, #72] so scalar DisplayBrightness from DisplayOpen does not throw
 # -[__NSCFNumber objectForKey:@"NitsPhysical"] on brightness slider release after sleep/wake.
 CB_SLIDER_TELEMETRY_TEXT_FIXUP = "dyld_shared_cache_arm64.17,29e8088,e02700f9,ff2700f9"
-# 1536x2458 @2x (768x1229 pt, 16:10 aspect-matched) scaled to physical 1600x2560 panel
-# via SM8250 DPU 6.0 QSEED3 dual-VIG hardware scaler (0.02% distortion, standard 768pt iPad width).
+# 1620x2592 @2x (810x1296 pt, exact 16:10) scaled to physical 1600x2560 panel
+# via SM8250 DPU 6.0 QSEED3 dual-VIG hardware scaler (0.00% distortion, standard 810pt iPad 10.2" width).
 KERNEL_ARGS = (
     "-v", "serial=3", "pmgr=2", "native-ufs-root=1", "sheng-pmgr=2",
     "offline-mobile-graphics-load=1", "offline-legacy-register=1", "offline-legacy-phase=4",
     "offline-legacy-gop=1", "offline-legacy-pm=1", "offline-legacy-validate=1",
     "offline-legacy-transfer=1", "offline-legacy-cpu-present=1", "sheng-vsync=120",
     "sheng-vsync-fixed=1", "sheng-fb-gpu=1", "fb-gpu=1", "sheng-dpu-scanout=2",
-    "fb-logical-w=1536", "fb-logical-h=2458", "dpu-scale=1",
+    "fb-logical-w=1620", "fb-logical-h=2592", "dpu-scale=1",
     "sheng-aks=1", "amfi_get_out_of_my_way=1", "sheng-disable-watchdogd=1", "sheng-lite=1", "-no_corpses",
     "sheng-no-lc=1", "enuma-cpufreq=2",
     "sheng-staged-apps=1", "sheng-touch-hid=1", "dk=0", "sheng-smp=1", "smp=1", "armcpu-diagnostics=1",

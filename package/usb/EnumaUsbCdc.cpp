@@ -1277,9 +1277,9 @@ static uint32_t g_fps_reset_idx = 0u;
 static uint32_t g_fps_reset_idle = 0u;
 
 // Static BSS scratch buffers for COM4 autotest (zero kernel stack bloat).
-static uint64_t g_snap_pas[4096];
+static uint64_t g_snap_pas[8192];
 static uint8_t  g_snap_row_bgra[10240];
-static uint16_t g_snap_preview_buf[400u * 640u];
+static uint16_t g_snap_preview_buf[512u * 768u];
 static uint8_t  g_vfs_buf[4096];
 
 static const char *skip_spaces(const char *p)
@@ -1546,7 +1546,7 @@ static void handle_snap_cmd(UsbCdcContext *c, const char *args)
         return;
     }
     uint32_t page_count = 0u, w = 0u, h = 0u, stride = 0u;
-    if (enuma_dpu_snapshot_get_pages(g_snap_pas, 4096u, &page_count, &w, &h, &stride) != 0 ||
+    if (enuma_dpu_snapshot_get_pages(g_snap_pas, 8192u, &page_count, &w, &h, &stride) != 0 ||
         page_count == 0u || w == 0u || h == 0u ||
         stride < w * 4u || stride > sizeof(g_snap_row_bgra)) {
         (void)tx_write_str(c, "ERR_SNAP_NO_FB\n");
@@ -1561,7 +1561,7 @@ static void handle_snap_cmd(UsbCdcContext *c, const char *args)
         const uint32_t out_h = h / 4u;
         const uint32_t out_stride = out_w * 2u;
         const uint32_t payload_bytes = out_stride * out_h;
-        if (out_w == 0u || out_h == 0u || out_w > 640u || (out_w * out_h) > (400u * 640u)) {
+        if (out_w == 0u || out_h == 0u || out_w > 640u || (out_w * out_h) > (512u * 768u)) {
             rdr.release();
             (void)tx_write_str(c, "ERR_SNAP_GEOM\n");
             return;

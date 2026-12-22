@@ -89,8 +89,8 @@
     },
     {
       "path": "package/usb/EnumaUsbCdc.cpp",
-      "sha256": "74097de4b34c1bd30df4e3172419e71fe0e857e54e8cc94242d3864aa884b563",
-      "bytes": 124895
+      "sha256": "b0d48772a529fb12b9c3f9253f6587b8e273d4cc5ffd5021c8693c52ea14aa6c",
+      "bytes": 125134
     },
     {
       "path": "package/usb/EnumaLastHangCore.h",
@@ -1428,7 +1428,7 @@
         {
           "path": "profiles/enuma/vfs-lookup-object.py",
           "kind": "source",
-          "sha256": "b2c079f3b46a74f2a09504f0abe014e600697913f3bde732f4f897a1349d54ec"
+          "sha256": "74122a76b73e785b6368984d4156de140221b4b6ecf6f57e254995aa2df0474b"
         },
         {
           "path": "profiles/enuma/kdebug-object.py",
@@ -1477,7 +1477,7 @@
         {
           "path": "profiles/enuma/vfs-attrlist-object.py",
           "kind": "source",
-          "sha256": "6cac878d2b2ae5048c39c65a627873d615649fd970ef149d1ff58644105eaba4"
+          "sha256": "4f3986bf453e7d9a45e2cead8d96c9494f617b5c0a6be895ac51fae610d1040e"
         },
         {
           "path": "profiles/enuma/kdebug-object.py",
@@ -1526,7 +1526,7 @@
         {
           "path": "profiles/enuma/kern-memorystatus-object.py",
           "kind": "source",
-          "sha256": "9a3472cf2837626d2c7a6c7e10a720b6829e93d901236ba4bcee062fac5c56e7"
+          "sha256": "31fd78728d3bc5609b7dc061591b068dd13c450ff1d6e0a38e3189cf6d63df7d"
         },
         {
           "path": "profiles/enuma/kdebug-object.py",
@@ -2171,7 +2171,7 @@
         {
           "path": "profiles/enuma/bsd-init-object.py",
           "kind": "source",
-          "sha256": "b0a1323c8506a7462a85db4a14538fb6cc7e3e92c69414515b2eeede9dcbbbfb"
+          "sha256": "e5470e293652396ae3d2ceb1b4cd1b9d76c270bbc0868276fd16a7916db19140"
         },
         {
           "path": "profiles/enuma/kdebug-object.py",
@@ -2670,7 +2670,7 @@
         },
         {
           "path": "package/EnumaFirstBootPrefs.c",
-          "sha256": "0e75d5ed7b16629b3c5e68527387952500a4e38d9eedfe7eaebf915052a01007",
+          "sha256": "e583dce0303fa2e511ecc41633ff172095a11179978140eef5973b82e54d990e",
           "kind": "source"
         }
       ],
@@ -4177,7 +4177,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "162ce7ed53a18345fbc6c1f86f4435a7dc4010a6b11d512ebed81ced44a860ca"
+          "sha256": "aab7bcaab70c9eb6bf7b725965b185a8ebad7e4e59dd746dd0b5052202f23f16"
         },
         {
           "path": "scripts/validate_enuma_adt_gate.py",
@@ -4279,7 +4279,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "162ce7ed53a18345fbc6c1f86f4435a7dc4010a6b11d512ebed81ced44a860ca"
+          "sha256": "aab7bcaab70c9eb6bf7b725965b185a8ebad7e4e59dd746dd0b5052202f23f16"
         }
       ],
       "outputs": [
@@ -4306,7 +4306,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "162ce7ed53a18345fbc6c1f86f4435a7dc4010a6b11d512ebed81ced44a860ca"
+          "sha256": "aab7bcaab70c9eb6bf7b725965b185a8ebad7e4e59dd746dd0b5052202f23f16"
         },
         {
           "path": "configs/enuma_ufs_boot.toml",
@@ -4920,12 +4920,12 @@
         {
           "path": "profiles/enuma/io-memory-descriptor-object.py",
           "kind": "source",
-          "sha256": "493ed2e48632a67aed9a8eb1ace62adca11763c2db433724f329c23c845c6440"
+          "sha256": "5102d4a94a169120b1cc82eaeef6ddb97ad81b6d361de79d46cd3749cb48f46a"
         },
         {
           "path": "profiles/enuma/iokit-bsd-init-object.py",
           "kind": "source",
-          "sha256": "2f8c05dcd6c52bfd93a5fdfce08e5add6f9982269397e539e2215d467d180af3"
+          "sha256": "8f407eb51b1f487e13631a0e12e53309dcd3d35a9a90475ae38f4cd02ecab1b3"
         },
         {
           "path": "scripts/enuma_core_common.py",
@@ -4956,7 +4956,7 @@
         {
           "path": "profiles/enuma/arm64-cpu-object.py",
           "kind": "source",
-          "sha256": "56f3456e7fbe9283e24d4576176d8d8f9c2c548b0c15de8f2c16c5c80e91f64c"
+          "sha256": "1ed12d08b307d18320ad0d3cf756d572b5d115bc9cf29360386fa252c17c4bdc"
         },
         {
           "path": "scripts/enuma_core_common.py",
@@ -4989,7 +4989,7 @@
         {
           "path": "profiles/enuma/outside-mem-objects.py",
           "kind": "source",
-          "sha256": "d95f0b2eccf67b3baf03316415a1912160a9d52bc7e8a3f9153d21f23b5482b2"
+          "sha256": "0da29445607b77795167e170dcf683fda542cab65dde37e8d08f3351c1fd2e40"
         },
         {
           "path": "profiles/enuma/enuma-window-outside-memory-adoption.patch",

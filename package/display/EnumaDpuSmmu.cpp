@@ -360,10 +360,15 @@ extern "C" int enuma_dpu_snapshot_get_pages(uint64_t *out_pas, uint32_t max_page
         uint32_t lw = 0u, lh = 0u;
         if (PE_parse_boot_argn("fb-logical-w", &lw, sizeof(lw)) &&
             PE_parse_boot_argn("fb-logical-h", &lh, sizeof(lh)) &&
-            lw > 0u && lh > 0u && lw <= 2560u && lh <= 2560u) {
-            *out_w = lw;
-            *out_h = lh;
-            *out_stride = ((lw * 4u) + 63u) & ~63u;
+            lw > 0u && lh > 0u && lw <= 4096u && lh <= 4096u) {
+            // Match Adreno/IOSurface 256-byte row pitch alignment (e.g. 1620*4 -> 6656 = 0x1a00).
+            const uint32_t lstride = ((lw * 4u) + 255u) & ~255u;
+            if (static_cast<uint64_t>(lstride) * static_cast<uint64_t>(lh) <=
+                static_cast<uint64_t>(kPagesPerSlot) * 4096ULL) {
+                *out_w = lw;
+                *out_h = lh;
+                *out_stride = lstride;
+            }
         }
         for (unsigned attempt = 0u; attempt < 8u; ++attempt) {
             const uint32_t s1 = __atomic_load_n(&g_last_seq, __ATOMIC_ACQUIRE);
@@ -375,7 +380,9 @@ extern "C" int enuma_dpu_snapshot_get_pages(uint64_t *out_pas, uint32_t max_page
             const uint32_t cnt = __atomic_load_n(&g_last_count, __ATOMIC_RELAXED);
             if (slot >= kNumSlots || cnt == 0u)
                 break;
-            const uint32_t n = (cnt > max_pages) ? max_pages : cnt;
+            uint32_t n = (cnt > kPagesPerSlot) ? kPagesPerSlot : cnt;
+            if (n > max_pages)
+                n = max_pages;
             const uint64_t *l3Slot = g_dpu.ptVa + (2u + slot * kL3PerSlot) * 512u;
             for (uint32_t i = 0u; i < n; ++i)
                 out_pas[i] = l3Slot[i] & kPaMask;
