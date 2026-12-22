@@ -1,0 +1,355 @@
+--- a/cpp/pm4-a650/include/pm4_a650/ib_writer.hpp
++++ b/cpp/pm4-a650/include/pm4_a650/ib_writer.hpp
+@@ -396,9 +396,10 @@
+             }
+             uint32_t ev = payload[0] & 0xFFu;
+             switch (ev) {
+-                case 50u: ev = (count >= 4u) ? static_cast<uint32_t>(CACHE_FLUSH_TS) : static_cast<uint32_t>(CACHE_FLUSH); break; // CACHE_FLUSH7
++                case 50u: ev = static_cast<uint32_t>(CACHE_FLUSH_TS); break;          // CACHE_FLUSH7 -> CACHE_FLUSH_TS (0x04); CACHE_FLUSH (0x06) is A2XX-A4XX NO-OP on A650!
+                 case 51u: ev = static_cast<uint32_t>(CACHE_INVALIDATE); break;        // CACHE_INVALIDATE7 -> CACHE_INVALIDATE (49)
+-                case 49u: ev = static_cast<uint32_t>(CACHE_FLUSH); break;             // CACHE_CLEAN -> CACHE_FLUSH (6)
++                case 49u: ev = static_cast<uint32_t>(CACHE_FLUSH_TS); break;          // CACHE_CLEAN -> CACHE_FLUSH_TS (0x04)
++                case 6u:  ev = static_cast<uint32_t>(CACHE_FLUSH_TS); break;          // Never emit A2XX-A4XX CACHE_FLUSH (0x06) on A650!
+                 case 40u: ev = static_cast<uint32_t>(LRZ_FLUSH_INVALIDATE); break;    // LRZ_CACHE_INVALIDATE (A7xx 40 == A6xx BLIT_OP_COPY_2D!) -> 38
+                 case 32u: ev = static_cast<uint32_t>(PC_CCU_FLUSH_DEPTH_TS); break;   // CCU_CLEAN_DEPTH -> 28
+                 case 33u: ev = static_cast<uint32_t>(PC_CCU_FLUSH_COLOR_TS); break;   // CCU_CLEAN_COLOR -> 29
+@@ -425,33 +426,37 @@
+                                       ev == static_cast<uint32_t>(PC_CCU_FLUSH_COLOR_TS));
+             if (count == 1u) {
+                 if (is_a6_ts_ev) {
+-                    // On A650 (Gen6), PC_CCU_FLUSH_{COLOR,DEPTH}_TS and PC_CCU_RESOLVE_TS REQUIRE
+-                    // a 4-dword packet with a valid mapped scratch GPU VA; sending 1 dword causes
+-                    // A650 CP to write to an unmapped address (SMMU Translation Fault fsr=0x80000402).
+-                    const uint64_t ts_va = limits_.lrz_scratch_va ? limits_.lrz_scratch_va : limits_.oq_scratch_va;
+-                    if (ts_va != 0ULL) {
+-                        a6_ev_buf[0] = ev;
+-                        a6_ev_buf[1] = static_cast<uint32_t>(ts_va & 0xFFFFFFFFu);
+-                        a6_ev_buf[2] = static_cast<uint32_t>((ts_va >> 32) & 0xFFFFFFFFu);
+-                        a6_ev_buf[3] = 0u;
+-                        payload = a6_ev_buf;
+-                        count = 4u;
+-                    } else {
+-                        a6_ev_buf[0] = static_cast<uint32_t>(CACHE_FLUSH);
+-                        payload = a6_ev_buf;
++                    // On A650 (Gen6), CACHE_FLUSH_TS (0x04), PC_CCU_FLUSH_{COLOR,DEPTH}_TS and
++                    // PC_CCU_RESOLVE_TS REQUIRE a 4-dword packet with a valid mapped scratch GPU VA;
++                    // CACHE_FLUSH (0x06) is an A2XX-A4XX NO-OP on A650 and must NEVER be emitted.
++                    // Rust reserves +4096 tail bytes on A6xx and subtracts 4096 when populating
++                    // lrz_scratch_bytes, so lrz_scratch_va + lrz_scratch_bytes is always a disjoint
++                    // 4 KiB scratch page (even for 2D UI batches where lrz_scratch_bytes == 0).
++                    uint64_t ts_va = 0ULL;
++                    if (limits_.lrz_scratch_va != 0ULL) {
++                        ts_va = limits_.lrz_scratch_va + static_cast<uint64_t>(limits_.lrz_scratch_bytes);
++                    } else if (limits_.oq_scratch_va != 0ULL) {
++                        ts_va = limits_.oq_scratch_va;
++                    } else if (limits_.vsc_bo_va != 0ULL) {
++                        ts_va = limits_.vsc_bo_va;
++                    } else {
++                        return NM_EMIT_ERR_INVALID_ARGUMENT;
+                     }
++                    a6_ev_buf[0] = ev;
++                    a6_ev_buf[1] = static_cast<uint32_t>(ts_va & 0xFFFFFFFFu);
++                    a6_ev_buf[2] = static_cast<uint32_t>((ts_va >> 32) & 0xFFFFFFFFu);
++                    a6_ev_buf[3] = 0u;
++                    payload = a6_ev_buf;
++                    count = 4u;
+                 } else {
+                     a6_ev_buf[0] = ev;
+                     payload = a6_ev_buf;
+                 }
+             } else if (count == 4u) {
+-                const bool is_ts = (ev == static_cast<uint32_t>(CACHE_FLUSH_TS) ||
+-                                    ev == static_cast<uint32_t>(RB_DONE_TS) ||
+-                                    ev == static_cast<uint32_t>(WT_DONE_TS) ||
+-                                    ev == static_cast<uint32_t>(PC_CCU_FLUSH_COLOR_TS) ||
+-                                    ev == static_cast<uint32_t>(PC_CCU_FLUSH_DEPTH_TS) ||
+-                                    ev == static_cast<uint32_t>(PC_CCU_RESOLVE_TS));
+-                a6_ev_buf[0] = ev | (is_ts ? (1u << 30) : 0u); // CP_EVENT_WRITE_0_TIMESTAMP
++                const bool want_hw_ts =
++                    ((payload[0] & CP_EVENT_WRITE7_0_WRITE_SRC__MASK) ==
++                     CP_EVENT_WRITE7_0_WRITE_SRC(EV_WRITE_TIMESTAMP_SUM));
++                a6_ev_buf[0] = ev | (want_hw_ts ? CP_EVENT_WRITE_0_TIMESTAMP : 0u);
+                 a6_ev_buf[1] = payload[1];
+                 a6_ev_buf[2] = payload[2];
+                 a6_ev_buf[3] = payload[3];
+--- a/rust/native-metal-v2-ffi/src/lib.rs
++++ b/rust/native-metal-v2-ffi/src/lib.rs
+@@ -10247,23 +10247,46 @@
+                 let lrz_disabled = *LRZ_DISABLED.get_or_init(|| {
+                     matches!(std::env::var("NATIVE_METAL_DISABLE_LRZ").as_deref(), Ok(v) if !v.is_empty() && v != "0")
+                 });
+-                if !lrz_disabled {
+-                    // Only allocate the 2 MiB wired LRZ scratch BO when a batch actually contains
+-                    // a depth pass (2D desktop/UI clients with color-only passes pay 0 bytes!).
+-                    let has_depth_rp = opt_prepared.as_ref().map_or_else(
+-                        || taken_plan.has_depth_pass(),
+-                        |p| p.telemetry.depth_pass_count > 0,
+-                    );
++                let is_a6xx = (d.chip_id >> 24) == 0x06;
++                if !lrz_disabled || is_a6xx {
++                    // Only allocate the wired LRZ scratch BO when a batch actually contains a
++                    // depth pass on A7xx; on A6xx (A650), ALWAYS maintain at least a 4 KiB tail
++                    // scratch page for mandatory *_TS event writes (CACHE_FLUSH_TS,
++                    // PC_CCU_FLUSH_{COLOR,DEPTH}_TS) even for 2D UI / color-only batches.
++                    let has_depth_rp = !lrz_disabled
++                        && opt_prepared.as_ref().map_or_else(
++                            || taken_plan.has_depth_pass(),
++                            |p| p.telemetry.depth_pass_count > 0,
++                        );
++                    // A750: 12 MiB / 8 active slots = 1.5 MiB per LRZ slot (fits 4K 3840x2160
++                    // and 4096x4096 shadow maps). A740: 6 MiB / 12 active slots = 512 KiB/slot.
++                    // A6xx: +4096 tail page reserved exclusively for *_TS event writes.
++                    let is_a750 = d.chip_id == native_metal_schema::ADRENO750_CHIP_ID;
++                    let want_min_sz: u32 = if has_depth_rp {
++                        if is_a750 {
++                            12 * 1024 * 1024
++                        } else if is_a6xx {
++                            6 * 1024 * 1024 + 4096
++                        } else {
++                            6 * 1024 * 1024
++                        }
++                    } else if is_a6xx {
++                        4096
++                    } else {
++                        0
++                    };
+                     let need_alloc = match g.lrz_scratch_bo {
+-                        Some((saved_gen, _, va, sz)) if saved_gen == as_gen && va != 0 && sz > 0 => {
+-                            if has_depth_rp {
++                        Some((saved_gen, _, va, sz))
++                            if saved_gen == as_gen && va != 0 && sz > 0 && sz >= want_min_sz =>
++                        {
++                            if has_depth_rp || is_a6xx {
+                                 g.lrz_last_used = Some(std::time::Instant::now());
+                             }
+                             lrz_va = va;
+                             lrz_bytes = sz;
+                             false
+                         }
+-                        _ => has_depth_rp,
++                        _ => want_min_sz > 0,
+                     };
+                     if need_alloc {
+                         if let Some((_, old_tok, _, _)) = g.lrz_scratch_bo.take() {
+@@ -10275,14 +10298,7 @@
+                             }
+                             g.lrz_last_used = None;
+                         }
+-                        // A750: 12 MiB / 8 active slots = 1.5 MiB per LRZ slot (fits 4K 3840x2160
+-                        // and 4096x4096 shadow maps). A740: 6 MiB / 12 active slots = 512 KiB/slot.
+-                        let is_a750 = d.chip_id == native_metal_schema::ADRENO750_CHIP_ID;
+-                        let lrz_scratch_bytes_cfg: u64 = if is_a750 {
+-                            12 * 1024 * 1024
+-                        } else {
+-                            6 * 1024 * 1024
+-                        };
++                        let lrz_scratch_bytes_cfg: u64 = want_min_sz as u64;
+                         let req = ResourceAllocRequest {
+                             kind: ResourceKind::Buffer as u16,
+                             size_bytes: lrz_scratch_bytes_cfg,
+@@ -10908,6 +10924,12 @@
+             let enable_ib2 = *GMEM_IB2_ENABLED.get_or_init(|| {
+                 std::env::var("NM_V2_DISABLE_GMEM_IB2").as_deref() != Ok("1")
+             });
++            let is_a6xx = (d.chip_id >> 24) == 0x06;
++            let emit_lrz_scratch_bytes = if is_a6xx && lrz_scratch_bytes >= 4096 {
++                lrz_scratch_bytes - 4096
++            } else {
++                lrz_scratch_bytes
++            };
+             let mut lrz_guard = d.lrz_tracker.lock().ok();
+             let lrz_tracker_ptr: *mut NmPm4LrzTracker = if let Some(ref mut tr) = lrz_guard {
+                 if lrz_reset_tracker {
+@@ -10915,8 +10937,8 @@
+                 }
+                 let is_a750 = d.chip_id == native_metal_schema::ADRENO750_CHIP_ID;
+                 let active_slots: usize = if is_a750 { 8 } else { 12 };
+-                if lrz_scratch_va != 0 && lrz_scratch_bytes >= (active_slots as u32) * 0x2000 {
+-                    let slot_bytes = (lrz_scratch_bytes / (active_slots as u32)) & !0xFFF;
++                if lrz_scratch_va != 0 && emit_lrz_scratch_bytes >= (active_slots as u32) * 0x2000 {
++                    let slot_bytes = (emit_lrz_scratch_bytes / (active_slots as u32)) & !0xFFF;
+                     if tr.slot_bytes != slot_bytes || tr.slots[0].lrz_buf_va != lrz_scratch_va {
+                         **tr = NmPm4LrzTracker::default();
+                         tr.slot_bytes = slot_bytes;
+@@ -10948,7 +10970,7 @@
+                 flags: (if enable_ib2 { NM_PM4_EMIT_FLAG_GMEM_IB2 } else { 0 })
+                     | NM_PM4_EMIT_FLAG_NO_RELOC_TABLES,
+                 lrz_scratch_va,
+-                lrz_scratch_bytes,
++                lrz_scratch_bytes: emit_lrz_scratch_bytes,
+                 reserved_lrz: 0,
+                 lrz_tracker: lrz_tracker_ptr,
+                 vsc_bo_va,
+--- a/cpp/pm4-a650/src/gmem_a740.cpp
++++ b/cpp/pm4-a650/src/gmem_a740.cpp
+@@ -1564,11 +1564,15 @@
+     // fitting within max_pixels and clamped to A740 tile_max_w (2016) x tile_max_h (2032).
+     // Floor max_h down to a multiple of tile_align_h (32 -> max 2016, never 2032 % 32 == 16;
+     // Mesa freedreno_devices.py:1079-1082 & tu_util.cc:296-304).
++    const uint32_t hw_tile_max_w =
++        (chip_id == NM_ADRENO650_CHIP_ID) ? 1024u : NM_A740_TILE_MAX_W;
++    const uint32_t hw_tile_max_h =
++        (chip_id == NM_ADRENO650_CHIP_ID) ? 1024u : NM_A740_TILE_MAX_H;
+     const uint32_t max_w =
+-        (std::min(NM_A740_TILE_MAX_W, align_up_u32(rp->render_width, tile_align_w)) / tile_align_w) *
++        (std::min(hw_tile_max_w, align_up_u32(rp->render_width, tile_align_w)) / tile_align_w) *
+         tile_align_w;
+     const uint32_t max_h =
+-        (std::min(NM_A740_TILE_MAX_H, align_up_u32(rp->render_height, tile_align_h)) / tile_align_h) *
++        (std::min(hw_tile_max_h, align_up_u32(rp->render_height, tile_align_h)) / tile_align_h) *
+         tile_align_h;
+ 
+     static const bool sLinearWideTiles = []() {
+--- a/cpp/pm4-a650/src/ib_writer.cpp
++++ b/cpp/pm4-a650/src/ib_writer.cpp
+@@ -363,6 +363,12 @@
+                                .qword = compute_state_.bindless_va[s],
+                            });
+                     st = emit_reg64(bl_desc, 0);
++                    if (st != NM_EMIT_OK) return st;
++                    const uint32_t hlsq_cs_words[2] = {
++                        static_cast<uint32_t>(bl_desc.value & 0xFFFFFFFFu),
++                        static_cast<uint32_t>((bl_desc.value >> 32u) & 0xFFFFFFFFu),
++                    };
++                    st = emit_pkt4(REG_A6XX_HLSQ_CS_BINDLESS_BASE(s), hlsq_cs_words, 2u);
+                     if (st != NM_EMIT_OK) return st;
+                     restored_any_bl = true;
+                 }
+--- a/cpp/pm4-a650/tests/pm4_a650_test.cpp
++++ b/cpp/pm4-a650/tests/pm4_a650_test.cpp
+@@ -19,6 +19,13 @@
+     uint32_t forbidden_pkt7 = 0;
+     uint32_t forbidden_a7_regs = 0;
+     uint32_t forbidden_a7_events = 0;
++    uint32_t forbidden_cache_flush_06 = 0;
++    uint32_t cache_flush_ts_count = 0;
++    uint32_t ccu_flush_color_ts_count = 0;
++    uint32_t ccu_flush_depth_ts_count = 0;
++    uint32_t ts_with_bit30_count = 0;
++    uint32_t ts_without_bit30_count = 0;
++    std::vector<uint64_t> ts_vas;
+     bool saw_a650_sp_update_cntl = false; // 0xbb08
+     bool saw_a650_ndrange0 = false;       // 0xb990
+     bool saw_sp_chicken_1400 = false;
+@@ -67,11 +74,30 @@
+                 ++a.forbidden_pkt7;
+             }
+             if (op == CP_EVENT_WRITE && cnt >= 1u) {
+-                const uint32_t ev = words[i + 1u] & 0xFFu;
++                const uint32_t w0 = words[i + 1u];
++                const uint32_t ev = w0 & 0xFFu;
+                 if (ev == 50u || ev == 51u || ev == 40u || ev == 32u || ev == 33u || ev == 31u) {
+                     std::fprintf(stderr, "FAIL: forbidden A7XX event %u in CP_EVENT_WRITE\n", ev);
+                     ++a.forbidden_a7_events;
+                 }
++                if (ev == static_cast<uint32_t>(CACHE_FLUSH)) {
++                    std::fprintf(stderr, "FAIL: forbidden A2XX-A4XX CACHE_FLUSH (0x06) in CP_EVENT_WRITE\n");
++                    ++a.forbidden_cache_flush_06;
++                }
++                if (ev == static_cast<uint32_t>(CACHE_FLUSH_TS) ||
++                    ev == static_cast<uint32_t>(PC_CCU_FLUSH_COLOR_TS) ||
++                    ev == static_cast<uint32_t>(PC_CCU_FLUSH_DEPTH_TS)) {
++                    assert(cnt == 4u);
++                    const uint64_t va = static_cast<uint64_t>(words[i + 2u]) |
++                                        (static_cast<uint64_t>(words[i + 3u]) << 32u);
++                    assert(va != 0ULL);
++                    a.ts_vas.push_back(va);
++                    if (ev == static_cast<uint32_t>(CACHE_FLUSH_TS)) ++a.cache_flush_ts_count;
++                    if (ev == static_cast<uint32_t>(PC_CCU_FLUSH_COLOR_TS)) ++a.ccu_flush_color_ts_count;
++                    if (ev == static_cast<uint32_t>(PC_CCU_FLUSH_DEPTH_TS)) ++a.ccu_flush_depth_ts_count;
++                    if ((w0 & CP_EVENT_WRITE_0_TIMESTAMP) != 0u) ++a.ts_with_bit30_count;
++                    else ++a.ts_without_bit30_count;
++                }
+             }
+             if (op == CP_CONTEXT_REG_BUNCH) {
+                 for (uint32_t k = 0; k + 1u < cnt; k += 2u) {
+@@ -100,6 +126,9 @@
+     lim.max_segments = 4;
+     lim.chip_id = NM_ADRENO650_CHIP_ID;
+     lim.emit_ib1_preamble = true;
++    // 2D UI / color-only batch: 4 KiB scratch page with LRZ disabled (lrz_scratch_bytes == 0).
++    lim.lrz_scratch_va = 0x10000000ULL;
++    lim.lrz_scratch_bytes = 0u;
+ 
+     IbWriter w(lim);
+     assert(w.begin_pass(1u, false) == NM_EMIT_OK);
+@@ -118,6 +147,24 @@
+     assert(w.emit_pkt7(CP_EVENT_WRITE7, &ev51, 1) == NM_EMIT_OK);
+     const uint32_t ev40 = 40u; // LRZ_CACHE_INVALIDATE -> LRZ_FLUSH_INVALIDATE (38)
+     assert(w.emit_pkt7(CP_EVENT_WRITE7, &ev40, 1) == NM_EMIT_OK);
++    const uint32_t ev50 = 50u; // CACHE_FLUSH7 -> CACHE_FLUSH_TS (0x04) with 4-dword ts_va
++    assert(w.emit_pkt7(CP_EVENT_WRITE7, &ev50, 1) == NM_EMIT_OK);
++    const uint32_t ev49 = 49u; // CACHE_CLEAN -> CACHE_FLUSH_TS (0x04) with 4-dword ts_va
++    assert(w.emit_pkt7(CP_EVENT_WRITE7, &ev49, 1) == NM_EMIT_OK);
++    const uint32_t ev33 = 33u; // CCU_CLEAN_COLOR -> PC_CCU_FLUSH_COLOR_TS (0x1d) with 4-dword ts_va
++    assert(w.emit_pkt7(CP_EVENT_WRITE7, &ev33, 1) == NM_EMIT_OK);
++    const uint32_t ev32 = 32u; // CCU_CLEAN_DEPTH -> PC_CCU_FLUSH_DEPTH_TS (0x1c) with 4-dword ts_va
++    assert(w.emit_pkt7(CP_EVENT_WRITE7, &ev32, 1) == NM_EMIT_OK);
++    const uint32_t ev4_user[4] = {
++        50u | CP_EVENT_WRITE7_0_WRITE_SRC(EV_WRITE_USER_32B),
++        0x10000100u, 0u, 0xCAFEBABEu,
++    };
++    assert(w.emit_pkt7(CP_EVENT_WRITE7, ev4_user, 4) == NM_EMIT_OK);
++    const uint32_t ev4_ts[4] = {
++        50u | CP_EVENT_WRITE7_0_WRITE_SRC(EV_WRITE_TIMESTAMP_SUM),
++        0x10000200u, 0u, 0u,
++    };
++    assert(w.emit_pkt7(CP_EVENT_WRITE7, ev4_ts, 4) == NM_EMIT_OK);
+     const uint32_t dummy = 0x12345678u;
+     assert(w.emit_pkt4(0x0ce2u, &dummy, 1) == NM_EMIT_OK); // A7XX-only SP_UNKNOWN_0CE2 -> elided!
+ 
+@@ -131,6 +178,12 @@
+     assert(a.forbidden_pkt7 == 0u);
+     assert(a.forbidden_a7_regs == 0u);
+     assert(a.forbidden_a7_events == 0u);
++    assert(a.forbidden_cache_flush_06 == 0u);
++    assert(a.cache_flush_ts_count >= 4u);
++    assert(a.ccu_flush_color_ts_count >= 1u);
++    assert(a.ccu_flush_depth_ts_count >= 1u);
++    assert(a.ts_with_bit30_count == 1u);
++    assert(a.ts_without_bit30_count >= 5u);
+     assert(a.saw_a650_sp_update_cntl);
+     assert(a.saw_a650_ndrange0);
+     assert(a.saw_sp_chicken_1400);
+@@ -139,7 +192,39 @@
+     assert(a.saw_pc_power_2);
+     assert(a.saw_vfd_power_2);
+ 
+-    std::printf("[PASS] pm4_a650_test: words=%zu pkt4=%u pkt7=%u forbidden_pkt7=0 forbidden_regs=0 forbidden_events=0\n",
+-                batch.words.size(), a.pkt4_count, a.pkt7_count);
++    // 2. Depth batch: tail 4 KiB page is at lrz_scratch_va + lrz_scratch_bytes (disjoint from LRZ).
++    IbLimits lim3d = lim;
++    lim3d.lrz_scratch_va = 0x20000000ULL;
++    lim3d.lrz_scratch_bytes = 6u * 1024u * 1024u;
++    IbWriter w3d(lim3d);
++    assert(w3d.begin_pass(2u, false) == NM_EMIT_OK);
++    assert(w3d.ensure_budget(128u, 0u, 0u, NM_IB_SEG_CONTAINS_COMPUTE, false) == NM_EMIT_OK);
++    assert(w3d.emit_pkt7(CP_EVENT_WRITE7, &ev50, 1) == NM_EMIT_OK);
++    assert(w3d.end_pass(2u) == NM_EMIT_OK);
++    SegmentedBatch batch3d;
++    assert(w3d.finish(batch3d) == NM_EMIT_OK);
++    const StreamAudit a3d = audit_a650_pm4(batch3d.words.data(), static_cast<uint32_t>(batch3d.words.size()));
++    assert(a3d.forbidden_cache_flush_06 == 0u);
++    assert(!a3d.ts_vas.empty());
++    for (uint64_t va : a3d.ts_vas) {
++        assert(va == 0x20600000ULL);
++    }
++
++    // 3. Missing scratch VA must fail with NM_EMIT_ERR_INVALID_ARGUMENT (never fall back to 0x06).
++    IbLimits lim0 = lim;
++    lim0.lrz_scratch_va = 0ULL;
++    lim0.lrz_scratch_bytes = 0u;
++    lim0.oq_scratch_va = 0ULL;
++    lim0.vsc_bo_va = 0ULL;
++    IbWriter w0(lim0);
++    assert(w0.begin_pass(3u, false) == NM_EMIT_OK);
++    assert(w0.ensure_budget(128u, 0u, 0u, NM_IB_SEG_CONTAINS_COMPUTE, false) == NM_EMIT_OK);
++    assert(w0.emit_pkt7(CP_EVENT_WRITE7, &ev50, 1) == NM_EMIT_ERR_INVALID_ARGUMENT);
++
++    std::printf("[PASS] pm4_a650_test: words=%zu pkt4=%u pkt7=%u cache_flush_06=0 cache_flush_ts=%u ccu_color_ts=%u ccu_depth_ts=%u bit30=%u nobit30=%u 3d_tail_va=0x%llx\n",
++                batch.words.size(), a.pkt4_count, a.pkt7_count,
++                a.cache_flush_ts_count, a.ccu_flush_color_ts_count, a.ccu_flush_depth_ts_count,
++                a.ts_with_bit30_count, a.ts_without_bit30_count,
++                static_cast<unsigned long long>(a3d.ts_vas[0]));
+     return 0;
+ }

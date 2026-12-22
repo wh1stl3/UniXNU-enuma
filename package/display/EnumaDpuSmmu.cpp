@@ -357,6 +357,14 @@ extern "C" int enuma_dpu_snapshot_get_pages(uint64_t *out_pas, uint32_t max_page
     *out_stride = stride;
 
     if (g_dpu.ready && g_dpu.ptVa && __atomic_load_n(&g_last_count, __ATOMIC_ACQUIRE) > 0u) {
+        uint32_t lw = 0u, lh = 0u;
+        if (PE_parse_boot_argn("fb-logical-w", &lw, sizeof(lw)) &&
+            PE_parse_boot_argn("fb-logical-h", &lh, sizeof(lh)) &&
+            lw > 0u && lh > 0u && lw <= 2560u && lh <= 2560u) {
+            *out_w = lw;
+            *out_h = lh;
+            *out_stride = ((lw * 4u) + 63u) & ~63u;
+        }
         for (unsigned attempt = 0u; attempt < 8u; ++attempt) {
             const uint32_t s1 = __atomic_load_n(&g_last_seq, __ATOMIC_ACQUIRE);
             if (s1 & 1u) {

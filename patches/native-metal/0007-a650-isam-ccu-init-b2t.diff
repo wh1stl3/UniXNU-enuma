@@ -1,0 +1,265 @@
+--- a/cpp/air-to-nir/src/air_to_nir_cabi.cpp
++++ b/cpp/air-to-nir/src/air_to_nir_cabi.cpp
+@@ -77,13 +77,13 @@
+     "air-to-nir-v34-a750r3-up67-noaliasrt-nopreimm+mesa-85fda3b36405bcaea8bffc64aa4f2651dc90770d";
+ 
+ constexpr const char *kRevisionAliasRtPre =
+-    "air-to-nir-v38-a750r3-up67-aliasrt-preimm-ldga-ldgk-ubo19-earlypre+mesa-85fda3b36405bcaea8bffc64aa4f2651dc90770d";
++    "air-to-nir-v39-a650noisam-a750r3-up67-aliasrt-preimm-ldga-ldgk-ubo19-earlypre+mesa-85fda3b36405bcaea8bffc64aa4f2651dc90770d";
+ constexpr const char *kRevisionNoAliasRtPre =
+-    "air-to-nir-v38-a750r3-up67-noaliasrt-preimm-ldga-ldgk-ubo19-earlypre+mesa-85fda3b36405bcaea8bffc64aa4f2651dc90770d";
+-constexpr const char *kRevisionAliasRtNoPre =
+-    "air-to-nir-v38-a750r3-up67-aliasrt-nopreimm-ldga-ldgk-ubo19-earlypre+mesa-85fda3b36405bcaea8bffc64aa4f2651dc90770d";
++    "air-to-nir-v39-a650noisam-a750r3-up67-noaliasrt-preimm-ldga-ldgk-ubo19-earlypre+mesa-85fda3b36405bcaea8bffc64aa4f2651dc90770d";
++constexpr const char *kRevisionAliasRtNoPre =
++    "air-to-nir-v39-a650noisam-a750r3-up67-aliasrt-nopreimm-ldga-ldgk-ubo19-earlypre+mesa-85fda3b36405bcaea8bffc64aa4f2651dc90770d";
+ constexpr const char *kRevisionNoAliasRtNoPre =
+-    "air-to-nir-v38-a750r3-up67-noaliasrt-nopreimm-ldga-ldgk-ubo19-earlypre+mesa-85fda3b36405bcaea8bffc64aa4f2651dc90770d";
++    "air-to-nir-v39-a650noisam-a750r3-up67-noaliasrt-nopreimm-ldga-ldgk-ubo19-earlypre+mesa-85fda3b36405bcaea8bffc64aa4f2651dc90770d";
+ 
+ char *dup_string(const std::string &s, size_t *out_len = nullptr) {
+     if (s.empty()) {
+@@ -362,6 +362,15 @@
+         std::free(ctx);
+         return NM_AIR_ERR_IR3_COMPILE_FAILED;
+     }
++    if (!ctx->dev_info.props.has_isam_v) {
++        // Adreno 650 (Gen6, !has_isam_v) lacks 32-bit SSBO isam (isam.base0.1d (u32));
++        // disable has_isam_ssbo on all compiler variants so ir3 emits legal ldib/stib.
++        for (struct ir3_compiler *c : {ctx->ir3, ctx->ir3_safe, ctx->ir3_gfx,
++                                       ctx->ir3_gfx_safe, ctx->ir3_nosalu,
++                                       ctx->ir3_nosalu_safe}) {
++            if (c) c->has_isam_ssbo = false;
++        }
++    }
+     if (ctx->ir3->gen >= 7) {
+         // Adreno 750 (0x43051401) selective hardware hazard workaround:
+         // Mesa's native Gen7 delay_slots (non_alu=5, cat3_src2_read=1) only corrupts
+--- a/cpp/pm4-a650/include/pm4_a650/ib_writer.hpp
++++ b/cpp/pm4-a650/include/pm4_a650/ib_writer.hpp
+@@ -705,9 +705,12 @@
+     // once per IB1 segment (matching Mesa 85fda3b36405 tu_init_hw/fd6_emit_restore).
+     NmEmitStatus ensure_a740_3d_static_init();
+     [[nodiscard]] bool hw_3d_init_emitted() const { return hw_3d_init_emitted_; }
+-    [[nodiscard]] bool ccu_cntl_emitted() const { return ccu_cntl_emitted_; }
+-    void mark_ccu_cntl_emitted() { ccu_cntl_emitted_ = true; }
++    [[nodiscard]] bool ccu_cntl_emitted() const { return ccu_mode_ != 0u; }
++    [[nodiscard]] uint8_t ccu_mode() const { return ccu_mode_; }
++    void set_ccu_mode(uint8_t mode) { ccu_mode_ = mode; }
++    void mark_ccu_cntl_emitted() { if (ccu_mode_ == 0u) ccu_mode_ = 1u; }
+     [[nodiscard]] uint32_t chip_id() const { return limits_.chip_id; }
++    [[nodiscard]] bool is_a6xx() const { return (limits_.chip_id >> 24) == 0x06u; }
+     [[nodiscard]] bool is_a750() const { return limits_.chip_id == NM_ADRENO750_CHIP_ID; }
+     [[nodiscard]] bool concurrent_bin_active() const { return concurrent_bin_active_; }
+     // Adreno 750 Concurrent Binning BV->BR on-chip synchronization barrier (Mesa tu_cmd_buffer.cc:518-558):
+@@ -800,7 +803,7 @@
+     bool present_only_ = false;
+     bool segment_open_ = false;
+     bool hw_3d_init_emitted_ = false;
+-    bool ccu_cntl_emitted_ = false;
++    uint8_t ccu_mode_ = 0u; // 0=none, 1=sysmem, 2=gmem
+     bool concurrent_bin_active_ = false;
+     int8_t last_vpc_attr_gmem_ = -1; // -1 = unknown, 0 = sysmem, 1 = gmem (caches A750 VPC_ATTR_BUF_GMEM_* + CP_THREAD_CONTROL)
+     bool in_barrier_emit_ = false;
+--- a/cpp/pm4-a650/src/ib_writer.cpp
++++ b/cpp/pm4-a650/src/ib_writer.cpp
+@@ -211,7 +211,7 @@
+     }
+     segment_open_ = false;
+     hw_3d_init_emitted_ = false;
+-    ccu_cntl_emitted_ = false;
++    ccu_mode_ = 0u;
+     concurrent_bin_active_ = false;
+     last_vpc_attr_gmem_ = -1;
+     in_barrier_emit_ = false;
+@@ -296,7 +296,7 @@
+     batch_.segments.push_back(seg);
+     segment_open_ = true;
+     hw_3d_init_emitted_ = false;
+-    ccu_cntl_emitted_ = false;
++    ccu_mode_ = 0u;
+     concurrent_bin_active_ = false;
+     last_vpc_attr_gmem_ = -1;
+     ccu_color_multi_mrt_or_layered_ = false;
+@@ -2424,6 +2424,15 @@
+             st = emit_reg32(r);
+             if (st != NM_EMIT_OK) return st;
+         }
++    } else {
++        // Restore the 5 legal A6xx static init registers skipped above.
++        const uint32_t zero = 0u;
++        const uint32_t sp_perfctr_mask = 0x3fu;
++        if ((st = emit_pkt4(REG_A6XX_SP_NC_MODE_CNTL_2, &zero, 1)) != NM_EMIT_OK) return st;
++        if ((st = emit_pkt4(REG_A6XX_SP_PERFCTR_SHADER_MASK, &sp_perfctr_mask, 1)) != NM_EMIT_OK) return st;
++        if ((st = emit_pkt4(REG_A6XX_VPC_LB_MODE_CNTL, &zero, 1)) != NM_EMIT_OK) return st;
++        if ((st = emit_pkt4(REG_A6XX_PC_CONTEXT_SWITCH_GFX_PREEMPTION_MODE, &zero, 1)) != NM_EMIT_OK) return st;
++        if ((st = emit_pkt4(REG_A6XX_GRAS_SC_SCREEN_SCISSOR_CNTL, &zero, 1)) != NM_EMIT_OK) return st;
+     }
+ 
+     const uint32_t uche_0e10_to_0e12[3] = {
+@@ -2479,7 +2488,7 @@
+         A6XX_TPL1_PS_ROTATION_CNTL(.dword = 0u),
+         A6XX_TPL1_PS_SWIZZLE_CNTL(.dword = 0u),
+         A6XX_RB_MODE_CNTL(.dword = 0x00000010u),
+-        GRAS_MODE_CNTL(A6XX, .dword = 0x2u),
++        GRAS_MODE_CNTL(A6XX, .dword = ((limits_.chip_id >> 24) == 0x06u) ? 0u : 0x2u),
+         A6XX_RB_UNKNOWN_8818(.dword = 0u),
+         A6XX_RB_ALPHA_TEST_CNTL(.dword = 0u),
+         RB_LRZ_CNTL2(A7XX, .dword = 0u),
+@@ -2666,6 +2675,15 @@
+         if ((st = emit_pkt4(REG_A6XX_UCHE_UNKNOWN_0E12, &uche_e12, 1)) != NM_EMIT_OK) return st;
+         if ((st = emit_pkt4(REG_A6XX_RB_DBG_ECO_CNTL, &rb_eco, 1)) != NM_EMIT_OK) return st;
+         if ((st = emit_pkt4(REG_A6XX_RB_RBP_CNTL, &rb_rbp, 1)) != NM_EMIT_OK) return st;
++        // Missing tu6_init_hw<A6XX> non-protected static registers:
++        const uint32_t tpl1_b605 = 0x44u;
++        const uint32_t hlsq_be00 = 0x80u;
++        const uint32_t hlsq_be01 = 0u;
++        const uint32_t hlsq_shared_consts = 0u;
++        if ((st = emit_pkt4(REG_A6XX_TPL1_UNKNOWN_B605, &tpl1_b605, 1)) != NM_EMIT_OK) return st;
++        if ((st = emit_pkt4(REG_A6XX_HLSQ_UNKNOWN_BE00, &hlsq_be00, 1)) != NM_EMIT_OK) return st;
++        if ((st = emit_pkt4(REG_A6XX_HLSQ_UNKNOWN_BE01, &hlsq_be01, 1)) != NM_EMIT_OK) return st;
++        if ((st = emit_pkt4(REG_A6XX_HLSQ_SHARED_CONSTS, &hlsq_shared_consts, 1)) != NM_EMIT_OK) return st;
+         // A650 non-pipelined RB_CCU_CNTL requires WFI before programming (Mesa tu_cmd_buffer.cc:716).
+         if ((st = emit_pkt7(CP_WAIT_FOR_IDLE, nullptr, 0)) != NM_EMIT_OK) return st;
+         // A650 1 MiB GMEM, num_ccu=3 sysmem RB_CCU_CNTL (Mesa tu_cmd_buffer.cc:684-695):
+@@ -2681,7 +2699,7 @@
+                 .color_offset = 0x80000u))) != NM_EMIT_OK) return st;
+     }
+     hw_3d_init_emitted_ = true;
+-    ccu_cntl_emitted_ = true;
++    ccu_mode_ = 1u;
+     return NM_EMIT_OK;
+ }
+ 
+--- a/cpp/pm4-a650/src/gmem_a740.cpp
++++ b/cpp/pm4-a650/src/gmem_a740.cpp
+@@ -1727,22 +1727,27 @@
+     const auto hw_samples = map_gmem_samples(rp.sample_count ? rp.sample_count : 1u, msaa_disable);
+ 
+     if (!skip_ccu_setup) {
+-        if (!writer.ccu_cntl_emitted()) {
++        const bool need_ccu_cntl = writer.is_a6xx()
++            ? (writer.ccu_mode() != 2u)
++            : !writer.ccu_cntl_emitted();
++        if (need_ccu_cntl) {
+             const auto ccu_cntl = RB_CCU_CNTL(A6XX,
+                 .gmem_fast_clear_disable = true,
+                 .concurrent_resolve = false,
++                .depth_offset_hi = 0,
++                .color_offset_hi = 0,
+                 .depth_cache_size = CCU_CACHE_SIZE_QUARTER,
+                 .depth_offset = 0xe0000u,
+                 .color_cache_size = CCU_CACHE_SIZE_QUARTER,
+                 .color_offset = 0xf0000u,
+             );
+-            // A7XX RB_CCU_CNTL (0x8e07) is a non-context static reg requiring WFI + PKT4, NEVER CRB
++            // A6XX/A7XX RB_CCU_CNTL (0x8e07) is a non-context static reg requiring WFI + PKT4, NEVER CRB
+             // (Mesa tu_cmd_buffer.cc:2169-2189, golden sub1.txt:500, #214.1).
+             st = writer.emit_pkt7(CP_WAIT_FOR_IDLE, nullptr, 0);
+             if (st != NM_EMIT_OK) return st;
+             st = writer.emit_reg32(ccu_cntl);
+             if (st != NM_EMIT_OK) return st;
+-            writer.mark_ccu_cntl_emitted();
++            writer.set_ccu_mode(2u);
+         }
+ 
+         // Bit-exact A740 (0x2F4000) / A750 (0x2AC000, below 6*0xC000 VPC attr buf @ 0x2B8000) GMEM CCU carveout.
+@@ -3638,6 +3643,23 @@
+     const auto tpl_wo = A6XX_TPL1_WINDOW_OFFSET(.x = 0, .y = 0);
+     const auto tpla_wo = TPL1_A2D_WINDOW_OFFSET(A7XX, .x = 0, .y = 0);
+ 
++    if (writer.is_a6xx() && writer.ccu_mode() != 1u) {
++        st = writer.emit_pkt7(CP_WAIT_FOR_IDLE, nullptr, 0);
++        if (st != NM_EMIT_OK) return st;
++        const auto ccu_cntl_sys = RB_CCU_CNTL(A6XX,
++            .gmem_fast_clear_disable = true,
++            .concurrent_resolve = false,
++            .depth_offset_hi = 0,
++            .color_offset_hi = 0,
++            .depth_cache_size = CCU_CACHE_SIZE_FULL,
++            .depth_offset = 0x0u,
++            .color_cache_size = CCU_CACHE_SIZE_FULL,
++            .color_offset = 0x80000u,
++        );
++        st = writer.emit_reg32(ccu_cntl_sys);
++        if (st != NM_EMIT_OK) return st;
++        writer.set_ccu_mode(1u);
++    }
+     st = writer.emit_reg32(ccu_sys);
+     if (st != NM_EMIT_OK) return st;
+     st = writer.emit_a750_vpc_attr_buf(false);
+--- a/cpp/pm4-a650/src/sysmem_3d.cpp
++++ b/cpp/pm4-a650/src/sysmem_3d.cpp
+@@ -1370,16 +1370,21 @@
+     //    (ensure_a740_3d_static_init), while RB_CCU_CACHE_CNTL is pipelined and needs no WFI
+     //    (Mesa tu_cmd_buffer.cc:714-716). Only emit WFI + RB_CCU_CNTL if not yet written in this segment.
+     NmEmitStatus st = NM_EMIT_OK;
+-    if (!writer.ccu_cntl_emitted()) {
++    const bool need_ccu_cntl = writer.is_a6xx()
++        ? (writer.ccu_mode() != 1u)
++        : !writer.ccu_cntl_emitted();
++    if (need_ccu_cntl) {
+         const auto ccu_cntl = RB_CCU_CNTL(A6XX,
+             .gmem_fast_clear_disable = true,
+             .concurrent_resolve = false,
++            .depth_offset_hi = 0,
++            .color_offset_hi = 0,
+             .depth_cache_size = CCU_CACHE_SIZE_FULL,
+             .depth_offset = 0x0u,
+             .color_cache_size = CCU_CACHE_SIZE_FULL,
+             .color_offset = 0x80000u,
+         );
+-        // A7XX RB_CCU_CNTL (0x8e07) is a non-context static reg requiring WFI + PKT4, NEVER CRB
++        // A6XX/A7XX RB_CCU_CNTL (0x8e07) is a non-context static reg requiring WFI + PKT4, NEVER CRB
+         // (Mesa tu_cmd_buffer.cc:2169-2189, golden sub1.txt:500, #214.1).
+         if (!writer.last_pkt_was_wfi()) {
+             st = writer.emit_pkt7(CP_WAIT_FOR_IDLE, nullptr, 0);
+@@ -1387,7 +1392,7 @@
+         }
+         st = writer.emit_reg32(ccu_cntl);
+         if (st != NM_EMIT_OK) return st;
+-        writer.mark_ccu_cntl_emitted();
++        writer.set_ccu_mode(1u);
+     }
+ 
+     // Canonical A740 Sysmem CCU layout (0x180000 FULL, matching Mesa tu_cmd_buffer.cc:660-678,
+--- a/cpp/pm4-a650/src/emitter.cpp
++++ b/cpp/pm4-a650/src/emitter.cpp
+@@ -3494,8 +3494,9 @@
+         const uint32_t bpp = pixel_format_bpp(cp.pixel_format);
+         if (hw_fmt == FMT6_NONE || bpp == 0u) return false;
+         B2tA2dPlan plan{};
++        const bool disable_unaligned_b2t = sDisableB2tUnalignedA2d || ((limits.chip_id >> 24) == 0x06u);
+         return plan_b2t_t2b_a2d(c.opcode == NM_CMD_BLIT_COPY_BUFFER_TO_TEXTURE, cp, hw_fmt, sw, ifmt, bpp,
+-                                sDisableB2tUnalignedA2d, sB2tUnalignedA2dMinBytes, plan);
++                                disable_unaligned_b2t, sB2tUnalignedA2dMinBytes, plan);
+     };
+     auto is_cp_memcpy_blit_rec = [&](const NmCommandRecord &c) -> bool {
+         if (sDisableCpMemcpy) return false;
+@@ -9496,9 +9497,10 @@
+ 
+                 const bool b2t = (cmd.opcode == NM_CMD_BLIT_COPY_BUFFER_TO_TEXTURE);
+                 B2tA2dPlan b2t_plan{};
++                const bool disable_unaligned_b2t = sDisableB2tUnalignedA2d || ((limits.chip_id >> 24) == 0x06u);
+                 const bool use_a2d = plan_b2t_t2b_a2d(
+                     b2t, cp, hw_fmt, fmt_swap, fmt_ifmt, bpp,
+-                    sDisableB2tUnalignedA2d, sB2tUnalignedA2dMinBytes, b2t_plan);
++                    disable_unaligned_b2t, sB2tUnalignedA2dMinBytes, b2t_plan);
+                 static const bool log_b2t_stats = []() {
+                     const char *v = getenv("NATIVE_METAL_LOG_BLIT_STATS");
+                     return v && v[0] && v[0] != '0';
+@@ -9790,11 +9792,12 @@
+                 st = writer.emit_reg32(GRAS_A2D_BLT_CNTL(A6XX, .rotate = ROTATE_0, .color_format = copy_hw_fmt, .scissor = true, .mask = 0xFu,
+                     .ifmt = raw_ifmt, .raster_mode = TYPE_TILED));
+                 if (st != NM_EMIT_OK) return st;
++                const bool a2d_unaligned_src = b2t_plan.unaligned_src && ((limits.chip_id >> 24) != 0x06u);
+                 st = writer.emit_reg32(TPL1_A2D_BLT_CNTL(
+                     A7XX,
+                     .raw_copy = false,
+-                    .type = b2t_plan.unaligned_src ? A6XX_TEX_IMG_BUFFER : A6XX_TEX_2D,
+-                    .start_offset_texels = b2t_plan.start_offset_texels));
++                    .type = a2d_unaligned_src ? A6XX_TEX_IMG_BUFFER : A6XX_TEX_2D,
++                    .start_offset_texels = a2d_unaligned_src ? b2t_plan.start_offset_texels : 0u));
+                 if (st != NM_EMIT_OK) return st;
+                 st = writer.emit_reg32(SP_A2D_OUTPUT_INFO(A6XX,
+                     .half_precision = b2t_plan.sp_half_precision,

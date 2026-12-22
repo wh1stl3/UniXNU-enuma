@@ -1,0 +1,150 @@
+--- a/cpp/pm4-a650/src/ib_writer.cpp
++++ b/cpp/pm4-a650/src/ib_writer.cpp
+@@ -2317,7 +2317,7 @@
+     //    CCU_INVALIDATE_DEPTH + CCU_INVALIDATE_COLOR, so skip those 4 redundant packets + first
+     //    WFI while keeping LRZ_CACHE_INVALIDATE + SP_UPDATE_CNTL + single WFI!
+     const bool fast_prologue =
+-        !is_a750() && !present_only_ && !fast_sync_disabled() && !fast_static_init_disabled() &&
++        !is_a6xx() && !is_a750() && !present_only_ && !fast_sync_disabled() && !fast_static_init_disabled() &&
+         (batch_.segments.size() == 1u);
+     NmEmitStatus st = NM_EMIT_OK;
+     if (!fast_prologue) {
+@@ -2690,6 +2690,16 @@
+         if ((st = emit_pkt4(REG_A6XX_HLSQ_UNKNOWN_BE00, &hlsq_be00, 1)) != NM_EMIT_OK) return st;
+         if ((st = emit_pkt4(REG_A6XX_HLSQ_UNKNOWN_BE01, &hlsq_be01, 1)) != NM_EMIT_OK) return st;
+         if ((st = emit_pkt4(REG_A6XX_HLSQ_SHARED_CONSTS, &hlsq_shared_consts, 1)) != NM_EMIT_OK) return st;
++        const uint32_t rb_8819[6] = {0u, 0u, 0u, 0u, 0u, 0u};
++        const uint32_t rb_88f0 = 0u;
++        const uint32_t vpc_9210 = 0u;
++        const uint32_t vpc_9211 = 0u;
++        const uint32_t vpc_9107 = 0u;
++        if ((st = emit_pkt4(REG_A6XX_RB_UNKNOWN_8819, rb_8819, 6)) != NM_EMIT_OK) return st;
++        if ((st = emit_pkt4(REG_A6XX_RB_UNKNOWN_88F0, &rb_88f0, 1)) != NM_EMIT_OK) return st;
++        if ((st = emit_pkt4(REG_A6XX_VPC_UNKNOWN_9210, &vpc_9210, 1)) != NM_EMIT_OK) return st;
++        if ((st = emit_pkt4(REG_A6XX_VPC_UNKNOWN_9211, &vpc_9211, 1)) != NM_EMIT_OK) return st;
++        if ((st = emit_pkt4(REG_A6XX_VPC_UNKNOWN_9107, &vpc_9107, 1)) != NM_EMIT_OK) return st;
+         // A650 non-pipelined RB_CCU_CNTL requires WFI before programming (Mesa tu_cmd_buffer.cc:716).
+         if ((st = emit_pkt7(CP_WAIT_FOR_IDLE, nullptr, 0)) != NM_EMIT_OK) return st;
+         // A650 1 MiB GMEM, num_ccu=3 sysmem RB_CCU_CNTL (Mesa tu_cmd_buffer.cc:684-695):
+@@ -2905,6 +2915,24 @@
+     };
+     NmEmitStatus st = emit_context_reg_bunch(bunch, 20);
+     if (st != NM_EMIT_OK) return st;
++    if (is_a6xx() && state.shader_va != 0ULL) {
++        // Mesa Turnip tu_shader.cc:2050-2061: A6XX requires CP_LOAD_STATE6_FRAG(ST6_SHADER,
++        // SS6_INDIRECT, SB6_CS_SHADER) to load compute shader instructions into SP icache.
++        const uint32_t cs_units = std::min<uint32_t>(state.instrlen > 0u ? state.instrlen : 1u, 127u);
++        const auto ls_cs = CP_LOAD_STATE6_0(
++            .dst_off = 0u,
++            .state_type = ST6_SHADER,
++            .state_src = SS6_INDIRECT,
++            .state_block = SB6_CS_SHADER,
++            .num_unit = cs_units,
++        );
++        const uint32_t cs_pkt[3] = {
++            static_cast<uint32_t>(ls_cs.value),
++            static_cast<uint32_t>(state.shader_va & 0xFFFFFFFFu),
++            static_cast<uint32_t>((state.shader_va >> 32u) & 0xFFFFFFFFu),
++        };
++        if ((st = emit_pkt7(CP_LOAD_STATE6_FRAG, cs_pkt, 3)) != NM_EMIT_OK) return st;
++    }
+     if ((st = emit_reg32(hlsq_cs_ctrl1)) != NM_EMIT_OK) return st;
+     if ((st = emit_reg32(cs_const_cfg0)) != NM_EMIT_OK) return st;
+     return emit_reg32(ps_wave_cs);
+--- a/cpp/pm4-a650/src/sysmem_3d.cpp
++++ b/cpp/pm4-a650/src/sysmem_3d.cpp
+@@ -1421,6 +1421,7 @@
+         .rt7_sysmem = true,
+     );
+     const auto rb_render = RB_RENDER_CNTL(A6XX,
++        .ccusinglecachelinesize = 2u,
+         .fs_disable = false,
+         .raster_mode = TYPE_TILED,
+         .raster_direction = LR_TB,
+@@ -2635,6 +2636,7 @@
+         fs_no_side_effects &&
+         (fs_empty || !has_enabled_color_writes);
+     const auto rb_render_pso = RB_RENDER_CNTL(A6XX,
++        .ccusinglecachelinesize = 2u,
+         .fs_disable = disable_fs,
+         .raster_mode = TYPE_TILED,
+         .raster_direction = LR_TB,
+@@ -2705,6 +2707,7 @@
+     const auto vpc_rast = VPC_RAST_CNTL(A6XX, .mode = poly_mode);
+     const auto vpc_ps_rast = VPC_PS_RAST_CNTL(A6XX, .mode = poly_mode);
+     const auto vpc_rast_stream = VPC_RAST_STREAM_CNTL(A6XX, .discard = rast_discard);
++    const auto vpc_9107 = VPC_UNKNOWN_9107(A6XX, .raster_discard = rast_discard);
+     const auto vpc_rast_stream2 = VPC_RAST_STREAM_CNTL_V2(A7XX, .discard = rast_discard);
+     const auto vpc_stereo = VPC_STEREO_RENDERING_CNTL(A7XX, .disablemultipos = true, .views = 1);
+     const auto vpc_so = VPC_SO_OVERRIDE(A6XX, .disable = true);
+@@ -2854,6 +2857,25 @@
+         };
+         st = writer.emit_context_reg_bunch(xs_vs_crb, sizeof(xs_vs_crb) / sizeof(xs_vs_crb[0]));
+         if (st != NM_EMIT_OK) return st;
++        if (writer.is_a6xx() && pl.vs_va != 0ULL) {
++            // Mesa Turnip tu_shader.cc:2050-2061: A6XX requires CP_LOAD_STATE6_GEOM(ST6_SHADER,
++            // SS6_INDIRECT, SB6_VS_SHADER) to load vertex shader instructions into SP icache.
++            const uint32_t vs_units = std::min<uint32_t>(pl.vs_instrlen ? pl.vs_instrlen : 1u, 127u);
++            const auto ls_vs = CP_LOAD_STATE6_0(
++                .dst_off = 0u,
++                .state_type = ST6_SHADER,
++                .state_src = SS6_INDIRECT,
++                .state_block = SB6_VS_SHADER,
++                .num_unit = vs_units,
++            );
++            const uint32_t vs_pkt[3] = {
++                static_cast<uint32_t>(ls_vs.value),
++                static_cast<uint32_t>(pl.vs_va & 0xFFFFFFFFu),
++                static_cast<uint32_t>((pl.vs_va >> 32u) & 0xFFFFFFFFu),
++            };
++            st = writer.emit_pkt7(CP_LOAD_STATE6_GEOM, vs_pkt, 3);
++            if (st != NM_EMIT_OK) return st;
++        }
+ 
+         // 3. CRB #3: Exact Mesa Turnip tu6_emit_xs (FS) (tu_shader.cc:1899-1916).
+         const std::pair<uint32_t, uint32_t> xs_ps_crb[] = {
+@@ -2871,6 +2893,25 @@
+         };
+         st = writer.emit_context_reg_bunch(xs_ps_crb, sizeof(xs_ps_crb) / sizeof(xs_ps_crb[0]));
+         if (st != NM_EMIT_OK) return st;
++        if (writer.is_a6xx() && !binning_only && pl.fs_va != 0ULL) {
++            // Mesa Turnip tu_shader.cc:2050-2061: A6XX requires CP_LOAD_STATE6_FRAG(ST6_SHADER,
++            // SS6_INDIRECT, SB6_FS_SHADER) to load fragment shader instructions into SP icache.
++            const uint32_t fs_units = std::min<uint32_t>(pl.fs_instrlen ? pl.fs_instrlen : 1u, 127u);
++            const auto ls_fs = CP_LOAD_STATE6_0(
++                .dst_off = 0u,
++                .state_type = ST6_SHADER,
++                .state_src = SS6_INDIRECT,
++                .state_block = SB6_FS_SHADER,
++                .num_unit = fs_units,
++            );
++            const uint32_t fs_pkt[3] = {
++                static_cast<uint32_t>(ls_fs.value),
++                static_cast<uint32_t>(pl.fs_va & 0xFFFFFFFFu),
++                static_cast<uint32_t>((pl.fs_va >> 32u) & 0xFFFFFFFFu),
++            };
++            st = writer.emit_pkt7(CP_LOAD_STATE6_FRAG, fs_pkt, 3);
++            if (st != NM_EMIT_OK) return st;
++        }
+ 
+         // 4. CRB #4: Strictly CRB-proven VS/VPC linkage, sRGB twins, and SP_PS_MRT_REG[0..7]
+         //    (100% CRB in golden A740 Turnip captures). Max 11 + 16 + 8 + 8 = 43 entries (stack-allocated).
+@@ -2947,6 +2988,7 @@
+             sp_lb_limit,
+             vpc_ps,
+             vpc_rast_stream,
++            vpc_9107,
+             vpc_rast_stream2,
+             vpc_stereo,
+             vpc_so,
+--- a/cpp/pm4-a650/src/emitter.cpp
++++ b/cpp/pm4-a650/src/emitter.cpp
+@@ -2358,7 +2358,7 @@
+                     if (rs != NM_EMIT_OK) return rs;
+                     rs = dst_writer.emit_reg32(GRAS_SU_DEPTH_PLANE_CNTL(A6XX, .z_mode = A6XX_LATE_Z));
+                     if (rs != NM_EMIT_OK) return rs;
+-                    rs = dst_writer.emit_reg32(RB_RENDER_CNTL(A6XX, .fs_disable = false, .raster_mode = TYPE_TILED, .raster_direction = LR_TB));
++                    rs = dst_writer.emit_reg32(RB_RENDER_CNTL(A6XX, .ccusinglecachelinesize = 2u, .fs_disable = false, .raster_mode = TYPE_TILED, .raster_direction = LR_TB));
+                     if (rs != NM_EMIT_OK) return rs;
+                     rs = dst_writer.emit_reg32(GRAS_SU_RENDER_CNTL(A7XX, .fs_disable = false));
+                     if (rs != NM_EMIT_OK) return rs;

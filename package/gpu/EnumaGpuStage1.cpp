@@ -42,6 +42,7 @@ extern "C" {
 extern "C" volatile uint32_t enuma_gpu_diag[6] = {0u, 0u, 0u, 0u, 0u, 0u};
 extern "C" volatile uint32_t enuma_gpu_diag2[6] = {0u, 0u, 0u, 0u, 0u, 0u};
 extern "C" volatile uint32_t enuma_gpu_diag3[6] = {0u, 0u, 0u, 0u, 0u, 0u};
+extern "C" volatile uint32_t enuma_gpu_smmu_fault[4] = {0u, 0u, 0u, 0u};
 extern "C" volatile uint8_t *enuma_gpu_mmio_base = nullptr;
 extern "C" size_t enuma_gpu_mmio_bytes = 0u;
 
@@ -1922,8 +1923,17 @@ void gpu_stage1_thread(void *, wait_result_t) {
                             (void)g_gpu_win.read32(0x0210u * 4u, &rbbm_st);
                             (void)g_gpu_win.read32(0x0806u * 4u, &cp_rptr);
                             (void)g_gpu_win.read32(0x0807u * 4u, &cp_wptr);
-                            if (cb0_off && cb0_off + 0x5cu <= g_smmu_win.bytes) {
+                            if (cb0_off && cb0_off + 0x70u <= g_smmu_win.bytes) {
                                 (void)g_smmu_win.read32(cb0_off + 0x58u, &cb0_fsr);
+                                uint32_t far_lo = 0u, far_hi = 0u, syn0 = 0u, syn1 = 0u;
+                                (void)g_smmu_win.read32(cb0_off + 0x60u, &far_lo);
+                                (void)g_smmu_win.read32(cb0_off + 0x64u, &far_hi);
+                                (void)g_smmu_win.read32(cb0_off + 0x68u, &syn0);
+                                (void)g_smmu_win.read32(cb0_off + 0x6cu, &syn1);
+                                enuma_gpu_smmu_fault[0] = far_lo;
+                                enuma_gpu_smmu_fault[1] = far_hi;
+                                enuma_gpu_smmu_fault[2] = syn0;
+                                enuma_gpu_smmu_fault[3] = syn1;
                             }
                             enuma_gpu_diag2[0] = ((native_adreno_metal_diag.name_reads & 0xffu) << 24) |
                                                  ((native_adreno_metal_diag.opens & 0xffu) << 16) |
