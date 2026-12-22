@@ -26,7 +26,7 @@ def load_core():
 
 
 def patch_ufs_poll_spin(text, replace_once):
-    """Replace per-poll IODelay(2) with a 50us busy-spin followed by IODelay(200)."""
+    """Replace per-poll IODelay(2) with a 250us busy-spin followed by IODelay(20)."""
     text = replace_once(
         text,
         "struct HardwareTransferPort {\n"
@@ -55,7 +55,7 @@ def patch_ufs_poll_spin(text, replace_once):
         "      __asm__ volatile (\"yield\" ::: \"memory\");\n"
         "      return;\n"
         "    }\n"
-        "    IODelay (200);\n"
+        "    IODelay (20);\n"
         "  }\n"
         "};\n",
     )
@@ -63,7 +63,7 @@ def patch_ufs_poll_spin(text, replace_once):
         text,
         "  clock_interval_to_deadline (timeoutUs, kMicrosecondScale, &port.deadline);\n",
         "  clock_interval_to_deadline (timeoutUs, kMicrosecondScale, &port.deadline);\n"
-        "  clock_interval_to_deadline (50, kMicrosecondScale, &port.spinUntil);\n",
+        "  clock_interval_to_deadline (250, kMicrosecondScale, &port.spinUntil);\n",
     )
     return text
 

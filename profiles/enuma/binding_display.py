@@ -654,7 +654,8 @@ def transform_display_sources(native_src, enuma_src):
         'IOService *native_gop_presenter_create(void);\n'
         'void native_gop_presenter_set_source(IOService *, IOService *);\n'
         'bool native_gop_gpu_offer(IOService *, void *, IOMemoryDescriptor *, uint64_t, uint32_t, uint32_t, uint32_t);\n'
-        'void enuma_dpu_smmu_init(void) __attribute__((weak_import));',
+        'void enuma_dpu_smmu_init(void) __attribute__((weak_import));\n'
+        'void enuma_cpufreq_start(void) __attribute__((weak_import));',
     )
     enuma_disp = one(
         enuma_disp,
@@ -665,6 +666,11 @@ def transform_display_sources(native_src, enuma_src):
         enuma_disp,
         "    enuma_legacy_static_init();\n",
         "    enuma_legacy_static_init();\n    native_gop_presenter_static_init();\n    if (&enuma_dpu_smmu_init) enuma_dpu_smmu_init();\n",
+    )
+    enuma_disp = one(
+        enuma_disp,
+        "    enuma_legacy_stage = 3;\n",
+        "    enuma_legacy_stage = 3;\n    if (&enuma_cpufreq_start) enuma_cpufreq_start();\n",
     )
     enuma_disp = one(
         enuma_disp,
