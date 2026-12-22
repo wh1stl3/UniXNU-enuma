@@ -106,7 +106,7 @@ class CoreHeaderInputsTest(unittest.TestCase):
             module.prepare(self.device, self.cache)
 
     def test_archive_repeated_with_different_mtimes(self):
-        node_path = SCRIPT.parent / "enuma-core-node-20261202.py"
+        node_path = SCRIPT.parent / "enuma_core_headers.py"
         node_spec = importlib.util.spec_from_file_location("core_headers_test", node_path)
         node = importlib.util.module_from_spec(node_spec)
         node_spec.loader.exec_module(node)
@@ -132,7 +132,7 @@ class CoreHeaderInputsTest(unittest.TestCase):
                                 (0, 0, 0, "", "") for m in members))
 
     def test_archive_filters_and_relocates_ignorelist(self):
-        node_path = SCRIPT.parent / "enuma-core-node-20261202.py"
+        node_path = SCRIPT.parent / "enuma_core_headers.py"
         node_spec = importlib.util.spec_from_file_location("core_headers_filter_test", node_path)
         node = importlib.util.module_from_spec(node_spec)
         node_spec.loader.exec_module(node)
@@ -169,14 +169,18 @@ class CoreHeaderInputsTest(unittest.TestCase):
             "build/ios-obj/DEVELOPMENT_ARM64_BCM2837/bsd/DEVELOPMENT/meta_features.h",
             "build/ios-obj/san/kasan-blacklist-arm64",
         })
+        common_path = SCRIPT.parent / "enuma_core_common.py"
+        common_spec = importlib.util.spec_from_file_location("core_common_test", common_path)
+        common = importlib.util.module_from_spec(common_spec)
+        common_spec.loader.exec_module(common)
         extracted = self.root / "extracted"
-        node.unpack_headers(archives[0], extracted)
+        common.unpack_headers(archives[0], extracted)
         self.assertEqual((extracted / "fakeroot/sdk-link.h").read_text(), "sdk.h")
         self.assertEqual((extracted / "build/ios-obj/san/kasan-blacklist-arm64").read_text(),
                          f"src:{extracted}/source/osfmk/a.c\nsrc:{extracted}/source/san/b.c\n")
 
     def test_mig_uses_configured_xnu_build_rule_and_archives_kernel_headers(self):
-        node_path = SCRIPT.parent / "enuma-core-node-20261202.py"
+        node_path = SCRIPT.parent / "enuma_core_headers.py"
         node_spec = importlib.util.spec_from_file_location("core_mig_headers_test", node_path)
         node = importlib.util.module_from_spec(node_spec)
         node_spec.loader.exec_module(node)
@@ -209,7 +213,7 @@ class CoreHeaderInputsTest(unittest.TestCase):
         self.assertNotIn("build/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/mach/resource_notify_user.c", names)
 
     def test_ignorelist_rejects_missing_source_prefix(self):
-        node_path = SCRIPT.parent / "enuma-core-node-20261202.py"
+        node_path = SCRIPT.parent / "enuma_core_headers.py"
         node_spec = importlib.util.spec_from_file_location("core_headers_bad_ignorelist_test", node_path)
         node = importlib.util.module_from_spec(node_spec)
         node_spec.loader.exec_module(node)

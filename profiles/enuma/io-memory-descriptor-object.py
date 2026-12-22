@@ -147,7 +147,7 @@ def command(headers, staged_iokit_kernel, source, output):
 
 
 def build(headers, output):
-    core = load("enuma_core_node", DEVICE / "scripts/enuma-core-node-20261202.py")
+    core = load("enuma_core_node", DEVICE / "scripts/enuma_core_common.py")
     output.mkdir()
     header_dir = output / "headers"
     core.unpack_headers(headers, header_dir)

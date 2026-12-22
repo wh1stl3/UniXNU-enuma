@@ -47,7 +47,7 @@ def build(headers_archive, sdk, sdk_manifest, xnu_paths, output):
     cc = load("enuma_cc_kext", DEVICE / "profiles/enuma/cc-kext.py")
     crypto = load("enuma_corecrypto", DEVICE / "profiles/enuma/corecrypto.py")
     merge = load("enuma_merge_filelist", DEVICE / "profiles/enuma/merge-filelist.py")
-    core = load("enuma_core_node", DEVICE / "scripts/enuma-core-node-20261202.py")
+    core = load("enuma_core_node", DEVICE / "scripts/enuma_core_common.py")
     direct = load("enuma_direct_board", DEVICE / "profiles/enuma/direct-board.py")
     sdk_record = cc.validate_sdk(sdk, sdk_manifest, xnu.sha256)
     headers = work / "headers"

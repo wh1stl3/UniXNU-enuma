@@ -13,7 +13,7 @@ PARTS = ("libkern", "pexpert")
 
 
 def load_core():
-    path = DEVICE / "scripts/enuma-core-node-20261202.py"
+    path = DEVICE / "scripts/enuma_core_headers.py"
     spec = importlib.util.spec_from_file_location("enuma_core_node", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

@@ -24,7 +24,7 @@ def load(name, path):
 
 
 def command(headers, source, output):
-    core = load("enuma_core_node", DEVICE / "scripts/enuma-core-node-20261202.py")
+    core = load("enuma_core_node", DEVICE / "scripts/enuma_core_common.py")
     kernel = load("enuma_kernel_objects", DEVICE / "scripts/rebuild-kernel-objects-20261202.py")
     common = load("enuma_compiler_flags", DEVICE / "scripts/rebuild-sheng-ufs-generated-20261202.py")
     xnu = headers / "source"
@@ -60,7 +60,7 @@ def command(headers, source, output):
 
 
 def build(headers, output):
-    core = load("enuma_core_node", DEVICE / "scripts/enuma-core-node-20261202.py")
+    core = load("enuma_core_node", DEVICE / "scripts/enuma_core_common.py")
     output.mkdir()
     header_dir = output / "headers"
     core.unpack_headers(headers, header_dir)

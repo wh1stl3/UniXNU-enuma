@@ -73,7 +73,7 @@ def build(headers_archive, xnu_archive, ufs_object, output):
     output.mkdir()
     work = output / "work"
     work.mkdir()
-    core = load("enuma_core_node", DEVICE / "scripts/enuma-core-node-20261202.py")
+    core = load("enuma_core_node", DEVICE / "scripts/enuma_core_common.py")
     direct = load("enuma_direct_board", DEVICE / "profiles/enuma/direct-board.py")
     verifier = load("enuma_policy_verifier", DEVICE / "scripts/verify-enuma-owner-policy.py")
     policies = verify_policies(work, verifier)

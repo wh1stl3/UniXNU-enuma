@@ -25,7 +25,7 @@ def stage(source):
 
 
 def build(headers, output):
-    core = load("enuma_core_node", DEVICE / "scripts/enuma-core-node-20261202.py")
+    core = load("enuma_core_node", DEVICE / "scripts/enuma_core_common.py")
     kdebug = load("enuma_kdebug_object", DEVICE / "profiles/enuma/kdebug-object.py")
     output.mkdir()
     header_dir = output / "headers"

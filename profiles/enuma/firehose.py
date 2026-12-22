@@ -39,7 +39,7 @@ def build(headers_archive, sdk, sdk_manifest, output):
     xnu = load("enuma_xnu_objects", DEVICE / "profiles/enuma/xnu-objects.py")
     arm = load("enuma_arm_drivers", DEVICE / "profiles/enuma/arm-drivers.py")
     cc = load("enuma_cc_kext", DEVICE / "profiles/enuma/cc-kext.py")
-    core = load("enuma_core_node", DEVICE / "scripts/enuma-core-node-20261202.py")
+    core = load("enuma_core_node", DEVICE / "scripts/enuma_core_common.py")
     direct = load("enuma_direct_board", DEVICE / "profiles/enuma/direct-board.py")
     definition = load("enuma_source_staging", DEVICE / "scripts/build-enuma-definition.py")
     sdk_record = cc.validate_sdk(sdk, sdk_manifest, xnu.sha256)

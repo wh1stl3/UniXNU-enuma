@@ -24,9 +24,21 @@ class RealBindingsTests(unittest.TestCase):
         for group in ("display", "hid", "pmgr"):
             node = profile["nodes"][group + "-binding"]
             self.assertIn({"node": "bootstrap-prelink", "kind": "generated"}, node["inputs"])
-            self.assertEqual(node["command"][3], group)
+            self.assertTrue(node["command"][2].endswith(f"binding_{group}.py"))
+            self.assertIn({"path": "profiles/enuma/bindings_common.py", "kind": "source"}, node["inputs"])
+            self.assertIn({"path": f"profiles/enuma/binding_{group}.py", "kind": "source"}, node["inputs"])
             self.assertEqual(len(node["outputs"]), 3)
             self.assertTrue(node["outputs"][2].endswith(group + "-audit.tar"))
+
+    def test_gpu_and_board_use_isolated_entry_scripts(self):
+        profile = json.loads((DEVICE / "profiles/enuma/profile.json").read_text())
+        for node_name, script_name in (("gpu-binding", "binding_gpu.py"),
+                                       ("board-drivers", "binding_board.py")):
+            node = profile["nodes"][node_name]
+            self.assertEqual(node["command"][1], f"profiles/enuma/{script_name}")
+            self.assertIn({"path": "profiles/enuma/bindings_common.py", "kind": "source"}, node["inputs"])
+            self.assertIn({"path": f"profiles/enuma/{script_name}", "kind": "source"}, node["inputs"])
+            self.assertFalse(any("real-bindings.py" in item.get("path", "") for item in node["inputs"]))
 
     def test_pinned_display_and_hid_sources_match_declared_hashes(self):
         profile = json.loads((DEVICE / "profiles/enuma/profile.json").read_text())

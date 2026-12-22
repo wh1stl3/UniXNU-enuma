@@ -1,0 +1,718 @@
+#!/usr/bin/env python3
+"""Build the gpu-binding archive against generated XNU objects and headers."""
+
+import json
+import runpy
+import shutil
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from bindings_common import (
+    BASE,
+    DEVICE,
+    compile_c,
+    late_globalize,
+    one,
+    require,
+    run,
+    run_cli,
+    sha,
+    with_diag_level,
+)
+
+
+def write_a650_fw_blobs_header(adreno_dir, out_path):
+    blobs = (
+        ("g_a650_gmu_fw", adreno_dir / "a650_gmu.bin"),
+        ("g_a650_sqe_fw", adreno_dir / "a650_sqe.fw"),
+        ("g_a650_zap_fw", adreno_dir / "a650_zap.elf"),
+    )
+    lines = ["// Generated at build time from local .cache/firmware/adreno; do not commit.",
+             "#pragma once", "#include <stdint.h>"]
+    hashes = {}
+    for sym, fw_path in blobs:
+        data = fw_path.read_bytes()
+        require(len(data) >= 0x40, f"invalid Adreno firmware blob: {fw_path}")
+        hashes[fw_path.name] = sha(fw_path)
+        lines.append(f"static const uint8_t {sym}[{len(data)}] = {{")
+        for i in range(0, len(data), 16):
+            chunk = data[i:i + 16]
+            lines.append("    " + ", ".join(f"0x{b:02x}" for b in chunk) + ",")
+        lines.append("};")
+    out_path.write_text("\n".join(lines) + "\n")
+    return hashes
+
+
+def build_gpu(output, record, diag_level=2):
+    hid = runpy.run_path(str(DEVICE / "scripts/build-enuma-r23-hid-standin.py"))
+    out = output / "gpu"
+    out.mkdir()
+    gpu_dir = DEVICE / "package/gpu"
+    sm8250_gpu_dir = DEVICE.parent / "UniXNU-sm8250-common/kits/Sm8250Platform"
+    adreno_fw_dir = BASE / "kits/AdrenoFirmware"
+    adreno_pm4_dir = BASE / "kits/AdrenoPM4"
+    arm_smmu_dir = BASE / "kits/ArmSmmu4K"
+    gpu_fw_hashes = write_a650_fw_blobs_header(
+        DEVICE / ".cache/firmware/adreno", out / "a650_fw_blobs.h")
+    for hdr in ("A650Gmu.h", "A650GmuPower.h", "A650GmuRegions.h"):
+        shutil.copyfile(sm8250_gpu_dir / hdr, out / hdr)
+    shutil.copyfile(gpu_dir / "EnumaA650HwInit.h", out / "EnumaA650HwInit.h")
+    shutil.copyfile(gpu_dir / "EnumaA650Zap.h", out / "EnumaA650Zap.h")
+    for hdr in ("AdrenoFirmware.h", "AdrenoHfi.h", "AdrenoHfiStartup.h", "AdrenoHfiVotes.h"):
+        shutil.copyfile(adreno_fw_dir / hdr, out / hdr)
+    shutil.copyfile(adreno_pm4_dir / "AdrenoPM4.h", out / "AdrenoPM4.h")
+    for hdr in arm_smmu_dir.glob("ArmSmmu4K*.h"):
+        shutil.copyfile(hdr, out / hdr.name)
+    adreno_drv_dir = BASE / "drivers/Adreno740"
+    for hdr in list(adreno_drv_dir.glob("*.h")) + list(adreno_drv_dir.glob("*.inc")):
+        shutil.copyfile(hdr, out / hdr.name)
+    shutil.copyfile(gpu_dir / "NativeAdrenoGpuContext.h", out / "NativeAdrenoGpuContext.h")
+    def call(tag, argv, cwd):
+        return run("gpu-" + tag, argv, cwd, output)
+    hid["compile_cxx"](record, gpu_dir / "EnumaGpuStage1.cpp", out / "EnumaGpuStage1.o", out, call)
+    hid["compile_cxx"](record, gpu_dir / "EnumaGpuAccelerator.cpp", out / "EnumaGpuAccelerator.o", out, call)
+    gpu_cxx_objs = []
+    a6xx_overrides = (
+        "NativeAdrenoRing.cpp",
+        "NativeAdrenoIrq.cpp",
+        "NativeAdrenoCpInit.cpp",
+        "NativeAdrenoSmmuContext.cpp",
+        "NativeAdrenoGpuContext.cpp",
+    )
+    adreno_common = (
+        "NativeAdrenoPublish.cpp",
+        "NativeAdrenoUserClient.cpp",
+        "NativeAdrenoVm.cpp",
+        "NativeAdrenoSubmit.cpp",
+        "NativeAdrenoMemory.cpp",
+        "NativeAdrenoPool.cpp",
+        "NativeAdrenoSmmuMemory.cpp",
+        "NativeAdrenoTimer.cpp",
+        "NativeAdrenoSha256.cpp",
+        "NativeAdrenoBoard.cpp",
+        "NativeAdrenoCpu.cpp",
+        "NativeAdrenoClient.cpp",
+        "NativeAdrenoPreempt.cpp",
+    )
+    for name in a6xx_overrides:
+        cxx_obj = out / (Path(name).stem + ".o")
+        hid["compile_cxx"](record, gpu_dir / name, cxx_obj, out, call)
+        gpu_cxx_objs.append(cxx_obj)
+    adreno_record = dict(record)
+    adreno_flags = [
+        "-Dtask_get_gpu_role(t)=0",
+        # 21H461 bsd/sys/resource.h defines PRIO_DARWIN_GPU_ALLOW=0x1, PRIO_DARWIN_GPU_DENY=0x2.
+        # Keep BACKGROUND/UTILITY distinct from ALLOW (0x1) so foreground tasks are never misclassified.
+        "-DPRIO_DARWIN_GPU_DENY=0x2",
+        "-DPRIO_DARWIN_GPU_BACKGROUND=0x4",
+        "-DPRIO_DARWIN_GPU_UTILITY=0x8",
+    ]
+    diag_flag = f"-DENUMA_DIAG_LEVEL={diag_level}"
+    if diag_flag not in record["arguments"]:
+        adreno_flags.append(diag_flag)
+    adreno_record["arguments"] = list(record["arguments"]) + adreno_flags
+    for name in adreno_common:
+        cxx_obj = out / (Path(name).stem + ".o")
+        src_path = adreno_drv_dir / name
+        if name == "NativeAdrenoMemory.cpp":
+            mem_src = src_path.read_text()
+            # 1. Pass kernel_task so physically contiguous BOs (sheng-gpu-bo-contig=64) succeed on xnu-10063.
+            mem_src = one(
+                mem_src,
+                "IOBufferMemoryDescriptor *run=IOBufferMemoryDescriptor::inTaskWithPhysicalMask(nullptr,\n",
+                "IOBufferMemoryDescriptor *run=IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,\n",
+            )
+            # 2. Clean+invalidate newly allocated WC BOs once at allocation time: xnu-10063 batch WIMG_WCOMB
+            #    does not flush dirty CPU zero-fill lines, which otherwise evict over Turnip IBs and hang A650.
+            mem_src = one(
+                mem_src,
+                "    if(!write_combined && !coherent) {\n"
+                "        cleaned=true;\n"
+                "        for(size_t offset=0;offset<bytes && cleaned;) {\n"
+                "            IOByteCount length=0;\n"
+                "            const addr64_t physical=descriptor->getPhysicalSegment(offset,&length,kIOMemoryMapperNone);\n"
+                "            if(!physical || (physical&4095) || length<4096) {cleaned=false;break;}\n"
+                "            if(length>bytes-offset)length=bytes-offset;\n"
+                "            length&=~IOByteCount(4095);\n"
+                "            if(NativeAdrenoMaintainPhysicalPages(physical,length,NativeAdrenoClean)!=kIOReturnSuccess)cleaned=false;\n"
+                "            offset+=length;\n"
+                "        }\n"
+                "        if(cleaned)NativeAdrenoNotePhase(NativeAdrenoPhaseAllocate,bytes);\n"
+                "    }\n",
+                "    if(!coherent) {\n"
+                "        const NativeAdrenoCacheOperation op=write_combined?NativeAdrenoCleanInvalidate:NativeAdrenoClean;\n"
+                "        cleaned=true;\n"
+                "        for(size_t offset=0;offset<bytes && cleaned;) {\n"
+                "            IOByteCount length=0;\n"
+                "            const addr64_t physical=descriptor->getPhysicalSegment(offset,&length,kIOMemoryMapperNone);\n"
+                "            if(!physical || (physical&4095) || length<4096) {cleaned=false;break;}\n"
+                "            if(length>bytes-offset)length=bytes-offset;\n"
+                "            length&=~IOByteCount(4095);\n"
+                "            if(NativeAdrenoMaintainPhysicalPages(physical,length,op)!=kIOReturnSuccess)cleaned=false;\n"
+                "            offset+=length;\n"
+                "        }\n"
+                "        if(cleaned)NativeAdrenoNotePhase(NativeAdrenoPhaseAllocate,bytes);\n"
+                "    }\n",
+            )
+            mem_src = one(
+                mem_src,
+                "        if(status==kIOReturnSuccess && descriptor_ && !write_combined && !coherent && !cleaned) {\n"
+                "            status=maintainImported(0,bytes,NativeAdrenoClean);\n"
+                "            NativeAdrenoNotePhase(NativeAdrenoPhaseAllocate,bytes);\n"
+                "        }\n",
+                "        if(status==kIOReturnSuccess && descriptor_ && !coherent && !cleaned) {\n"
+                "            status=maintainImported(0,bytes,write_combined?NativeAdrenoCleanInvalidate:NativeAdrenoClean);\n"
+                "            NativeAdrenoNotePhase(NativeAdrenoPhaseAllocate,bytes);\n"
+                "        }\n",
+            )
+            src_path = out / name
+            src_path.write_text(mem_src)
+        elif name == "NativeAdrenoVm.cpp":
+            vm_src = src_path.read_text()
+            # Skip per-submit reassertWriteCombined walk when hardware IO-coherence (coh=0xf) is verified.
+            vm_src = one(
+                vm_src,
+                "IOReturn NativeAdrenoVm::reassertWriteCombined(uint32_t *reset) const\n"
+                "{\n"
+                "    if(!reset)return kIOReturnBadArgument;\n"
+                "    if(!attached_ || poisoned_)return kIOReturnNotReady;\n",
+                "IOReturn NativeAdrenoVm::reassertWriteCombined(uint32_t *reset) const\n"
+                "{\n"
+                "    if(!reset)return kIOReturnBadArgument;\n"
+                "    if(!attached_ || poisoned_)return kIOReturnNotReady;\n"
+                "    if(native_adreno_io_coherent)return kIOReturnSuccess;\n",
+            )
+            src_path = out / name
+            src_path.write_text(vm_src)
+        elif name == "NativeAdrenoPublish.cpp":
+            pub_src = src_path.read_text()
+            pub_src = one(
+                pub_src,
+                '#include "NativeGpuTrace.inc"\n',
+                '#include "NativeGpuTrace.inc"\n'
+                '#ifndef ENUMA_DIAG_LEVEL\n'
+                '#define ENUMA_DIAG_LEVEL 0\n'
+                '#endif\n',
+            )
+            # Gate hot-path BO view diag counters & atomic refcount when ENUMA_DIAG_LEVEL == 0.
+            pub_src = one(
+                pub_src,
+                '    native_adreno_view_diag[0]=native_adreno_view_diag[0]+1;\n'
+                '    /* [5]: threads inside this function right now (a thread stuck here, on the gate or in a mapping, shows as a non-zero count that stays). */\n'
+                '    struct Inside {Inside() {__atomic_fetch_add(&native_adreno_view_diag[5],1,__ATOMIC_RELAXED);} ~Inside() {__atomic_fetch_sub(&native_adreno_view_diag[5],1,__ATOMIC_RELAXED);}} inside;\n',
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '    native_adreno_view_diag[0]=native_adreno_view_diag[0]+1;\n'
+                '    /* [5]: threads inside this function right now (a thread stuck here, on the gate or in a mapping, shows as a non-zero count that stays). */\n'
+                '    struct Inside {Inside() {__atomic_fetch_add(&native_adreno_view_diag[5],1,__ATOMIC_RELAXED);} ~Inside() {__atomic_fetch_sub(&native_adreno_view_diag[5],1,__ATOMIC_RELAXED);}} inside;\n'
+                '#endif\n',
+            )
+            pub_src = one(
+                pub_src,
+                '        v->descriptor->retain();*memory=v->descriptor;\n'
+                '        *options=kIOMapAnywhere|(OSDynamicCast(NativeAdrenoPoolView,v->descriptor)?kIOMapWriteCombineCache:kIOMapInhibitCache);\n'
+                '        native_adreno_view_diag[2]=native_adreno_view_diag[2]+1;\n',
+                '        v->descriptor->retain();*memory=v->descriptor;\n'
+                '        *options=kIOMapAnywhere|(OSDynamicCast(NativeAdrenoPoolView,v->descriptor)?kIOMapWriteCombineCache:kIOMapInhibitCache);\n'
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '        native_adreno_view_diag[2]=native_adreno_view_diag[2]+1;\n'
+                '#endif\n',
+            )
+            pub_src = one(
+                pub_src,
+                '    IOLockUnlock(g.lock);\n'
+                '    return known;\n'
+                '}\n'
+                '/* Publishes the service once.',
+                '    IOLockUnlock(g.lock);\n'
+                '    return known;\n'
+                '}\n'
+                '/* Lock-free GPU ring0 fence query for GopFramebuffer when g.lock is contended. */\n'
+                'extern "C" volatile uint32_t *enuma_adreno_ring0_fence_ptr;\n'
+                'extern "C" volatile uint32_t enuma_adreno_lf_diag[3] = {0u, 0u, 0u};\n'
+                'extern "C" bool native_adreno_ring_done_lockfree(uint32_t done[2], uint32_t *epoch)\n'
+                '{\n'
+                '    __atomic_fetch_add(&enuma_adreno_lf_diag[0], 1u, __ATOMIC_RELAXED);\n'
+                '    if (!done || !epoch || !g.published || !gStatusLine) return false;\n'
+                '    volatile uint32_t *fp = __atomic_load_n(&enuma_adreno_ring0_fence_ptr, __ATOMIC_ACQUIRE);\n'
+                '    if (!fp) return false;\n'
+                '    const uint32_t ep1 = __atomic_load_n(&gStatusLine->recovery_epoch, __ATOMIC_ACQUIRE);\n'
+                '    const uint32_t d0  = __atomic_load_n(fp, __ATOMIC_ACQUIRE);\n'
+                '    const uint32_t ep2 = __atomic_load_n(&gStatusLine->recovery_epoch, __ATOMIC_ACQUIRE);\n'
+                '    if (ep1 != ep2) {\n'
+                '        __atomic_fetch_add(&enuma_adreno_lf_diag[2], 1u, __ATOMIC_RELAXED);\n'
+                '        return false;\n'
+                '    }\n'
+                '    done[0] = d0;\n'
+                '    done[1] = 0u;\n'
+                '    *epoch = ep1;\n'
+                '    __atomic_fetch_add(&enuma_adreno_lf_diag[1], 1u, __ATOMIC_RELAXED);\n'
+                '    return true;\n'
+                '}\n'
+                '/* Publishes the service once.',
+            )
+            # Gate hot-path mach_absolute_time() in lockTimed/unlockTimed/microseconds.
+            pub_src = one(
+                pub_src,
+                'static void lockTimed(uint64_t *clock)\n'
+                '{\n'
+                '    if(!clock) {IOLockLock(g.lock);return;}\n'
+                '    if(!IOLockTryLock(g.lock)) {\n'
+                '        const uint64_t began=mach_absolute_time();\n'
+                '        IOLockLock(g.lock);\n'
+                '        clock[LockWaited]+=mach_absolute_time()-began;\n'
+                '    }\n'
+                '    clock[LockSince]=mach_absolute_time();\n'
+                '}\n'
+                'static void unlockTimed(uint64_t *clock)\n'
+                '{\n'
+                '    const uint64_t now=mach_absolute_time();\n'
+                '    IOLockUnlock(g.lock);\n'
+                '    if(clock)clock[LockHeld]+=now-clock[LockSince];\n'
+                '}\n'
+                'static uint32_t microseconds(uint64_t from,uint64_t to)\n'
+                '{\n'
+                '    uint64_t ns=0;\n'
+                '    if(to>from)absolutetime_to_nanoseconds(to-from,&ns);\n'
+                '    return uint32_t(ns/1000>UINT32_MAX?UINT32_MAX:ns/1000);\n'
+                '}\n',
+                'static void lockTimed(uint64_t *clock)\n'
+                '{\n'
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '    if(!clock) {IOLockLock(g.lock);return;}\n'
+                '    if(!IOLockTryLock(g.lock)) {\n'
+                '        const uint64_t began=mach_absolute_time();\n'
+                '        IOLockLock(g.lock);\n'
+                '        clock[LockWaited]+=mach_absolute_time()-began;\n'
+                '    }\n'
+                '    clock[LockSince]=mach_absolute_time();\n'
+                '#else\n'
+                '    (void)clock;\n'
+                '    IOLockLock(g.lock);\n'
+                '#endif\n'
+                '}\n'
+                'static void unlockTimed(uint64_t *clock)\n'
+                '{\n'
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '    const uint64_t now=mach_absolute_time();\n'
+                '    IOLockUnlock(g.lock);\n'
+                '    if(clock)clock[LockHeld]+=now-clock[LockSince];\n'
+                '#else\n'
+                '    (void)clock;\n'
+                '    IOLockUnlock(g.lock);\n'
+                '#endif\n'
+                '}\n'
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                'static uint32_t microseconds(uint64_t from,uint64_t to)\n'
+                '{\n'
+                '    uint64_t ns=0;\n'
+                '    if(to>from)absolutetime_to_nanoseconds(to-from,&ns);\n'
+                '    return uint32_t(ns/1000>UINT32_MAX?UINT32_MAX:ns/1000);\n'
+                '}\n'
+                '#endif\n',
+            )
+            # Gate hot-path native_adreno_metal_diag & mach_absolute_time() in runCore & run.
+            pub_src = one(
+                pub_src,
+                '    native_adreno_metal_diag.inflight=method+1;\n'
+                '    native_adreno_metal_diag.inflight_since_calls=native_adreno_metal_diag.calls;\n',
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '    native_adreno_metal_diag.inflight=method+1;\n'
+                '    native_adreno_metal_diag.inflight_since_calls=native_adreno_metal_diag.calls;\n'
+                '#endif\n',
+            )
+            pub_src = one(
+                pub_src,
+                '        uint64_t began=0,limited=0,made=0,wired=0,prepared=0,locked=0,dispatched=0;\n'
+                '        uint32_t spans=0;\n'
+                '        bool offered=false,cleaned=false,pooled=false;\n'
+                '        if(alloc) {\n'
+                '            memcpy(&request,input,sizeof(request));\n'
+                '            began=mach_absolute_time();\n'
+                '            lockTimed(lockWait);\n'
+                '            const uint64_t limit=connection->live_?connection->core_->boLimit():0;\n'
+                '            const unsigned bits=connection->live_?connection->core_->outputBits():0;\n'
+                '            unlockTimed(lockWait);\n'
+                '            limited=mach_absolute_time();\n'
+                '            /* Pool pages when the board registered some (zero-filled here), else the VM\'s. */\n'
+                '            if(!request.contiguous && request.bytes && !(request.bytes&4095) && request.bytes<=limit)\n'
+                '                (void)NativeAdrenoMemory::prepareSystem((size_t)request.bytes,NativeAdrenoUserClient::systemWriteCombined(),&pages,bits,\n'
+                '                    NativeAdrenoUserClient::ownedCoherent());\n'
+                '            offered=pages.held();pooled=pages.grant!=nullptr;made=pages.made;wired=pages.wired;cleaned=pages.cleaned;\n'
+                '            prepared=mach_absolute_time();\n'
+                '        }\n'
+                '        /* i e38a0b1eb: a BoFree held the lock up to 38 ms, unwiring and freeing a large BO\'s pages; they now go after the lock. */\n'
+                '        NativeAdrenoSystemPages freed{};\n'
+                '        const bool freeing=method==NativeAdrenoMethodBoFree;\n'
+                '        lockTimed(lockWait);\n'
+                '        locked=mach_absolute_time();\n'
+                '        spans=native_adreno_bo_memory[1];\n'
+                '        /* Offered for every BoAlloc, held or not: allocateSystem then knows it runs under the lock and leaves the pool alone. */\n'
+                '        if(connection->live_)connection->core_->offerSystemPages(alloc?&pages:nullptr);\n'
+                '        if(connection->live_ && freeing)connection->core_->collectFreedPages(&freed);\n'
+                '        const bool is_submit=(method==NativeAdrenoMethodSubmit || method==NativeAdrenoMethodSubmitManifest);\n'
+                '        status=connection->live_?connection->core_->dispatch(method,input,input_size,output,output_size,&g.clock):kIOReturnNotReady;\n'
+                '        if(method==NativeAdrenoMethodWaitFence && status==kIOReturnBusy && g.retire_in_flight && connection->live_) {\n'
+                '            NativeAdrenoAbiWaitFence wf{};\n'
+                '            if(input && input_size==sizeof(wf))memcpy(&wf,input,sizeof(wf));\n'
+                '            const uint64_t wf_us=wf.timeout_ns/1000;\n'
+                '            if(!wf_us) {\n'
+                '                status=kIOReturnTimeout;\n'
+                '            } else {\n'
+                '                uint64_t dl=0;\n'
+                '                clock_interval_to_deadline(wf_us>UINT32_MAX?UINT32_MAX:uint32_t(wf_us),NSEC_PER_USEC,&dl);\n'
+                '                (void)waitRetireIdleLockedDeadline(dl);\n'
+                '                if(!connection->live_)status=kIOReturnNotReady;\n'
+                '                else if(g.retire_in_flight && g.submit && g.submit->hasRetiringFenceAtOrBefore(uint32_t(wf.fence)))status=kIOReturnTimeout;\n'
+                '                else status=connection->core_->dispatch(method,input,input_size,output,output_size,&g.clock);\n'
+                '                if(status==kIOReturnBusy)status=kIOReturnTimeout;\n'
+                '            }\n'
+                '        } else {\n'
+                '            const bool retry_retire_busy=(freeing || is_submit || method==NativeAdrenoMethodCloseQueue);\n'
+                '            for(unsigned tries=0;tries<64 && retry_retire_busy && status==kIOReturnBusy && g.retire_in_flight && connection->live_;++tries) {\n'
+                '                if(freeing)connection->core_->collectFreedPages(nullptr);\n'
+                '                waitRetireIdleLocked();\n'
+                '                if(connection->live_) {\n'
+                '                    if(freeing)connection->core_->collectFreedPages(&freed);\n'
+                '                    status=connection->core_->dispatch(method,input,input_size,output,output_size,&g.clock);\n'
+                '                } else status=kIOReturnNotReady;\n'
+                '            }\n'
+                '        }\n'
+                '        if(method==NativeAdrenoMethodSubmit || method==NativeAdrenoMethodSubmitManifest || method==NativeAdrenoMethodWaitFence)\n'
+                '            publishSharedStatus();\n'
+                '        if(connection->live_)connection->core_->offerSystemPages(nullptr);\n'
+                '        if(connection->live_ && freeing)connection->core_->collectFreedPages(nullptr);\n'
+                '        if(method==NativeAdrenoMethodBoMap && !status && connection->live_ && !connection->kernel_)\n'
+                '            if(NativeAdrenoClientRecord *record=clientRecord(connection->name_))\n'
+                '                if(connection->core_->windowPeak()>>20>record->peak_mib)record->peak_mib=uint32_t(connection->core_->windowPeak()>>20);\n'
+                '        spans=native_adreno_bo_memory[1]-spans;\n'
+                '        dispatched=mach_absolute_time();\n'
+                '        unlockTimed(lockWait);\n'
+                '        if((method==NativeAdrenoMethodSubmit || method==NativeAdrenoMethodSubmitManifest) &&\n'
+                '           !status && !connection->kernel_ && !isRenderServer(connection->name_,sizeof(connection->name_)) &&\n'
+                '           &sheng_sched_note_gpu_client_thread)\n'
+                '            sheng_sched_note_gpu_client_thread();\n'
+                '        const bool taken=offered && !pages.held();\n'
+                '        NativeAdrenoMemory::discardSystem(&pages);\n'
+                '        if(freed.held()) {native_adreno_freed_outside=native_adreno_freed_outside+1;NativeAdrenoMemory::discardSystem(&freed);}\n'
+                '        if(alloc && request.bytes>=(UINT64_C(256)<<10))\n'
+                '            if(void (*hook)(const NativeAdrenoBoTrace *)=native_adreno_bo_hook) {\n'
+                '                NativeAdrenoBoTrace trace{};\n'
+                '                trace.entered=began;trace.kib=uint32_t(request.bytes>>10);\n'
+                '                trace.flags=(NativeAdrenoUserClient::systemWriteCombined()?1u:0u)|(taken?2u:0u)|(cleaned?4u:0u)|(offered?8u:0u)|(pooled?16u:0u);\n'
+                '                trace.limit_us=microseconds(began,limited);\n'
+                '                trace.create_us=microseconds(limited,offered?made:prepared);\n'
+                '                trace.wire_us=offered?microseconds(made,wired):0;\n'
+                '                trace.clean_us=offered?microseconds(wired,prepared):0;\n'
+                '                trace.lock_us=microseconds(prepared,locked);trace.dispatch_us=microseconds(locked,dispatched);\n'
+                '                trace.discard_us=microseconds(dispatched,mach_absolute_time());trace.spans=spans;trace.status=int32_t(status);\n'
+                '                hook(&trace);\n'
+                '            }\n'
+                '    }\n'
+                '    native_adreno_metal_diag.inflight=0;\n'
+                '    native_adreno_metal_diag.calls=native_adreno_metal_diag.calls+1;\n'
+                '    native_adreno_metal_diag.last_selector=method;\n'
+                '    native_adreno_metal_diag.last_status=uint32_t(status);\n'
+                '    return status;\n'
+                '}\n'
+                'IOReturn AGXDeviceUserClient::run(uint32_t method,const void *input,size_t input_size,void *output,size_t output_size)\n'
+                '{\n'
+                '    uint64_t lockClock[LockClockWords]={};\n'
+                '    const uint64_t entered=mach_absolute_time();\n'
+                '    const IOReturn status=runTimed(method,input,input_size,output,output_size,lockClock);\n'
+                '    if(NativeAdrenoCallRec *ring=native_adreno_call_ring) {\n'
+                '        const uint32_t held=microseconds(0,lockClock[LockHeld])/16;\n'
+                '        const uint32_t n=__atomic_fetch_add(&native_adreno_call_count,1,__ATOMIC_RELAXED);\n'
+                '        NativeAdrenoCallRec &r=ring[n&262143];\n'
+                '        r.entered=entered;r.us=microseconds(entered,mach_absolute_time());r.lock_us=microseconds(0,lockClock[LockWaited]);\n'
+                '        r.method=uint16_t(method);r.held16=uint16_t(held>0xffff?0xffff:held);r.pid=proc_selfpid();\n'
+                '        r.status=uint32_t(status);\n'
+                '        r.kib=method==NativeAdrenoMethodBoAlloc && input && input_size==sizeof(NativeAdrenoAbiBoAlloc)?\n'
+                '            uint32_t(static_cast<const NativeAdrenoAbiBoAlloc *>(input)->bytes>>10):0;\n'
+                '    }\n'
+                '    return status;\n'
+                '}\n',
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '        uint64_t began=0,limited=0,made=0,wired=0,prepared=0,locked=0,dispatched=0;\n'
+                '        uint32_t spans=0;\n'
+                '        bool offered=false,cleaned=false,pooled=false;\n'
+                '#endif\n'
+                '        if(alloc) {\n'
+                '            memcpy(&request,input,sizeof(request));\n'
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '            began=mach_absolute_time();\n'
+                '#endif\n'
+                '            lockTimed(lockWait);\n'
+                '            const uint64_t limit=connection->live_?connection->core_->boLimit():0;\n'
+                '            const unsigned bits=connection->live_?connection->core_->outputBits():0;\n'
+                '            unlockTimed(lockWait);\n'
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '            limited=mach_absolute_time();\n'
+                '#endif\n'
+                '            /* Pool pages when the board registered some (zero-filled here), else the VM\'s. */\n'
+                '            if(!request.contiguous && request.bytes && !(request.bytes&4095) && request.bytes<=limit)\n'
+                '                (void)NativeAdrenoMemory::prepareSystem((size_t)request.bytes,NativeAdrenoUserClient::systemWriteCombined(),&pages,bits,\n'
+                '                    NativeAdrenoUserClient::ownedCoherent());\n'
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '            offered=pages.held();pooled=pages.grant!=nullptr;made=pages.made;wired=pages.wired;cleaned=pages.cleaned;\n'
+                '            prepared=mach_absolute_time();\n'
+                '#endif\n'
+                '        }\n'
+                '        /* i e38a0b1eb: a BoFree held the lock up to 38 ms, unwiring and freeing a large BO\'s pages; they now go after the lock. */\n'
+                '        NativeAdrenoSystemPages freed{};\n'
+                '        const bool freeing=method==NativeAdrenoMethodBoFree;\n'
+                '        lockTimed(lockWait);\n'
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '        locked=mach_absolute_time();\n'
+                '        spans=native_adreno_bo_memory[1];\n'
+                '#endif\n'
+                '        /* Offered for every BoAlloc, held or not: allocateSystem then knows it runs under the lock and leaves the pool alone. */\n'
+                '        if(connection->live_)connection->core_->offerSystemPages(alloc?&pages:nullptr);\n'
+                '        if(connection->live_ && freeing)connection->core_->collectFreedPages(&freed);\n'
+                '        const bool is_submit=(method==NativeAdrenoMethodSubmit || method==NativeAdrenoMethodSubmitManifest);\n'
+                '        status=connection->live_?connection->core_->dispatch(method,input,input_size,output,output_size,&g.clock):kIOReturnNotReady;\n'
+                '        if(method==NativeAdrenoMethodWaitFence && status==kIOReturnBusy && g.retire_in_flight && connection->live_) {\n'
+                '            NativeAdrenoAbiWaitFence wf{};\n'
+                '            if(input && input_size==sizeof(wf))memcpy(&wf,input,sizeof(wf));\n'
+                '            const uint64_t wf_us=wf.timeout_ns/1000;\n'
+                '            if(!wf_us) {\n'
+                '                status=kIOReturnTimeout;\n'
+                '            } else {\n'
+                '                uint64_t dl=0;\n'
+                '                clock_interval_to_deadline(wf_us>UINT32_MAX?UINT32_MAX:uint32_t(wf_us),NSEC_PER_USEC,&dl);\n'
+                '                (void)waitRetireIdleLockedDeadline(dl);\n'
+                '                if(!connection->live_)status=kIOReturnNotReady;\n'
+                '                else if(g.retire_in_flight && g.submit && g.submit->hasRetiringFenceAtOrBefore(uint32_t(wf.fence)))status=kIOReturnTimeout;\n'
+                '                else status=connection->core_->dispatch(method,input,input_size,output,output_size,&g.clock);\n'
+                '                if(status==kIOReturnBusy)status=kIOReturnTimeout;\n'
+                '            }\n'
+                '        } else {\n'
+                '            const bool retry_retire_busy=(freeing || is_submit || method==NativeAdrenoMethodCloseQueue);\n'
+                '            for(unsigned tries=0;tries<64 && retry_retire_busy && status==kIOReturnBusy && g.retire_in_flight && connection->live_;++tries) {\n'
+                '                if(freeing)connection->core_->collectFreedPages(nullptr);\n'
+                '                waitRetireIdleLocked();\n'
+                '                if(connection->live_) {\n'
+                '                    if(freeing)connection->core_->collectFreedPages(&freed);\n'
+                '                    status=connection->core_->dispatch(method,input,input_size,output,output_size,&g.clock);\n'
+                '                } else status=kIOReturnNotReady;\n'
+                '            }\n'
+                '        }\n'
+                '        if(method==NativeAdrenoMethodSubmit || method==NativeAdrenoMethodSubmitManifest || method==NativeAdrenoMethodWaitFence)\n'
+                '            publishSharedStatus();\n'
+                '        if(connection->live_)connection->core_->offerSystemPages(nullptr);\n'
+                '        if(connection->live_ && freeing)connection->core_->collectFreedPages(nullptr);\n'
+                '        if(method==NativeAdrenoMethodBoMap && !status && connection->live_ && !connection->kernel_)\n'
+                '            if(NativeAdrenoClientRecord *record=clientRecord(connection->name_))\n'
+                '                if(connection->core_->windowPeak()>>20>record->peak_mib)record->peak_mib=uint32_t(connection->core_->windowPeak()>>20);\n'
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '        spans=native_adreno_bo_memory[1]-spans;\n'
+                '        dispatched=mach_absolute_time();\n'
+                '#endif\n'
+                '        unlockTimed(lockWait);\n'
+                '        if((method==NativeAdrenoMethodSubmit || method==NativeAdrenoMethodSubmitManifest) &&\n'
+                '           !status && !connection->kernel_ && !isRenderServer(connection->name_,sizeof(connection->name_)) &&\n'
+                '           &sheng_sched_note_gpu_client_thread)\n'
+                '            sheng_sched_note_gpu_client_thread();\n'
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '        const bool taken=offered && !pages.held();\n'
+                '#endif\n'
+                '        NativeAdrenoMemory::discardSystem(&pages);\n'
+                '        if(freed.held()) {native_adreno_freed_outside=native_adreno_freed_outside+1;NativeAdrenoMemory::discardSystem(&freed);}\n'
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '        if(alloc && request.bytes>=(UINT64_C(256)<<10))\n'
+                '            if(void (*hook)(const NativeAdrenoBoTrace *)=native_adreno_bo_hook) {\n'
+                '                NativeAdrenoBoTrace trace{};\n'
+                '                trace.entered=began;trace.kib=uint32_t(request.bytes>>10);\n'
+                '                trace.flags=(NativeAdrenoUserClient::systemWriteCombined()?1u:0u)|(taken?2u:0u)|(cleaned?4u:0u)|(offered?8u:0u)|(pooled?16u:0u);\n'
+                '                trace.limit_us=microseconds(began,limited);\n'
+                '                trace.create_us=microseconds(limited,offered?made:prepared);\n'
+                '                trace.wire_us=offered?microseconds(made,wired):0;\n'
+                '                trace.clean_us=offered?microseconds(wired,prepared):0;\n'
+                '                trace.lock_us=microseconds(prepared,locked);trace.dispatch_us=microseconds(locked,dispatched);\n'
+                '                trace.discard_us=microseconds(dispatched,mach_absolute_time());trace.spans=spans;trace.status=int32_t(status);\n'
+                '                hook(&trace);\n'
+                '            }\n'
+                '#endif\n'
+                '    }\n'
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '    native_adreno_metal_diag.inflight=0;\n'
+                '    native_adreno_metal_diag.calls=native_adreno_metal_diag.calls+1;\n'
+                '    native_adreno_metal_diag.last_selector=method;\n'
+                '    native_adreno_metal_diag.last_status=uint32_t(status);\n'
+                '#endif\n'
+                '    return status;\n'
+                '}\n'
+                'IOReturn AGXDeviceUserClient::run(uint32_t method,const void *input,size_t input_size,void *output,size_t output_size)\n'
+                '{\n'
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '    uint64_t lockClock[LockClockWords]={};\n'
+                '    const uint64_t entered=mach_absolute_time();\n'
+                '    const IOReturn status=runTimed(method,input,input_size,output,output_size,lockClock);\n'
+                '    if(NativeAdrenoCallRec *ring=native_adreno_call_ring) {\n'
+                '        const uint32_t held=microseconds(0,lockClock[LockHeld])/16;\n'
+                '        const uint32_t n=__atomic_fetch_add(&native_adreno_call_count,1,__ATOMIC_RELAXED);\n'
+                '        NativeAdrenoCallRec &r=ring[n&262143];\n'
+                '        r.entered=entered;r.us=microseconds(entered,mach_absolute_time());r.lock_us=microseconds(0,lockClock[LockWaited]);\n'
+                '        r.method=uint16_t(method);r.held16=uint16_t(held>0xffff?0xffff:held);r.pid=proc_selfpid();\n'
+                '        r.status=uint32_t(status);\n'
+                '        r.kib=method==NativeAdrenoMethodBoAlloc && input && input_size==sizeof(NativeAdrenoAbiBoAlloc)?\n'
+                '            uint32_t(static_cast<const NativeAdrenoAbiBoAlloc *>(input)->bytes>>10):0;\n'
+                '    }\n'
+                '    return status;\n'
+                '#else\n'
+                '    return runTimed(method,input,input_size,output,output_size,nullptr);\n'
+                '#endif\n'
+                '}\n',
+            )
+            pub_src = one(
+                pub_src,
+                '    native_adreno_metal_diag.ext_entries=native_adreno_metal_diag.ext_entries+1;\n'
+                '    if(selector<256)native_adreno_metal_diag.sel_bits[selector>>5]|=1u<<(selector&31);\n',
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '    native_adreno_metal_diag.ext_entries=native_adreno_metal_diag.ext_entries+1;\n'
+                '    if(selector<256)native_adreno_metal_diag.sel_bits[selector>>5]|=1u<<(selector&31);\n'
+                '#endif\n',
+            )
+            pub_src = one(
+                pub_src,
+                '        native_adreno_metal_diag.tunnel_calls=native_adreno_metal_diag.tunnel_calls+1;\n'
+                '        const IOReturn tunneled=run(header[1],reinterpret_cast<const uint8_t *>(arguments->structureInput)+8,\n'
+                '            arguments->structureInputSize-8,arguments->structureOutput,arguments->structureOutputSize);\n'
+                '        native_adreno_metal_diag.ext_status=uint32_t(tunneled);\n'
+                '        return tunneled;\n'
+                '    }\n'
+                '    native_adreno_metal_diag.ext_selector=selector;\n'
+                '    native_adreno_metal_diag.ext_in=arguments?arguments->structureInputSize:0xffff;\n'
+                '    native_adreno_metal_diag.ext_out=arguments?arguments->structureOutputSize:0xffff;\n'
+                '    if(selector<1 || selector>sizeof(table)/sizeof(table[0])) {\n'
+                '        native_adreno_metal_diag.ext_status=uint32_t(kIOReturnUnsupported);\n'
+                '        return kIOReturnUnsupported;\n'
+                '    }\n'
+                '    const IOReturn result=IOUserClient::externalMethod(selector,arguments,const_cast<IOExternalMethodDispatch *>(&table[selector-1]),\n'
+                '        target?target:this,reference);\n'
+                '    native_adreno_metal_diag.ext_status=uint32_t(result);\n'
+                '    return result;\n',
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '        native_adreno_metal_diag.tunnel_calls=native_adreno_metal_diag.tunnel_calls+1;\n'
+                '#endif\n'
+                '        const IOReturn tunneled=run(header[1],reinterpret_cast<const uint8_t *>(arguments->structureInput)+8,\n'
+                '            arguments->structureInputSize-8,arguments->structureOutput,arguments->structureOutputSize);\n'
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '        native_adreno_metal_diag.ext_status=uint32_t(tunneled);\n'
+                '#endif\n'
+                '        return tunneled;\n'
+                '    }\n'
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '    native_adreno_metal_diag.ext_selector=selector;\n'
+                '    native_adreno_metal_diag.ext_in=arguments?arguments->structureInputSize:0xffff;\n'
+                '    native_adreno_metal_diag.ext_out=arguments?arguments->structureOutputSize:0xffff;\n'
+                '#endif\n'
+                '    if(selector<1 || selector>sizeof(table)/sizeof(table[0])) {\n'
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '        native_adreno_metal_diag.ext_status=uint32_t(kIOReturnUnsupported);\n'
+                '#endif\n'
+                '        return kIOReturnUnsupported;\n'
+                '    }\n'
+                '    const IOReturn result=IOUserClient::externalMethod(selector,arguments,const_cast<IOExternalMethodDispatch *>(&table[selector-1]),\n'
+                '        target?target:this,reference);\n'
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
+                '    native_adreno_metal_diag.ext_status=uint32_t(result);\n'
+                '#endif\n'
+                '    return result;\n',
+            )
+            # Lock-free fast path for native_adreno_fences_detail() on single-ring ring0 to eliminate
+            # g.lock contention between NativeLegacyDisplay::gpuWrote() and GPU submissions.
+            pub_src = one(
+                pub_src,
+                'extern "C" bool native_adreno_fences_detail(uint32_t *submitted,uint32_t *retired,uint32_t *detail)\n'
+                '{\n'
+                '    if(detail){detail[0]=detail[1]=detail[2]=0;}\n'
+                '    if(!g.published || !g.submit || !submitted || !retired) {\n'
+                '        return false;\n'
+                '    }\n'
+                '    if(!IOLockTryLock(g.lock)){\n',
+                'extern "C" volatile uint32_t enuma_adreno_ring0_submitted;\n'
+                'extern "C" volatile uint32_t *enuma_adreno_ring0_fence_ptr;\n'
+                'extern "C" bool native_adreno_fences_detail(uint32_t *submitted,uint32_t *retired,uint32_t *detail)\n'
+                '{\n'
+                '    if(detail){detail[0]=detail[1]=detail[2]=0;}\n'
+                '    if(!g.published || !g.submit || !submitted || !retired) {\n'
+                '        return false;\n'
+                '    }\n'
+                '    if(!g.submit->preemption() && !g.submit->poisoned()) {\n'
+                '        volatile uint32_t *fptr=__atomic_load_n(&enuma_adreno_ring0_fence_ptr,__ATOMIC_ACQUIRE);\n'
+                '        if(fptr) {\n'
+                '            const uint32_t sub=__atomic_load_n(&enuma_adreno_ring0_submitted,__ATOMIC_ACQUIRE);\n'
+                '            __asm__ volatile("dmb ld":::"memory");\n'
+                '            const uint32_t ret=fptr[1];\n'
+                '            *submitted=((int32_t)(ret-sub)>0)?ret:sub;\n'
+                '            *retired=ret;\n'
+                '            if(detail){detail[0]=ret;detail[1]=0;detail[2]=2;}\n'
+                '            return true;\n'
+                '        }\n'
+                '    }\n'
+                '    if(!IOLockTryLock(g.lock)){\n',
+            )
+            src_path = out / name
+            src_path.write_text(pub_src)
+        hid["compile_cxx"](adreno_record, src_path, cxx_obj, out, call)
+        gpu_cxx_objs.append(cxx_obj)
+    accel_obj = out / "NativeAdrenoAccelerator.o"
+    hid["compile_cxx"](record, BASE / "drivers/Adreno740/NativeAdrenoAccelerator.cpp", accel_obj,
+                       BASE / "drivers/AdrenoMetal", call)
+    accel_late = out / "NativeAdrenoAccelerator.late.o"
+    call("accel-late", ["llvm-objcopy", "--remove-section=__DATA,__mod_init_func", accel_obj, accel_late], output)
+    late_globalize(accel_late, "__GLOBAL__sub_I_NativeAdrenoAccelerator.cpp", hid["macho"])
+    adreno_bindings = {
+        "__ZN15IOAcceleratorES10gMetaClassE": 0xfffffff006aeb688,
+        "__ZN15IOAcceleratorESC2EPK11OSMetaClass": 0xfffffff004bd3b20,
+        "__ZN15IOAcceleratorESD2Ev": 0xfffffff004bd3b64,
+    }
+    adreno_asm = out / "adreno-bindings.S"
+    adreno_asm.write_text("".join(f".globl {name}\n.set {name}, {value:#x}\n"
+                                  for name, value in sorted(adreno_bindings.items())))
+    adreno_binding = out / "adreno-bindings.o"
+    call("adreno-bindings", [record["arguments"][0], "--target=arm64-apple-ios17.0", "-c",
+                             adreno_asm, "-o", adreno_binding], output)
+    gpu_c_objs = []
+    for name in ("EnumaA650HwInit", "EnumaA650Zap"):
+        c_obj = out / (name + ".o")
+        compile_c(record, gpu_dir / (name + ".c"), c_obj, (out,), call)
+        gpu_c_objs.append(c_obj)
+    for name in ("A650Gmu", "A650GmuPower", "A650GmuRegions"):
+        c_obj = out / (name + ".o")
+        compile_c(record, sm8250_gpu_dir / (name + ".c"), c_obj, (out,), call)
+        gpu_c_objs.append(c_obj)
+    for name in ("AdrenoFirmware", "AdrenoHfi", "AdrenoHfiStartup", "AdrenoHfiVotes"):
+        c_obj = out / (name + ".o")
+        compile_c(record, adreno_fw_dir / (name + ".c"), c_obj, (out,), call)
+        gpu_c_objs.append(c_obj)
+    for name in ("AdrenoPM4",):
+        c_obj = out / (name + ".o")
+        compile_c(record, adreno_pm4_dir / (name + ".c"), c_obj, (out,), call)
+        gpu_c_objs.append(c_obj)
+    for name in ("ArmSmmu4K", "ArmSmmu4KAudit", "ArmSmmu4KContext", "ArmSmmu4KLive",
+                 "ArmSmmu4KMmio", "ArmSmmu4KProgram", "ArmSmmu4KStreams", "ArmSmmu4KTableMemory"):
+        c_obj = out / (name + ".o")
+        compile_c(record, arm_smmu_dir / (name + ".c"), c_obj, (out,), call)
+        gpu_c_objs.append(c_obj)
+    run("gpu-archive", ["llvm-ar", "rcsD", output / "libEnumaGpu.a",
+                        out / "EnumaGpuStage1.o", out / "EnumaGpuAccelerator.o",
+                        *gpu_cxx_objs, accel_late, adreno_binding, *gpu_c_objs], output, output)
+    (output / "gpu-report.json").write_text(json.dumps({"gpu_fw_sha256": gpu_fw_hashes}, indent=2) + "\n")
+    return ()
+
+
+def main(argv=None):
+    run_cli(
+        "gpu",
+        lambda args, _headers, _tree, _record_path, record: build_gpu(
+            args.output, with_diag_level(record, args.diag_level), diag_level=args.diag_level),
+        require_prelink=False,
+        description=__doc__,
+        argv=argv,
+    )
+
+
+if __name__ == "__main__":
+    main()

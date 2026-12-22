@@ -65,7 +65,7 @@ def load(name, path):
 
 
 def build(headers, output):
-    core = load("enuma_core_node", DEVICE / "scripts/enuma-core-node-20261202.py")
+    core = load("enuma_core_node", DEVICE / "scripts/enuma_core_common.py")
     ipc = load("enuma_ipc_object", DEVICE / "profiles/enuma/ipc-object.py")
     output.mkdir()
     header_dir = output / "headers"

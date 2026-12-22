@@ -14,6 +14,21 @@ import sys
 import tarfile
 
 
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+from enuma_core_common import (  # noqa: E402
+    AR,
+    BUILD_PREFIX,
+    CLANG,
+    OBJECT_CACHE_COMPILERS,
+    run,
+    stable_flags,
+    unpack_headers,
+)
+
+
 DEVICE = Path(__file__).resolve().parent.parent
 _PINNED_UNIXNU = DEVICE.parent / ".bk-cache/pinned-unixnu"
 BASE = _PINNED_UNIXNU if _PINNED_UNIXNU.is_dir() else DEVICE.parent.parent / "UniXNU"
@@ -21,12 +36,9 @@ OFFLINE = Path(os.environ.get("UNIXNU_OFFLINE_SOURCES", "/opt/unixnu-sources"))
 XNU_SOURCE = Path(os.environ.get("BK_SOURCE_TREE_XNU", str(OFFLINE / "xnu-b7545ced")))
 OLD_TREE = Path("/root/enuma-step10/UniXNU/out/enuma/ipados-17.7.11-21H461/enuma/tree")
 OLD_VERSION_TREE = Path("/root/enuma-step10/UniXNU/out/enuma-ufs-version-diagnostic-20261112-python311/out/enuma/ipados-17.7.11-21H461/enuma/tree")
-CLANG = Path("/opt/unixnu-linux/llvm/bin/clang-24")
-AR = Path("/usr/bin/llvm-ar")
 STORAGE = OFFLINE / "IOStorageFamily-67f9003c"
 UFS = DEVICE / "candidates/shengufs-r64-source-20261129/Source"
 LEGACY_EXEC = DEVICE / "out/keystore-panel-20261127-r1"
-REGEN = DEVICE / "profiles/enuma/regen.py"
 
 STORAGE_FILES = (
     "IOBlockStorageDevice.h", "IOStorageDeviceCharacteristics.h",
@@ -83,10 +95,25 @@ CONSOLE_GENERATED = {
     "sheng-proc.inc": "708e73933acf54f1be463f99e1b5f7f34605e497e9139b0eb00d21c646a24c88",
     "sheng-trace.inc": "33a327d9ac9db5ced35f996c6fe484dc43ab168eea669ccfea8bb8d04e509610",
 }
-HEADER_SUFFIXES = {".h", ".hpp", ".hh", ".hxx", ".inc", ".inl", ".ipp", ".tcc"}
-IGNORELIST_SOURCE = "/__enuma_xnu_source__"
-BUILD_PREFIX = "/__enuma_build__"
-OBJECT_CACHE_COMPILERS = {"clang", "clang-24", "clang++", "cc", "c++"}
+_HEADER_EXPORTS = (
+    "REGEN",
+    "HEADER_SUFFIXES",
+    "IGNORELIST_SOURCE",
+    "write_headers_archive",
+    "normalize_ignorelist",
+    "generate_mig_headers",
+    "headers",
+)
+
+
+def __getattr__(name):
+    if name in _HEADER_EXPORTS:
+        import enuma_core_headers
+
+        value = getattr(enuma_core_headers, name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _expected_output(template):
@@ -97,121 +124,6 @@ def _expected_output(template):
     if not isinstance(data, dict):
         raise ValueError("BK_EXPECTED_OUTPUTS must be a JSON object")
     return data.get(template)
-
-
-def run(argv, **kwargs):
-    command = [str(item) for item in argv]
-    wrapper = os.environ.get("BK_OBJECT_CACHE_WRAPPER")
-    if wrapper and command and Path(command[0]).name in OBJECT_CACHE_COMPILERS:
-        command = [wrapper, *command]
-    subprocess.run(command, check=True, **kwargs)
-
-
-def stable_flags(work):
-    return [f"-ffile-prefix-map={work.resolve()}={BUILD_PREFIX}",
-            f"-fdebug-compilation-dir={BUILD_PREFIX}"]
-
-
-def write_headers_archive(output, source, sdk, objroot):
-    def normalize(info):
-        info.mtime = 0
-        info.uid = info.gid = 0
-        info.uname = info.gname = ""
-        info.pax_headers.pop("mtime", None)
-        return info
-
-    def headers_filter(info):
-        path = Path(info.name)
-        if ".git" in path.parts or path.parts[:3] in (
-                ("build", "ios-obj", "SETUP"), ("build", "ios-obj", "cscope.genhdrs")):
-            return None
-        if info.isdir() or ((info.isfile() or info.issym() or info.islnk()) and
-                (path.suffix.lower() in HEADER_SUFFIXES or
-                 info.name == "build/ios-obj/san/kasan-blacklist-arm64")):
-            return normalize(info)
-        return None
-
-    with tarfile.open(output, "w") as archive:
-        archive.add(source, arcname="source", filter=headers_filter)
-        archive.add(sdk, arcname="fakeroot", filter=headers_filter)
-        archive.add(objroot, arcname="build/ios-obj", filter=headers_filter)
-
-
-def normalize_ignorelist(objroot, source):
-    ignorelist = objroot / "san/kasan-blacklist-arm64"
-    data = ignorelist.read_text()
-    prefix = f"src:{source}/"
-    if prefix not in data:
-        raise ValueError("KASAN ignorelist source prefix missing")
-    ignorelist.write_text(data.replace(prefix, f"src:{IGNORELIST_SOURCE}/"))
-
-
-def generate_mig_headers(regen, objroot):
-    tool = Path("/opt/unixnu-linux")
-    clt = tool / "CommandLineTools/usr"
-    xct = tool / "XcodeDefault.xctoolchain/usr"
-    dest = objroot / "DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT"
-    env = dict(
-        os.environ, PATH=f"{clt}/bin:{tool}/bin:" + os.environ["PATH"], LC_ALL="C",
-        SRCROOT=str(regen.XNU), OBJROOT=str(objroot), SOURCE=f"{regen.XNU}/osfmk/",
-        RELATIVE_SOURCE_PATH="./osfmk", TARGET=str(dest),
-        OBJPATH=str(objroot / "DEVELOPMENT_ARM64_BCM2837"),
-        CURRENT_KERNEL_CONFIG="DEVELOPMENT", CURRENT_ARCH_CONFIG="ARM64",
-        CURRENT_MACHINE_CONFIG="BCM2837", CURRENT_BUILD_CONFIG="DEVELOPMENT_ARM64_BCM2837",
-        ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG="arm64", PLATFORM="iPhoneOS",
-        SDKVERSION="17.0", SDKROOT_RESOLVED=str(regen.SDK), HOST_SDKROOT_RESOLVED="/",
-        CLT_PREFIX=str(clt), XCTOOLCHAIN_PREFIX=str(xct),
-        UNIXNU_SDKROOT=str(regen.SDK), UNIXNU_SDK_VERSION="17.0",
-        UNIXNU_PLATFORM_PATH=f"{regen.SDK}/Platforms/iPhoneOS.platform",
-        CROSS_CLANG=f"{tool}/llvm/bin/clang", DARWIN_TRIPLE="arm64-apple-ios17.0",
-        CROSS_EXTRA_FLAGS="-mllvm -disable-atexit-based-global-dtor-lowering",
-        CC=f"{clt}/bin/clang", MIG=f"{clt}/bin/mig", MIGCC=f"{clt}/bin/clang",
-        MIGCOM=f"{clt}/libexec/migcom",
-    )
-    run(["make", "-f", dest / "Makefile", "build_all_recurse_into_mach",
-         "build_all_recurse_into_device"], cwd=dest, env=env)
-
-
-def headers(output):
-    spec = importlib.util.spec_from_file_location("legacy_header_regen", REGEN)
-    regen = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(regen)
-    regen.ROOT = output.parent / "headers-work"
-    regen.ROOT.mkdir()
-    regen.TREE = regen.ROOT / "tree"
-    regen.XNU = regen.TREE / ".cache/xnu-work"
-    regen.SDK = regen.TREE / ".cache/fakeroot"
-    regen.OLD = DEVICE / "inputs/enuma-core-ext"
-    regen.prepare()
-    regen.generate()
-    objroot = regen.TREE / "build/xnu/ios-obj"
-    for part in ("iokit", "bsd", "osfmk"):
-        dest = objroot / "DEVELOPMENT_ARM64_BCM2837" / part / "DEVELOPMENT"
-        dest.mkdir(parents=True, exist_ok=True)
-        env = dict(os.environ, OBJROOT=str(objroot), SRCROOT=str(regen.XNU),
-                   SOURCE=str(regen.XNU / part / "conf"))
-        run([regen.XNU / "SETUP/config/doconf", "-c", "-cpu", "arm64", "-soc", "bcm2837",
-             "-platform", "iPhoneOS", "-d", dest, "-s", regen.XNU / part / "conf",
-             "-m", regen.XNU / "config", "DEVELOPMENT"], env=env)
-    old_driverkit = objroot / "DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/DriverKit"
-    old_driverkit.mkdir(exist_ok=True)
-    for name in ("IOBufferMemoryDescriptor.h", "IOMemoryDescriptor.h", "IOMemoryMap.h",
-                 "IOService.h", "OSObject.h"):
-        shutil.copyfile(objroot / "EXPORT_HDRS/iokit/DriverKit" / name, old_driverkit / name)
-    generate_mig_headers(regen, objroot)
-    normalize_ignorelist(objroot, regen.XNU)
-    write_headers_archive(output, regen.XNU, regen.SDK, objroot)
-
-
-def unpack_headers(archive, directory):
-    directory.mkdir()
-    with tarfile.open(archive) as source:
-        source.extractall(directory, filter="data")
-    ignorelist = directory / "build/ios-obj/san/kasan-blacklist-arm64"
-    data = ignorelist.read_text()
-    prefix = data.split("src:", 1)[1].split("/osfmk/", 1)[0] if "src:" in data and "/osfmk/" in data else None
-    if prefix:
-        ignorelist.write_text(data.replace(prefix, str(directory / "source")))
 
 
 def storage_headers(directory, headers_dir):
@@ -412,6 +324,8 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if args.node == "headers":
+        from enuma_core_headers import headers
+
         headers(args.output)
     elif args.node == "shengufs":
         shengufs(args.headers, args.output)

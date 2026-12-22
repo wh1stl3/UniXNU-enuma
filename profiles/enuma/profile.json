@@ -131,8 +131,11 @@
           "kind": "source"
         },
         {
-          "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6",
+          "path": "scripts/enuma_core_headers.py",
+          "kind": "source"
+        },
+        {
+          "path": "scripts/enuma_core_common.py",
           "kind": "source"
         },
         {
@@ -384,7 +387,10 @@
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6",
+          "kind": "source"
+        },
+        {
+          "path": "scripts/enuma_core_common.py",
           "kind": "source"
         },
         {
@@ -482,7 +488,10 @@
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6",
+          "kind": "source"
+        },
+        {
+          "path": "scripts/enuma_core_common.py",
           "kind": "source"
         },
         {
@@ -626,7 +635,10 @@
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6",
+          "kind": "source"
+        },
+        {
+          "path": "scripts/enuma_core_common.py",
           "kind": "source"
         },
         {
@@ -752,7 +764,10 @@
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6",
+          "kind": "source"
+        },
+        {
+          "path": "scripts/enuma_core_common.py",
           "kind": "source"
         },
         {
@@ -1106,8 +1121,7 @@
           "kind": "source"
         },
         {
-          "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6",
+          "path": "scripts/enuma_core_common.py",
           "kind": "source"
         },
         {
@@ -1162,8 +1176,7 @@
           "kind": "source"
         },
         {
-          "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6",
+          "path": "scripts/enuma_core_common.py",
           "kind": "source"
         },
         {
@@ -1209,8 +1222,7 @@
           "kind": "source"
         },
         {
-          "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6",
+          "path": "scripts/enuma_core_common.py",
           "kind": "source"
         },
         {
@@ -1268,8 +1280,7 @@
           "kind": "source"
         },
         {
-          "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6",
+          "path": "scripts/enuma_core_common.py",
           "kind": "source"
         },
         {
@@ -1327,8 +1338,7 @@
           "kind": "source"
         },
         {
-          "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6",
+          "path": "scripts/enuma_core_common.py",
           "kind": "source"
         },
         {
@@ -1376,8 +1386,7 @@
           "kind": "source"
         },
         {
-          "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6",
+          "path": "scripts/enuma_core_common.py",
           "kind": "source"
         },
         {
@@ -1426,8 +1435,7 @@
           "kind": "source"
         },
         {
-          "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6",
+          "path": "scripts/enuma_core_common.py",
           "kind": "source"
         },
         {
@@ -1476,8 +1484,7 @@
           "kind": "source"
         },
         {
-          "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6",
+          "path": "scripts/enuma_core_common.py",
           "kind": "source"
         },
         {
@@ -1526,8 +1533,7 @@
           "kind": "source"
         },
         {
-          "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6",
+          "path": "scripts/enuma_core_common.py",
           "kind": "source"
         },
         {
@@ -1575,8 +1581,7 @@
           "kind": "source"
         },
         {
-          "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6",
+          "path": "scripts/enuma_core_common.py",
           "kind": "source"
         },
         {
@@ -1624,8 +1629,7 @@
           "kind": "source"
         },
         {
-          "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6",
+          "path": "scripts/enuma_core_common.py",
           "kind": "source"
         },
         {
@@ -1686,8 +1690,7 @@
           "kind": "source"
         },
         {
-          "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6",
+          "path": "scripts/enuma_core_common.py",
           "kind": "source"
         },
         {
@@ -1741,8 +1744,7 @@
           "kind": "source"
         },
         {
-          "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6",
+          "path": "scripts/enuma_core_common.py",
           "kind": "source"
         },
         {
@@ -1794,8 +1796,7 @@
           "kind": "source"
         },
         {
-          "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6",
+          "path": "scripts/enuma_core_common.py",
           "kind": "source"
         },
         {
@@ -1863,8 +1864,7 @@
           "kind": "source"
         },
         {
-          "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6",
+          "path": "scripts/enuma_core_common.py",
           "kind": "source"
         },
         {
@@ -1932,8 +1932,11 @@
           "kind": "source"
         },
         {
-          "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6",
+          "path": "scripts/enuma_core_headers.py",
+          "kind": "source"
+        },
+        {
+          "path": "scripts/enuma_core_common.py",
           "kind": "source"
         }
       ],
@@ -1961,8 +1964,7 @@
           "kind": "source"
         },
         {
-          "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6",
+          "path": "scripts/enuma_core_common.py",
           "kind": "source"
         },
         {
@@ -2014,8 +2016,7 @@
           "kind": "source"
         },
         {
-          "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6",
+          "path": "scripts/enuma_core_common.py",
           "kind": "source"
         },
         {
@@ -2067,8 +2068,7 @@
           "kind": "source"
         },
         {
-          "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6",
+          "path": "scripts/enuma_core_common.py",
           "kind": "source"
         },
         {
@@ -2178,8 +2178,7 @@
           "kind": "source"
         },
         {
-          "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6",
+          "path": "scripts/enuma_core_common.py",
           "kind": "source"
         },
         {
@@ -2237,8 +2236,7 @@
           "kind": "source"
         },
         {
-          "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6",
+          "path": "scripts/enuma_core_common.py",
           "kind": "source"
         },
         {
@@ -2649,7 +2647,10 @@
         },
         {
           "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6",
+          "kind": "source"
+        },
+        {
+          "path": "scripts/enuma_core_common.py",
           "kind": "source"
         },
         {
@@ -2712,8 +2713,7 @@
           "kind": "source"
         },
         {
-          "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6",
+          "path": "scripts/enuma_core_common.py",
           "kind": "source"
         },
         {
@@ -2781,8 +2781,7 @@
           "kind": "source"
         },
         {
-          "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6",
+          "path": "scripts/enuma_core_common.py",
           "kind": "source"
         },
         {
@@ -3076,8 +3075,7 @@
           "kind": "source"
         },
         {
-          "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6",
+          "path": "scripts/enuma_core_common.py",
           "kind": "source"
         },
         {
@@ -3225,8 +3223,7 @@
           "sha256": "f3fb6f5763121f8780a04f4b6d7132cc5248b2e9a4edfe43dd156697892c1070"
         },
         {
-          "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6",
+          "path": "scripts/enuma_core_common.py",
           "kind": "source"
         },
         {
@@ -3378,8 +3375,7 @@
           "kind": "source"
         },
         {
-          "path": "scripts/enuma-core-node-20261202.py",
-          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6",
+          "path": "scripts/enuma_core_common.py",
           "kind": "source"
         },
         {
@@ -3603,8 +3599,7 @@
       "command": [
         "/home/wh1stl3/.local/bin/python3",
         "-B",
-        "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/profiles/enuma/real-bindings.py",
-        "display",
+        "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/profiles/enuma/binding_display.py",
         "--headers",
         "{node:headers}",
         "--xnu",
@@ -3630,9 +3625,12 @@
           "kind": "generated"
         },
         {
-          "path": "profiles/enuma/real-bindings.py",
-          "kind": "source",
-          "sha256": "d673352caacd46f9a58e0bb9938fd54904ea416982f9c476d549938e990af0f8"
+          "path": "profiles/enuma/bindings_common.py",
+          "kind": "source"
+        },
+        {
+          "path": "profiles/enuma/binding_display.py",
+          "kind": "source"
         },
         {
           "path": "profiles/enuma/direct-board.py",
@@ -3648,9 +3646,8 @@
           "sha256": "12a8fe62a591c1c3c51250482ed6390ff985a39e8ad05ba3aa080392d20f7a74"
         },
         {
-          "path": "scripts/enuma-core-node-20261202.py",
-          "kind": "source",
-          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6"
+          "path": "scripts/enuma_core_common.py",
+          "kind": "source"
         },
         {
           "path": "scripts/build-enuma-platform-power.py",
@@ -3745,8 +3742,7 @@
       "command": [
         "/home/wh1stl3/.local/bin/python3",
         "-B",
-        "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/profiles/enuma/real-bindings.py",
-        "hid",
+        "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/profiles/enuma/binding_hid.py",
         "--headers",
         "{node:headers}",
         "--xnu",
@@ -3770,9 +3766,12 @@
           "kind": "generated"
         },
         {
-          "path": "profiles/enuma/real-bindings.py",
-          "kind": "source",
-          "sha256": "d673352caacd46f9a58e0bb9938fd54904ea416982f9c476d549938e990af0f8"
+          "path": "profiles/enuma/bindings_common.py",
+          "kind": "source"
+        },
+        {
+          "path": "profiles/enuma/binding_hid.py",
+          "kind": "source"
         },
         {
           "path": "profiles/enuma/direct-board.py",
@@ -3788,9 +3787,8 @@
           "sha256": "12a8fe62a591c1c3c51250482ed6390ff985a39e8ad05ba3aa080392d20f7a74"
         },
         {
-          "path": "scripts/enuma-core-node-20261202.py",
-          "kind": "source",
-          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6"
+          "path": "scripts/enuma_core_common.py",
+          "kind": "source"
         },
         {
           "path": "scripts/build-enuma-r23-hid-standin.py",
@@ -3877,8 +3875,7 @@
       "command": [
         "/home/wh1stl3/.local/bin/python3",
         "-B",
-        "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/profiles/enuma/real-bindings.py",
-        "pmgr",
+        "/mnt/d/Code/PortingiOS/enuma/UniXNU-enuma/profiles/enuma/binding_pmgr.py",
         "--headers",
         "{node:headers}",
         "--xnu",
@@ -3902,9 +3899,12 @@
           "kind": "generated"
         },
         {
-          "path": "profiles/enuma/real-bindings.py",
-          "kind": "source",
-          "sha256": "d673352caacd46f9a58e0bb9938fd54904ea416982f9c476d549938e990af0f8"
+          "path": "profiles/enuma/bindings_common.py",
+          "kind": "source"
+        },
+        {
+          "path": "profiles/enuma/binding_pmgr.py",
+          "kind": "source"
         },
         {
           "path": "profiles/enuma/direct-board.py",
@@ -3920,9 +3920,8 @@
           "sha256": "12a8fe62a591c1c3c51250482ed6390ff985a39e8ad05ba3aa080392d20f7a74"
         },
         {
-          "path": "scripts/enuma-core-node-20261202.py",
-          "kind": "source",
-          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6"
+          "path": "scripts/enuma_core_common.py",
+          "kind": "source"
         },
         {
           "path": "scripts/build-enuma-platform-power.py",
@@ -4385,8 +4384,7 @@
     "gpu-binding": {
       "command": [
         "python3",
-        "profiles/enuma/real-bindings.py",
-        "gpu",
+        "profiles/enuma/binding_gpu.py",
         "--headers",
         "{node:headers}",
         "--xnu",
@@ -4404,9 +4402,12 @@
           "kind": "generated"
         },
         {
-          "path": "profiles/enuma/real-bindings.py",
-          "kind": "source",
-          "sha256": "d673352caacd46f9a58e0bb9938fd54904ea416982f9c476d549938e990af0f8"
+          "path": "profiles/enuma/bindings_common.py",
+          "kind": "source"
+        },
+        {
+          "path": "profiles/enuma/binding_gpu.py",
+          "kind": "source"
         },
         {
           "path": "profiles/enuma/direct-board.py",
@@ -4422,9 +4423,8 @@
           "sha256": "12a8fe62a591c1c3c51250482ed6390ff985a39e8ad05ba3aa080392d20f7a74"
         },
         {
-          "path": "scripts/enuma-core-node-20261202.py",
-          "kind": "source",
-          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6"
+          "path": "scripts/enuma_core_common.py",
+          "kind": "source"
         },
         {
           "path": "scripts/build-enuma-r23-hid-standin.py",
@@ -4652,8 +4652,7 @@
     "board-drivers": {
       "command": [
         "python3",
-        "profiles/enuma/real-bindings.py",
-        "board",
+        "profiles/enuma/binding_board.py",
         "--headers",
         "{node:headers}",
         "--xnu",
@@ -4671,9 +4670,12 @@
           "kind": "generated"
         },
         {
-          "path": "profiles/enuma/real-bindings.py",
-          "kind": "source",
-          "sha256": "d673352caacd46f9a58e0bb9938fd54904ea416982f9c476d549938e990af0f8"
+          "path": "profiles/enuma/bindings_common.py",
+          "kind": "source"
+        },
+        {
+          "path": "profiles/enuma/binding_board.py",
+          "kind": "source"
         },
         {
           "path": "profiles/enuma/direct-board.py",
@@ -4689,9 +4691,8 @@
           "sha256": "12a8fe62a591c1c3c51250482ed6390ff985a39e8ad05ba3aa080392d20f7a74"
         },
         {
-          "path": "scripts/enuma-core-node-20261202.py",
-          "kind": "source",
-          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6"
+          "path": "scripts/enuma_core_common.py",
+          "kind": "source"
         },
         {
           "path": "scripts/build-enuma-r23-hid-standin.py",
@@ -4927,9 +4928,8 @@
           "sha256": "2f8c05dcd6c52bfd93a5fdfce08e5add6f9982269397e539e2215d467d180af3"
         },
         {
-          "path": "scripts/enuma-core-node-20261202.py",
-          "kind": "source",
-          "sha256": "3b6c11237b4426448fdce4f5321bdab87a8ba991e69e55e17fe451ad2fdeafe6"
+          "path": "scripts/enuma_core_common.py",
+          "kind": "source"
         }
       ],
       "outputs": [
@@ -4959,7 +4959,7 @@
           "sha256": "56f3456e7fbe9283e24d4576176d8d8f9c2c548b0c15de8f2c16c5c80e91f64c"
         },
         {
-          "path": "scripts/enuma-core-node-20261202.py",
+          "path": "scripts/enuma_core_common.py",
           "kind": "source"
         },
         {
@@ -4997,7 +4997,7 @@
           "sha256": "4ff18cb5e7abe785ede9f210e252d89215576b9dc34f0a3352d8c2a3e81d91e7"
         },
         {
-          "path": "scripts/enuma-core-node-20261202.py",
+          "path": "scripts/enuma_core_common.py",
           "kind": "source"
         },
         {

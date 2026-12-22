@@ -36,7 +36,7 @@ def stage(text, diag_level=2):
 
 
 def build(headers, output, diag_level=2):
-    core = load("enuma_core_node", DEVICE / "scripts/enuma-core-node-20261202.py")
+    core = load("enuma_core_node", DEVICE / "scripts/enuma_core_common.py")
     ipc = load("enuma_ipc_object", DEVICE / "profiles/enuma/ipc-object.py")
     output.mkdir()
     header_dir = output / "headers"

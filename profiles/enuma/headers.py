@@ -10,7 +10,7 @@ import sys
 
 
 DEVICE = Path(__file__).resolve().parents[2]
-CORE = DEVICE / "scripts/enuma-core-node-20261202.py"
+CORE = DEVICE / "scripts/enuma_core_headers.py"
 TOOL = Path("/opt/unixnu-linux")
 VERSION_DATE = "Mon Nov  9 22:58:06 CST 2026"
 VERSION_OBJROOT = "ios-obj/DEVELOPMENT_ARM64_BCM2837"
