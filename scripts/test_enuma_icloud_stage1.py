@@ -42,8 +42,12 @@ EXPECTED_PRESERVED_ENTRIES = [
     "appsync-lib/UniXNUAppSync.dylib",
     "appsync-lib/libunixnu-ldid.dylib",
     "wifi-bin/installd",
-    "wifi-bin/unixnu-appinst",
     "wifi-bin/unixnu-wpa_supplicant",
+]
+
+EXPECTED_REMOVED_SIDELOAD_ENTRIES = [
+    "wifi-bin/unixnu-appinst",
+    "appsync-ipa/IPAInstaller.ipa",
     "daemons/org.unixnu.ipainstaller-setup.plist",
 ]
 
@@ -80,6 +84,13 @@ class EnumaIcloudStage1Tests(unittest.TestCase):
         for rel in EXPECTED_PRESERVED_ENTRIES:
             self.assertIn(rel, by_rel, f"Pre-existing entry {rel} was dropped!")
 
+        for rel in EXPECTED_REMOVED_SIDELOAD_ENTRIES:
+            self.assertNotIn(rel, by_rel, f"Removed sideload entry {rel} should not be present!")
+        self.assertFalse(
+            any(k.startswith("appsync-appdir/IPAInstaller.app/") for k in by_rel),
+            "IPAInstaller.app entries should be stripped!",
+        )
+
         self.assertIn("daemons/com.redwood.anisetted.plist", by_rel)
         tc_cdhashes = _collect_bundle_cdhashes(trust)
 
@@ -89,12 +100,13 @@ class EnumaIcloudStage1Tests(unittest.TestCase):
             cdh = repack.macho_cdhash_sha256(raw)
             self.assertIn(cdh, tc_cdhashes, f"4K CDHash missing from owner-trust.bundle for {rel}")
 
-        # Verify launchd.plist has com.redwood.anisetted and its detached sig CDHash is trusted
+        # Verify launchd.plist has com.redwood.anisetted and does not retain removed ipainstaller-setup
         self.assertIn("xpc/launchd.plist", by_rel)
         self.assertIn("xpc/launchd.plist.sig", by_rel)
         lp = plistlib.loads(by_rel["xpc/launchd.plist"][1])
         lds = lp.get("LaunchDaemons", {})
         self.assertIn("/System/Library/LaunchDaemons/com.redwood.anisetted.plist", lds)
+        self.assertNotIn("/System/Library/LaunchDaemons/org.unixnu.ipainstaller-setup.plist", lds)
         sig_cdh = repack.cdhash_from_superblob(by_rel["xpc/launchd.plist.sig"][1])
         self.assertIn(sig_cdh, tc_cdhashes)
 

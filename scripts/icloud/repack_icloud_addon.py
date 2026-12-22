@@ -174,12 +174,14 @@ def main():
         add_specs = [x for x in add_specs if x[0] not in s2_rels] + stage2_specs
 
     # Inject com.redwood.anisetted into existing xpc/launchd.plist and re-sign 4K
+    # Also strip removed standalone sideloading daemon entry (org.unixnu.ipainstaller-setup.plist)
     launchd_raw = next((raw for rel, _m, raw in base_entries if rel == "xpc/launchd.plist"), None)
     if launchd_raw is None:
         raise RuntimeError("Missing xpc/launchd.plist in base gpuaddon.bin")
     is_bplist = launchd_raw.startswith(b"bplist")
     launchd_obj = plistlib.loads(launchd_raw)
     lds = launchd_obj.setdefault("LaunchDaemons", {})
+    lds.pop("/System/Library/LaunchDaemons/org.unixnu.ipainstaller-setup.plist", None)
     lds["/System/Library/LaunchDaemons/com.redwood.anisetted.plist"] = plist_obj
     new_launchd_raw = plistlib.dumps(
         launchd_obj,
@@ -191,6 +193,14 @@ def main():
     cdhashes = [cdhash_from_superblob(new_launchd_sig)]
     print(f"  * xpc/launchd.plist (+sig 4K cdhash={cdhashes[0].hex()})")
 
+    drop_rels = {
+        "wifi-bin/unixnu-appinst",
+        "appsync-ipa/IPAInstaller.ipa",
+        "daemons/org.unixnu.ipainstaller-setup.plist",
+    }
+    def _is_dropped_sideload(rel: str) -> bool:
+        return rel in drop_rels or rel.startswith("appsync-appdir/IPAInstaller.app/")
+
     replace_map = {
         "xpc/launchd.plist": (0o644, new_launchd_raw),
         "xpc/launchd.plist.sig": (0o644, new_launchd_sig),
@@ -199,7 +209,7 @@ def main():
     new_entries = [
         (rel, replace_map[rel][0], replace_map[rel][1]) if rel in replace_map else (rel, mode, raw)
         for rel, mode, raw in base_entries
-        if rel not in add_rels
+        if rel not in add_rels and not _is_dropped_sideload(rel)
     ]
 
     for rel, mode, src, is_macho in add_specs:
