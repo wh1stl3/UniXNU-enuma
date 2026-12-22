@@ -633,9 +633,28 @@ enuma_unlink_ls_csstores_in_parent(proc_t p, uint64_t scratch, const char *paren
 static void
 enuma_drop_ls_csstores_every_boot(proc_t p, uint64_t scratch)
 {
+    static const char db_dir[] = "/private/var/db";
+    static const char marker[] = "/private/var/db/.enuma-ls-store-v1";
     uint32_t ls_opt = 1;
-    if (PE_parse_boot_argn("ls-store", &ls_opt, sizeof(ls_opt)) && ls_opt == 0) {
+    (void)PE_parse_boot_argn("ls-store", &ls_opt, sizeof(ls_opt));
+    if (ls_opt == 0) {
+        printf("enuma ls-store-drop: skip (boot-arg)\n");
         return;
+    }
+    if (ls_opt != 2) {
+        if (copyout(marker, scratch, sizeof(marker)) != 0) {
+            printf("enuma ls-store-drop: skip (copyout failed)\n");
+            return;
+        }
+        struct open_args check_oa = {.path = scratch, .flags = O_RDONLY | O_NOFOLLOW, .mode = 0};
+        int32_t fd = -1;
+        if (open(p, &check_oa, &fd) == 0 && fd >= 0) {
+            struct close_args cla = {.fd = fd};
+            int32_t cres = 0;
+            (void)sys_close(p, &cla, &cres);
+            printf("enuma ls-store-drop: skip (marker exists)\n");
+            return;
+        }
     }
     static char files[64][64];
     unsigned removed = 0;
@@ -650,7 +669,47 @@ enuma_drop_ls_csstores_every_boot(proc_t p, uint64_t scratch)
     removed += enuma_unlink_ls_csstores_in_parent(p, scratch, "/private/var/mobile/Containers/Data/InternalDaemon");
     removed += enuma_unlink_ls_csstores_in_parent(p, scratch, "/private/var/containers/Data/InternalDaemon");
     removed += enuma_unlink_ls_csstores_in_parent(p, scratch, "/private/var/containers/Data/System");
-    printf("enuma ls-store-drop: removed=%u\n", removed);
+
+    int marker_ok = 0;
+    if (copyout(db_dir, scratch, sizeof(db_dir)) == 0) {
+        int32_t dres = 0;
+        struct mkdir_args db_md = {.path = scratch, .mode = 0755};
+        int mk_err = mkdir(p, &db_md, &dres);
+        if (mk_err == 0) {
+            struct open_args db_oa = {.path = scratch, .flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW, .mode = 0};
+            int32_t dfd = -1;
+            if (open(p, &db_oa, &dfd) == 0 && dfd >= 0) {
+                struct fchown_args ow = {.fd = dfd, .uid = 0, .gid = 0};
+                struct fchmod_args ch = {.fd = dfd, .mode = 0755};
+                struct close_args cl = {.fd = dfd};
+                (void)fchown(p, &ow, &dres);
+                (void)fchmod(p, &ch, &dres);
+                (void)sys_close(p, &cl, &dres);
+            }
+        }
+        if ((mk_err == 0 || mk_err == EEXIST) && copyout(marker, scratch, sizeof(marker)) == 0) {
+            struct open_args moa = {
+                .path = scratch,
+                .flags = O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW,
+                .mode = 0644,
+            };
+            int32_t mfd = -1;
+            if (open(p, &moa, &mfd) == 0 && mfd >= 0) {
+                int32_t cres = 0;
+                struct fchown_args ca = {.fd = mfd, .uid = 0, .gid = 0};
+                struct fchmod_args ma = {.fd = mfd, .mode = 0644};
+                struct fsync_args sa = {.fd = mfd};
+                struct close_args cla = {.fd = mfd};
+                (void)fchown(p, &ca, &cres);
+                (void)fchmod(p, &ma, &cres);
+                (void)fsync(p, &sa, &cres);
+                (void)sys_close(p, &cla, &cres);
+                marker_ok = 1;
+            }
+        }
+    }
+    printf("enuma ls-store-drop: removed=%u marker=%d%s\n", removed, marker_ok,
+           ls_opt == 2 ? " (forced)" : "");
 }
 
 static void
