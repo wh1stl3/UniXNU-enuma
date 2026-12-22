@@ -98,6 +98,9 @@ extern "C" int armcpu_psci_idle_control(int set, int value) __attribute__((weak_
 extern "C" volatile uint32_t native_legacy_panel_off __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_pwrctl_diag[8] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_standby_diag[8] __attribute__((weak_import));
+extern "C" int enuma_torch_set(int level) __attribute__((weak_import));
+extern "C" int enuma_torch_probe_only(void) __attribute__((weak_import));
+extern "C" volatile int32_t enuma_torch_stats[10] __attribute__((weak_import));
 extern "C" void sheng_display_standby_notify(bool standby) __attribute__((weak_import));
 extern "C" uint64_t arm_vm_outside_base __attribute__((weak_import));
 extern "C" uint64_t arm_vm_outside_end __attribute__((weak_import));
@@ -2587,8 +2590,62 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
                  static_cast<unsigned long long>((oe > ob) ? ((oe - ob) >> 20) : 0ULL));
         tx_enqueue_str(c, line);
         tx_enqueue_str(c, "=== END MEM ===\r\n");
+    } else if (strcmp(cmd, "torch") == 0 || strncmp(cmd, "torch ", 6u) == 0) {
+        if (&enuma_torch_stats == nullptr || !&enuma_torch_set || !&enuma_torch_probe_only) {
+            tx_enqueue_str(c, "TORCH not linked\r\n");
+        } else {
+            bool do_probe = true;
+            bool bad_arg = false;
+            int level = 0;
+            if (strncmp(cmd, "torch ", 6u) == 0) {
+                const char *arg = cmd + 6;
+                while (*arg == ' ')
+                    ++arg;
+                if (*arg != '\0') {
+                    do_probe = false;
+                    bool valid = (*arg >= '0' && *arg <= '9');
+                    while (*arg >= '0' && *arg <= '9') {
+                        const int d = *arg - '0';
+                        if (level > 1000)
+                            level = 1001;
+                        else
+                            level = level * 10 + d;
+                        ++arg;
+                    }
+                    while (*arg == ' ')
+                        ++arg;
+                    if (!valid || *arg != '\0')
+                        bad_arg = true;
+                    else if (level > 1000)
+                        level = 1000;
+                }
+            }
+            if (bad_arg) {
+                tx_enqueue_str(c, "ERR torch usage: torch [0..1000]\r\n");
+            } else {
+                if (do_probe)
+                    (void)enuma_torch_probe_only();
+                else
+                    (void)enuma_torch_set(level);
+                char line[256];
+                snprintf(line, sizeof(line),
+                         "TORCH st=%d lvl=%d ma=%d sets=%d fail=%d rc=%d type=0x%02x sub=0x%02x sts=0x%x apid=%d\r\n",
+                         static_cast<int>(enuma_torch_stats[0]),
+                         static_cast<int>(enuma_torch_stats[1]),
+                         static_cast<int>(enuma_torch_stats[2]),
+                         static_cast<int>(enuma_torch_stats[3]),
+                         static_cast<int>(enuma_torch_stats[4]),
+                         static_cast<int>(enuma_torch_stats[5]),
+                         static_cast<unsigned>(enuma_torch_stats[6]) & 0xFFu,
+                         static_cast<unsigned>(enuma_torch_stats[7]) & 0xFFu,
+                         static_cast<unsigned>(enuma_torch_stats[8]),
+                         static_cast<int>(enuma_torch_stats[9]));
+                tx_enqueue_str(c, line);
+            }
+        }
+        tx_enqueue_str(c, "=== END TORCH ===\r\n");
     } else if (strcmp(cmd, "help") == 0) {
-        tx_enqueue_str(c, "commands: ping | status | batt | psci [0..4] | dpu | fps | fps-reset | gpu | wifi | bb | audio | audio-retry | audio-tone | rtc | rtc-set <epoch> | tap | swipe | key | snap [preview|full] | ls | cat | klog | trace-start | trace-stop | trace-dump | fw-open | fw-hex | fw-close | temp | crash | fastboot | reboot-fastboot | reboot | help\r\n");
+        tx_enqueue_str(c, "commands: ping | status | batt | torch [0..1000] | psci [0..4] | dpu | fps | fps-reset | gpu | wifi | bb | audio | audio-retry | audio-tone | rtc | rtc-set <epoch> | tap | swipe | key | snap [preview|full] | ls | cat | klog | trace-start | trace-stop | trace-dump | fw-open | fw-hex | fw-close | temp | crash | fastboot | reboot-fastboot | reboot | help\r\n");
     } else if (cmd[0] != '\0') {
         tx_enqueue_str(c, "unknown command (try: ping, status, dpu, fastboot, reboot, help)\r\n");
     }

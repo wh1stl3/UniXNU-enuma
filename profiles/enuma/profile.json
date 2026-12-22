@@ -89,8 +89,8 @@
     },
     {
       "path": "package/usb/EnumaUsbCdc.cpp",
-      "sha256": "b0d48772a529fb12b9c3f9253f6587b8e273d4cc5ffd5021c8693c52ea14aa6c",
-      "bytes": 125134
+      "sha256": "ef5657e92b85ccddf5b9de6bd11eb9d49e000dec3fd0089948f1b384615f6336",
+      "bytes": 127880
     },
     {
       "path": "package/usb/EnumaLastHangCore.h",
@@ -4712,6 +4712,10 @@
         },
         {
           "path": "package/power/EnumaBattery.cpp",
+          "kind": "source"
+        },
+        {
+          "path": "package/power/EnumaTorch.cpp",
           "kind": "source"
         },
         {

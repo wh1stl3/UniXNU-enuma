@@ -230,6 +230,7 @@ static uint32_t batt_uptime_ms()
 #define ENUMA_PPID_TYPEC            0x215u
 #define ENUMA_PPID_PDPHY            0x217u
 #define ENUMA_PPID_RTC_RW           0x060u
+#define ENUMA_PPID_FLASH            0x5D3u
 #define PMIC_PDPHY_INT_LATCHED_CLR     0x14u
 #define PMIC_PDPHY_INT_LATCHED_STS     0x18u
 #define PMIC_PDPHY_INT_MSG_TX_BIT      (1u << 0)
@@ -418,12 +419,14 @@ private:
     struct spmi_write_chnl m_usbinChnl = {};
     struct spmi_write_chnl m_miscChnl = {};
     struct spmi_write_chnl m_pdphyChnl = {};
+    struct spmi_write_chnl m_flashChnl = {};
     int m_chgrApid = -1;
     int m_miscApid = -1;
     int m_usbinApid = -1;
     int m_typecApid = -1;
     int m_pdphyApid = -1;
     int m_rtcApid = -1;
+    int m_flashApid = -1;
 
     // Owned exclusively by the dedicated high-priority fastchg monitor thread after start():
     // m_pumpBus.i2c, m_pumpMaster, m_pumpSlave, m_ppsPm, m_pdPe, m_pdphyChnl, m_pdphyEnabled.
@@ -522,6 +525,9 @@ private:
     void releaseSpmiWriteChnl(struct spmi_write_chnl *ch);
     bool initSpmiUsbin();
     void releaseSpmiUsbin();
+    bool spmiLookupPpid(uint32_t ppid, int *out_apid, void **out_chnl) const;
+    bool spmiReadByteLocked(int apid, uint8_t reg, uint8_t *out);
+    bool spmiWriteByteLocked(void *chnl, uint8_t reg, uint8_t val);
     bool spmiReadByte(int apid, uint8_t reg, uint8_t *out);
     bool spmiWriteByte(void *chnl, uint8_t reg, uint8_t val);
     bool spmiRmwByte(int apid, void *chnl, uint8_t reg, uint8_t mask, uint8_t val);
@@ -541,7 +547,13 @@ private:
 public:
     virtual bool start(IOService *provider) override;
     virtual void stop(IOService *provider) override;
+    int spmiReadPpid(uint32_t ppid, uint8_t addr, uint8_t *val);
+    int spmiWritePpid(uint32_t ppid, uint8_t addr, uint8_t val);
+    int spmiWritablePpid(uint32_t ppid);
 };
+
+static EnumaBattery *g_bat = nullptr;
+static volatile uint32_t g_spmiInFlight = 0u;
 
 OSDefineMetaClassAndStructors(EnumaBattery, IOPMPowerSource)
 
@@ -1245,6 +1257,7 @@ bool EnumaBattery::initSpmiUsbin()
         { ENUMA_PPID_TYPEC,  &m_typecApid, -1, false },
         { ENUMA_PPID_PDPHY,  &m_pdphyApid, -1, false },
         { ENUMA_PPID_RTC_RW, &m_rtcApid,   -1, false },
+        { ENUMA_PPID_FLASH,  &m_flashApid, -1, false },
     };
 
     for (uint32_t apid = 0; apid < max_apids; ++apid) {
@@ -1290,31 +1303,135 @@ bool EnumaBattery::initSpmiUsbin()
     mapSpmiWriteChnl(slots[1].found, slots[1].ee0, &m_miscChnl);
     mapSpmiWriteChnl(slots[2].found, slots[2].ee0, &m_usbinChnl);
     mapSpmiWriteChnl(slots[4].found, slots[4].ee0, &m_pdphyChnl);
+    (void)mapSpmiWriteChnl(slots[6].found, slots[6].ee0, &m_flashChnl);
+    __atomic_store_n(&g_bat, this, __ATOMIC_RELEASE);
     return true;
 }
 
 void EnumaBattery::releaseSpmiUsbin()
 {
+    __atomic_store_n(&g_bat, nullptr, __ATOMIC_SEQ_CST);
+    if (m_spmiLock)
+        IOLockLock(m_spmiLock);
     m_chgrApid = -1;
     m_miscApid = -1;
     m_usbinApid = -1;
     m_typecApid = -1;
     m_pdphyApid = -1;
     m_rtcApid = -1;
+    m_flashApid = -1;
     releaseSpmiWriteChnl(&m_chgrChnl);
     releaseSpmiWriteChnl(&m_usbinChnl);
     releaseSpmiWriteChnl(&m_miscChnl);
     releaseSpmiWriteChnl(&m_pdphyChnl);
+    releaseSpmiWriteChnl(&m_flashChnl);
     OSSafeReleaseNULL(m_spmiObsMap);
     OSSafeReleaseNULL(m_spmiObsDesc);
+    if (m_spmiLock)
+        IOLockUnlock(m_spmiLock);
 }
 
-bool EnumaBattery::spmiReadByte(int apid, uint8_t reg, uint8_t *out)
+bool EnumaBattery::spmiLookupPpid(uint32_t ppid, int *out_apid, void **out_chnl) const
+{
+    int apid = -1;
+    void *chnl = nullptr;
+    switch (ppid) {
+    case ENUMA_PPID_CHGR:
+        apid = m_chgrApid;
+        chnl = m_chgrChnl.va;
+        break;
+    case ENUMA_PPID_MISC:
+        apid = m_miscApid;
+        chnl = m_miscChnl.va;
+        break;
+    case ENUMA_PPID_USBIN:
+        apid = m_usbinApid;
+        chnl = m_usbinChnl.va;
+        break;
+    case ENUMA_PPID_TYPEC:
+        apid = m_typecApid;
+        break;
+    case ENUMA_PPID_PDPHY:
+        apid = m_pdphyApid;
+        chnl = m_pdphyChnl.va;
+        break;
+    case ENUMA_PPID_RTC_RW:
+        apid = m_rtcApid;
+        break;
+    case ENUMA_PPID_FLASH:
+        apid = m_flashApid;
+        chnl = m_flashChnl.va;
+        break;
+    default:
+        return false;
+    }
+    if (out_apid)
+        *out_apid = apid;
+    if (out_chnl)
+        *out_chnl = chnl;
+    return true;
+}
+
+int EnumaBattery::spmiReadPpid(uint32_t ppid, uint8_t addr, uint8_t *val)
+{
+    if (!val)
+        return -22;
+    if (m_spmiLock)
+        IOLockLock(m_spmiLock);
+    int rc = -5;
+    int apid = -1;
+    if (!m_spmiObsMap) {
+        rc = -1;
+    } else if (!spmiLookupPpid(ppid, &apid, nullptr) || apid < 0) {
+        rc = -2;
+    } else {
+        rc = spmiReadByteLocked(apid, addr, val) ? 0 : -5;
+    }
+    if (m_spmiLock)
+        IOLockUnlock(m_spmiLock);
+    return rc;
+}
+
+int EnumaBattery::spmiWritablePpid(uint32_t ppid)
+{
+    if (m_spmiLock)
+        IOLockLock(m_spmiLock);
+    int rc = -1;
+    int apid = -1;
+    void *chnl = nullptr;
+    if (!m_spmiObsMap) {
+        rc = -2;
+    } else if (spmiLookupPpid(ppid, &apid, &chnl) && apid >= 0 && chnl) {
+        rc = apid;
+    }
+    if (m_spmiLock)
+        IOLockUnlock(m_spmiLock);
+    return rc;
+}
+
+int EnumaBattery::spmiWritePpid(uint32_t ppid, uint8_t addr, uint8_t val)
+{
+    if (m_spmiLock)
+        IOLockLock(m_spmiLock);
+    int rc = -5;
+    int apid = -1;
+    void *chnl = nullptr;
+    if (!m_spmiObsMap) {
+        rc = -1;
+    } else if (!spmiLookupPpid(ppid, &apid, &chnl) || apid < 0 || !chnl) {
+        rc = -3;
+    } else {
+        rc = spmiWriteByteLocked(chnl, addr, val) ? 0 : -5;
+    }
+    if (m_spmiLock)
+        IOLockUnlock(m_spmiLock);
+    return rc;
+}
+
+bool EnumaBattery::spmiReadByteLocked(int apid, uint8_t reg, uint8_t *out)
 {
     if (apid < 0 || !m_spmiObsMap || !out)
         return false;
-    if (m_spmiLock)
-        IOLockLock(m_spmiLock);
     bool ok = false;
     void *obsrvr = reinterpret_cast<void *>(m_spmiObsMap->getVirtualAddress());
     uint32_t base = static_cast<uint32_t>(apid) * SPMI_OBSRVR_STRIDE;
@@ -1331,17 +1448,13 @@ bool EnumaBattery::spmiReadByte(int apid, uint8_t reg, uint8_t *out)
         }
         IODelay(5);
     }
-    if (m_spmiLock)
-        IOLockUnlock(m_spmiLock);
     return ok;
 }
 
-bool EnumaBattery::spmiWriteByte(void *chnl, uint8_t reg, uint8_t val)
+bool EnumaBattery::spmiWriteByteLocked(void *chnl, uint8_t reg, uint8_t val)
 {
     if (!chnl)
         return false;
-    if (m_spmiLock)
-        IOLockLock(m_spmiLock);
     bool ok = false;
     bat_mmio_wr(chnl, 0x10u, static_cast<uint32_t>(val));
     uint32_t cmd = (SPMI_OP_EXT_WRITEL << 27) | (static_cast<uint32_t>(reg) << 4);
@@ -1354,6 +1467,28 @@ bool EnumaBattery::spmiWriteByte(void *chnl, uint8_t reg, uint8_t val)
         }
         IODelay(5);
     }
+    return ok;
+}
+
+bool EnumaBattery::spmiReadByte(int apid, uint8_t reg, uint8_t *out)
+{
+    if (apid < 0 || !m_spmiObsMap || !out)
+        return false;
+    if (m_spmiLock)
+        IOLockLock(m_spmiLock);
+    const bool ok = spmiReadByteLocked(apid, reg, out);
+    if (m_spmiLock)
+        IOLockUnlock(m_spmiLock);
+    return ok;
+}
+
+bool EnumaBattery::spmiWriteByte(void *chnl, uint8_t reg, uint8_t val)
+{
+    if (!chnl)
+        return false;
+    if (m_spmiLock)
+        IOLockLock(m_spmiLock);
+    const bool ok = spmiWriteByteLocked(chnl, reg, val);
     if (m_spmiLock)
         IOLockUnlock(m_spmiLock);
     return ok;
@@ -2290,6 +2425,9 @@ bool EnumaBattery::start(IOService *provider)
 
 void EnumaBattery::stop(IOService *provider)
 {
+    __atomic_store_n(&g_bat, nullptr, __ATOMIC_SEQ_CST);
+    while (__atomic_load_n(&g_spmiInFlight, __ATOMIC_SEQ_CST) != 0u)
+        IOSleep(1);
     stopFastchgThread();
     if (m_timer) {
         m_timer->cancelTimeout();
@@ -2302,16 +2440,53 @@ void EnumaBattery::stop(IOService *provider)
         IOLockFree(m_fastchgLock);
         m_fastchgLock = nullptr;
     }
-    if (m_spmiLock) {
-        IOLockFree(m_spmiLock);
-        m_spmiLock = nullptr;
-    }
     releasePackBus(&m_pumpBus);
     releasePackBus(&m_master);
     releasePackBus(&m_slave);
     releaseSpmiUsbin();
+    if (m_spmiLock) {
+        IOLockFree(m_spmiLock);
+        m_spmiLock = nullptr;
+    }
     releaseSymbols();
     IOPMPowerSource::stop(provider);
+}
+
+struct SpmiInFlightGuard {
+    EnumaBattery *bat;
+    SpmiInFlightGuard()
+    {
+        __atomic_fetch_add(&g_spmiInFlight, 1u, __ATOMIC_SEQ_CST);
+        bat = __atomic_load_n(&g_bat, __ATOMIC_ACQUIRE);
+    }
+    ~SpmiInFlightGuard()
+    {
+        __atomic_fetch_sub(&g_spmiInFlight, 1u, __ATOMIC_RELEASE);
+    }
+};
+
+extern "C" int enuma_spmi_read(uint32_t ppid, uint8_t addr, uint8_t *val)
+{
+    SpmiInFlightGuard guard;
+    if (!guard.bat)
+        return -1;
+    return guard.bat->spmiReadPpid(ppid, addr, val);
+}
+
+extern "C" int enuma_spmi_write(uint32_t ppid, uint8_t addr, uint8_t val)
+{
+    SpmiInFlightGuard guard;
+    if (!guard.bat)
+        return -1;
+    return guard.bat->spmiWritePpid(ppid, addr, val);
+}
+
+extern "C" int enuma_spmi_writable(uint32_t ppid)
+{
+    SpmiInFlightGuard guard;
+    if (!guard.bat)
+        return -2;
+    return guard.bat->spmiWritablePpid(ppid);
 }
 
 extern "C" void enuma_battery_get_full_diag(struct enuma_batt_full_diag *out)
