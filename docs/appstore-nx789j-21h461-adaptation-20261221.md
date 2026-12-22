@@ -192,3 +192,18 @@ enuma 可执行的适配路线（均保留 macOS VM 提取主线）：
 - **设备枚举异常**：v49 启动并读日志正常后，通过 COM4 发送 `fastboot` 触发 `reboot-fastboot`，主机侧未再枚举到 `d0fd0840`（仅 nuwa `fe5ed56e` 在 fastboot）；需人工长按电源重启/重新插 USB 后再 `fastboot boot out/boot-appstore-stage2-v51.img`。这是当前等待项。
 - **Store 登录**：v48 的 `guidfix` 假设（body `guid` 对齐设备本地 Store ADI `store_guid`）已进入 v51，但尚未完成一次点按验收。
 - **FairPlay arm64 relay**：第 5 节路线 1/2 尚未实机验证；这是 App 安装后立即打开的最后缺口。
+
+## 8. 实机进展更新（2026-12-22，v68 → v73）
+
+| 版本 | 关键修改 | 实机结果（`d0fd0840`，默认 `AdrenoMetal`） |
+| --- | --- | --- |
+| `v68` | `v63` `__DATA,__interpose` Keychain 降级 + 交互购测 | `cred=2 silent=0` 首次通过 `/auth/v1/native/fast`（`HTTP 200`，`3027 B`，`16 keys`，下发 `passwordToken` 104 B）；重放 `buyProduct` 携带 `xtok=104` 但因缺 `store_guid` 与 `X-Apple-ActionSignature` 返回 `ft=5002` |
+| `v69r2` | `BUYRX` / `BUYBODY` / `BUYHDR imd=` / `done_ppt`+`done_xpc` 拆分 + `AMSAnisette _handleActionName` 类型编码保护（`reviewer` PASS） | 确认 `PURACCT secTokLen=104` 跨重启持久化；确认 21H461 无 `+[AMSMescal signaturePromiseFromRequest:type:bag:]`；确认 `buyProduct` 请求体 `guid_len=33`（32 hex，与 `kbsync` 12 hex `store_guid` 错配）且 `sig=0` |
+| `v70`–`v71` | 全部 4 个 `AMSURLSession` 入口（`create`/`dt_sp`/`dt`/`dt_prom`）挂幂等 `rw_rewrite_appstored_buy_request` + `BUYRX200` 摘要 | 确认 `appstored` 沙盒挡住 `/private/var/ngpu/firmware/ams_mode.txt`（`BUYFIX mode=[none]`）；`BUYRX200` 完整抓到 3 轮往返（`5647 B authorization` → `5390 B dlg` → `309 B ft=5002`） |
+| `v72` | `rw_ams_mode_read_ex` 增加 `appstored` 缓存回退；不可读时默认 `buyguid=1, buysig=1` | **`buyProduct` 打通**：新购免费 App `Bark`（`item=1403753865`）拿到 `HTTP 200 / 30730 B / status=0 / songList` → `DownloadDispatch` 明文 IPA 重写（38.37 MB，`sinf=1056`）→ `SINF` 注入 → 安装完成显示「打开」；已购重下哔哩哔哩（`item=736536022`）`buyProduct` 成功（`109136 B`）但卡在 `DownloadDispatch skip (kbsync/guid unavailable)` |
+| `v73` | `keepWinBuySnap` 防止 `blen=0 stream=1` 覆盖有效快照；`DownloadDispatch` 多级回退 `winBuyBody`/`g_store_amd_guid`；`rw_kb_capture_file` 增加 `appstored` 缓存回退 | **已购重下打通**：哔哩哔哩（`item=736536022`）不再 `skip`，直通 `DownloadDispatch`（788 MB，`chunks=76`，`sinf=1056`）→ `AppInstallInstallTask injected rewritten SINF` → `songDownloadDone http=200` → 安装完成出现「打开」（点开同样因缺 `credential.bin` 闪退）；同时落盘 `.../com.apple.appstored/server_kb.bin`（680 B，`first_err=1`）与 `rw_sinf_736536022.bin` |
+
+### 当前遗留与待办
+- **第三方 App 图标开机恢复过慢**：重启到 `v73` 后，`Bark.app` 已确认持久化在 `/private/var/containers/Bundle/Application/817E8450-D237-4BC8-9C88-BD904D1F903C/Bark.app`，但桌面图标滞后很久才恢复显示；后续需排查 `lsd` / `SpringBoard` / `containermanagerd` 重启后扫描/重建图标缓存耗时。
+- **App 启动闪退收尾（最后一步）**：下载安装链路已完全打通（新购 + 已购重下），但 `fp26_diag.log` 仍仅 93 B（`finalize_fire` 未触发），且设备尚未导入当前账号对应的 16 B `credential.bin`。待借用 Apple Silicon Mac（生成 `arm64e SC Info.sidb` + `DrWhax/unfairplay` 解码）或越狱 iOS 设备导出后，经 `COM4` `fw-open /private/var/hakios/fairplay/credential.bin`（`0600`）导入即可。
+- **独立备查**：`appstored` 的 `kbsync/guid` 回退与 `buyguid/buysig` 均为 `v73` 产物（镜像 `out/boot-adrenometal-s2-v73.img`，SHA256 `a8cf39c04218f9739acce089feb181dbece1ca04264bd3736a60faa7aff20796`；修改位于被 ignore 的 `out/icloud-staging/build_store.sh`）。
