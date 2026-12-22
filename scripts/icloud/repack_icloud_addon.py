@@ -72,8 +72,8 @@ def cdhash_from_superblob(blob: bytes) -> bytes:
     raise ValueError("No CodeDirectory found in LC_CODE_SIGNATURE")
 
 
-def macho_cdhash_sha256(data: bytes) -> bytes:
-    """Extract 20-byte SHA256 CDHash from a thin arm64 Mach-O's LC_CODE_SIGNATURE."""
+def _macho_superblob(data: bytes) -> bytes:
+    """Return the LC_CODE_SIGNATURE SuperBlob bytes from a thin 64-bit Mach-O."""
     magic, _cpu, _subtype, _kind, ncmds, _sizeofcmds = struct.unpack_from("<6I", data, 0)
     if magic != 0xFEEDFACF:
         raise ValueError("Not a 64-bit Mach-O")
@@ -87,7 +87,39 @@ def macho_cdhash_sha256(data: bytes) -> bytes:
         at += cmdsize
     if not cs_off:
         raise ValueError("Missing LC_CODE_SIGNATURE")
-    return cdhash_from_superblob(data[cs_off : cs_off + cs_sz])
+    return data[cs_off : cs_off + cs_sz]
+
+
+def macho_cdhash_sha256(data: bytes) -> bytes:
+    """Extract 20-byte SHA256 CDHash from a thin arm64 Mach-O's LC_CODE_SIGNATURE."""
+    return cdhash_from_superblob(_macho_superblob(data))
+
+
+def verify_ls_sync_entitlements(data: bytes) -> None:
+    """Fail loudly unless LC_CODE_SIGNATURE embeds XML entitlements (0xFADE7171) with required CoreServices keys."""
+    blob = _macho_superblob(data)
+    sb_magic, _sb_len, sb_cnt = struct.unpack_from(">3I", blob, 0)
+    if sb_magic != 0xFADE0CC0:
+        raise ValueError("Invalid SuperBlob magic")
+    required_keys = (
+        b"com.apple.lsapplicationworkspace.rebuildappdatabases",
+        b"com.apple.private.coreservices.canmaplsdatabase",
+        b"com.apple.private.coreservices.canmodifydatabase",
+    )
+    for i in range(sb_cnt):
+        _slot, off = struct.unpack_from(">II", blob, 12 + i * 8)
+        ent_magic, ent_len = struct.unpack_from(">II", blob, off)
+        if ent_magic == 0xFADE7171:
+            if ent_len < 8 or off + ent_len > len(blob):
+                raise ValueError("Truncated XML entitlements slot in enuma-ls-sync")
+            ent_xml = blob[off + 8 : off + ent_len]
+            for key in required_keys:
+                if key not in ent_xml:
+                    raise ValueError(
+                        f"enuma-ls-sync entitlements slot (0xFADE7171) missing {key.decode('ascii')}"
+                    )
+            return
+    raise ValueError("enuma-ls-sync LC_CODE_SIGNATURE missing XML entitlements slot (0xFADE7171)")
 
 
 def build_tc_v2_module(cdhashes):
@@ -156,6 +188,7 @@ def main():
         ("icloud-accounts/accountsd", 0o755, out / "daemons/accountsd", True),
         ("icloud-apps/Preferences.app/Preferences", 0o755, out / "daemons/Preferences", True),
     ]
+    ls_sync_plist_obj = None
     if args.stage2_out is not None:
         s2 = args.stage2_out.resolve()
         stage2_specs = [
@@ -170,10 +203,19 @@ def main():
             ("icloud-pfw/iTunesStore.framework/Support/itunesstored", 0o755, s2 / "daemons/itunesstored", True),
             ("icloud-apps/AppStore.app/AppStore", 0o755, s2 / "daemons/AppStore", True),
         ]
+        ls_sync_bin = s2 / "bin/enuma-ls-sync"
+        if ls_sync_bin.is_file():
+            verify_ls_sync_entitlements(ls_sync_bin.read_bytes())
+            ls_sync_plist_path = SCRIPT_DIR / "org.unixnu.enuma-ls-sync.plist"
+            ls_sync_plist_obj = plistlib.loads(ls_sync_plist_path.read_bytes())
+            stage2_specs.extend([
+                ("wifi-bin/enuma-ls-sync", 0o755, ls_sync_bin, True),
+                ("daemons/org.unixnu.enuma-ls-sync.plist", 0o644, ls_sync_plist_path, False),
+            ])
         s2_rels = {r for r, _m, _p, _im in stage2_specs}
         add_specs = [x for x in add_specs if x[0] not in s2_rels] + stage2_specs
 
-    # Inject com.redwood.anisetted into existing xpc/launchd.plist and re-sign 4K
+    # Inject com.redwood.anisetted (and org.unixnu.enuma-ls-sync when built) into existing xpc/launchd.plist and re-sign 4K
     # Also strip removed standalone sideloading daemon entry (org.unixnu.ipainstaller-setup.plist)
     launchd_raw = next((raw for rel, _m, raw in base_entries if rel == "xpc/launchd.plist"), None)
     if launchd_raw is None:
@@ -183,6 +225,10 @@ def main():
     lds = launchd_obj.setdefault("LaunchDaemons", {})
     lds.pop("/System/Library/LaunchDaemons/org.unixnu.ipainstaller-setup.plist", None)
     lds["/System/Library/LaunchDaemons/com.redwood.anisetted.plist"] = plist_obj
+    if ls_sync_plist_obj is not None:
+        lds["/System/Library/LaunchDaemons/org.unixnu.enuma-ls-sync.plist"] = ls_sync_plist_obj
+    else:
+        lds.pop("/System/Library/LaunchDaemons/org.unixnu.enuma-ls-sync.plist", None)
     new_launchd_raw = plistlib.dumps(
         launchd_obj,
         fmt=plistlib.FMT_BINARY if is_bplist else plistlib.FMT_XML,
@@ -198,6 +244,11 @@ def main():
         "appsync-ipa/IPAInstaller.ipa",
         "daemons/org.unixnu.ipainstaller-setup.plist",
     }
+    if ls_sync_plist_obj is None:
+        drop_rels.update({
+            "wifi-bin/enuma-ls-sync",
+            "daemons/org.unixnu.enuma-ls-sync.plist",
+        })
     def _is_dropped_sideload(rel: str) -> bool:
         return rel in drop_rels or rel.startswith("appsync-appdir/IPAInstaller.app/")
 
