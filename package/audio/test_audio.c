@@ -3,6 +3,7 @@
 #include "BoleroTxMacro.h"
 #include "Cs35l41Amp.h"
 #include "Sm8250LpassAudio.h"
+#include "hal/EnumaAudioVolume.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -221,7 +222,7 @@ static void test_cs35l41_octa_probe_and_config(void)
         assert((mock_chip_rd(c, CS35L41_REG_ASP_DATA_CONTROL1) & 0x3Fu) == 16u);
         assert((mock_chip_rd(c, CS35L41_REG_ASP_DATA_CONTROL5) & 0x3Fu) == 16u);
         assert(mock_chip_rd(c, CS35L41_REG_AMP_GAIN_CTRL) ==
-               ((0x05u << 5) | CS35L41_AMP_GAIN_ZC_BIT));
+               ((0x03u << 5) | CS35L41_AMP_GAIN_ZC_BIT));
         assert(amps[i].otp_id == 0x08u);
         assert(amps[i].otp_trimmed == 1u);
         assert((mock_chip_rd(c, CS35L41_REG_TRIM_OSC) & (CS35L41_TRIM_OSC_DONE_BIT | 0xFu)) ==
@@ -2261,6 +2262,164 @@ static void test_target3_audio_hal_and_uc_regression(void)
     printf("PASS: test_target3_audio_hal_and_uc_regression\n");
 }
 
+static float test_bits_to_f32(uint32_t bits)
+{
+    float f = 0.0f;
+    memcpy(&f, &bits, sizeof(f));
+    return f;
+}
+
+static void test_stage_a_volume_limiter_and_cs35l41_headroom(void)
+{
+    // 1. Perceptual 17-point volume curve: endpoints, monotonicity, round-trip, NaN/clamp safety
+    assert(enuma_volume_to_db(0.0f) == -72.0f);
+    assert(enuma_volume_to_db(0.5f) == -13.0f);
+    assert(enuma_volume_to_db(1.0f) == 0.0f);
+    assert(enuma_volume_to_scalar(-72.0f) == 0.0f);
+    assert(enuma_volume_to_scalar(-13.0f) == 0.5f);
+    assert(enuma_volume_to_scalar(0.0f) == 1.0f);
+
+    const float nan_f = test_bits_to_f32(0x7FC00000u);
+    const float pinf_f = test_bits_to_f32(0x7F800000u);
+    const float ninf_f = test_bits_to_f32(0xFF800000u);
+    assert(enuma_volume_to_db(-0.5f) == -72.0f);
+    assert(enuma_volume_to_db(1.5f) == 0.0f);
+    assert(enuma_volume_to_db(nan_f) == -72.0f);
+    assert(enuma_volume_to_db(pinf_f) == -72.0f);
+    assert(enuma_volume_to_db(ninf_f) == -72.0f);
+    const float near_one_db = enuma_volume_to_db(test_bits_to_f32(0x3F7FFFFFu));
+    assert(near_one_db <= 0.0f && near_one_db > -1e-5f); // 1.0f - 1 ULP
+
+    assert(enuma_volume_to_scalar(-100.0f) == 0.0f);
+    assert(enuma_volume_to_scalar(6.0f) == 1.0f);
+    assert(enuma_volume_to_scalar(nan_f) == 0.0f);
+    assert(enuma_volume_to_scalar(pinf_f) == 0.0f);
+    assert(enuma_volume_to_scalar(ninf_f) == 0.0f);
+
+    float prev_db = -100.0f;
+    for (unsigned i = 0u; i <= 1000u; ++i) {
+        float s = (float)i / 1000.0f;
+        float db = enuma_volume_to_db(s);
+        float rt = enuma_volume_to_scalar(db);
+        float diff = s - rt;
+        if (diff < 0.0f) diff = -diff;
+        assert(diff < 1e-4f);
+        assert(db > prev_db);
+        prev_db = db;
+    }
+
+    // 2. Soft limiter: silence, -12 dBFS pass-through, +6 dBFS ceiling, recovery, NaN/Inf safety
+    EnumaSoftLimiterState lim;
+    enuma_soft_limiter_reset(&lim);
+    assert(lim.limiter_q16 == ENUMA_LIMITER_Q16_UNITY);
+
+    float silence_in[64 * 2];
+    int16_t pcm_out[480 * 2];
+    memset(silence_in, 0, sizeof(silence_in));
+    enuma_soft_limit_s16(&lim, silence_in, pcm_out, 64u);
+    for (unsigned i = 0u; i < 64u * 2u; ++i) {
+        assert(pcm_out[i] == 0);
+    }
+    assert(lim.limiter_q16 == ENUMA_LIMITER_Q16_UNITY);
+
+    // -12 dBFS 1 kHz sine @ 48 kHz (amp = 10^(-12/20) = 0.25118864f)
+    float sine_in[480 * 2];
+    float osc_s = 0.0f;
+    float osc_c = 0.25118864f;
+    const float cos_w = 0.9914448613738104f;
+    const float sin_w = 0.1305261922200516f;
+    for (unsigned i = 0u; i < 480u; ++i) {
+        sine_in[2u * i] = osc_s;
+        sine_in[2u * i + 1u] = osc_c;
+        float ns = osc_s * cos_w + osc_c * sin_w;
+        float nc = osc_c * cos_w - osc_s * sin_w;
+        osc_s = ns;
+        osc_c = nc;
+    }
+    enuma_soft_limit_s16(&lim, sine_in, pcm_out, 480u);
+    assert(lim.limiter_q16 == ENUMA_LIMITER_Q16_UNITY);
+    for (unsigned i = 0u; i < 480u * 2u; ++i) {
+        float scaled = sine_in[i] * 32767.0f;
+        int16_t expected = (int16_t)(scaled >= 0.0f ? scaled + 0.5f : scaled - 0.5f);
+        assert(pcm_out[i] == expected);
+    }
+
+    // +6 dBFS (2.0f) burst + stereo linking (L=2.0f, R=0.5f)
+    float hot_in[256 * 2];
+    for (unsigned i = 0u; i < 256u; ++i) {
+        hot_in[2u * i] = (i & 1u) ? -2.0f : 2.0f;
+        hot_in[2u * i + 1u] = (i & 1u) ? -0.5f : 0.5f;
+    }
+    enuma_soft_limit_s16(&lim, hot_in, pcm_out, 256u);
+    assert(lim.limiter_q16 < 30000u);
+    for (unsigned i = 0u; i < 256u; ++i) {
+        int16_t l = pcm_out[2u * i];
+        int16_t r = pcm_out[2u * i + 1u];
+        int32_t al = (l < 0) ? -(int32_t)l : (int32_t)l;
+        int32_t ar = (r < 0) ? -(int32_t)r : (int32_t)r;
+        assert(al <= ENUMA_LIMITER_CEILING_S16 && ar <= ENUMA_LIMITER_CEILING_S16);
+        assert(al > 28000 && ar > 6800 && ar < 7600); // stereo-linked 4:1 ratio preserved
+        if (i & 1u) {
+            assert(l < 0 && r < 0);
+        } else {
+            assert(l > 0 && r > 0);
+        }
+    }
+
+    // Envelope recovery toward 65536 after burst
+    uint32_t q_after_burst = lim.limiter_q16;
+    enuma_soft_limit_s16(&lim, silence_in, pcm_out, 64u);
+    assert(lim.limiter_q16 > q_after_burst);
+    for (unsigned k = 0u; k < 400u; ++k) {
+        enuma_soft_limit_s16(&lim, silence_in, pcm_out, 64u);
+    }
+    assert(lim.limiter_q16 == ENUMA_LIMITER_Q16_UNITY);
+
+    // Non-finite and extreme overload safety (no UB, clamped output)
+    float weird_in[4 * 2] = { nan_f, pinf_f, ninf_f, 1000.0f, -1000.0f, 0.0f, 0.0f, 0.0f };
+    int16_t weird_out[4 * 2];
+    enuma_soft_limiter_reset(&lim);
+    enuma_soft_limit_s16(&lim, weird_in, weird_out, 4u);
+    assert(weird_out[0] == 0 && weird_out[1] == 0 && weird_out[2] == 0);
+    assert(weird_out[3] >= 0 && weird_out[3] <= ENUMA_LIMITER_CEILING_S16);
+    assert(weird_out[4] <= 0 && weird_out[4] >= -ENUMA_LIMITER_CEILING_S16);
+
+    // 3. CS35L41 analog gain 3.5 dB (0x03 << 5) & digital volume positive dB cap at 0 dB
+    struct mock_i2c_world world;
+    init_mock_world(&world);
+    struct cs35l41_bus_ops bus = {
+        &world, mock_i2c_write, mock_i2c_read, mock_gpio_set_output, mock_delay_us
+    };
+    struct cs35l41_amp amps[ENUMA_CS35L41_COUNT];
+    unsigned probed = 0u;
+    assert(cs35l41_array_init_and_probe(amps, &bus, &probed) == CS35L41_OK);
+    assert(cs35l41_array_configure_all(amps, 48000u, 32u, 16u) == CS35L41_OK);
+    assert(cs35l41_array_set_mute(amps, 0) == CS35L41_OK);
+
+    for (unsigned i = 0u; i < ENUMA_CS35L41_COUNT; ++i) {
+        const struct mock_cs35l41_chip *c =
+            &world.chips[amps[i].board.bus_id][amps[i].board.i2c_addr - 0x40u];
+        assert(mock_chip_rd(c, CS35L41_REG_AMP_GAIN_CTRL) ==
+               ((0x03u << 5) | CS35L41_AMP_GAIN_ZC_BIT));
+    }
+
+    assert(cs35l41_set_volume_db_q8(&amps[0], (int16_t)(1 * 256)) == CS35L41_OK);
+    assert((mock_chip_rd(&world.chips[0][0], CS35L41_REG_AMP_DIG_VOL_CTRL) & (0x7FFu << 3)) == 0u);
+    assert(cs35l41_set_volume_db_q8(&amps[0], (int16_t)(12 * 256)) == CS35L41_OK);
+    assert((mock_chip_rd(&world.chips[0][0], CS35L41_REG_AMP_DIG_VOL_CTRL) & (0x7FFu << 3)) == 0u);
+    assert(cs35l41_set_volume_db_q8(&amps[0], INT16_MAX) == CS35L41_OK);
+    assert((mock_chip_rd(&world.chips[0][0], CS35L41_REG_AMP_DIG_VOL_CTRL) & (0x7FFu << 3)) == 0u);
+
+    assert(cs35l41_set_volume_db_q8(&amps[0], (int16_t)(-12 * 256)) == CS35L41_OK);
+    assert((mock_chip_rd(&world.chips[0][0], CS35L41_REG_AMP_DIG_VOL_CTRL) & (0x7FFu << 3)) ==
+           (((uint32_t)(-96) & 0x7FFu) << 3));
+    assert(cs35l41_set_volume_db_q8(&amps[0], (int16_t)(-72 * 256)) == CS35L41_OK);
+    assert((mock_chip_rd(&world.chips[0][0], CS35L41_REG_AMP_DIG_VOL_CTRL) & (0x7FFu << 3)) ==
+           (((uint32_t)(-576) & 0x7FFu) << 3));
+
+    printf("PASS: test_stage_a_volume_limiter_and_cs35l41_headroom\n");
+}
+
 int main(void)
 {
     test_cs35l41_octa_probe_and_config();
@@ -2278,6 +2437,7 @@ int main(void)
     test_wave19_adsp_audio_fixes();
     test_linux618_audio_equivalence();
     test_target3_audio_hal_and_uc_regression();
+    test_stage_a_volume_limiter_and_cs35l41_headroom();
     printf("ALL ENUMA AUDIO HOST TESTS PASSED\n");
     return 0;
 }

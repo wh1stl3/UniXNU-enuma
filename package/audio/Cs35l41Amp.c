@@ -479,13 +479,13 @@ int cs35l41_configure_tdm(struct cs35l41_amp *amp, uint32_t sample_rate_hz,
                                  0x3Fu, (uint32_t)amp->board.tdm_tx_slot);
     if (rc != CS35L41_OK) return rc;
 
-    // Route DAC PCM1 input from ASP RX1 (0x08) and enable zero-cross gain (BIT(10), 5.5 dB = 0x05 << 5).
-    // Without Halo DSP excursion/limiter firmware, 4.5-6.5 dB provides clean headroom across 8 parallel amps.
+    // Route DAC PCM1 input from ASP RX1 (0x08) and enable zero-cross gain (BIT(10), 3.5 dB = 0x03 << 5).
+    // Without Halo DSP excursion/limiter firmware, 3.5 dB provides 2 dB extra analog headroom across 8 parallel amps.
     rc = cs35l41_reg_update_bits(amp, CS35L41_REG_DAC_PCM1_SRC, 0x3Fu, 0x08u);
     if (rc != CS35L41_OK) return rc;
     rc = cs35l41_reg_update_bits(amp, CS35L41_REG_AMP_GAIN_CTRL,
                                  (0x1Fu << 5) | CS35L41_AMP_GAIN_ZC_BIT,
-                                 (0x05u << 5) | CS35L41_AMP_GAIN_ZC_BIT);
+                                 (0x03u << 5) | CS35L41_AMP_GAIN_ZC_BIT);
     if (rc != CS35L41_OK) return rc;
 
     // Enable ASP RX1 and TX1.
@@ -498,6 +498,7 @@ static uint32_t encode_vol_q8_to_reg(int16_t db_q8)
 {
     int32_t steps = (db_q8 >= 0) ? ((db_q8 + 16) / 32) : ((db_q8 - 16) / 32);
     if (steps < CS35L41_VOL_STEP_MIN) steps = CS35L41_VOL_STEP_MIN;
+    if (steps > 0) steps = 0; /* Never digital boost > 0.0 dBFS */
     if (steps > CS35L41_VOL_STEP_MAX) steps = CS35L41_VOL_STEP_MAX;
     uint32_t raw11 = (uint32_t)steps & 0x7FFu;
     return (raw11 << 3);

@@ -232,7 +232,7 @@ def pack_addon(addon_in: Path, addon_out: Path, prefix: str, src_dir: Path,
         at += 24
         name = data[at : at + plen - 1].decode()
         at += (plen + 7) & ~7
-        body = zlib.decompress(data[at : at + packed])
+        body = data[at : at + packed] if packed == size else zlib.decompress(data[at : at + packed])
         assert len(body) == size
         at += (packed + 7) & ~7
         files.append((name, mode, body))
@@ -297,7 +297,7 @@ def extract_addon_cdhash(addon_path: Path, target_name: str) -> str | None:
         raw_packed = data[at : at + packed]
         at += (packed + 7) & ~7
         if name == target_name:
-            body = zlib.decompress(raw_packed)
+            body = raw_packed if packed == size else zlib.decompress(raw_packed)
             assert len(body) == size
             return extract_macho_cdhash(body)
     return None

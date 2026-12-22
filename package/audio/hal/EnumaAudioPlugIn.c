@@ -7,6 +7,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "EnumaAudioVolume.h"
 
 // Exact Darwin arm64 pthread_mutex_t ABI (64 bytes, _PTHREAD_MUTEX_SIG_init = 0x32AAABA7)
 typedef struct _opaque_pthread_mutex_t {
@@ -444,8 +445,6 @@ enum {
 #define ENUMA_CHANNELS           2u
 #define ENUMA_ZERO_TS_PERIOD     512u
 #define ENUMA_SAFETY_OFFSET      64u
-#define ENUMA_VOLUME_MIN_DB      (-36.0f)
-#define ENUMA_VOLUME_MAX_DB      (0.0f)
 #define ENUMA_DEVICE_UID         "EnumaSpeaker_UID"
 #define ENUMA_MODEL_UID          "EnumaSpeaker_ModelUID"
 #define ENUMA_DEVICE_NAME        "iPad Speakers"
@@ -464,9 +463,10 @@ static UInt64   gAnchorHostTime = 0;
 static UInt64   gTimestampSeed = 1;
 static Float64  gHostTicksPerFrame = 0.0;
 
-static Float32  gVolumeScalar = 0.75f;  // -16.0 dB default
+static Float32  gVolumeScalar = 0.75f;  // -5.0 dB default (17-point perceptual curve)
 static Boolean  gMuted = 0;
 static Boolean  gStreamActive = 1;
+static EnumaSoftLimiterState gLimiterState = { ENUMA_LIMITER_Q16_UNITY };
 static io_service_t gKernelAudioSvc = 0;
 static io_connect_t gKernelAudioConn = 0;
 static Boolean      gHostClockPatched = 0;
@@ -602,15 +602,13 @@ static void kernel_notify_io_locked(Boolean active)
     }
 }
 
-static Float32 scalar_to_db(Float32 s);
-
 static void kernel_sync_volume_locked(Float32 scalar)
 {
     io_service_t svc = get_kernel_audio_service_locked();
     if (svc == 0) {
         return;
     }
-    Float32 db = scalar_to_db(scalar);
+    Float32 db = enuma_volume_to_db(scalar);
     SInt32 db_q8 = (SInt32)(db * 256.0f);
     CFMutableDictionaryRef dict = CFDictionaryCreateMutable(
         kCFAllocatorDefault, 1,
@@ -655,27 +653,6 @@ static void kernel_sync_mute_locked(Boolean muted)
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-static Float32 scalar_to_db(Float32 s)
-{
-    if (s < 0.0f) s = 0.0f;
-    if (s > 1.0f) s = 1.0f;
-    Float32 r = 1.0f - s;
-    return ENUMA_VOLUME_MIN_DB * r * r;
-}
-
-static Float32 db_to_scalar(Float32 db)
-{
-    if (db <= ENUMA_VOLUME_MIN_DB) return 0.0f;
-    if (db >= ENUMA_VOLUME_MAX_DB) return 1.0f;
-    Float32 ratio = db / ENUMA_VOLUME_MIN_DB;
-    // Newton-Raphson sqrtf(ratio) without requiring libm linkage
-    Float32 x = ratio > 0.0f ? 0.5f * (ratio + 1.0f) : 0.0f;
-    for (int i = 0; i < 6 && x > 0.0f; ++i) {
-        x = 0.5f * (x + ratio / x);
-    }
-    return 1.0f - x;
-}
 
 static AudioStreamBasicDescription make_float32_stereo_asbd(void)
 {
@@ -1557,7 +1534,7 @@ static OSStatus Enuma_GetPropertyData(AudioServerPlugInDriverRef inDriver,
         case kAudioLevelControlPropertyDecibelValue:
             if (inDataSize < sizeof(Float32)) return kAudioHardwareBadPropertySizeError;
             pthread_mutex_lock(&gStateLock);
-            *(Float32 *)outData = scalar_to_db(gVolumeScalar);
+            *(Float32 *)outData = enuma_volume_to_db(gVolumeScalar);
             pthread_mutex_unlock(&gStateLock);
             *outDataSize = sizeof(Float32);
             return kAudioHardwareNoError;
@@ -1570,12 +1547,12 @@ static OSStatus Enuma_GetPropertyData(AudioServerPlugInDriverRef inDriver,
         }
         case kAudioLevelControlPropertyConvertScalarToDecibels:
             if (inDataSize < sizeof(Float32)) return kAudioHardwareBadPropertySizeError;
-            *(Float32 *)outData = scalar_to_db(*(Float32 *)outData);
+            *(Float32 *)outData = enuma_volume_to_db(*(Float32 *)outData);
             *outDataSize = sizeof(Float32);
             return kAudioHardwareNoError;
         case kAudioLevelControlPropertyConvertDecibelsToScalar:
             if (inDataSize < sizeof(Float32)) return kAudioHardwareBadPropertySizeError;
-            *(Float32 *)outData = db_to_scalar(*(Float32 *)outData);
+            *(Float32 *)outData = enuma_volume_to_scalar(*(Float32 *)outData);
             *outDataSize = sizeof(Float32);
             return kAudioHardwareNoError;
         default:
@@ -1656,11 +1633,11 @@ static OSStatus Enuma_SetPropertyData(AudioServerPlugInDriverRef inDriver,
             newScalar = *(const Float32 *)inData;
         } else if (inAddress->mSelector == kAudioLevelControlPropertyDecibelValue) {
             if (inDataSize < sizeof(Float32)) return kAudioHardwareBadPropertySizeError;
-            newScalar = db_to_scalar(*(const Float32 *)inData);
+            newScalar = enuma_volume_to_scalar(*(const Float32 *)inData);
         } else {
             return kAudioHardwareUnknownPropertyError;
         }
-        if (newScalar < 0.0f) newScalar = 0.0f;
+        if (!(newScalar >= 0.0f)) newScalar = 0.0f;
         if (newScalar > 1.0f) newScalar = 1.0f;
 
         pthread_mutex_lock(&gStateLock);
@@ -1743,6 +1720,7 @@ static OSStatus Enuma_StartIO(AudioServerPlugInDriverRef inDriver,
         }
         gAnchorHostTime = mach_absolute_time();
         gTimestampSeed++;
+        __atomic_store_n(&gLimiterState.limiter_q16, ENUMA_LIMITER_Q16_UNITY, __ATOMIC_RELEASE);
         kernel_sync_volume_locked(gVolumeScalar);
         kernel_sync_mute_locked(gMuted);
         kernel_notify_io_locked(1);
@@ -1763,6 +1741,7 @@ static OSStatus Enuma_StopIO(AudioServerPlugInDriverRef inDriver,
     if (gIOClientCount > 0u) {
         gIOClientCount--;
         if (gIOClientCount == 0u) {
+            __atomic_store_n(&gLimiterState.limiter_q16, ENUMA_LIMITER_Q16_UNITY, __ATOMIC_RELEASE);
             kernel_notify_io_locked(0);
         }
     }
@@ -1858,6 +1837,9 @@ static OSStatus Enuma_DoIOOperation(AudioServerPlugInDriverRef inDriver,
 
     const Float32 *src = (const Float32 *)ioMainBuffer;
     int16_t pcmChunk[ENUMA_PCM_CHUNK_FRAMES * ENUMA_CHANNELS];
+    EnumaSoftLimiterState lim = {
+        __atomic_load_n(&gLimiterState.limiter_q16, __ATOMIC_RELAXED)
+    };
     UInt32 framesRemaining = inIOBufferFrameSize;
     UInt32 frameOffset = 0u;
     while (framesRemaining > 0u) {
@@ -1866,21 +1848,14 @@ static OSStatus Enuma_DoIOOperation(AudioServerPlugInDriverRef inDriver,
                                  : framesRemaining;
         UInt32 sampleCount = chunkFrames * ENUMA_CHANNELS;
         const Float32 *inPtr = src + (size_t)frameOffset * ENUMA_CHANNELS;
-        for (UInt32 i = 0u; i < sampleCount; ++i) {
-            Float32 s = inPtr[i];
-            if (!(s >= -1.0f)) {
-                s = -1.0f;
-            } else if (s > 1.0f) {
-                s = 1.0f;
-            }
-            pcmChunk[i] = (int16_t)(s * 32767.0f);
-        }
+        enuma_soft_limit_s16(&lim, inPtr, pcmChunk, chunkFrames);
         (void)IOConnectCallStructMethod(conn, ENUMA_AUDIO_SEL_WRITE_PCM_S16,
                                         pcmChunk, (size_t)sampleCount * sizeof(int16_t),
                                         NULL, NULL);
         frameOffset += chunkFrames;
         framesRemaining -= chunkFrames;
     }
+    __atomic_store_n(&gLimiterState.limiter_q16, lim.limiter_q16, __ATOMIC_RELAXED);
     return kAudioHardwareNoError;
 }
 

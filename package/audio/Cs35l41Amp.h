@@ -133,7 +133,7 @@ enum cs35l41_tlmm_tile {
 
 // Digital volume: 0x000 = 0 dB, 0.125 dB/step (11-bit two's complement in bits 13:3).
 #define CS35L41_VOL_STEP_MIN            (-816)
-#define CS35L41_VOL_STEP_MAX            96
+#define CS35L41_VOL_STEP_MAX            0
 #define CS35L41_VOL_MUTE_RAW            0x4CFu
 
 // Error codes
