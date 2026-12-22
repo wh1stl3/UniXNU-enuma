@@ -14,7 +14,7 @@ CORE = DEVICE / "scripts/enuma-core-node-20261202.py"
 TOOL = Path("/opt/unixnu-linux")
 VERSION_DATE = "Mon Nov  9 22:58:06 CST 2026"
 VERSION_OBJROOT = "ios-obj/DEVELOPMENT_ARM64_BCM2837"
-PERL_SHA256 = "466b92dbaf44f60421cce609421dcbd8494b3cab3ae715746be9dc24dc39a631"
+PERL_SHA256 = "5534c6e3504dbbbd47600f4380e2103e62e8e833c3fb159fb7d2b98b4534c6cb"
 
 
 def check_perl(path):

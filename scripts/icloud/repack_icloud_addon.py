@@ -121,6 +121,7 @@ def append_trust_bundle(src_bundle: Path, dst_bundle: Path, new_module: bytes):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--icloud-out", type=Path, required=True)
+    ap.add_argument("--stage2-out", type=Path, default=None)
     ap.add_argument("--firmware-dir", type=Path, default=FIRMWARE_DIR)
     args = ap.parse_args()
 
@@ -155,6 +156,22 @@ def main():
         ("icloud-accounts/accountsd", 0o755, out / "daemons/accountsd", True),
         ("icloud-apps/Preferences.app/Preferences", 0o755, out / "daemons/Preferences", True),
     ]
+    if args.stage2_out is not None:
+        s2 = args.stage2_out.resolve()
+        stage2_specs = [
+            ("appsync-lib/libunixnu-ldid.dylib", 0o755, s2 / "lib/libunixnu-ldid.dylib", True),
+            ("appsync-lib/libredwood_fp.dylib", 0o755, s2 / "lib/libredwood_fp.dylib", True),
+            ("wifi-bin/redwood_fpdec", 0o755, s2 / "bin/redwood_fpdec", True),
+            ("wifi-bin/redwood_anisetted", 0o755, s2 / "bin/redwood_anisetted", True),
+            ("wifi-bin/installd", 0o755, s2 / "daemons/installd", True),
+            ("icloud-pfw/AppStoreDaemon.framework/Support/appstored", 0o755, s2 / "daemons/appstored", True),
+            ("icloud-pfw/AppleMediaServices.framework/amsaccountsd", 0o755, s2 / "daemons/amsaccountsd", True),
+            ("icloud-pfw/AppleMediaServicesUI.framework/amsengagementd", 0o755, s2 / "daemons/amsengagementd", True),
+            ("icloud-pfw/iTunesStore.framework/Support/itunesstored", 0o755, s2 / "daemons/itunesstored", True),
+            ("icloud-apps/AppStore.app/AppStore", 0o755, s2 / "daemons/AppStore", True),
+        ]
+        s2_rels = {r for r, _m, _p, _im in stage2_specs}
+        add_specs = [x for x in add_specs if x[0] not in s2_rels] + stage2_specs
 
     # Inject com.redwood.anisetted into existing xpc/launchd.plist and re-sign 4K
     launchd_raw = next((raw for rel, _m, raw in base_entries if rel == "xpc/launchd.plist"), None)

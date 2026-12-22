@@ -1157,6 +1157,8 @@ static void handle_fw_open(UsbCdcContext *c, const char *path)
     static constexpr size_t kFwPrefixLen = sizeof(kFwPrefix) - 1u;
     static const char kApnsPrimary[] = "/private/var/hakios_sapd/apns_identity.p12";
     static const char kApnsFallback[] = "/private/var/mobile/Library/ApplePushService/apns_identity.p12";
+    static const char kFpCred[] = "/private/var/hakios/fairplay/credential.bin";
+    static const char kSapdNac[] = "/private/var/hakios_sapd/nac_signer.conf";
     const size_t len = strlen(path);
     bool has_dotdot = false;
     for (size_t i = 0; i + 1u < len; ++i) {
@@ -1168,7 +1170,9 @@ static void handle_fw_open(UsbCdcContext *c, const char *path)
     const bool is_fw = (len > kFwPrefixLen && strncmp(path, kFwPrefix, kFwPrefixLen) == 0 &&
                         !has_dotdot && path[len - 1u] != '/');
     const bool is_apns = (strcmp(path, kApnsPrimary) == 0 || strcmp(path, kApnsFallback) == 0);
-    if (!is_fw && !is_apns) {
+    const bool is_fpcred = (strcmp(path, kFpCred) == 0);
+    const bool is_sapd_nac = (strcmp(path, kSapdNac) == 0);
+    if (!is_fw && !is_apns && !is_fpcred && !is_sapd_nac) {
         tx_enqueue_str(c, "ERR fw-open bad-path\r\n");
         return;
     }
@@ -1183,7 +1187,7 @@ static void handle_fw_open(UsbCdcContext *c, const char *path)
         c->fw_off = 0;
     }
     vnode_t vp = NULLVP;
-    const int cmode = is_apns ? (S_IRUSR | S_IWUSR) : (S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
+    const int cmode = (is_apns || is_fpcred) ? (S_IRUSR | S_IWUSR) : (S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
     const errno_t err = vnode_open(path, FWRITE | O_CREAT | O_TRUNC | O_NOFOLLOW,
                                    cmode, 0, &vp, ctx);
     if (err != 0 || vp == NULLVP) {
@@ -1197,12 +1201,12 @@ static void handle_fw_open(UsbCdcContext *c, const char *path)
         tx_enqueue_str(c, "ERR fw-open not-reg\r\n");
         return;
     }
-    if (is_apns) {
+    if (is_apns || is_fpcred || is_sapd_nac) {
         struct vnode_attr va;
         VATTR_INIT(&va);
-        VATTR_SET(&va, va_uid, 501);
-        VATTR_SET(&va, va_gid, 501);
-        VATTR_SET(&va, va_mode, S_IRUSR | S_IWUSR);
+        VATTR_SET(&va, va_uid, is_apns ? 501 : 0);
+        VATTR_SET(&va, va_gid, is_apns ? 501 : 0);
+        VATTR_SET(&va, va_mode, (is_apns || is_fpcred) ? (S_IRUSR | S_IWUSR) : (S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH));
         (void)vnode_setattr(vp, &va, ctx);
     }
     c->fw_vp = vp;

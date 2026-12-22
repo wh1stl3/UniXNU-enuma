@@ -151,7 +151,8 @@ static const char *const k_allowed_prefixes[] = {
     "/private/var/db/diagnostics",
     "/private/var/installd",
     "/private/var/tmp",
-    "/private/var/mobile/Library/Caches/com.apple.appstored"
+    "/private/var/mobile/Library/Caches/com.apple.appstored",
+    "/private/var/hakios_sapd/nac_signer.conf"
 };
 
 static const char *const k_ls_extra_prefixes[] = {
@@ -159,7 +160,8 @@ static const char *const k_ls_extra_prefixes[] = {
     "/private/var/containers/Bundle/Application",
     "/private/var/db",
     "/Applications",
-    "/private/var/installd"
+    "/private/var/installd",
+    "/private/var/mobile/Containers/Data/Application"
 };
 
 static int path_syntax_valid(const char *path)
@@ -215,6 +217,38 @@ static int path_syntax_valid(const char *path)
     return 1;
 }
 
+static int is_appstore_container_log_path(const char *path)
+{
+    static const char k_prefix[] = "/private/var/mobile/Containers/Data/Application/";
+    static const char k_suffix[] = "/tmp/redwood_appstore.log";
+    const size_t prefix_len = sizeof(k_prefix) - 1u;
+    const size_t suffix_len = sizeof(k_suffix) - 1u;
+    size_t len = 0u;
+
+    while (path[len] != '\0') {
+        len++;
+    }
+    if (len <= prefix_len + suffix_len) {
+        return 0;
+    }
+    for (size_t i = 0u; i < prefix_len; i++) {
+        if (path[i] != k_prefix[i]) {
+            return 0;
+        }
+    }
+    for (size_t i = prefix_len; i < len - suffix_len; i++) {
+        if (path[i] == '/') {
+            return 0;
+        }
+    }
+    for (size_t i = 0u; i < suffix_len; i++) {
+        if (path[(len - suffix_len) + i] != k_suffix[i]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 int enuma_autotest_path_allowed(const char *path)
 {
     if (!path_syntax_valid(path)) {
@@ -225,6 +259,10 @@ int enuma_autotest_path_allowed(const char *path)
         if (has_allowed_prefix(path, k_allowed_prefixes[i])) {
             return 1;
         }
+    }
+
+    if (is_appstore_container_log_path(path)) {
+        return 1;
     }
 
     return 0;

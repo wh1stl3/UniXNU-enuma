@@ -89,8 +89,8 @@
     },
     {
       "path": "package/usb/EnumaUsbCdc.cpp",
-      "sha256": "7efa6ccb2529b1007121c16192bff4f4aab70e477545a83809915a56721007d4",
-      "bytes": 124687
+      "sha256": "74097de4b34c1bd30df4e3172419e71fe0e857e54e8cc94242d3864aa884b563",
+      "bytes": 124895
     },
     {
       "path": "package/usb/EnumaLastHangCore.h",
@@ -349,7 +349,7 @@
         },
         {
           "path": "/usr/bin/perl",
-          "sha256": "466b92dbaf44f60421cce609421dcbd8494b3cab3ae715746be9dc24dc39a631",
+          "sha256": "5534c6e3504dbbbd47600f4380e2103e62e8e833c3fb159fb7d2b98b4534c6cb",
           "kind": "external"
         },
         {
@@ -2664,12 +2664,12 @@
         },
         {
           "path": "package/BootWatchdogPolicy.c",
-          "sha256": "2e7542f72a751f06c9a9cb5df76ec9ec12c8fc9aefd470c2b99def0e9d0863ea",
+          "sha256": "60e2f43962513dab09c86f8584fea01b670072967b1a99b75f72ef73c3d36c6a",
           "kind": "source"
         },
         {
           "path": "package/EnumaFirstBootPrefs.c",
-          "sha256": "31ac8dd84af2cb4b75b6ef819be8fa2e60d519b32a8d0c8f43f5ef59fb541753",
+          "sha256": "84c3d7766ab98c5a1fa3ce0e8041ab4d40f247c07975514861aae2e5d6c2db17",
           "kind": "source"
         }
       ],
@@ -4191,7 +4191,7 @@
         {
           "path": "configs/enuma_ufs_boot.toml",
           "kind": "source",
-          "sha256": "cffc62a4ada29a9329aa744810096bb47267a4feef53709991e666b9ba63671b"
+          "sha256": "07105b6eb02ebc1f8ad5e5bdaf42f4a39672189603019fd3ace6a27cac41f355"
         },
         {
           "path": "configs/enuma_ufs_boot_defconfig",
@@ -4312,7 +4312,7 @@
         {
           "path": "configs/enuma_ufs_boot.toml",
           "kind": "source",
-          "sha256": "cffc62a4ada29a9329aa744810096bb47267a4feef53709991e666b9ba63671b"
+          "sha256": "07105b6eb02ebc1f8ad5e5bdaf42f4a39672189603019fd3ace6a27cac41f355"
         },
         {
           "path": "configs/enuma_ufs_boot_defconfig",

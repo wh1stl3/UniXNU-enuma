@@ -300,6 +300,13 @@ static void test_vfs_path_whitelist(void)
     assert(enuma_autotest_path_allowed("/private/var/staged_system_apps") == 0);
     assert(enuma_autotest_path_allowed("/private/var/containers/Bundle/Application") == 0);
     assert(enuma_autotest_path_allowed("/private/var/db") == 0);
+    assert(enuma_autotest_path_allowed("/private/var/mobile/Containers/Data/Application") == 0);
+    assert(enuma_autotest_path_allowed("/private/var/mobile/Containers/Data/Application/UUID-1234/Library/Preferences/a.plist") == 0);
+    assert(enuma_autotest_path_allowed("/private/var/mobile/Containers/Data/Application/UUID-1234/sub/tmp/redwood_appstore.log") == 0);
+    assert(enuma_autotest_path_allowed("/private/var/mobile/Containers/Data/Application//tmp/redwood_appstore.log") == 0);
+    assert(enuma_autotest_path_allowed("/private/var/mobile/Containers/Data/Application/UUID-1234/tmp/redwood_appstore.log") == 1);
+    assert(enuma_autotest_ls_path_allowed("/private/var/mobile/Containers/Data/Application") == 1);
+    assert(enuma_autotest_ls_path_allowed("/private/var/mobile/Containers/Data/Application/UUID-1234") == 1);
 
     /* ls whitelist still rejects prefix confusion, traversal, and unrelated paths */
     assert(enuma_autotest_ls_path_allowed("/private/var/staged_system_apps2") == 0);

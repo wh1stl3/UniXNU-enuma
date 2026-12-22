@@ -30,6 +30,12 @@ EXPECTED_ICLOUD_MACHOS = [
     "icloud-pfw/CloudServices.framework/Helpers/com.apple.sbd",
     "icloud-accounts/accountsd",
     "icloud-apps/Preferences.app/Preferences",
+    "appsync-lib/libredwood_fp.dylib",
+    "wifi-bin/redwood_fpdec",
+    "icloud-pfw/AppStoreDaemon.framework/Support/appstored",
+    "icloud-pfw/AppleMediaServices.framework/amsaccountsd",
+    "icloud-pfw/iTunesStore.framework/Support/itunesstored",
+    "icloud-apps/AppStore.app/AppStore",
 ]
 
 EXPECTED_PRESERVED_ENTRIES = [

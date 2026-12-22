@@ -68,10 +68,10 @@ struct Stop {
 #undef exit
 
 // Signs the bundle or Mach-O at path ad-hoc, keeping its entitlements: the
-// command "ldid -Hsha256 -M -S path". Returns 0 on success; otherwise writes a
-// reason into message. Calls are serialized because ldid keeps global state.
-extern "C" __attribute__((visibility("default")))
-int unixnu_ldid_sign_bundle(const char *path, char *message, size_t size) {
+// command "ldid -Hsha256 -M -S [-I<ident>] path". Returns 0 on success;
+// otherwise writes a reason into message. Calls are serialized because ldid
+// keeps global state.
+static int unixnu_ldid_sign_bundle_impl(const char *path, const char *ident, char *message, size_t size) {
     static std::mutex lock;
     std::lock_guard<std::mutex> guard(lock);
     auto report = [&](const std::string &text) {
@@ -94,11 +94,23 @@ int unixnu_ldid_sign_bundle(const char *path, char *message, size_t size) {
     cleanup.clear();
 
     std::string target(path);
+    std::string iflag;
     char program[] = "ldid", hash[] = "-Hsha256", merge[] = "-M", adhoc[] = "-S";
-    char *arguments[] = {program, hash, merge, adhoc, &target[0], NULL};
+    char *arguments[7];
+    int argc = 0;
+    arguments[argc++] = program;
+    arguments[argc++] = hash;
+    arguments[argc++] = merge;
+    arguments[argc++] = adhoc;
+    if (ident && *ident) {
+        iflag = std::string("-I") + ident;
+        arguments[argc++] = &iflag[0];
+    }
+    arguments[argc++] = &target[0];
+    arguments[argc] = NULL;
     int status;
     try {
-        status = unixnu_ldid_main(5, arguments);
+        status = unixnu_ldid_main(argc, arguments);
         if (status)
             report("ldid returned " + std::to_string(status));
     } catch (const unixnu_ldid::Stop &stop) {
@@ -121,4 +133,14 @@ int unixnu_ldid_sign_bundle(const char *path, char *message, size_t size) {
     cleanupfunc();
     cleanup.clear();
     return status;
+}
+
+extern "C" __attribute__((visibility("default")))
+int unixnu_ldid_sign_bundle(const char *path, char *message, size_t size) {
+    return unixnu_ldid_sign_bundle_impl(path, NULL, message, size);
+}
+
+extern "C" __attribute__((visibility("default")))
+int unixnu_ldid_sign_bundle_ident(const char *path, const char *ident, char *message, size_t size) {
+    return unixnu_ldid_sign_bundle_impl(path, ident, message, size);
 }

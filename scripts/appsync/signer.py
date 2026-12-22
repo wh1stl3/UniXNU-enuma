@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parent
 SOURCES = json.loads((ROOT / 'signer-sources.json').read_text())
 LIBRARY = 'libunixnu-ldid.dylib'
 INSTALL_NAME = '/usr/lib/' + LIBRARY
-EXPORT = '_unixnu_ldid_sign_bundle'
+EXPORTS = ('_unixnu_ldid_sign_bundle', '_unixnu_ldid_sign_bundle_ident')
 OPENSSL_CONFIG = '''my %targets = (
     "unixnu-ios" => {
         inherit_from     => [ "ios-common" ],
@@ -137,11 +137,12 @@ def build(output, host=False):
             '-I', ldid, '-I', crypto / 'include', '-I', plist / 'include',
             '-c', ROOT / 'ldid-library.cpp', '-o', work / 'ldid-library.o')
         run('xcrun', 'clang++', *flags, '-dynamiclib', work / 'ldid-library.o', crypto / 'libcrypto.a',
-            work / 'libplist.a', '-install_name', INSTALL_NAME, '-Wl,-exported_symbol,' + EXPORT,
+            work / 'libplist.a', '-install_name', INSTALL_NAME,
+            *[f'-Wl,-exported_symbol,{sym}' for sym in EXPORTS],
             '-Wl,-dead_strip', '-o', work / LIBRARY)
-        exported = subprocess.check_output(['xcrun', 'nm', '-gU', '-j', str(work / LIBRARY)], text=True).split()
-        if exported != [EXPORT]:
-            raise ValueError('signer library exports more than ' + EXPORT + ': ' + ' '.join(exported))
+        exported = sorted(subprocess.check_output(['xcrun', 'nm', '-gU', '-j', str(work / LIBRARY)], text=True).split())
+        if exported != sorted(EXPORTS):
+            raise ValueError('signer library exports mismatch (expected ' + ', '.join(EXPORTS) + '): ' + ' '.join(exported))
         shutil.copyfile(work / LIBRARY, library)
         library.chmod(0o755)
         if host:
@@ -162,7 +163,7 @@ def build(output, host=False):
                 source = sources[name] / filename
                 if source.is_file():
                     shutil.copyfile(source, licenses / (name + '-' + filename))
-        record = dict(identity, sha256=sha(library), library=INSTALL_NAME, export=EXPORT, cache=str(destination))
+        record = dict(identity, sha256=sha(library), library=INSTALL_NAME, exports=list(EXPORTS), cache=str(destination))
         if host:
             record['tool'] = str(tool)
         report.write_text(json.dumps(record, indent=2) + '\n')

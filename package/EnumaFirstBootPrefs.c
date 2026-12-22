@@ -768,6 +768,8 @@ enuma_ensure_persist_dirs(proc_t p, uint64_t scratch)
         {"/private/var/db/dhcpclient", 0, 0, 0755},
         {"/private/var/hakios_sapd", 501, 501, 0755},
         {"/private/var/mobile/Library/ApplePushService", 501, 501, 0755},
+        {"/private/var/hakios", 0, 0, 0755},
+        {"/private/var/hakios/fairplay", 0, 0, 0700},
     };
     unsigned created = 0, existed = 0, failed = 0;
 
