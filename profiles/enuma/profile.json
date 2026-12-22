@@ -2665,7 +2665,7 @@
         },
         {
           "path": "package/BootWatchdogPolicy.c",
-          "sha256": "60e2f43962513dab09c86f8584fea01b670072967b1a99b75f72ef73c3d36c6a",
+          "sha256": "a9d2a18c2c010391d49438a6d3db09b5507a8ca3c25ed5a341e2e5f685c505f6",
           "kind": "source"
         },
         {
@@ -4190,7 +4190,7 @@
         {
           "path": "configs/enuma_ufs_boot.toml",
           "kind": "source",
-          "sha256": "07105b6eb02ebc1f8ad5e5bdaf42f4a39672189603019fd3ace6a27cac41f355"
+          "sha256": "8e67ad134e3b870afdc840d87baa1adba1b16b1c7a6602bc0e33b331af7ab42d"
         },
         {
           "path": "configs/enuma_ufs_boot_defconfig",
@@ -4311,7 +4311,7 @@
         {
           "path": "configs/enuma_ufs_boot.toml",
           "kind": "source",
-          "sha256": "07105b6eb02ebc1f8ad5e5bdaf42f4a39672189603019fd3ace6a27cac41f355"
+          "sha256": "8e67ad134e3b870afdc840d87baa1adba1b16b1c7a6602bc0e33b331af7ab42d"
         },
         {
           "path": "configs/enuma_ufs_boot_defconfig",
