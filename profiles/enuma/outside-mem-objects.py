@@ -123,6 +123,46 @@ def build(headers, output):
         raise ValueError("ipc_kobject.c anchor mismatch for native_sandbox_grant_connect_port")
     kobj_path.write_text(kobj_txt.replace(kobj_old_sig, kobj_new_sig, 1).replace(kobj_old_chk, kobj_new_chk, 1))
 
+    # Fix xnu-10063 pmap_batch_set_cache_attributes_internal: flush & invalidate (dc civac)
+    # dirty CPU zero-fill cache lines when transitioning cached pages to VM_WIMG_WCOMB/NC/IO
+    # (prevents 64-byte 0x00 cache-line evictions from drawing horizontal black dashes on IOSurfaces).
+    pmap_path = stage_tree / "osfmk/arm/pmap/pmap.c"
+    pmap_txt = pmap_path.read_text()
+    pmap_old_trig = (
+        "\t\t\tif (wimg_bits_new == VM_WIMG_RT && wimg_bits_prev != VM_WIMG_RT) {\n"
+        "\t\t\t\trt_cache_flush_pass_needed = true;\n"
+        "\t\t\t}"
+    )
+    pmap_new_trig = (
+        "\t\t\tconst bool prev_cached = (wimg_bits_prev == VM_WIMG_USE_DEFAULT) ||\n"
+        "\t\t\t    (wimg_bits_prev == VM_WIMG_COPYBACK) ||\n"
+        "\t\t\t    (wimg_bits_prev == VM_WIMG_INNERWBACK) ||\n"
+        "\t\t\t    (wimg_bits_prev == VM_WIMG_WTHRU);\n"
+        "\t\t\tconst bool new_cached = (wimg_bits_new == VM_WIMG_USE_DEFAULT) ||\n"
+        "\t\t\t    (wimg_bits_new == VM_WIMG_COPYBACK) ||\n"
+        "\t\t\t    (wimg_bits_new == VM_WIMG_INNERWBACK) ||\n"
+        "\t\t\t    (wimg_bits_new == VM_WIMG_WTHRU);\n"
+        "\t\t\tif ((wimg_bits_new == VM_WIMG_RT && wimg_bits_prev != VM_WIMG_RT) ||\n"
+        "\t\t\t    (prev_cached && !new_cached)) {\n"
+        "\t\t\t\trt_cache_flush_pass_needed = true;\n"
+        "\t\t\t}"
+    )
+    pmap_old_flush = "\t\t\tCleanPoC_DcacheRegion_Force_nopreempt_nohid(phystokv(paddr), PAGE_SIZE);"
+    pmap_new_flush = (
+        "#if !defined(APPLE_ARM64_ARCH_FAMILY)\n"
+        "\t\t\tFlushPoC_DcacheRegion(phystokv(paddr), PAGE_SIZE);\n"
+        "#else\n"
+        "\t\t\tCleanPoC_DcacheRegion_Force_nopreempt_nohid(phystokv(paddr), PAGE_SIZE);\n"
+        "#endif"
+    )
+    if pmap_txt.count(pmap_old_trig) != 1 or pmap_txt.count(pmap_old_flush) != 1:
+        raise ValueError(
+            f"pmap.c anchor mismatch: trig={pmap_txt.count(pmap_old_trig)} flush={pmap_txt.count(pmap_old_flush)}"
+        )
+    pmap_path.write_text(
+        pmap_txt.replace(pmap_old_trig, pmap_new_trig, 1).replace(pmap_old_flush, pmap_new_flush, 1)
+    )
+
     # Overlay patched headers into unpacked header_dir (both source/osfmk and EXPORT_HDRS/osfmk)
     for rel in ("osfmk/arm/pmap/pmap_data.h", "osfmk/vm/pmap.h", "osfmk/mach/arm/thread_status.h"):
         src_hdr = stage_tree / rel

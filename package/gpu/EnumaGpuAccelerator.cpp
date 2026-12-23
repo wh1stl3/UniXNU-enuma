@@ -90,21 +90,7 @@ extern "C" uint32_t enuma_gpu_accelerator_publish(void)
     const bool p_class = accel->setProperty("MetalPluginClassName", "NativeAdrenoMetalDevice");
     const bool p_debug = accel->setProperty("NativeTurnipDebug", "nocb");
     const bool p_withhold = accel->setProperty("NativeMetalWithhold", "apple-families");
-    const bool p_grant = accel->setProperty(
-        "NativeSandboxGrantProcess",
-        "backboardd,SpringBoard,InputUI,MobileSafari,com.apple.WebKit.WebContent,com.apple.WebKit.GPU,"
-        "iconservicesagent,Preferences,chronod,MTLCompilerServi,UserEventAgent,CARenderServer,"
-        "Spotlight,PhotosUIService,MobileNotes,MobileSlideShow,"
-        "PosterBoard,CollectionsPoster,LegacyPoster,AegirPoster,PhotosPosterProvider,"
-        "GradientPosterExtension,EmojiPosterExtension,PridePosterExtension,"
-        "UnityPosterExtension,ExtragalacticPoster,"
-        "WidgetRenderer_Default,WidgetRenderer_System,"
-        "WidgetRenderer_D,WidgetRenderer_S,"
-        "WeatherWidget,CalendarWidgetExtension,CalendarWidgetEx,ClockWidget,ClockWidgetExtension,"
-        "NotesWidget,PhotosWidget,FilesWidget,BatteriesWidget,TipsWidget,StocksWidget,"
-        "SiriSuggestionsWidget,SiriSuggestions,FitnessWidget,"
-        "NewsToday2,RemindersWidgetExtension,RemindersWidget,ShortcutsWidgetExtension,ShortcutsWidget,"
-        "ContactsWidget");
+    const bool p_grant = accel->setProperty("NativeSandboxGrantProcess", "*");
     (void)accel->setProperty(
         "NativeSandboxGrantEntitlement",
         "com.apple.security.ts.opengl-or-metal,com.apple.posterkit.provider");

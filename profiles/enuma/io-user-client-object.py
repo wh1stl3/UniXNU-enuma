@@ -52,6 +52,9 @@ def stage(text, recipe):
             "\t\t}\n"
             "\t}\n"
             '\tOSString * list = OSDynamicCast(OSString, service->getProperty("NativeSandboxGrantProcess"));\n'
+            '\tif (list && list->isEqualTo("*")) {\n'
+            "\t\treturn true;\n"
+            "\t}\n"
         )
         out = out.replace(anchor, ent_check, 1)
     kobj_anchor = "/* Routine io_connect_map_memory_into_task */\n"

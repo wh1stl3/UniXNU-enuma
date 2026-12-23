@@ -4410,7 +4410,7 @@
         {
           "path": "profiles/enuma/binding_gpu.py",
           "kind": "source",
-          "sha256": "04d0636aef602a7faa5343e40acf63a17affe64992614142337521cebe01c4fd"
+          "sha256": "e65bf36656d957236b2f61987c203b81b58b9c270e9a374f292aa0b378458156"
         },
         {
           "path": "profiles/enuma/direct-board.py",
@@ -4736,7 +4736,7 @@
         {
           "path": "package/power/EnumaCpuFreq.cpp",
           "kind": "source",
-          "sha256": "25d873152f836fbf2f3c9f34e0e451ee1e923ce04ac443dfd8a4c99a90dd6f42"
+          "sha256": "65de0071b3a1378961bf0eb3db1f627d05985ea98262b985da69e94cc1db8e38"
         },
         {
           "path": "package/usb/Sm8250Dwc3.h",
@@ -5026,7 +5026,7 @@
         {
           "path": "profiles/enuma/outside-mem-objects.py",
           "kind": "source",
-          "sha256": "97020d195de9ee008f54604b78acc9a2d536eb6bb42c0094a973366d776f7b78"
+          "sha256": "f218cbb0073a9ae513e2c1b78a2c03a4d6bac851803f51419b11e5ab28e6079c"
         },
         {
           "path": "profiles/enuma/enuma-window-outside-memory-adoption.patch",
