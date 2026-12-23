@@ -67,6 +67,13 @@ def build_gpu(output, record, diag_level=2):
     adreno_drv_dir = BASE / "drivers/Adreno740"
     for hdr in list(adreno_drv_dir.glob("*.h")) + list(adreno_drv_dir.glob("*.inc")):
         shutil.copyfile(hdr, out / hdr.name)
+    mem_hdr = out / "NativeAdrenoMemory.h"
+    mem_hdr.write_text(one(
+        mem_hdr.read_text(),
+        "    bool imported() const {return imported_!=nullptr;}\n",
+        "    bool imported() const {return imported_!=nullptr;}\n"
+        "    IOMemoryDescriptor *importedDescriptor() const {return imported_;}\n",
+    ))
     shutil.copyfile(gpu_dir / "NativeAdrenoGpuContext.h", out / "NativeAdrenoGpuContext.h")
     def call(tag, argv, cwd):
         return run("gpu-" + tag, argv, cwd, output)
@@ -654,6 +661,91 @@ def build_gpu(output, record, diag_level=2):
             )
             src_path = out / name
             src_path.write_text(pub_src)
+        elif name == "NativeAdrenoUserClient.cpp":
+            uc_src = src_path.read_text()
+            uc_src = one(
+                uc_src,
+                '#include "NativeAdrenoSubmitDiagnostic.h"\n',
+                '#include "NativeAdrenoSubmitDiagnostic.h"\n'
+                'extern "C" {\n'
+                '__attribute__((weak)) bool native_adreno_dpu_ubwc_ready(void) { return false; }\n'
+                '__attribute__((weak)) bool native_adreno_is_dpu_scanout_surface(uint64_t) { return false; }\n'
+                '__attribute__((weak)) bool native_adreno_note_ubwc_surface(uint64_t, uint32_t, uint32_t, uint32_t, uint32_t) { return false; }\n'
+                '__attribute__((weak)) bool native_adreno_note_ubwc_companion(uint64_t, void *, uint32_t, uint32_t, uint32_t, uint32_t) { return false; }\n'
+                '__attribute__((weak)) void native_adreno_clear_ubwc_surface(uint64_t) {}\n'
+                '__attribute__((weak)) void native_adreno_clear_ubwc_by_companion(void *) {}\n'
+                '}\n',
+            )
+            uc_src = one(
+                uc_src,
+                "    const size_t bytes=entry->memory.bytes();\n"
+                "    const IOReturn release=freed_pages_?entry->memory.releaseSystemInto(freed_pages_):entry->memory.release();\n",
+                '    if(entry->imported && entry->metadata_bytes==20u &&\n'
+                '       memcmp(entry->metadata,"UBW4",4)==0 && entry->memory.spanCount()) {\n'
+                '        native_adreno_clear_ubwc_surface(entry->memory.spans()[0].physical);\n'
+                '    } else if(entry->imported && entry->metadata_bytes==4u &&\n'
+                '       memcmp(entry->metadata,"UBWC",4)==0 && entry->memory.importedDescriptor()) {\n'
+                '        native_adreno_clear_ubwc_by_companion(entry->memory.importedDescriptor());\n'
+                '    }\n'
+                '    const size_t bytes=entry->memory.bytes();\n'
+                '    const IOReturn release=freed_pages_?entry->memory.releaseSystemInto(freed_pages_):entry->memory.release();\n',
+            )
+            uc_src = one(
+                uc_src,
+                "    if(!entry || entry->unreleasable)return kIOReturnBadArgument;\n"
+                "    if(request->bytes)memcpy(entry->metadata,request->text,request->bytes);\n",
+                "    if(!entry || entry->unreleasable)return kIOReturnBadArgument;\n"
+                '    if(entry->imported &&\n'
+                '       ((request->bytes==28u && memcmp(request->text,"UBWC",4)==0) ||\n'
+                '        (request->bytes==20u && memcmp(request->text,"UBW4",4)==0) ||\n'
+                '        (request->bytes==4u && memcmp(request->text,"DPUQ",4)==0)) &&\n'
+                '       !native_adreno_dpu_ubwc_ready())return kIOReturnUnsupported;\n'
+                '    if(entry->imported && entry->memory.spanCount() &&\n'
+                '       request->bytes==4u && memcmp(request->text,"DPUQ",4)==0) {\n'
+                '        return native_adreno_is_dpu_scanout_surface(entry->memory.spans()[0].physical)\n'
+                '            ?kIOReturnSuccess:kIOReturnNotFound;\n'
+                '    }\n'
+                '    if(entry->imported && entry->memory.spanCount() &&\n'
+                '       request->bytes==28u && memcmp(request->text,"UBWC",4)==0) {\n'
+                '        uint64_t compHandle=0;\n'
+                '        uint32_t meta[4]={};\n'
+                '        memcpy(&compHandle,request->text+4,sizeof(compHandle));\n'
+                '        memcpy(meta,request->text+12,sizeof(meta));\n'
+                '        Entry *comp=find(compHandle);\n'
+                '        if(!comp || comp==entry || comp->unreleasable || !comp->imported || comp->memory.readOnly() ||\n'
+                '           !comp->memory.importedDescriptor() || comp->memory.bytes()<meta[3] ||\n'
+                '           !comp->memory.spanCount() ||\n'
+                '           comp->memory.spans()[0].physical==entry->memory.spans()[0].physical) {\n'
+                '            return kIOReturnBadArgument;\n'
+                '        }\n'
+                '        if(!native_adreno_note_ubwc_companion(entry->memory.spans()[0].physical,\n'
+                '                                              comp->memory.importedDescriptor(),\n'
+                '                                              meta[3],meta[0],meta[1],meta[2]))\n'
+                '            return kIOReturnNoResources;\n'
+                '        if(comp->metadata_bytes==20u && memcmp(comp->metadata,"UBW4",4)==0 && comp->memory.spanCount()) {\n'
+                '            native_adreno_clear_ubwc_surface(comp->memory.spans()[0].physical);\n'
+                '        }\n'
+                '        memcpy(comp->metadata,"UBWC",4);\n'
+                '        comp->metadata_bytes=4u;\n'
+                '        return kIOReturnSuccess;\n'
+                '    }\n'
+                '    if(entry->imported && ((entry->metadata_bytes==20u && !memcmp(entry->metadata,"UBW4",4)) ||\n'
+                '                           (entry->metadata_bytes==4u && !memcmp(entry->metadata,"UBWC",4)))) {\n'
+                '        return entry->metadata_bytes==request->bytes && !memcmp(entry->metadata,request->text,request->bytes)\n'
+                '            ?kIOReturnSuccess:kIOReturnBusy;\n'
+                '    }\n'
+                '    if(request->bytes==20u && memcmp(request->text,"UBW4",4)==0) {\n'
+                '        uint32_t meta[4]={};\n'
+                '        memcpy(meta,request->text+4,sizeof(meta));\n'
+                '        if(!entry->imported || entry->memory.readOnly() || !entry->memory.spanCount() ||\n'
+                '           meta[3]>entry->memory.bytes())return kIOReturnBadArgument;\n'
+                '        if(!native_adreno_note_ubwc_surface(entry->memory.spans()[0].physical,\n'
+                '                                            meta[3],meta[0],meta[1],meta[2]))return kIOReturnNoResources;\n'
+                '    }\n'
+                '    if(request->bytes)memcpy(entry->metadata,request->text,request->bytes);\n',
+            )
+            src_path = out / name
+            src_path.write_text(uc_src)
         hid["compile_cxx"](adreno_record, src_path, cxx_obj, out, call)
         gpu_cxx_objs.append(cxx_obj)
     accel_obj = out / "NativeAdrenoAccelerator.o"

@@ -3630,7 +3630,8 @@
         },
         {
           "path": "profiles/enuma/binding_display.py",
-          "kind": "source"
+          "kind": "source",
+          "sha256": "032c4ae98d7be875343b0f9482a1a9252ab614dca6e8029e71703c05c7379ccd"
         },
         {
           "path": "profiles/enuma/direct-board.py",
@@ -4177,7 +4178,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "58286ce8907a57f0abca18b777d1d75d1f422611291c32629a5287d389bd52db"
+          "sha256": "b3f4c69c54c70f2c79aa29736236b77525c60609fd737932722f6e4629366414"
         },
         {
           "path": "scripts/validate_enuma_adt_gate.py",
@@ -4279,7 +4280,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "58286ce8907a57f0abca18b777d1d75d1f422611291c32629a5287d389bd52db"
+          "sha256": "b3f4c69c54c70f2c79aa29736236b77525c60609fd737932722f6e4629366414"
         }
       ],
       "outputs": [
@@ -4306,7 +4307,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "58286ce8907a57f0abca18b777d1d75d1f422611291c32629a5287d389bd52db"
+          "sha256": "b3f4c69c54c70f2c79aa29736236b77525c60609fd737932722f6e4629366414"
         },
         {
           "path": "configs/enuma_ufs_boot.toml",
@@ -4407,7 +4408,8 @@
         },
         {
           "path": "profiles/enuma/binding_gpu.py",
-          "kind": "source"
+          "kind": "source",
+          "sha256": "04d0636aef602a7faa5343e40acf63a17affe64992614142337521cebe01c4fd"
         },
         {
           "path": "profiles/enuma/direct-board.py",

@@ -80,7 +80,7 @@ KERNEL_ARGS = (
     "offline-legacy-gop=1", "offline-legacy-pm=1", "offline-legacy-validate=1",
     "offline-legacy-transfer=1", "offline-legacy-cpu-present=1", "sheng-vsync=120",
     "sheng-vsync-fixed=1", "sheng-fb-gpu=1", "fb-gpu=1", "sheng-dpu-scanout=2",
-    "fb-logical-w=1536", "fb-logical-h=2458", "dpu-scale=1",
+    "fb-logical-w=1536", "fb-logical-h=2458", "dpu-scale=1", "dpu-ubwc=1",
     "sheng-aks=1", "amfi_get_out_of_my_way=1", "sheng-disable-watchdogd=1", "sheng-lite=1", "-no_corpses", "-no_slto_panic",
     "ml-timeout-lock-panic-scale=40", "kt_fixed_zones=120", "use_contiguous_hint=0",
     "sheng-no-lc=1", "enuma-cpufreq=2",

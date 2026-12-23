@@ -1,0 +1,82 @@
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm	2026-12-23 17:31:15
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm	2026-12-23 18:09:58
+@@ -2337,10 +2337,25 @@
+     if (dis && dis[0] != '\0' && dis[0] != '0') return 0;
+     int val = 0;
+     size_t len = sizeof(val);
+-    if (sysctlbyname("hw.opd2404_dpu_ubwc_scanout", &val, &len, nullptr, 0) != 0) {
+-        return 0;
++    if (sysctlbyname("hw.opd2404_dpu_ubwc_scanout", &val, &len, nullptr, 0) == 0 &&
++        val >= 0 && val <= 2) {
++        return val;
+     }
+-    return (val >= 0 && val <= 2) ? val : 0;
++    static int sBootMode = -1;
++    if (sBootMode < 0) {
++        char args[1024] = {};
++        size_t alen = sizeof(args) - 1;
++        if (sysctlbyname("kern.bootargs", args, &alen, nullptr, 0) == 0) {
++            if (strstr(args, "dpu-ubwc=2") != nullptr || strstr(args, "dpu-ubwc=1") != nullptr) {
++                sBootMode = 2;
++            } else {
++                sBootMode = 0;
++            }
++        } else {
++            sBootMode = 0;
++        }
++    }
++    return sBootMode;
+ }
+ 
+ static bool nm_v2_trace_dpu_ios() {
+@@ -38312,7 +38327,7 @@
+         //   DPU), pair it with `iosurface` in kernel `opd2404_note_ubwc_companion`, and store its
+         //   IOSurfaceID in CFSTR("Opd2404UbwcSurfId") so both subsequent producer frames AND cross-
+         //   process WindowServer/screencapture consumers bind the identical UBWC4 companion!
+-        const BOOL nativeSize=desc.width==3000u && (desc.height==2120u || desc.height==2030u) && bpr==12032u;
++        const BOOL nativeSize=(desc.width==3000u && (desc.height==2120u || desc.height==2030u) && bpr==12032u) || (desc.width==1536u && desc.height==2458u && bpr==6144u);
+         const BOOL geomUbwcScanoutEligible =
+             (planeCount <= 1u && plane == 0u && !bindBiPlanarYCbCr &&
+              (fmt == NM_FMT_BGRA8_UNORM || fmt == NM_FMT_BGRA8_UNORM_SRGB) &&
+@@ -38329,7 +38344,6 @@
+         uint32_t dbgPairedId = 0u, dbgNewCompId = 0u;
+         BOOL dbgProdElig = NO, dbgFitsInPlace = NO;
+         if (geomUbwcScanoutEligible &&
+-            nm_v2_state_chip_id(st) != NM_ADRENO650_CHIP_ID &&
+             nm_a740_compute_ubwc4_layout((uint32_t)desc.width, (uint32_t)desc.height,
+                                          fmt, 1u, 1u, 1u, &ubwcScanoutLayout) == NM_EMIT_OK &&
+             ubwcScanoutLayout.pixel_pitch == (uint32_t)bpr &&
+--- a/rust/backend-xnu-adreno/src/lib.rs	2026-12-23 16:58:25
++++ b/rust/backend-xnu-adreno/src/lib.rs	2026-12-23 18:09:58
+@@ -4622,9 +4622,6 @@
+         let (handle, cpu_ptr, cpu_token, is_imported, coherency, vis_flags) =
+             if let Some(host_addr) = req.external_handle {
+                 if req.layout == native_metal_schema::ImageLayout::Ubwc4 as u16 {
+-                    if self.is_a650() {
+-                        return Err(XnuAdrenoError::InvalidArgument("A650 external IOSurface UBWC disabled".into()));
+-                    }
+                     let is_bgra8 = req.pixel_format == native_metal_schema::PixelFormat::Bgra8Unorm as u16
+                         || req.pixel_format == native_metal_schema::PixelFormat::Bgra8UnormSrgb as u16;
+                     let Some(u) = (is_bgra8
+--- a/schema/include/native_metal/resource_contract.h	2026-12-18 13:04:57
++++ b/schema/include/native_metal/resource_contract.h	2026-12-23 18:09:58
+@@ -13,7 +13,7 @@
+ /* Locked Adreno 740 / 750 hardware constants */
+ #define NM_ADRENO650_CHIP_ID              UINT32_C(0x06050002)
+ #define NM_ADRENO650_GMEM_BYTES           UINT32_C(1048576)
+-#define NM_ADRENO650_UBWC_VERSION         UINT32_C(3)
++#define NM_ADRENO650_UBWC_VERSION         UINT32_C(4)
+ #define NM_ADRENO740_CHIP_ID              UINT32_C(0x43050a01)
+ #define NM_ADRENO750_CHIP_ID              UINT32_C(0x43051401)
+ #define NM_ADRENO740_GMEM_BASE            UINT64_C(0x0000000001000000)
+--- a/schema/rust/src/resource.rs	2026-12-18 13:04:57
++++ b/schema/rust/src/resource.rs	2026-12-23 18:09:58
+@@ -3,7 +3,7 @@
+ 
+ pub const ADRENO650_CHIP_ID: u32 = 0x0605_0002;
+ pub const ADRENO650_GMEM_BYTES: u32 = 1_048_576;
+-pub const ADRENO650_UBWC_VERSION: u32 = 3;
++pub const ADRENO650_UBWC_VERSION: u32 = 4;
+ pub const ADRENO740_CHIP_ID: u32 = 0x4305_0A01;
+ pub const ADRENO750_CHIP_ID: u32 = 0x4305_1401;
+ 

@@ -79,7 +79,95 @@ def transform_display_sources(native_src, enuma_src):
         '            if(_du>9000ULL){__atomic_store_n(&enuma_last_frame_miss_ns,_fns,__ATOMIC_RELEASE);'
         'if(&enuma_gpu_dcvs_kick)enuma_gpu_dcvs_kick();}\n'
         '            const uint32_t _fi=enuma_frame_dt_idx;enuma_frame_dt_ring[_fi&255u]=uint32_t(_du);'
-        '__atomic_store_n(&enuma_frame_dt_idx,_fi+1u,__ATOMIC_RELEASE);}}}\n',
+        '__atomic_store_n(&enuma_frame_dt_idx,_fi+1u,__ATOMIC_RELEASE);}}}\n' +
+        'namespace {\n'
+        'constexpr unsigned kEnumaUbwcMaxEntries = 64u;\n'
+        'struct EnumaUbwcEntry {\n'
+        '    uint64_t physical;\n'
+        '    void *compDesc;\n'
+        '    uint32_t totalBytes, pixelOffset, pixelPitch, flagPitch, users;\n'
+        '};\n'
+        'EnumaUbwcEntry gEnumaUbwcEntries[kEnumaUbwcMaxEntries] = {};\n'
+        'uint64_t gEnumaScanoutSlotPa[4] = {};\n'
+        'IOLock *gEnumaUbwcLock = nullptr;\n'
+        'bool gEnumaDpuUbwcReady = false;\n'
+        'static inline bool enumaUbwcCovers(uint32_t total, uint32_t off, uint32_t pitch, uint32_t fpitch) {\n'
+        '    return total >= 4096u && off > 0u && off < total && pitch >= 64u && !(pitch & 63u) && fpitch >= 64u && !(fpitch & 63u);\n'
+        '}\n'
+        'static inline bool enumaUbwcStore(uint64_t physical, void *compDesc, uint32_t total, uint32_t off, uint32_t pitch, uint32_t fpitch) {\n'
+        '    if (!gEnumaUbwcLock || !physical || (physical & 4095u) || !enumaUbwcCovers(total, off, pitch, fpitch)) return false;\n'
+        '    bool ok = false, addedComp = false, matched = false;\n'
+        '    int emptyIdx = -1;\n'
+        '    IOLockLock(gEnumaUbwcLock);\n'
+        '    for (unsigned i = 0; i < kEnumaUbwcMaxEntries; ++i) {\n'
+        '        auto &e = gEnumaUbwcEntries[i];\n'
+        '        if (!e.physical) { if (emptyIdx < 0) emptyIdx = int(i); continue; }\n'
+        '        if (e.physical != physical) { if (compDesc && e.compDesc == compDesc) { matched = true; break; } continue; }\n'
+        '        matched = true;\n'
+        '        if (e.compDesc == compDesc && e.totalBytes == total && e.pixelOffset == off && e.pixelPitch == pitch && e.flagPitch == fpitch && e.users != UINT32_MAX) {\n'
+        '            if (!e.compDesc) ++e.users;\n'
+        '            ok = true;\n'
+        '        }\n'
+        '        break;\n'
+        '    }\n'
+        '    if (!matched && emptyIdx >= 0) {\n'
+        '        gEnumaUbwcEntries[emptyIdx] = {physical, compDesc, total, off, pitch, fpitch, 1u};\n'
+        '        addedComp = (compDesc != nullptr);\n'
+        '        ok = true;\n'
+        '    }\n'
+        '    IOLockUnlock(gEnumaUbwcLock);\n'
+        '    if (addedComp && compDesc) static_cast<IOMemoryDescriptor *>(compDesc)->retain();\n'
+        '    return ok;\n'
+        '}\n'
+        'static bool enumaUbwcRetain(uint64_t anchorPa, IOMemoryDescriptor **outComp, uint32_t *outTotal, uint32_t *outOff, uint32_t *outPitch, uint32_t *outFpitch) {\n'
+        '    if (outComp) *outComp = nullptr;\n'
+        '    if (!gEnumaUbwcLock || !anchorPa) return false;\n'
+        '    bool found = false; void *comp = nullptr;\n'
+        '    uint32_t total = 0, off = 0, pitch = 0, fpitch = 0;\n'
+        '    IOLockLock(gEnumaUbwcLock);\n'
+        '    for (const auto &e : gEnumaUbwcEntries) {\n'
+        '        if (e.physical == anchorPa) {\n'
+        '            comp = e.compDesc; total = e.totalBytes; off = e.pixelOffset; pitch = e.pixelPitch; fpitch = e.flagPitch;\n'
+        '            if (comp) static_cast<IOMemoryDescriptor *>(comp)->retain();\n'
+        '            found = true; break;\n'
+        '        }\n'
+        '    }\n'
+        '    IOLockUnlock(gEnumaUbwcLock);\n'
+        '    if (!found) return false;\n'
+        '    if (comp) {\n'
+        '        auto *md = static_cast<IOMemoryDescriptor *>(comp);\n'
+        '        if (md->prepare() != kIOReturnSuccess) { md->release(); return false; }\n'
+        '        *outComp = md;\n'
+        '    }\n'
+        '    *outTotal = total; *outOff = off; *outPitch = pitch; *outFpitch = fpitch;\n'
+        '    return true;\n'
+        '}\n'
+        '} // namespace\n'
+        'extern "C" {\n'
+        'volatile uint32_t enuma_dpu_ubwc_diag[8] = {}; // [0]ready [1]decVer [2]ubwcFlips [3]uerrEvents [4]lastErr [5]mdss144 [6]ctrl2 [7]pred\n'
+        'bool native_adreno_dpu_ubwc_ready(void) { return __atomic_load_n(&gEnumaDpuUbwcReady, __ATOMIC_ACQUIRE); }\n'
+        'bool native_adreno_is_dpu_scanout_surface(uint64_t pa) {\n'
+        '    if (!pa) return false;\n'
+        '    for (unsigned i = 0; i < 4; ++i) if (__atomic_load_n(&gEnumaScanoutSlotPa[i], __ATOMIC_ACQUIRE) == pa) return true;\n'
+        '    return false;\n'
+        '}\n'
+        'bool native_adreno_note_ubwc_surface(uint64_t pa, uint32_t b, uint32_t m0, uint32_t m1, uint32_t m2) { return enumaUbwcStore(pa, nullptr, b, m0, m1, m2); }\n'
+        'bool native_adreno_note_ubwc_companion(uint64_t pa, void *c, uint32_t b, uint32_t m0, uint32_t m1, uint32_t m2) { return c && enumaUbwcStore(pa, c, b, m0, m1, m2); }\n'
+        'void native_adreno_clear_ubwc_surface(uint64_t pa) {\n'
+        '    if (!gEnumaUbwcLock || !pa) return;\n'
+        '    IOLockLock(gEnumaUbwcLock);\n'
+        '    for (auto &e : gEnumaUbwcEntries) if (e.physical == pa && !e.compDesc && e.users) { if (!--e.users) e = {}; break; }\n'
+        '    IOLockUnlock(gEnumaUbwcLock);\n'
+        '}\n'
+        'void native_adreno_clear_ubwc_by_companion(void *c) {\n'
+        '    if (!gEnumaUbwcLock || !c) return;\n'
+        '    bool found = false;\n'
+        '    IOLockLock(gEnumaUbwcLock);\n'
+        '    for (auto &e : gEnumaUbwcEntries) if (e.compDesc == c) { e = {}; found = true; break; }\n'
+        '    IOLockUnlock(gEnumaUbwcLock);\n'
+        '    if (found) static_cast<IOMemoryDescriptor *>(c)->release();\n'
+        '}\n'
+        '}\n',
     )
     # 2. Boot-arg compatibility: accept both unprefixed upstream and enuma sheng-* boot-args
     native_disp = one(
@@ -103,25 +191,28 @@ def transform_display_sources(native_src, enuma_src):
         "    bool directOn=false,directBoot=true;\n",
         "    bool directOn=false,directBoot=true,bootBlanked=false;\n"
         "    // SM8250 DPU 6.0 QSEED3 3.0 dual-VIG hardware scaler (+0xa00 in VIG0/VIG1).\n"
-        "    bool dpuScale=false,programmedScale=false;\n"
+        "    bool dpuScale=false,programmedScale=false,dpuUbwc=false,programmedUbwc=false;\n"
+        "    volatile uint32_t *mdss=nullptr;\n"
+        "    uint32_t bootMdss144=0,bootMdss150=0,bootMdss154=0;\n"
         "    uint32_t dpuPanelW=0,dpuPanelH=0,scaledW=0,scaledH=0;\n"
-        "    static constexpr uint32_t kScaleWords[]={0x00,0x08,0x38,0x100,0x104,0x108,0x110,0x114,0x118,0x120,0x124,0x128,\n"
+        "    static constexpr uint32_t kScaleWords[]={0x00,0x04,0x08,0x38,0x100,0x104,0x108,0x110,0x114,0x118,0x120,0x124,0x128,\n"
         "        0xa10,0xa14,0xa18,0xa1c,0xa20,0xa40,0xa44,0xa48,0xa90,0xa94,0xa98,0xa9c,0xa04};\n"
-        "    uint32_t bootScaleWords[2][25]={};\n"
-        "    uint32_t bootStride[2]={},bootOp[2]={};\n"
+        "    uint32_t bootScaleWords[2][26]={};\n"
+        "    uint32_t bootImgSize[2]={},bootStride[2]={},bootStride1[2]={},bootFmt[2]={},bootUnpack[2]={},bootOp[2]={},bootUbwcCtrl[2]={},bootFetchCfg[2]={};\n"
         "    static constexpr uint32_t pipeSize(uint32_t w,uint32_t h) {return (h<<16)|w;}\n"
         "    static constexpr uint32_t phaseStep(uint32_t src,uint32_t dst) {return uint32_t((uint64_t(src)<<21)/dst);}\n"
         "    void restoreScale() {\n"
         "        if(!programmedScale)return;\n"
-        "        for(unsigned k=0;k<2;++k)for(unsigned j=0;j<25;++j)\n"
+        "        for(unsigned k=0;k<2;++k)for(unsigned j=0;j<26;++j)\n"
         "            mdp[(kVig[k]+kScaleWords[j])/4]=bootScaleWords[k][j];\n"
         "        programmedScale=false;scaledW=0;scaledH=0;\n"
         "    }\n"
-        "    void scalePipe(uint32_t vig,uint32_t bootOpVal,uint32_t srcX,uint32_t srcW,uint32_t srcH,uint32_t dstW,uint32_t dstH) {\n"
+        "    void scalePipe(uint32_t vig,uint32_t bootOpVal,uint32_t srcX,uint32_t srcW,uint32_t srcH,uint32_t dstW,uint32_t dstH,bool isUbwc=false) {\n"
         "        const uint32_t size=pipeSize(srcW,srcH),out=pipeSize(dstW,dstH);\n"
         "        mdp[(vig+0x08)/4]=srcX;\n"
         "        mdp[(vig+0x00)/4]=size;\n"
-        "        mdp[(vig+0x38)/4]=bootOpVal|(1u<<31);\n"
+        "        mdp[(vig+0x04)/4]=pipeSize(srcW*2u,srcH);\n"
+        "        mdp[(vig+0x38)/4]=bootOpVal|(1u<<31)|(isUbwc?1u:0u);\n"
         "        for(uint32_t pe=0x100;pe<=0x120;pe+=0x10) {\n"
         "            mdp[(vig+pe)/4]=0;mdp[(vig+pe+4)/4]=0;mdp[(vig+pe+8)/4]=size;\n"
         "        }\n"
@@ -159,6 +250,7 @@ def transform_display_sources(native_src, enuma_src):
     native_disp = one(
         native_disp,
         "        mdp=reinterpret_cast<volatile uint32_t *>(mdpMap->getVirtualAddress());\n",
+        "        mdss=reinterpret_cast<volatile uint32_t *>(mdpMap->getVirtualAddress());\n"
         "        mdp=reinterpret_cast<volatile uint32_t *>(mdpMap->getVirtualAddress()+0x1000u);\n",
     )
     # 5. Clear bootBlanked when snapshotLocked writes into boot FB
@@ -186,7 +278,16 @@ def transform_display_sources(native_src, enuma_src):
     native_disp = one(
         native_disp,
         "        directOn=true;\n        __atomic_store_n(&gDirectDisplay,this,__ATOMIC_RELEASE);\n",
-        "        for(unsigned k=0;k<2;++k){bootStride[k]=mdp[(kVig[k]+0x24)/4];bootOp[k]=mdp[(kVig[k]+0x38)/4];}\n"
+        "        for(unsigned k=0;k<2;++k){\n"
+        "            bootImgSize[k]=mdp[(kVig[k]+0x04)/4];\n"
+        "            bootStride[k]=mdp[(kVig[k]+0x24)/4];\n"
+        "            bootStride1[k]=mdp[(kVig[k]+0x28)/4];\n"
+        "            bootFmt[k]=mdp[(kVig[k]+0x30)/4];\n"
+        "            bootUnpack[k]=mdp[(kVig[k]+0x34)/4];\n"
+        "            bootOp[k]=mdp[(kVig[k]+0x38)/4];\n"
+        "            bootUbwcCtrl[k]=mdp[(kVig[k]+0x44)/4];\n"
+        "            bootFetchCfg[k]=mdp[(kVig[k]+0x48)/4];\n"
+        "        }\n"
         "        unsigned scaleArg=0;PE_parse_boot_argn(\"dpu-scale\",&scaleArg,sizeof(scaleArg));\n"
         "        if(scaleArg!=0) {\n"
         "            PE_Video pv={};\n"
@@ -196,11 +297,36 @@ def transform_display_sources(native_src, enuma_src):
         "                const uint32_t s1=mdp[(kVig[1]+0x00)/4],o1=mdp[(kVig[1]+0x0c)/4];\n"
         "                const uint32_t lm0=mdp[(0x44000+0x04)/4]&0x3fff3fffu,lm1=mdp[(0x45000+0x04)/4]&0x3fff3fffu;\n"
         "                if(s0==half && s1==half && o0==half && o1==half && lm0==half && lm1==half) {\n"
-        "                    for(unsigned k=0;k<2;++k)for(unsigned j=0;j<25;++j)\n"
+        "                    for(unsigned k=0;k<2;++k)for(unsigned j=0;j<26;++j)\n"
         "                        bootScaleWords[k][j]=mdp[(kVig[k]+kScaleWords[j])/4];\n"
         "                    dpuScale=true;dpuPanelW=1600u;dpuPanelH=2560u;\n"
         "                    printf(\"enuma dpu-scale: QSEED3 armed (panel=1600x2560, half=0x%x)\\n\",half);\n"
         "                }\n"
+        "            }\n"
+        "        }\n"
+        "        unsigned ubwcArg=0;PE_parse_boot_argn(\"dpu-ubwc\",&ubwcArg,sizeof(ubwcArg));\n"
+        "        if(ubwcArg!=0 && mdss) {\n"
+        "            if(!gEnumaUbwcLock)gEnumaUbwcLock=IOLockAlloc();\n"
+        "            const uint32_t decVer=mdss[0x058/4];\n"
+        "            enuma_dpu_ubwc_diag[1]=decVer;\n"
+        "            if((decVer>>24)==0x40u && gEnumaUbwcLock) {\n"
+        "                bootMdss144=mdss[0x144/4];bootMdss150=mdss[0x150/4];bootMdss154=mdss[0x154/4];\n"
+        "                mdss[0x144/4]=0x0000103Eu;mdss[0x150/4]=0x00000002u;mdss[0x154/4]=0x00000001u;\n"
+        "                __asm__ volatile(\"dsb sy\" ::: \"memory\");\n"
+        "                const uint32_t r144=mdss[0x144/4],r150=mdss[0x150/4],r154=mdss[0x154/4];\n"
+        "                enuma_dpu_ubwc_diag[5]=r144;enuma_dpu_ubwc_diag[6]=r150;enuma_dpu_ubwc_diag[7]=r154;\n"
+        "                if(r144==0x0000103Eu && r150==0x00000002u && r154==0x00000001u) {\n"
+        "                    dpuUbwc=true;\n"
+        "                    __atomic_store_n(&gEnumaDpuUbwcReady,true,__ATOMIC_RELEASE);\n"
+        "                    enuma_dpu_ubwc_diag[0]=1u;\n"
+        "                    printf(\"enuma dpu-ubwc: UBWC 4.0 ready decVer=0x%x mdss144=0x%x ctrl2=0x%x pred=0x%x\\n\",decVer,r144,r150,r154);\n"
+        "                } else {\n"
+        "                    mdss[0x144/4]=bootMdss144;mdss[0x150/4]=bootMdss150;mdss[0x154/4]=bootMdss154;\n"
+        "                    __asm__ volatile(\"dsb sy\" ::: \"memory\");\n"
+        "                    printf(\"enuma dpu-ubwc: readback mismatch decVer=0x%x r144=0x%x r150=0x%x r154=0x%x\\n\",decVer,r144,r150,r154);\n"
+        "                }\n"
+        "            } else {\n"
+        "                printf(\"enuma dpu-ubwc: unsupported decVer=0x%x\\n\",decVer);\n"
         "            }\n"
         "        }\n"
         "        directOn=true;\n        __atomic_store_n(&gDirectDisplay,this,__ATOMIC_RELEASE);\n",
@@ -210,23 +336,201 @@ def transform_display_sources(native_src, enuma_src):
         "    void flip(uint32_t iova,uint32_t stride) {\n"
         "        shownStride=stride;\n"
         "        for(uint32_t vig:kVig){mdp[(vig+0x14)/4]=iova;mdp[(vig+0x24)/4]=stride&0xffff;}\n",
-        "    void flip(uint32_t iova,uint32_t stride) {\n"
+        "    void flip(uint32_t iova,uint32_t stride,const DirectSlot *slot=nullptr) {\n"
         "        shownStride=stride;\n"
         "        uint32_t cw=0,ch=0;getDisplayDimensions(&cw,&ch);\n"
+        "        const bool isUbwc=(slot!=nullptr) && slot->ubwcActive && dpuUbwc && (iova!=kBootIova);\n"
         "        const bool doScale=(iova!=kBootIova) && dpuScale && cw && ch && !(cw&1u) && (cw!=dpuPanelW || ch!=dpuPanelH);\n"
-        "        if(doScale) {\n"
-        "            const bool reprogram=!programmedScale || cw!=scaledW || ch!=scaledH;\n"
+        "        const bool ubwcChanged=(isUbwc!=programmedUbwc);\n"
+        "        if(isUbwc) {\n"
+        "            const uint32_t pixIova=iova+slot->ubwcPixelOffset;\n"
+        "            const bool reprogram=!programmedScale || cw!=scaledW || ch!=scaledH || ubwcChanged;\n"
         "            for(unsigned k=0;k<2;++k) {\n"
         "                const uint32_t vig=kVig[k];\n"
-        "                mdp[(vig+0x14)/4]=iova;\n"
-        "                mdp[(vig+0x24)/4]=(bootStride[k]&0xffff0000u)|(stride&0xffffu);\n"
-        "                if(reprogram)scalePipe(vig,bootOp[k],k?(cw/2u):0u,cw/2u,ch,dpuPanelW/2u,dpuPanelH);\n"
+        "                if(ubwcChanged) {\n"
+        "                    const uint32_t uerr=mdp[(vig+0x138)/4];\n"
+        "                    if(uerr){enuma_dpu_ubwc_diag[3]=enuma_dpu_ubwc_diag[3]+1u;enuma_dpu_ubwc_diag[4]=uerr;}\n"
+        "                    mdp[(vig+0x138)/4]=0x80000000u;\n"
+        "                }\n"
+        "                mdp[(vig+0x14)/4]=pixIova;\n"
+        "                mdp[(vig+0x1c)/4]=iova;\n"
+        "                mdp[(vig+0x24)/4]=slot->ubwcPixelPitch;\n"
+        "                mdp[(vig+0x28)/4]=slot->ubwcFlagPitch;\n"
+        "                if(reprogram) {\n"
+        "                    mdp[(vig+0x04)/4]=pipeSize(cw,ch);\n"
+        "                    mdp[(vig+0x30)/4]=(bootFmt[k]&~(3u<<30))|(2u<<30);\n"
+        "                    mdp[(vig+0x34)/4]=0x03010002u;\n"
+        "                    mdp[(vig+0x44)/4]=0x40000000u;\n"
+        "                    mdp[(vig+0x48)/4]=0x000C0087u;\n"
+        "                    if(doScale)scalePipe(vig,bootOp[k],k?(cw/2u):0u,cw/2u,ch,dpuPanelW/2u,dpuPanelH,true);\n"
+        "                    else mdp[(vig+0x38)/4]=bootOp[k]|(1u<<31)|1u;\n"
+        "                }\n"
         "            }\n"
-        "            programmedScale=true;scaledW=cw;scaledH=ch;\n"
+        "            if(doScale){programmedScale=true;scaledW=cw;scaledH=ch;}\n"
+        "            programmedUbwc=true;\n"
+        "            enuma_dpu_ubwc_diag[2]=enuma_dpu_ubwc_diag[2]+1u;\n"
         "        } else {\n"
-        "            restoreScale();\n"
-        "            for(unsigned k=0;k<2;++k){mdp[(kVig[k]+0x14)/4]=iova;mdp[(kVig[k]+0x24)/4]=(bootStride[k]&0xffff0000u)|(stride&0xffffu);}\n"
+        "            if(ubwcChanged) {\n"
+        "                for(unsigned k=0;k<2;++k) {\n"
+        "                    const uint32_t vig=kVig[k];\n"
+        "                    const uint32_t uerr=mdp[(vig+0x138)/4];\n"
+        "                    if(uerr){enuma_dpu_ubwc_diag[3]=enuma_dpu_ubwc_diag[3]+1u;enuma_dpu_ubwc_diag[4]=uerr;}\n"
+        "                    mdp[(vig+0x138)/4]=0x80000000u;\n"
+        "                    mdp[(vig+0x1c)/4]=0u;\n"
+        "                    mdp[(vig+0x28)/4]=bootStride1[k];\n"
+        "                    mdp[(vig+0x30)/4]=bootFmt[k];\n"
+        "                    mdp[(vig+0x34)/4]=bootUnpack[k];\n"
+        "                    mdp[(vig+0x44)/4]=bootUbwcCtrl[k];\n"
+        "                    mdp[(vig+0x48)/4]=bootFetchCfg[k];\n"
+        "                    mdp[(vig+0x04)/4]=bootImgSize[k];\n"
+        "                }\n"
+        "                programmedUbwc=false;\n"
+        "            }\n"
+        "            if(doScale) {\n"
+        "                const bool reprogram=!programmedScale || cw!=scaledW || ch!=scaledH || ubwcChanged;\n"
+        "                for(unsigned k=0;k<2;++k) {\n"
+        "                    const uint32_t vig=kVig[k];\n"
+        "                    mdp[(vig+0x14)/4]=iova;\n"
+        "                    mdp[(vig+0x24)/4]=(bootStride[k]&0xffff0000u)|(stride&0xffffu);\n"
+        "                    if(reprogram)scalePipe(vig,bootOp[k],k?(cw/2u):0u,cw/2u,ch,dpuPanelW/2u,dpuPanelH,false);\n"
+        "                }\n"
+        "                programmedScale=true;scaledW=cw;scaledH=ch;\n"
+        "            } else {\n"
+        "                restoreScale();\n"
+        "                for(unsigned k=0;k<2;++k){mdp[(kVig[k]+0x14)/4]=iova;mdp[(kVig[k]+0x24)/4]=(bootStride[k]&0xffff0000u)|(stride&0xffffu);}\n"
+        "            }\n"
         "        }\n",
+    )
+    native_disp = one(
+        native_disp,
+        "    struct DirectSlot {OSObject *surface;IOMemoryDescriptor *memory;uint32_t iova;uint64_t used,physical,midPhysical,lastPhysical;};\n",
+        "    struct DirectSlot {OSObject *surface;IOMemoryDescriptor *memory;IOMemoryDescriptor *compMemory;uint32_t iova;uint64_t used,physical,midPhysical,lastPhysical,anchorPhysical;bool ubwcActive;uint32_t ubwcPixelOffset,ubwcPixelPitch,ubwcFlagPitch,ubwcTotalBytes;};\n",
+    )
+    native_disp = one(
+        native_disp,
+        '        if(!directBoot && mdp && directSlots[entry].iova && mdp[(kVig[0]+0x14)/4]==directSlots[entry].iova)\n',
+        '        if(!directBoot && mdp && directSlots[entry].iova && mdp[(kVig[0]+0x14)/4]==directSlots[entry].iova+(directSlots[entry].ubwcActive?directSlots[entry].ubwcPixelOffset:0u))\n',
+    )
+    native_disp = one(
+        native_disp,
+        "        for(unsigned k=0;k<kDirectSlots;++k)if(directSlots[k].surface==surface && directSlots[k].memory==memory){directSlots[k].used=directClock;return int(k);}\n"
+        "        for(unsigned k=0;k<kDirectSlots;++k) {\n"
+        "            if(int(k)==shownSlot || int(k)==pendingSlot || int(k)==stagedSlot || snapshotPin.isPinnedSlot(int(k)))continue;\n"
+        "            if(pick<0 || !directSlots[k].surface || (directSlots[pick].surface && directSlots[k].used<directSlots[pick].used))pick=int(k);\n"
+        "        }\n"
+        "        if(pick<0)return -1;\n"
+        "        DirectSlot &slot=directSlots[pick];\n"
+        "        if(slot.surface) {\n"
+        "            slot.memory->complete();OSSafeReleaseNULL(slot.memory);OSSafeReleaseNULL(slot.surface);\n"
+        "            native_legacy_direct[6]=native_legacy_direct[6]+1;\n"
+        "        }\n"
+        "        if(memory->getLength()>8192ull*4096 || memory->prepare()!=kIOReturnSuccess){native_legacy_direct[2]=native_legacy_direct[2]+1;return -1;}\n"
+        "        unsigned count=0;bool ok=true;\n"
+        "        for(IOByteCount offset=0;offset<memory->getLength() && ok;) {\n"
+        "            IOByteCount length=0;\n"
+        "            const addr64_t pa=memory->getPhysicalSegment(offset,&length,kIOMemoryMapperNone);\n"
+        "            if(!pa || (pa&0xfff) || !length){ok=false;break;}\n"
+        "            for(IOByteCount at=0;at<length && offset+at<memory->getLength();at+=4096)directPages[count++]=pa+at;\n"
+        "            offset+=length;\n"
+        "        }\n"
+        "        const uint32_t iova=ok?native_ufs_dpu_map(unsigned(pick),directPages,count):0;\n"
+        "        if(!iova){memory->complete();native_legacy_direct[2]=native_legacy_direct[2]+1;return -1;}\n"
+        "        surface->retain();memory->retain();\n"
+        "        const uint64_t firstPa=count?directPages[0]:0;\n"
+        "        const uint64_t midPa=count?directPages[count/2]:0;\n"
+        "        const uint64_t lastPa=count?directPages[count-1]:0;\n"
+        "        slot={surface,memory,iova,directClock,firstPa,midPa,lastPa};\n",
+        "        int hitIdx=-1;\n"
+        "        for(unsigned k=0;k<kDirectSlots;++k)if(directSlots[k].surface==surface && directSlots[k].memory==memory){hitIdx=int(k);break;}\n"
+        "        IOMemoryDescriptor *compMem=nullptr;\n"
+        "        uint32_t ubwcTotal=0,ubwcOff=0,ubwcPitch=0,ubwcFpitch=0;\n"
+        "        bool hasUbwc=false;\n"
+        "        if(hitIdx>=0 && dpuUbwc && directSlots[hitIdx].anchorPhysical) {\n"
+        "            hasUbwc=enumaUbwcRetain(directSlots[hitIdx].anchorPhysical,&compMem,&ubwcTotal,&ubwcOff,&ubwcPitch,&ubwcFpitch);\n"
+        "            if(directSlots[hitIdx].ubwcActive==hasUbwc && directSlots[hitIdx].compMemory==compMem) {\n"
+        "                if(compMem){compMem->complete();compMem->release();}\n"
+        "                directSlots[hitIdx].used=directClock;return hitIdx;\n"
+        "            }\n"
+        "            if(hitIdx!=shownSlot && hitIdx!=pendingSlot && hitIdx!=stagedSlot && !snapshotPin.isPinnedSlot(hitIdx)) {\n"
+        "                pick=hitIdx;\n"
+        "            } else {\n"
+        "                if(compMem){compMem->complete();compMem->release();}\n"
+        "                directSlots[hitIdx].used=directClock;return hitIdx;\n"
+        "            }\n"
+        "        } else if(hitIdx>=0) {\n"
+        "            directSlots[hitIdx].used=directClock;return hitIdx;\n"
+        "        }\n"
+        "        if(pick<0) {\n"
+        "            for(unsigned k=0;k<kDirectSlots;++k) {\n"
+        "                if(int(k)==shownSlot || int(k)==pendingSlot || int(k)==stagedSlot || snapshotPin.isPinnedSlot(int(k)))continue;\n"
+        "                if(pick<0 || !directSlots[k].surface || (directSlots[pick].surface && directSlots[k].used<directSlots[pick].used))pick=int(k);\n"
+        "            }\n"
+        "        }\n"
+        "        if(pick<0){if(compMem){compMem->complete();compMem->release();}return -1;}\n"
+        "        DirectSlot &slot=directSlots[pick];\n"
+        "        if(slot.surface) {\n"
+        "            if(slot.compMemory){slot.compMemory->complete();OSSafeReleaseNULL(slot.compMemory);}\n"
+        "            slot.memory->complete();OSSafeReleaseNULL(slot.memory);OSSafeReleaseNULL(slot.surface);\n"
+        "            native_legacy_direct[6]=native_legacy_direct[6]+1;\n"
+        "        }\n"
+        "        if(memory->getLength()>8192ull*4096 || memory->prepare()!=kIOReturnSuccess){if(compMem){compMem->complete();compMem->release();}native_legacy_direct[2]=native_legacy_direct[2]+1;return -1;}\n"
+        "        IOByteCount aLen=0;\n"
+        "        const uint64_t anchorPa=memory->getPhysicalSegment(0,&aLen,kIOMemoryMapperNone);\n"
+        "        if(hitIdx<0 && dpuUbwc && anchorPa) {\n"
+        "            hasUbwc=enumaUbwcRetain(anchorPa,&compMem,&ubwcTotal,&ubwcOff,&ubwcPitch,&ubwcFpitch);\n"
+        "        }\n"
+        "        IOMemoryDescriptor *mapMem=compMem?compMem:memory;\n"
+        "        if(mapMem->getLength()>8192ull*4096 || (hasUbwc && mapMem->getLength()<ubwcTotal)) {\n"
+        "            if(compMem){compMem->complete();compMem->release();compMem=nullptr;}\n"
+        "            hasUbwc=false;ubwcTotal=ubwcOff=ubwcPitch=ubwcFpitch=0;mapMem=memory;\n"
+        "        }\n"
+        "        unsigned count=0;bool ok=true;\n"
+        "        for(IOByteCount offset=0;offset<mapMem->getLength() && ok;) {\n"
+        "            IOByteCount length=0;\n"
+        "            const addr64_t pa=mapMem->getPhysicalSegment(offset,&length,kIOMemoryMapperNone);\n"
+        "            if(!pa || (pa&0xfff) || !length){ok=false;break;}\n"
+        "            for(IOByteCount at=0;at<length && offset+at<mapMem->getLength();at+=4096)directPages[count++]=pa+at;\n"
+        "            offset+=length;\n"
+        "        }\n"
+        "        const uint32_t iova=ok?native_ufs_dpu_map(unsigned(pick),directPages,count):0;\n"
+        "        if(!iova){if(compMem){compMem->complete();compMem->release();}memory->complete();native_legacy_direct[2]=native_legacy_direct[2]+1;return -1;}\n"
+        "        surface->retain();memory->retain();\n"
+        "        const uint64_t firstPa=count?directPages[0]:0;\n"
+        "        const uint64_t midPa=count?directPages[count/2]:0;\n"
+        "        const uint64_t lastPa=count?directPages[count-1]:0;\n"
+        "        slot={surface,memory,compMem,iova,directClock,firstPa,midPa,lastPa,anchorPa,hasUbwc,ubwcOff,ubwcPitch,ubwcFpitch,ubwcTotal};\n"
+        "        __atomic_store_n(&gEnumaScanoutSlotPa[pick],anchorPa,__ATOMIC_RELEASE);\n",
+    )
+    native_disp = one(
+        native_disp,
+        "        flip(directSlots[slot].iova,stride);directBoot=false;\n",
+        "        flip(directSlots[slot].iova,stride,&directSlots[slot]);directBoot=false;\n",
+    )
+    native_disp = one(
+        native_disp,
+        "                flip(directSlots[slot].iova,uint32_t(sourceStride));directBoot=false;\n",
+        "                flip(directSlots[slot].iova,uint32_t(sourceStride),&directSlots[slot]);directBoot=false;\n",
+    )
+    native_disp = one(
+        native_disp,
+        "        flip(kBootIova,kBootStride);directBoot=true;shownSlot=-1;\n",
+        "        flip(kBootIova,kBootStride,nullptr);directBoot=true;shownSlot=-1;\n",
+    )
+    native_disp = one(
+        native_disp,
+        "            sampleSurfaceDigest(directSlots[stagedSlot].memory,stagedStride,width,height,\n"
+        "                                &stagedContentHash,&stagedObs5FrameId,&obs5Valid,&readErr);\n",
+        "            if(!directSlots[stagedSlot].ubwcActive)\n"
+        "                sampleSurfaceDigest(directSlots[stagedSlot].memory,stagedStride,width,height,\n"
+        "                                    &stagedContentHash,&stagedObs5FrameId,&obs5Valid,&readErr);\n",
+    )
+    native_disp = one(
+        native_disp,
+        "                    sampleSurfaceDigest(directSlots[slot].memory, sourceStride, width, height,\n"
+        "                                        &pendingContentHash, &pendingObs5FrameId, &obs5Valid, &readErr);\n",
+        "                    if(!directSlots[slot].ubwcActive)\n"
+        "                        sampleSurfaceDigest(directSlots[slot].memory, sourceStride, width, height,\n"
+        "                                            &pendingContentHash, &pendingObs5FrameId, &obs5Valid, &readErr);\n",
     )
     native_disp = one(
         native_disp,
