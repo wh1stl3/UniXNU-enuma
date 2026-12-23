@@ -526,19 +526,27 @@ IOReturn EnumaBacklight::setProperties(OSObject *properties)
     if (milliseconds > 5000ULL)
         milliseconds = 5000ULL;
 
-    if (OSNumber *nits = OSDynamicCast(OSNumber, src->getObject("brightness-nits"))) {
-        const uint32_t goal = levelForNits(static_cast<int32_t>(nits->unsigned32BitValue()));
-        recordWakeDiag(goal, 0u);
-        __atomic_store_n(&enuma_bl_diag[5], goal, __ATOMIC_RELAXED);
-        __atomic_store_n(&enuma_bl_diag[6], 0u, __ATOMIC_RELAXED);
-        scheduleLevel(goal, 0u);
-        publishDisplayParameters(goal);
-        return kIOReturnSuccess;
-    }
-
     OSObject *brtObj = src->getObject("brightness");
     if (!brtObj)
         brtObj = src->getObject("linear-brightness");
+
+    if (!brtObj) {
+        if (OSNumber *nits = OSDynamicCast(OSNumber, src->getObject("brightness-nits"))) {
+            const int32_t rawNits = static_cast<int32_t>(nits->unsigned32BitValue());
+            if (rawNits <= 0) {
+                // 21H461 CoreBrightness emits a dummy brightness-nits=0 sidecar write ~3 ms after
+                // remembered brightness; ignoring it prevents a spurious panel_off=1 standby entry.
+                return kIOReturnSuccess;
+            }
+            const uint32_t goal = levelForNits(rawNits);
+            recordWakeDiag(goal, 0u);
+            __atomic_store_n(&enuma_bl_diag[5], goal, __ATOMIC_RELAXED);
+            __atomic_store_n(&enuma_bl_diag[6], 0u, __ATOMIC_RELAXED);
+            scheduleLevel(goal, 0u);
+            publishDisplayParameters(goal);
+            return kIOReturnSuccess;
+        }
+    }
 
     int32_t requested = 0;
     bool valid = false;

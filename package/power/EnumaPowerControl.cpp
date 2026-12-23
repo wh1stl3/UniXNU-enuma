@@ -21,6 +21,9 @@ extern "C" {
 extern int (*PE_halt_restart)(unsigned int type);
 extern void enuma_panic_fastboot_reboot(void) __attribute__((weak_import));
 extern int armcpu_psci_idle_control(int set, int value) __attribute__((weak_import));
+extern volatile uint32_t enuma_usb_diag[6] __attribute__((weak_import));
+extern volatile uint32_t enuma_usb_cdc_hb __attribute__((weak_import));
+extern volatile uint32_t native_legacy_swapstat[16] __attribute__((weak_import));
 
 struct armcpu_sleep_board {
     void (*prepare)(void);
@@ -47,7 +50,19 @@ constexpr uint64_t kSpmiCnfgBase   = 0x0C40A000ULL;
 constexpr uint64_t kPdcBase        = 0x0B220000ULL;
 constexpr uint64_t kImemBase       = 0x146BF000ULL;
 constexpr uint32_t kImemReasonOff  = 0x65Cu;
+constexpr uint32_t kImemFastboot   = 0x77665500u;
 constexpr uint64_t kMpmPsHoldBase  = 0x0C264000ULL;
+constexpr uint64_t kApcsWdtBase    = 0x17C10000ULL; // qcom,wdt@17c10000 (qcom,apss-wdt-sm8250)
+constexpr uint32_t kWdtRstOff      = 0x04u;
+constexpr uint32_t kWdtEnOff       = 0x08u;
+constexpr uint32_t kWdtStsOff      = 0x0Cu;
+constexpr uint32_t kWdtBarkOff     = 0x10u;
+constexpr uint32_t kWdtBiteOff     = 0x14u;
+constexpr uint32_t kWdtSleepClkHz  = 32768u;
+constexpr uint32_t kWdtBarkSec     = 20u;
+constexpr uint32_t kWdtBiteSec     = 25u;
+constexpr uint32_t kWdtPetMs       = 2000u;
+constexpr uint32_t kWdtUsbStallMax = 6u; // 6 * 2s = 12s stall -> withhold pet -> bite at +25s
 
 constexpr uint32_t kSpmiFeaturesOff = 0x0004u;
 constexpr uint32_t kSpmiApidMapOff  = 0x0900u;
@@ -69,6 +84,8 @@ constexpr uint8_t  kPonEnSet        = 0x15u;
 constexpr uint8_t  kPonPsHoldCtl    = 0x5Au;
 constexpr uint8_t  kPonPsHoldCtl2   = 0x5Bu;
 constexpr uint8_t  kPonSoftRbSpare  = 0x8Fu;
+constexpr uint8_t  kPonReasonMask   = 0xFEu;
+constexpr uint8_t  kPonFastbootVal  = 0x04u; // (2 << 1)
 constexpr uint8_t  kPonPowerBit     = 0x01u;
 constexpr uint8_t  kPonResetEn      = 0x80u;
 constexpr uint8_t  kPonTypeShutdown = 0x04u;
@@ -117,6 +134,7 @@ struct PowerCtx {
     MmioMap imem;
     MmioMap pshold;
     MmioMap pdc;
+    MmioMap wdt;
     uint32_t obs_off = 0u;
     uint32_t pon_apid = 0xFFFFu;
     uint32_t pdc_ver = 0u;
@@ -124,6 +142,8 @@ struct PowerCtx {
     bool psci_off_ok = false;
     bool psci_rst_ok = false;
     volatile int panicking = 0;
+    volatile uint32_t wdog_armed = 0u;
+    volatile uint32_t wdog_disarmed = 0u;
 };
 
 PowerCtx g_pwr;
@@ -168,13 +188,46 @@ bool pon_update8(uint8_t reg, uint8_t mask, uint8_t val) {
     return pon_write8(reg, static_cast<uint8_t>((cur & ~mask) | (val & mask)));
 }
 
-void prepare_pon_pshold(uint8_t reset_type) {
-    if (!g_pwr.spmi_ok) return;
-    // Clear bootloader reboot reason in PM8150 SOFT_RB_SPARE & IMEM so next boot is normal.
-    (void)pon_update8(kPonSoftRbSpare, 0xFEu, 0x00u);
+void wdog_program_and_enable() {
+    g_pwr.wdt.wr32(kWdtEnOff, 0u);
+    g_pwr.wdt.wr32(kWdtRstOff, 1u);
+    g_pwr.wdt.wr32(kWdtBarkOff, kWdtBarkSec * kWdtSleepClkHz);
+    g_pwr.wdt.wr32(kWdtBiteOff, kWdtBiteSec * kWdtSleepClkHz);
+    g_pwr.wdt.wr32(kWdtEnOff, 1u);
+    g_pwr.wdt.wr32(kWdtRstOff, 1u);
+}
+
+void wdog_disable_hw() {
+    __atomic_store_n(&g_pwr.wdog_disarmed, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_pwr.wdog_armed, 0u, __ATOMIC_RELEASE);
+    if (g_pwr.wdt.base) {
+        g_pwr.wdt.wr32(kWdtEnOff, 0u);
+    }
+}
+
+void arm_fastboot_reason() {
+    if (g_pwr.spmi_ok) {
+        (void)pon_update8(kPonSoftRbSpare, kPonReasonMask, kPonFastbootVal);
+    }
+    if (g_pwr.imem.base) {
+        g_pwr.imem.wr32(kImemReasonOff, kImemFastboot);
+    }
+}
+
+void clear_fastboot_reason() {
+    if (g_pwr.spmi_ok) {
+        (void)pon_update8(kPonSoftRbSpare, kPonReasonMask, 0x00u);
+    }
     if (g_pwr.imem.base) {
         g_pwr.imem.wr32(kImemReasonOff, 0u);
     }
+}
+
+void prepare_pon_pshold(uint8_t reset_type) {
+    wdog_disable_hw();
+    // Clear bootloader reboot reason in PM8150 SOFT_RB_SPARE & IMEM unconditionally so next boot is normal.
+    clear_fastboot_reason();
+    if (!g_pwr.spmi_ok) return;
     uint8_t en = 0u;
     if (pon_read8(kPonPsHoldCtl2, &en)) {
         if (en & kPonResetEn) {
@@ -197,6 +250,10 @@ void drop_pshold() {
 }
 
 void sleep_prepare() {
+    if (__atomic_load_n(&g_pwr.wdog_armed, __ATOMIC_ACQUIRE) && g_pwr.wdt.base) {
+        g_pwr.wdt.wr32(kWdtRstOff, 1u);
+        g_pwr.wdt.wr32(kWdtEnOff, 0u);
+    }
     if (!g_pwr.spmi_ok) return;
     (void)pon_write8(kPonLatchedClr, kPonPowerBit);
     (void)pon_write8(kPonEnSet, kPonPowerBit);
@@ -231,6 +288,11 @@ int sleep_should_wake(uint32_t intid) {
 }
 
 void sleep_restore() {
+    if (__atomic_load_n(&g_pwr.wdog_armed, __ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&g_pwr.wdog_disarmed, __ATOMIC_ACQUIRE) &&
+        g_pwr.wdt.base) {
+        wdog_program_and_enable();
+    }
     if (g_pwr.chnl.base) {
         g_pwr.chnl.wr32(kSpmiPicIrqClr, kPonPowerBit);
     }
@@ -333,6 +395,116 @@ void find_pon_apid() {
 
 } // namespace
 
+extern "C" void enuma_wdog_disarm_for_reboot(void) {
+    wdog_disable_hw();
+    clear_fastboot_reason();
+}
+
+static void hw_wdog_worker(void *, wait_result_t) {
+    uint32_t wdog_en = 1u;
+    PE_parse_boot_argn("enuma-hw-wdog", &wdog_en, sizeof(wdog_en));
+    if (wdog_en == 0u) {
+        printf("enuma wdog: disabled by boot-arg\n");
+        return;
+    }
+
+    uint32_t usb_cdc_mode = 0u;
+    PE_parse_boot_argn("enuma-usb-cdc", &usb_cdc_mode, sizeof(usb_cdc_mode));
+    // Wait until EnumaUsbCdc has run init_panic_spmi_premap() and cleared stale PON/IMEM reasons.
+    if (usb_cdc_mode >= 1u && &enuma_usb_diag != nullptr) {
+        for (unsigned i = 0u; i < 40u && __atomic_load_n(&enuma_usb_diag[0], __ATOMIC_ACQUIRE) < 1u; ++i) {
+            IOSleep(250u);
+        }
+    }
+
+    if (!g_pwr.wdt.init(kApcsWdtBase, 0x1000u)) {
+        printf("enuma wdog: mmio map 0x%llx failed\n", static_cast<unsigned long long>(kApcsWdtBase));
+        return;
+    }
+
+    // Stop, reset, program bark/bite thresholds (32.768 kHz sleep_clk), pre-arm fastboot reason, enable.
+    if (__atomic_load_n(&g_pwr.wdog_disarmed, __ATOMIC_ACQUIRE)) {
+        return;
+    }
+    g_pwr.wdt.wr32(kWdtEnOff, 0u);
+    g_pwr.wdt.wr32(kWdtRstOff, 1u);
+    g_pwr.wdt.wr32(kWdtBarkOff, kWdtBarkSec * kWdtSleepClkHz);
+    g_pwr.wdt.wr32(kWdtBiteOff, kWdtBiteSec * kWdtSleepClkHz);
+    if (__atomic_load_n(&g_pwr.wdog_disarmed, __ATOMIC_ACQUIRE)) {
+        return;
+    }
+    arm_fastboot_reason();
+    __atomic_store_n(&g_pwr.wdog_armed, 1u, __ATOMIC_RELEASE);
+    g_pwr.wdt.wr32(kWdtEnOff, 1u);
+    g_pwr.wdt.wr32(kWdtRstOff, 1u);
+    if (__atomic_load_n(&g_pwr.wdog_disarmed, __ATOMIC_ACQUIRE)) {
+        wdog_disable_hw();
+        clear_fastboot_reason();
+        return;
+    }
+    const uint32_t sts = g_pwr.wdt.rd32(kWdtStsOff);
+    printf("enuma wdog: armed bark=%us bite=%us pon_fb=%u sts=0x%x\n",
+           kWdtBarkSec, kWdtBiteSec, g_pwr.spmi_ok ? 1u : 0u, sts);
+
+    uint32_t prev_hb = (&enuma_usb_cdc_hb != nullptr)
+        ? __atomic_load_n(&enuma_usb_cdc_hb, __ATOMIC_RELAXED) : 0u;
+    uint32_t stall_ticks = 0u;
+    uint32_t alive_ticks = 0u;
+    bool stall_logged = false;
+    bool boot_to_logged = false;
+
+    for (;;) {
+        IOSleep(kWdtPetMs);
+        if (!__atomic_load_n(&g_pwr.wdog_armed, __ATOMIC_ACQUIRE) ||
+            __atomic_load_n(&g_pwr.wdog_disarmed, __ATOMIC_ACQUIRE)) {
+            return;
+        }
+        if (__atomic_load_n(&g_pwr.panicking, __ATOMIC_ACQUIRE)) {
+            continue;
+        }
+        ++alive_ticks;
+        // Guard against partial-core hangs (e.g. cpu4..6 wedged while cpu0 keeps running usb_cdc_worker):
+        // if display still has < 4 flips after 260s (~130 * 2s), withhold pet so WDT bites to fastboot.
+        if (&native_legacy_swapstat != nullptr && alive_ticks >= 130u &&
+            __atomic_load_n(&native_legacy_swapstat[9], __ATOMIC_RELAXED) < 4u) {
+            if (!boot_to_logged) {
+                boot_to_logged = true;
+                printf("enuma wdog: boot flips<4 after %us, withholding pet for fastboot reset\n",
+                       alive_ticks * (kWdtPetMs / 1000u));
+            }
+            continue;
+        }
+        bool usb_stalled = false;
+        if (usb_cdc_mode >= 1u && &enuma_usb_diag != nullptr && &enuma_usb_cdc_hb != nullptr) {
+            const uint32_t usb_st = __atomic_load_n(&enuma_usb_diag[0], __ATOMIC_ACQUIRE);
+            if (usb_st >= 3u && usb_st <= 5u) {
+                const uint32_t hb = __atomic_load_n(&enuma_usb_cdc_hb, __ATOMIC_RELAXED);
+                if (hb == prev_hb) {
+                    if (stall_ticks < kWdtUsbStallMax) {
+                        ++stall_ticks;
+                    }
+                    if (stall_ticks >= kWdtUsbStallMax) {
+                        usb_stalled = true;
+                    }
+                } else {
+                    prev_hb = hb;
+                    stall_ticks = 0u;
+                    stall_logged = false;
+                }
+            }
+        }
+        if (usb_stalled) {
+            if (!stall_logged) {
+                stall_logged = true;
+                printf("enuma wdog: usb_cdc stalled >=%us, withholding pet for fastboot reset\n",
+                       kWdtUsbStallMax * (kWdtPetMs / 1000u));
+            }
+            continue;
+        }
+        g_pwr.wdt.wr32(kWdtRstOff, 1u);
+    }
+}
+
 static void pwrctl_init_worker(void *, wait_result_t) {
     // Wait for early IOKit, ArmCpu, and USB CDC-ACM to finish initializing before touching SPMI/PDC.
     IOSleep(4000u);
@@ -366,12 +538,17 @@ static void pwrctl_init_worker(void *, wait_result_t) {
            enuma_pwrctl_diag[0], enuma_pwrctl_diag[1], enuma_pwrctl_diag[2],
            enuma_pwrctl_diag[3], enuma_pwrctl_diag[4], enuma_pwrctl_diag[5]);
 
-    // Promote armcpu-psci-idle 1 -> 2 after lockscreen is reached (flips >= 4, past Apple logo) so early boot
-    // avoids PSCI power-down latency while bright-screen steady state gets adaptive core power-collapse.
+    thread_t wdog_thread = THREAD_NULL;
+    if (kernel_thread_start(hw_wdog_worker, nullptr, &wdog_thread) == KERN_SUCCESS && wdog_thread) {
+        thread_deallocate(wdog_thread);
+    }
+
+    // Promote armcpu-psci-idle 1 -> 2 only after lockscreen is truly reached (flips >= 48 on 21H461)
+    // so boot avoids PSCI core power-collapse wakeups during the SpringBoard/lsd startup burst.
     uint32_t psci_auto = 1u;
     PE_parse_boot_argn("enuma-psci-auto", &psci_auto, sizeof(psci_auto));
     if (psci_auto != 0u && &armcpu_psci_idle_control != nullptr && &enuma_wait_lockscreen_flips != nullptr) {
-        enuma_wait_lockscreen_flips(4u, 300000u);
+        enuma_wait_lockscreen_flips(48u, 300000u);
         if (armcpu_psci_idle_control(0, 0) == 1) {
             int prc = armcpu_psci_idle_control(1, 2);
             printf("enuma pwrctl: promoted armcpu-psci-idle 1 -> 2 post-lockscreen (rc=%d)\n", prc);

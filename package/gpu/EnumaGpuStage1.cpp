@@ -935,6 +935,7 @@ void gpu_stage1_thread(void *, wait_result_t) {
         const bool fixed_perf = PE_parse_boot_argn("enuma-gpu-perf", &boot_perf, sizeof(boot_perf)) &&
                                 boot_perf >= 1u && boot_perf <= 7u;
         const unsigned init_perf = fixed_perf ? boot_perf : 4u;
+        A650GmuDdrVote = 1u;
         A650GmuGxResult gx_res;
         memset(&gx_res, 0, sizeof(gx_res));
         const A650GmuStatus gx_rc = A650GmuPowerGx(&gmu_dev, init_perf, &gx_res);

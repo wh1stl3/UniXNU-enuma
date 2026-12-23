@@ -17,12 +17,19 @@ static const char policy_head[] =
 static const char policy_watchdogd[] = "<key>com.apple.watchdogd</key><true/>";
 static const char policy_tail[] = "</dict></plist>\n";
 static const char lite_jobs[] =
-    "com.apple.identityservicesd,com.apple.CommCenter,com.apple.bluetoothd,"
+    "com.apple.identityservicesd,com.apple.CommCenter,"
     "com.apple.photoanalysisd,com.apple.mediaanalysisd,com.apple.mediastream.mstreamd,com.apple.icloud.searchpartyd,"
     "com.apple.findmy.findmybeaconingd,com.apple.familycircled,com.apple.softwareupdateservicesd,"
     "com.apple.ndoagent,com.apple.biomesyncd,com.apple.email.maild,com.apple.adid,com.apple.eyereliefd,"
     "com.apple.fairplayd.A2,com.apple.mobile.obliteration,"
-    "com.apple.WatchFacesWallpaperSupport.KaleidoscopePoster,com.apple.NanoUniverse.AegirProxyApp.AegirPoster";
+    "com.apple.WatchFacesWallpaperSupport.KaleidoscopePoster,com.apple.NanoUniverse.AegirProxyApp.AegirPoster,"
+    "com.apple.coreduetd,com.apple.PerfPowerServices,com.apple.PerfPowerServicesExtended,com.apple.perfpowermetricd,"
+    "com.apple.siriinferenced,com.apple.siriknowledged,com.apple.siriactionsd,com.apple.duetexpertd,"
+    "com.apple.modelcatalogd,com.apple.passd,com.apple.financed,com.apple.backupd,com.apple.mobile.backupd,"
+    "com.apple.airplayd,com.apple.voicemail.vmd,com.apple.nearbyd,com.apple.mobileassetd,com.apple.lskdd,"
+    "com.apple.coresymbolicationd,com.apple.momentsd,com.apple.adprivacyd,com.apple.metrickitd,"
+    "com.apple.symptomsd-diag,com.apple.ASPCarryLog,com.apple.WorkflowKit.BackgroundShortcutRunner,"
+    "com.apple.ReportMemoryException";
 static const char lite2_jobs[] = "com.apple.iconservices.iconservicesagent";
 static char policy[4096];
 
@@ -53,10 +60,11 @@ int
 sheng_boot_watchdog_policy(void *process, uint64_t scratch)
 {
     proc_t p = process;
-    int watchdog = 0, lite = 0, error, fd = -1;
+    int watchdog = 0, lite = 0, bt_en = 0, error, fd = -1;
     int32_t result = 0;
     PE_parse_boot_argn("sheng-disable-watchdogd", &watchdog, sizeof(watchdog));
     PE_parse_boot_argn("sheng-lite", &lite, sizeof(lite));
+    PE_parse_boot_argn("enuma-bt", &bt_en, sizeof(bt_en));
     if (watchdog != 1 && lite < 1) {
         return 0;
     }
@@ -66,6 +74,9 @@ sheng_boot_watchdog_policy(void *process, uint64_t scratch)
         strlcat(policy, policy_watchdogd, sizeof(policy));
     }
     if (lite >= 1) {
+        if (bt_en < 1) {
+            strlcat(policy, "<key>com.apple.bluetoothd</key><true/>", sizeof(policy));
+        }
         for (const char *job = lite_jobs; *job;) {
             if ((error = append_job(&job))) {
                 return error;

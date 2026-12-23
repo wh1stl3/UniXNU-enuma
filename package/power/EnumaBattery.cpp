@@ -1437,6 +1437,7 @@ bool EnumaBattery::spmiReadByteLocked(int apid, uint8_t reg, uint8_t *out)
     uint32_t base = static_cast<uint32_t>(apid) * SPMI_OBSRVR_STRIDE;
     uint32_t cmd = (SPMI_OP_EXT_READL << 27) | (static_cast<uint32_t>(reg) << 4);
     bat_mmio_wr(obsrvr, base + 0x00u, cmd);
+    IODelay(5);
     for (unsigned i = 0; i < 200u; ++i) {
         uint32_t st = bat_mmio_rd(obsrvr, base + 0x08u);
         if (st & 1u) {
@@ -2363,6 +2364,8 @@ void EnumaBattery::timerFired(OSObject *owner, IOTimerEventSource *sender)
         sender->setTimeoutMS(ENUMA_BAT_POLL_MS);
 }
 
+extern "C" void enuma_torch_service_start(IOService *provider) __attribute__((weak_import));
+
 bool EnumaBattery::start(IOService *provider)
 {
     if (!IOPMPowerSource::start(provider))
@@ -2393,6 +2396,8 @@ bool EnumaBattery::start(IOService *provider)
     (void)initChargePumps();
     if (uOk)
         syncRtcFromPmic();
+    if (&enuma_torch_service_start)
+        enuma_torch_service_start(this);
 
     pollBattery();
 

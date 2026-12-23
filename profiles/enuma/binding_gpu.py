@@ -170,7 +170,7 @@ def build_gpu(output, record, diag_level=2):
             src_path.write_text(mem_src)
         elif name == "NativeAdrenoVm.cpp":
             vm_src = src_path.read_text()
-            # Skip per-submit reassertWriteCombined walk when hardware IO-coherence (coh=0xf) is verified.
+            # Temporarily restored in v101 to bisect v100 stall vs torch535/1536.
             vm_src = one(
                 vm_src,
                 "IOReturn NativeAdrenoVm::reassertWriteCombined(uint32_t *reset) const\n"
@@ -311,15 +311,14 @@ def build_gpu(output, record, diag_level=2):
                 '}\n'
                 '#endif\n',
             )
-            # Gate hot-path native_adreno_metal_diag & mach_absolute_time() in runCore & run.
+            # Keep native_adreno_metal_diag.inflight & .calls active even at ENUMA_DIAG_LEVEL==0
+            # so GPU inflight boost, EnumaCpuFreq frame_floor, and PSCI render guard work in --perf.
             pub_src = one(
                 pub_src,
                 '    native_adreno_metal_diag.inflight=method+1;\n'
                 '    native_adreno_metal_diag.inflight_since_calls=native_adreno_metal_diag.calls;\n',
-                '#if ENUMA_DIAG_LEVEL >= 1\n'
                 '    native_adreno_metal_diag.inflight=method+1;\n'
-                '    native_adreno_metal_diag.inflight_since_calls=native_adreno_metal_diag.calls;\n'
-                '#endif\n',
+                '    native_adreno_metal_diag.inflight_since_calls=native_adreno_metal_diag.calls;\n',
             )
             pub_src = one(
                 pub_src,
@@ -534,9 +533,9 @@ def build_gpu(output, record, diag_level=2):
                 '            }\n'
                 '#endif\n'
                 '    }\n'
-                '#if ENUMA_DIAG_LEVEL >= 1\n'
                 '    native_adreno_metal_diag.inflight=0;\n'
                 '    native_adreno_metal_diag.calls=native_adreno_metal_diag.calls+1;\n'
+                '#if ENUMA_DIAG_LEVEL >= 1\n'
                 '    native_adreno_metal_diag.last_selector=method;\n'
                 '    native_adreno_metal_diag.last_status=uint32_t(status);\n'
                 '#endif\n'

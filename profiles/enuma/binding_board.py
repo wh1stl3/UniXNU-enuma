@@ -46,7 +46,44 @@ def compile_cxx_relaxed(record, src, obj, incdirs, call):
     call(obj.stem, cmd, record["directory"])
 
 
-def build_board(output, record):
+def compile_bsd_c(record, headers, src, obj, incdirs, call):
+    args = iter(record["arguments"])
+    cmd = []
+    for arg in args:
+        if arg == record["file"]:
+            cmd.append(src)
+        elif arg == "-o":
+            next(args)
+            cmd.extend((arg, obj))
+        elif arg in ("-MF", "-MQ", "-MT", "-MJ"):
+            next(args)
+        elif arg == "-xc++":
+            cmd.append("-xc")
+        elif arg.startswith(("-std=c++", "-fno-rtti", "-fno-exceptions", "-stdlib=", "-fapple-kext")):
+            continue
+        elif arg == "-Xclang":
+            nxt = next(args)
+            if not nxt.startswith("-W"):
+                cmd.extend((arg, nxt))
+        elif arg in ("-MD", "-MMD", "-MP") or arg.startswith("-W"):
+            continue
+        else:
+            cmd.append(arg)
+    cmd.extend((
+        "-std=gnu11", "-w",
+        "-DBSD_KERNEL_PRIVATE", "-DPRIVATE", "-DSK_ENABLE_NEON=0",
+        "-include", headers / "source/libkern/libkern/section_keywords.h",
+        "-I", headers / "source/bsd",
+        "-I", headers / "build/ios-obj/EXPORT_HDRS/bsd",
+        "-I", headers / "source/osfmk",
+        "-I", headers / "source/libkern",
+    ))
+    for inc in incdirs:
+        cmd.extend(("-I", inc))
+    call(obj.stem, cmd, record["directory"])
+
+
+def build_board(output, record, headers):
     hid = runpy.run_path(str(DEVICE / "scripts/build-enuma-r23-hid-standin.py"))
     out = output / "board"
     out.mkdir()
@@ -54,6 +91,7 @@ def build_board(output, record):
     usb_dir = DEVICE / "package/usb"
     disp_dir = DEVICE / "package/display"
     wifi_dir = DEVICE / "package/wifi"
+    bt_dir = DEVICE / "package/bluetooth"
     audio_dir = DEVICE / "package/audio"
     baseband_dir = DEVICE / "package/baseband"
     camera_dir = DEVICE / "package/camera"
@@ -73,6 +111,8 @@ def build_board(output, record):
     shutil.copyfile(wifi_dir / "WifiScan.h", out / "WifiScan.h")
     shutil.copyfile(wifi_dir / "WifiScanPolicy.h", out / "WifiScanPolicy.h")
     shutil.copyfile(wifi_dir / "WifiScanResult.h", out / "WifiScanResult.h")
+    shutil.copyfile(bt_dir / "EnumaBtBoard.h", out / "EnumaBtBoard.h")
+    shutil.copyfile(bt_dir / "EnumaBtTransport.h", out / "EnumaBtTransport.h")
     ath11k_inc = DEVICE.parent / ".bk-cache/ath11k-work/include"
     ath11k_lib = DEVICE.parent / ".bk-cache/ath11k-out/libEnumaAth11kWifi.a"
     require(ath11k_inc.is_dir(), f"missing ath11k headers: {ath11k_inc}")
@@ -102,6 +142,8 @@ def build_board(output, record):
     hid["compile_cxx"](record, usb_dir / "EnumaUsbCdc.cpp", out / "EnumaUsbCdc.o", out, call)
     hid["compile_cxx"](record, disp_dir / "EnumaDpuSmmu.cpp", out / "EnumaDpuSmmu.o", out, call)
     hid["compile_cxx"](record, wifi_dir / "EnumaWifiDriver.cpp", out / "EnumaWifiDriver.o", out, call)
+    hid["compile_cxx"](record, bt_dir / "EnumaBtDriver.cpp", out / "EnumaBtDriver.o", out, call)
+    compile_bsd_c(record, headers, bt_dir / "EnumaBtTransport.c", out / "EnumaBtTransport.o", (out,), call)
     hid["compile_cxx"](record, wifi_dir / "EnumaAth11kStack.cpp", out / "EnumaAth11kStack.o", out, call)
     ath_net_obj = out / "EnumaAth11kNet.o"
     hid["compile_cxx"](record, wifi_dir / "EnumaAth11kNet.cpp", ath_net_obj, out, call)
@@ -202,6 +244,28 @@ def build_board(output, record):
     )
     amss_obj = out / "qca6390_amss_blob.o"
     call("qca-amss", [record["arguments"][0], "--target=arm64-apple-ios17.0", "-c", amss_asm, "-o", amss_obj], output)
+    bt_fw_bin = DEVICE / ".cache/firmware/qca6390-bt/htbtfw20.tlv"
+    bt_nv_bin = DEVICE / ".cache/firmware/qca6390-bt/htnv20.bin"
+    require(bt_fw_bin.is_file(), f"missing QCA6390 BT FW: {bt_fw_bin}")
+    require(bt_nv_bin.is_file(), f"missing QCA6390 BT NV: {bt_nv_bin}")
+    bt_asm = out / "qca6390_bt_blob.S"
+    bt_asm.write_text(
+        ".section __DATA,__const\n"
+        ".globl _g_qca6390_bt_fw\n"
+        ".globl _g_qca6390_bt_fw_end\n"
+        ".globl _g_qca6390_bt_nv\n"
+        ".globl _g_qca6390_bt_nv_end\n"
+        ".p2align 4\n"
+        "_g_qca6390_bt_fw:\n"
+        f'.incbin "{bt_fw_bin}"\n'
+        "_g_qca6390_bt_fw_end:\n"
+        ".p2align 4\n"
+        "_g_qca6390_bt_nv:\n"
+        f'.incbin "{bt_nv_bin}"\n'
+        "_g_qca6390_bt_nv_end:\n"
+    )
+    bt_blob_obj = out / "qca6390_bt_blob.o"
+    call("qca-bt-fw", [record["arguments"][0], "--target=arm64-apple-ios17.0", "-c", bt_asm, "-o", bt_blob_obj], output)
     run("board-archive", ["llvm-ar", "rcsD", output / "libEnumaBoardDrivers.a",
                           out / "EnumaBacklight.o", out / "EnumaBattery.o", out / "EnumaTorch.o",
                           out / "EnumaRtc.o",
@@ -219,15 +283,16 @@ def build_board(output, record):
                           out / "Sm8250Camss.o", out / "EnumaCameraSensor.o",
                           out / "EnumaGeniI2c.o", out / "Sm8250Dwc3.o",
                           out / "EnumaFrameTrace.o", out / "EnumaAutotestCore.o",
-                          out / "Sm8250Pcie.o", out / "Qca6390Wifi.o", amss_obj], output, output)
+                          out / "Sm8250Pcie.o", out / "Qca6390Wifi.o", amss_obj,
+                          out / "EnumaBtDriver.o", out / "EnumaBtTransport.o", bt_blob_obj], output, output)
     return ()
 
 
 def main(argv=None):
     run_cli(
         "board",
-        lambda args, _headers, _tree, _record_path, record: build_board(
-            args.output, with_diag_level(record, args.diag_level)),
+        lambda args, headers, _tree, _record_path, record: build_board(
+            args.output, with_diag_level(record, args.diag_level), headers),
         require_prelink=False,
         description=__doc__,
         argv=argv,

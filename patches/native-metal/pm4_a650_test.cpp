@@ -2,6 +2,8 @@
 // Host unit & PM4 packet-stream invariant test for Adreno 650 (Gen6 BR-only) emitter.
 #include "pm4_a650/ib_writer.hpp"
 #include "pm4_a650/pm4_a740_cabi.h"
+#include "pm4_a650/descriptors_a740.h"
+#include "pm4_a650/ubwc_a740.h"
 #include "pm4_a650/a650_reg_guard.hpp"
 
 #include <cassert>
@@ -48,6 +50,12 @@ struct StreamAudit {
     uint32_t wait_for_me_count = 0;
     uint64_t first_m2m_dst_va = 0;
     uint64_t last_m2m_dst_va = 0;
+    uint32_t a6xx_gras_a2d_blt_cntl = 0;    // 0x8400
+    uint32_t a6xx_sp_a2d_output_info = 0;   // 0xacc0
+    uint32_t a6xx_tpl1_a2d_src_info = 0;    // 0xb4c0
+    uint32_t a6xx_tpl1_a2d_src_pitch = 0;   // 0xb4c4
+    uint32_t a6xx_tpl1_a2d_flag_base = 0;   // 0xb4ca
+    uint32_t forbidden_a7_a2d_regs = 0;     // 0xa9bf, 0xb2c0..0xb2d2
 };
 
 static StreamAudit audit_a650_pm4(const uint32_t *words, uint32_t count) {
@@ -68,6 +76,15 @@ static StreamAudit audit_a650_pm4(const uint32_t *words, uint32_t count) {
                     std::fprintf(stderr, "FAIL: forbidden A7XX-only reg 0x%04x = 0x%08x\n", r, v);
                     ++a.forbidden_a7_regs;
                 }
+                if (r == 0xa9bfu || (r >= 0xb2c0u && r <= 0xb2d2u)) {
+                    std::fprintf(stderr, "FAIL: forbidden A7XX A2D reg 0x%04x = 0x%08x\n", r, v);
+                    ++a.forbidden_a7_a2d_regs;
+                }
+                if (r == 0x8400u) ++a.a6xx_gras_a2d_blt_cntl;
+                if (r == 0xacc0u) ++a.a6xx_sp_a2d_output_info;
+                if (r == 0xb4c0u) ++a.a6xx_tpl1_a2d_src_info;
+                if (r == 0xb4c4u) ++a.a6xx_tpl1_a2d_src_pitch;
+                if (r == 0xb4cau) ++a.a6xx_tpl1_a2d_flag_base;
                 if (r == 0xab1au || r == 0xa9f2u) {
                     std::fprintf(stderr, "FAIL: forbidden UAV_BASE clobber reg 0x%04x = 0x%08x\n", r, v);
                     ++a.forbidden_uav_base_writes;
@@ -166,6 +183,10 @@ static StreamAudit audit_a650_pm4(const uint32_t *words, uint32_t count) {
                     if (is_a7xx_only_reg_offset(r)) {
                         std::fprintf(stderr, "FAIL: forbidden A7XX reg 0x%04x in CP_CONTEXT_REG_BUNCH\n", r);
                         ++a.forbidden_a7_regs;
+                    }
+                    if (r == 0xa9bfu || (r >= 0xb2c0u && r <= 0xb2d2u)) {
+                        std::fprintf(stderr, "FAIL: forbidden A7XX A2D reg 0x%04x in CRB\n", r);
+                        ++a.forbidden_a7_a2d_regs;
                     }
                     if (r == 0xab1au || r == 0xa9f2u) {
                         std::fprintf(stderr, "FAIL: forbidden UAV_BASE clobber reg 0x%04x in CRB\n", r);
@@ -789,7 +810,344 @@ int main() {
         assert(au.cache_flush_ts_count >= 1u);
     }
 
-    std::printf("[PASS] pm4_a650_test: words=%zu pkt4=%u pkt7=%u cache_flush_06=0 cache_flush_ts=%u ccu_color_ts=%u ccu_depth_ts=%u bit30=%u nobit30=%u 3d_tail_va=0x%llx P1(SDS+ST6+0xbb08)=OK P2(B2T_M2M)=OK P3(ContBindless5+NoUAVClobber)=OK P4(0x9100+0x9b06)=OK 0011(T2B+B2T+T2T+Overlap+Coalesce+DirtyUCHE)=OK\n",
+    // 12. Patch 0012: nm_a740_pack_buffer_descriptor on A650 must keep dwords[7..8,11..12] == 0
+    // (no A7XX ssbo_emulation metadata clobbering A6XX FLAG_LO/HI).
+    {
+        uint32_t dwords[16];
+        std::memset(dwords, 0xA5, sizeof(dwords));
+        const uint64_t va = 0x10023480ULL;
+        const uint64_t sz = 4096ULL;
+        assert(nm_a740_pack_buffer_descriptor(va, sz, dwords) == NM_EMIT_OK);
+        assert(dwords[0] != 0u);
+        assert(dwords[1] != 0u);
+        assert(dwords[2] != 0u);
+        assert(dwords[4] == static_cast<uint32_t>((va & ~0x3FULL) & 0xFFFFFFFFULL));
+        assert(dwords[5] == static_cast<uint32_t>(((va & ~0x3FULL) >> 32u) & 0x1FFFFULL));
+        assert(dwords[7] == 0u);
+        assert(dwords[8] == 0u);
+        assert(dwords[11] == 0u);
+        assert(dwords[12] == 0u);
+    }
+
+    // 13. Patch 0013 Rank 1: All 3 A2D CP_BLIT paths (B2T/T2B, T2T, Mipgen) on NM_LAYOUT_TILED_6_3
+    //     must emit exact A6XX A2D registers (0x8400, 0xacc0, 0xb4c0..0xb4c4, 0xb4ca) and ZERO
+    //     A7XX-only A2D registers (0xa9bf, 0xb2c0..0xb2d2)!
+    {
+        NmA740Tiled63Layout t63{};
+        assert(nm_a740_compute_tiled63_layout(64u, 64u, NM_FMT_BGRA8_UNORM, 1u, 1u, &t63) == NM_EMIT_OK);
+
+        // 13a: B2T and T2B with NM_LAYOUT_TILED_6_3
+        for (uint32_t op : {static_cast<uint32_t>(NM_CMD_BLIT_COPY_BUFFER_TO_TEXTURE),
+                            static_cast<uint32_t>(NM_CMD_BLIT_COPY_TEXTURE_TO_BUFFER)}) {
+            NmBufferTextureCopyPayload cp{};
+            cp.buf_va = 0x52000000ULL;
+            cp.tex_va = 0x53000000ULL;
+            cp.tex_size_bytes = t63.total_bo_bytes;
+            cp.buf_bytes_per_row = 256u;
+            cp.tex_bytes_per_row = t63.pixel_pitch;
+            cp.tex_width = 64u;
+            cp.tex_height = 64u;
+            cp.origin_x = 0u;
+            cp.origin_y = 0u;
+            cp.copy_width = 64u;
+            cp.copy_height = 64u;
+            cp.pixel_format = NM_FMT_BGRA8_UNORM;
+            cp.tex_layout = NM_LAYOUT_TILED_6_3;
+
+            NmCommandRecord rec{};
+            rec.opcode = op;
+            rec.payload_offset = 0u;
+            rec.payload_bytes = sizeof(cp);
+
+            const uint32_t hdr_sz = sizeof(NmCommandBatchHeader);
+            const uint32_t cmd_off = hdr_sz;
+            const uint32_t pay_off = cmd_off + sizeof(rec);
+            const uint32_t tot_sz = pay_off + sizeof(cp);
+            std::vector<uint8_t> blob(tot_sz, 0u);
+
+            NmCommandBatchHeader hdr{};
+            hdr.magic = NM_COMMAND_BATCH_MAGIC;
+            hdr.abi_major = NM_COMMAND_BATCH_ABI_MAJOR;
+            hdr.abi_minor = NM_COMMAND_BATCH_ABI_MINOR;
+            hdr.total_bytes = tot_sz;
+            hdr.header_bytes = hdr_sz;
+            hdr.backend_kind = NM_BACKEND_XNU_ADRENO;
+            hdr.address_space_generation = 1ULL;
+            hdr.batch_id = 30ULL + op;
+            hdr.command_count = 1u;
+            hdr.commands_offset = cmd_off;
+            hdr.commands_bytes = sizeof(rec);
+            hdr.resources_offset = pay_off;
+            hdr.relocs_offset = pay_off;
+            hdr.fences_offset = pay_off;
+            hdr.payload_offset = pay_off;
+            hdr.payload_bytes = sizeof(cp);
+            std::memcpy(blob.data(), &hdr, sizeof(hdr));
+            std::memcpy(blob.data() + cmd_off, &rec, sizeof(rec));
+            std::memcpy(blob.data() + pay_off, &cp, sizeof(cp));
+
+            NmPm4EmitConfig cfg{};
+            cfg.max_dwords_per_ib = 8192u;
+            cfg.max_bo_refs_per_ib = 64u;
+            cfg.max_relocs_per_ib = 64u;
+            cfg.max_segments = 4u;
+            cfg.chip_id = NM_ADRENO650_CHIP_ID;
+            cfg.lrz_scratch_va = 0x10000000ULL;
+
+            NmPm4SegmentedResult res{};
+            assert(nm_pm4_a740_emit_batch_inprocess(blob.data(), blob.size(), 1ULL, &cfg, &res) == NM_EMIT_OK);
+            const StreamAudit au = audit_a650_pm4(res.words, res.word_count);
+            assert(au.forbidden_a7_regs == 0u);
+            assert(au.forbidden_a7_a2d_regs == 0u);
+            assert(au.forbidden_pkt7 == 0u);
+            assert(au.forbidden_a7_events == 0u);
+            assert(au.a2d_blit_count == 1u);
+            assert(au.a6xx_gras_a2d_blt_cntl == 1u);
+            assert(au.a6xx_sp_a2d_output_info == 1u);
+            assert(au.a6xx_tpl1_a2d_src_info == 1u);
+            assert(au.a6xx_tpl1_a2d_src_pitch == 1u);
+            assert(au.a6xx_tpl1_a2d_flag_base == 1u);
+            nm_pm4_a740_result_free(&res);
+        }
+
+        // 13b: T2T (LINEAR -> TILED_6_3, TILED_6_3 -> TILED_6_3, TILED_6_3 -> LINEAR)
+        const std::pair<uint16_t, uint16_t> t2t_layouts[3] = {
+            {NM_LAYOUT_LINEAR, NM_LAYOUT_TILED_6_3},
+            {NM_LAYOUT_TILED_6_3, NM_LAYOUT_TILED_6_3},
+            {NM_LAYOUT_TILED_6_3, NM_LAYOUT_LINEAR},
+        };
+        for (int lm = 0; lm < 3; ++lm) {
+            NmCommandRecord rec{};
+            rec.opcode = NM_CMD_BLIT_COPY_TEXTURE;
+            rec.inline_args[0] = 0x54000000ULL;
+            rec.inline_args[1] = 0x55000000ULL;
+            rec.inline_args[2] = 64ULL | (64ULL << 32u);
+            rec.inline_args[3] = static_cast<uint64_t>(t63.pixel_pitch) |
+                                 (static_cast<uint64_t>(t63.pixel_pitch) << 32u);
+            rec.inline_args[4] = static_cast<uint64_t>(NM_FMT_BGRA8_UNORM) |
+                                 (static_cast<uint64_t>(NM_FMT_BGRA8_UNORM) << 16u) |
+                                 (static_cast<uint64_t>(t2t_layouts[lm].first) << 32u) |
+                                 (static_cast<uint64_t>(t2t_layouts[lm].second) << 48u);
+
+            const uint32_t hdr_sz = sizeof(NmCommandBatchHeader);
+            const uint32_t cmd_off = hdr_sz;
+            const uint32_t tot_sz = cmd_off + sizeof(rec);
+            std::vector<uint8_t> blob(tot_sz, 0u);
+
+            NmCommandBatchHeader hdr{};
+            hdr.magic = NM_COMMAND_BATCH_MAGIC;
+            hdr.abi_major = NM_COMMAND_BATCH_ABI_MAJOR;
+            hdr.abi_minor = NM_COMMAND_BATCH_ABI_MINOR;
+            hdr.total_bytes = tot_sz;
+            hdr.header_bytes = hdr_sz;
+            hdr.backend_kind = NM_BACKEND_XNU_ADRENO;
+            hdr.address_space_generation = 1ULL;
+            hdr.batch_id = 40ULL + static_cast<uint64_t>(lm);
+            hdr.command_count = 1u;
+            hdr.commands_offset = cmd_off;
+            hdr.commands_bytes = sizeof(rec);
+            hdr.resources_offset = tot_sz;
+            hdr.relocs_offset = tot_sz;
+            hdr.fences_offset = tot_sz;
+            hdr.payload_offset = tot_sz;
+            std::memcpy(blob.data(), &hdr, sizeof(hdr));
+            std::memcpy(blob.data() + cmd_off, &rec, sizeof(rec));
+
+            NmPm4EmitConfig cfg{};
+            cfg.max_dwords_per_ib = 8192u;
+            cfg.max_bo_refs_per_ib = 64u;
+            cfg.max_relocs_per_ib = 64u;
+            cfg.max_segments = 4u;
+            cfg.chip_id = NM_ADRENO650_CHIP_ID;
+            cfg.lrz_scratch_va = 0x10000000ULL;
+
+            NmPm4SegmentedResult res{};
+            assert(nm_pm4_a740_emit_batch_inprocess(blob.data(), blob.size(), 1ULL, &cfg, &res) == NM_EMIT_OK);
+            const StreamAudit au = audit_a650_pm4(res.words, res.word_count);
+            assert(au.forbidden_a7_regs == 0u);
+            assert(au.forbidden_a7_a2d_regs == 0u);
+            assert(au.forbidden_pkt7 == 0u);
+            assert(au.forbidden_a7_events == 0u);
+            assert(au.a2d_blit_count == 1u);
+            assert(au.a6xx_gras_a2d_blt_cntl == 1u);
+            assert(au.a6xx_sp_a2d_output_info == 1u);
+            assert(au.a6xx_tpl1_a2d_src_info == 1u);
+            assert(au.a6xx_tpl1_a2d_src_pitch == 1u);
+            assert(au.a6xx_tpl1_a2d_flag_base == 1u);
+            nm_pm4_a740_result_free(&res);
+        }
+
+        // 13c: Mipgen (NM_CMD_BLIT_GENERATE_MIPMAPS) on NM_LAYOUT_TILED_6_3 (128x128, 4 mips, 2 layers -> 6 blits)
+        {
+            NmA740LinearMipLayout tml{};
+            assert(nm_a740_compute_tiled63_mip_layout_ex(128u, 128u, NM_FMT_BGRA8_UNORM, 4u, 2u, 0u, &tml) == NM_EMIT_OK);
+
+            NmMipmapGenPayload mp{};
+            mp.base_va = 0x56000000ULL;
+            mp.total_size_bytes = tml.total_bo_bytes;
+            mp.width0 = 128u;
+            mp.height0 = 128u;
+            mp.pitch0 = tml.level_pitch[0];
+            mp.layer_size_bytes = tml.layer_size_bytes;
+            mp.pixel_format = NM_FMT_BGRA8_UNORM;
+            mp.layout = NM_LAYOUT_TILED_6_3;
+            mp.mip_levels = 4u;
+            mp.array_layers = 2u;
+
+            NmCommandRecord rec{};
+            rec.opcode = NM_CMD_BLIT_GENERATE_MIPMAPS;
+            rec.payload_offset = 0u;
+            rec.payload_bytes = sizeof(mp);
+
+            const uint32_t hdr_sz = sizeof(NmCommandBatchHeader);
+            const uint32_t cmd_off = hdr_sz;
+            const uint32_t pay_off = cmd_off + sizeof(rec);
+            const uint32_t tot_sz = pay_off + sizeof(mp);
+            std::vector<uint8_t> blob(tot_sz, 0u);
+
+            NmCommandBatchHeader hdr{};
+            hdr.magic = NM_COMMAND_BATCH_MAGIC;
+            hdr.abi_major = NM_COMMAND_BATCH_ABI_MAJOR;
+            hdr.abi_minor = NM_COMMAND_BATCH_ABI_MINOR;
+            hdr.total_bytes = tot_sz;
+            hdr.header_bytes = hdr_sz;
+            hdr.backend_kind = NM_BACKEND_XNU_ADRENO;
+            hdr.address_space_generation = 1ULL;
+            hdr.batch_id = 50ULL;
+            hdr.command_count = 1u;
+            hdr.commands_offset = cmd_off;
+            hdr.commands_bytes = sizeof(rec);
+            hdr.resources_offset = pay_off;
+            hdr.relocs_offset = pay_off;
+            hdr.fences_offset = pay_off;
+            hdr.payload_offset = pay_off;
+            hdr.payload_bytes = sizeof(mp);
+            std::memcpy(blob.data(), &hdr, sizeof(hdr));
+            std::memcpy(blob.data() + cmd_off, &rec, sizeof(rec));
+            std::memcpy(blob.data() + pay_off, &mp, sizeof(mp));
+
+            NmPm4EmitConfig cfg{};
+            cfg.max_dwords_per_ib = 8192u;
+            cfg.max_bo_refs_per_ib = 64u;
+            cfg.max_relocs_per_ib = 64u;
+            cfg.max_segments = 4u;
+            cfg.chip_id = NM_ADRENO650_CHIP_ID;
+            cfg.lrz_scratch_va = 0x10000000ULL;
+
+            NmPm4SegmentedResult res{};
+            assert(nm_pm4_a740_emit_batch_inprocess(blob.data(), blob.size(), 1ULL, &cfg, &res) == NM_EMIT_OK);
+            const StreamAudit au = audit_a650_pm4(res.words, res.word_count);
+            assert(au.forbidden_a7_regs == 0u);
+            assert(au.forbidden_a7_a2d_regs == 0u);
+            assert(au.forbidden_pkt7 == 0u);
+            assert(au.forbidden_a7_events == 0u);
+            assert(au.a2d_blit_count == 6u);
+            assert(au.a6xx_gras_a2d_blt_cntl == 6u);
+            assert(au.a6xx_sp_a2d_output_info == 6u);
+            assert(au.a6xx_tpl1_a2d_src_info == 6u);
+            assert(au.a6xx_tpl1_a2d_src_pitch == 6u);
+            assert(au.a6xx_tpl1_a2d_flag_base == 6u);
+            nm_pm4_a740_result_free(&res);
+        }
+    }
+
+    // 14. Patch 0013 Rank 4: True CP_MEMCPY run coalescing across CopyBuf -> B2T -> T2T -> T2B
+    //     emits pre-sync ONCE (!prev_is_cp) and post-sync ONCE (!next_is_cp) -> wait_for_me_count == 2
+    //     and ccu_flush_color_ts_count == 0 when CCU Color is clean!
+    {
+        NmBufferTextureCopyPayload b2t{};
+        b2t.buf_va = 0x60000000ULL;
+        b2t.tex_va = 0x60100000ULL;
+        b2t.tex_size_bytes = 32u * 128u;
+        b2t.buf_bytes_per_row = 128u;
+        b2t.tex_bytes_per_row = 128u;
+        b2t.tex_width = 32u;
+        b2t.tex_height = 32u;
+        b2t.copy_width = 32u;
+        b2t.copy_height = 32u;
+        b2t.pixel_format = NM_FMT_BGRA8_UNORM;
+        b2t.tex_layout = NM_LAYOUT_LINEAR;
+
+        NmBufferTextureCopyPayload t2b = b2t;
+        t2b.buf_va = 0x60400000ULL;
+        t2b.tex_va = 0x60500000ULL;
+
+        NmCommandRecord recs[4]{};
+        recs[0].opcode = NM_CMD_BLIT_COPY_BUFFER;
+        recs[0].inline_args[0] = 0x60600000ULL;
+        recs[0].inline_args[1] = 0x60700000ULL;
+        recs[0].inline_args[2] = 256ULL;
+
+        recs[1].opcode = NM_CMD_BLIT_COPY_BUFFER_TO_TEXTURE;
+        recs[1].payload_offset = 0u;
+        recs[1].payload_bytes = sizeof(b2t);
+
+        recs[2].opcode = NM_CMD_BLIT_COPY_TEXTURE;
+        recs[2].inline_args[0] = 0x60200000ULL;
+        recs[2].inline_args[1] = 0x60300000ULL;
+        recs[2].inline_args[2] = 32ULL | (8ULL << 32u);
+        recs[2].inline_args[3] = 128ULL | (128ULL << 32u);
+        recs[2].inline_args[4] = static_cast<uint64_t>(NM_FMT_BGRA8_UNORM) |
+                                 (static_cast<uint64_t>(NM_FMT_BGRA8_UNORM) << 16u) |
+                                 (static_cast<uint64_t>(NM_LAYOUT_LINEAR) << 32u) |
+                                 (static_cast<uint64_t>(NM_LAYOUT_LINEAR) << 48u);
+
+        recs[3].opcode = NM_CMD_BLIT_COPY_TEXTURE_TO_BUFFER;
+        recs[3].payload_offset = sizeof(b2t);
+        recs[3].payload_bytes = sizeof(t2b);
+
+        const uint32_t hdr_sz = sizeof(NmCommandBatchHeader);
+        const uint32_t cmd_off = hdr_sz;
+        const uint32_t pay_off = cmd_off + sizeof(recs);
+        const uint32_t pay_bytes = sizeof(b2t) + sizeof(t2b);
+        const uint32_t tot_sz = pay_off + pay_bytes;
+        std::vector<uint8_t> blob(tot_sz, 0u);
+
+        NmCommandBatchHeader hdr{};
+        hdr.magic = NM_COMMAND_BATCH_MAGIC;
+        hdr.abi_major = NM_COMMAND_BATCH_ABI_MAJOR;
+        hdr.abi_minor = NM_COMMAND_BATCH_ABI_MINOR;
+        hdr.total_bytes = tot_sz;
+        hdr.header_bytes = hdr_sz;
+        hdr.backend_kind = NM_BACKEND_XNU_ADRENO;
+        hdr.address_space_generation = 1ULL;
+        hdr.batch_id = 60ULL;
+        hdr.command_count = 4u;
+        hdr.commands_offset = cmd_off;
+        hdr.commands_bytes = sizeof(recs);
+        hdr.resources_offset = pay_off;
+        hdr.relocs_offset = pay_off;
+        hdr.fences_offset = pay_off;
+        hdr.payload_offset = pay_off;
+        hdr.payload_bytes = pay_bytes;
+        std::memcpy(blob.data(), &hdr, sizeof(hdr));
+        std::memcpy(blob.data() + cmd_off, recs, sizeof(recs));
+        std::memcpy(blob.data() + pay_off, &b2t, sizeof(b2t));
+        std::memcpy(blob.data() + pay_off + sizeof(b2t), &t2b, sizeof(t2b));
+
+        NmPm4EmitConfig cfg{};
+        cfg.max_dwords_per_ib = 8192u;
+        cfg.max_bo_refs_per_ib = 64u;
+        cfg.max_relocs_per_ib = 64u;
+        cfg.max_segments = 4u;
+        cfg.chip_id = NM_ADRENO650_CHIP_ID;
+        cfg.lrz_scratch_va = 0x10000000ULL;
+
+        NmPm4SegmentedResult res{};
+        assert(nm_pm4_a740_emit_batch_inprocess(blob.data(), blob.size(), 1ULL, &cfg, &res) == NM_EMIT_OK);
+        const StreamAudit au = audit_a650_pm4(res.words, res.word_count);
+        assert(au.forbidden_a7_regs == 0u);
+        assert(au.forbidden_a7_a2d_regs == 0u);
+        assert(au.forbidden_pkt7 == 0u);
+        assert(au.forbidden_a7_events == 0u);
+        assert(au.a2d_blit_count == 0u);
+        assert(au.cp_mem_to_mem_count == 4u);
+        assert(au.ccu_flush_color_ts_count == 0u);
+        assert(au.wait_for_me_count == 2u); // strictly 1 pre-sync + 1 post-sync across all 4 commands!
+        nm_pm4_a740_result_free(&res);
+    }
+
+    std::printf("[PASS] pm4_a650_test: words=%zu pkt4=%u pkt7=%u cache_flush_06=0 cache_flush_ts=%u ccu_color_ts=%u ccu_depth_ts=%u bit30=%u nobit30=%u 3d_tail_va=0x%llx P1(SDS+ST6+0xbb08)=OK P2(B2T_M2M)=OK P3(ContBindless5+NoUAVClobber)=OK P4(0x9100+0x9b06)=OK 0011(T2B+B2T+T2T+Overlap+Coalesce+DirtyUCHE)=OK 0012(SSBO_NoFlagClobber)=OK 0013(A6xxA2D_B2T_T2B_T2T_Mipgen+TrueCpCoalesce)=OK\n",
                 batch.words.size(), a.pkt4_count, a.pkt7_count,
                 a.cache_flush_ts_count, a.ccu_flush_color_ts_count, a.ccu_flush_depth_ts_count,
                 a.ts_with_bit30_count, a.ts_without_bit30_count,

@@ -422,11 +422,32 @@ static void
 enuma_clear_stale_mg_cache(proc_t p, uint64_t scratch)
 {
     static const char sb_dir[] = "/private/var/mobile/Library/SpringBoard";
-    static const char marker[] = "/private/var/mobile/Library/SpringBoard/.enuma-mg-1620x2592-v1";
-    static const char src[] =
-        "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist";
-    static const char dst[] =
-        "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist.stale";
+    static const char marker[] = "/private/var/mobile/Library/SpringBoard/.enuma-mg-kb-1536x2458-v3";
+    static const struct {
+        const char *src;
+        const char *dst;
+    } stale_targets[] = {
+        {
+            "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist",
+            "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist.stale",
+        },
+        {
+            "/private/var/mobile/Library/Preferences/com.apple.MobileGestalt.plist",
+            "/private/var/mobile/Library/Preferences/com.apple.MobileGestalt.plist.stale",
+        },
+        {
+            "/private/var/mobile/Library/Preferences/com.apple.mobilegestalt.plist",
+            "/private/var/mobile/Library/Preferences/com.apple.mobilegestalt.plist.stale",
+        },
+        {
+            "/private/var/mobile/Library/Caches/com.apple.MobileGestalt.plist",
+            "/private/var/mobile/Library/Caches/com.apple.MobileGestalt.plist.stale",
+        },
+        {
+            "/private/var/mobile/Library/Caches/com.apple.keyboards",
+            "/private/var/mobile/Library/Caches/com.apple.keyboards.stale",
+        },
+    };
     unsigned cleared = 0, skipped = 0, failed = 0;
 
     if (copyout(sb_dir, scratch, sizeof(sb_dir)) != 0) {
@@ -457,12 +478,17 @@ enuma_clear_stale_mg_cache(proc_t p, uint64_t scratch)
         return;
     }
 
-    if (copyout(src, scratch, sizeof(src)) == 0 &&
-        copyout(dst, scratch + 0x200, sizeof(dst)) == 0) {
-        struct rename_args ra = {.from = scratch, .to = scratch + 0x200};
-        int32_t rres = 0;
-        if (rename(p, &ra, &rres) == 0) {
-            ++cleared;
+    for (unsigned i = 0; i < (unsigned)(sizeof(stale_targets) / sizeof(stale_targets[0])); ++i) {
+        size_t slen = strlen(stale_targets[i].src) + 1;
+        size_t dlen = strlen(stale_targets[i].dst) + 1;
+        if (slen <= 0x200 && dlen <= 0x200 &&
+            copyout(stale_targets[i].src, scratch, slen) == 0 &&
+            copyout(stale_targets[i].dst, scratch + 0x200, dlen) == 0) {
+            struct rename_args ra = {.from = scratch, .to = scratch + 0x200};
+            int32_t rres = 0;
+            if (rename(p, &ra, &rres) == 0) {
+                ++cleared;
+            }
         }
     }
 
@@ -639,17 +665,8 @@ enuma_drop_ls_csstores_every_boot(proc_t p, uint64_t scratch)
         return;
     }
     const int drop_user = 1;
-    const int drop_sys = 1;
-    static char files[64][64];
+    const int drop_sys = 0;
     unsigned removed = 0;
-    unsigned nfiles = 0;
-    if (enuma_readdir_names("/private/var/db/lsd", files, 64, &nfiles) == 0 && nfiles > 0) {
-        const char *ptrs[64];
-        for (unsigned j = 0; j < nfiles; ++j) {
-            ptrs[j] = files[j];
-        }
-        removed += enuma_unlink_if_match(p, scratch, "/private/var/db/lsd", ptrs, nfiles, drop_user, drop_sys);
-    }
     removed += enuma_unlink_ls_csstores_in_parent(p, scratch, "/private/var/mobile/Containers/Data/InternalDaemon", drop_user, drop_sys);
     removed += enuma_unlink_ls_csstores_in_parent(p, scratch, "/private/var/containers/Data/InternalDaemon", drop_user, drop_sys);
     removed += enuma_unlink_ls_csstores_in_parent(p, scratch, "/private/var/containers/Data/System", drop_user, drop_sys);

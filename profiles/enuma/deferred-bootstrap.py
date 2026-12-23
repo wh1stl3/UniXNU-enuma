@@ -20,7 +20,7 @@ NM = "/usr/bin/llvm-nm"
 OBJDUMP = "/usr/bin/llvm-objdump"
 FUNCTION_SYMBOLS = {"_native_legacy_display_probe", "_native_legacy_display_late_probe",
                     "_enuma_hid_standin_start", "_enuma_bp_display_sample",
-                    "_enuma_hid_digitizer_sample"}
+                    "_enuma_hid_digitizer_sample", "_enuma_torch_set"}
 DATA_SYMBOLS = {"_native_touch_hid_reports"}
 SYMBOLS = FUNCTION_SYMBOLS | DATA_SYMBOLS
 

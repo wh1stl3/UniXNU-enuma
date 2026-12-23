@@ -41,7 +41,7 @@ ls -lh "$FFI_LIB"
 
 IOS_CFLAGS=(
   clang++ -target arm64-apple-ios17.0 -isysroot "$SDK"
-  -std=c++20 -O2 -g -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Wno-deprecated-declarations
+  -std=c++20 -O3 -flto=thin -fvisibility=hidden -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Wno-deprecated-declarations
   -DNDEBUG
 )
 
@@ -99,7 +99,8 @@ MESA_IOS_LIBS=(
 BUNDLE="$OUT/bundle/NativeAdrenoMetal.bundle"
 EXE="$BUNDLE/NativeAdrenoMetal"
 "${IOS_CFLAGS[@]}" \
-  -fobjc-arc -bundle \
+  -fobjc-arc -fno-objc-exceptions -bundle \
+  -include "$HOME/enuma-nativemetal-21h461/ios165_metal_compat.h" \
   -DNATIVE_METAL_BUILD_ID='"enuma-nativemetal-a650"' \
   -I "$ROOT/objc/NativeAdrenoMetalV2" \
   -I "$ROOT/cpp/pm4-a650/include" \
@@ -110,7 +111,7 @@ EXE="$BUNDLE/NativeAdrenoMetal"
   -x none \
   "$FFI_LIB" "$OUT/libpm4_a650.a" "$OUT/libair_to_nir.a" "${MESA_IOS_LIBS[@]}" \
   -Wl,-dead_strip -lobjc -lz -lc++ \
-  -framework Foundation -framework Metal -framework IOSurface -framework CoreFoundation \
+  -framework Foundation -framework Metal -framework IOSurface -framework CoreFoundation -framework IOKit \
   -o "$EXE"
 
 strip -x "$EXE"

@@ -33,6 +33,7 @@ extern void processor_cpu_load_info(processor_t processor, uint32_t ticks[4]);
 extern "C" uint32_t avenrun[3];
 extern "C" uint32_t mach_factor[3];
 extern "C" uint32_t sched_load_average;
+extern "C" void sched_perfcontrol_update_recommended_cores(uint32_t recommended_cores);
 extern "C" uint32_t sched_mach_factor;
 extern "C" uint32_t processor_avail_count;
 extern "C" volatile uint64_t enuma_last_touch_ns;
@@ -289,6 +290,9 @@ static void cpufreq_worker(void *, wait_result_t)
     const uint64_t idle_drop_ns = static_cast<uint64_t>(idle_drop_ms) * 1000000ULL;
     const uint64_t boot_boost_ns = (boot_boost_ms > 0) ? (static_cast<uint64_t>(boot_boost_ms) * 1000000ULL) : 0ULL;
     const uint64_t frame_miss_boost_ns = 250ULL * 1000000ULL;
+    uint32_t pcore_mask = 0u;
+    PE_parse_boot_argn("enuma-pcore-mask", &pcore_mask, sizeof(pcore_mask));
+    bool pcore_applied = (pcore_mask == 0u);
     uint32_t prev_gpu_calls = __atomic_load_n(&native_adreno_metal_diag.calls, __ATOMIC_RELAXED);
     uint32_t prev_flips = (&native_legacy_swapstat)
         ? __atomic_load_n(&native_legacy_swapstat[9], __ATOMIC_RELAXED) : 0u;
@@ -327,10 +331,15 @@ static void cpufreq_worker(void *, wait_result_t)
         absolutetime_to_nanoseconds(ticks, &now_ns);
 
         const uint64_t last_touch_ns = __atomic_load_n(&enuma_last_touch_ns, __ATOMIC_ACQUIRE);
+        if (!pcore_applied && __atomic_load_n(&processor_avail_count, __ATOMIC_RELAXED) >= 8u) {
+            pcore_applied = true;
+            sched_perfcontrol_update_recommended_cores(pcore_mask);
+            printf("enuma cpufreq: recommended_cores=0x%x (A77 P-core placement)\n", pcore_mask);
+        }
         const uint64_t last_miss_ns = (&enuma_last_frame_miss_ns)
             ? __atomic_load_n(&enuma_last_frame_miss_ns, __ATOMIC_ACQUIRE) : 0ULL;
         const bool ui_ready = (&native_legacy_swapstat) &&
-                              (__atomic_load_n(&native_legacy_swapstat[9], __ATOMIC_RELAXED) >= 15u);
+                              (__atomic_load_n(&native_legacy_swapstat[9], __ATOMIC_RELAXED) >= 48u);
         const bool bcl_boost_ok =
             (__atomic_load_n(&enuma_bcl_state.active, __ATOMIC_RELAXED) == 0u) ||
             (__atomic_load_n(&enuma_bcl_state.allow_boost, __ATOMIC_ACQUIRE) != 0u);
@@ -480,7 +489,11 @@ static void cpufreq_worker(void *, wait_result_t)
                               __atomic_load_n(&enuma_bcl_state.cpu_max_khz[2], __ATOMIC_ACQUIRE));
         }
 
-        if (bright_idle_drop) {
+        uint32_t max_util_pm = 0u;
+        for (unsigned int c = 0u; c < ncpu; ++c) {
+            if (cpu_util_pm[c] > max_util_pm) max_util_pm = cpu_util_pm[c];
+        }
+        if (bright_idle_drop && max_util_pm < 200u) {
             // Wave B1 bright-screen idle drop: no touch/frame >250ms -> snap all 3 clusters + L3 to min OPP immediately.
             doms[EPSS_DOM_SILVER].low_ticks = 0u;
             doms[EPSS_DOM_GOLD].low_ticks   = 0u;

@@ -29,3 +29,9 @@ __attribute__((noreturn)) unsigned enuma_hid_digitizer_sample(void)
 {
     __builtin_trap();
 }
+
+__attribute__((noreturn)) int enuma_torch_set(int level)
+{
+    (void)level;
+    __builtin_trap();
+}

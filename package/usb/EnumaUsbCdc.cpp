@@ -101,6 +101,7 @@ extern "C" volatile uint32_t enuma_standby_diag[8] __attribute__((weak_import));
 extern "C" int enuma_torch_set(int level) __attribute__((weak_import));
 extern "C" int enuma_torch_probe_only(void) __attribute__((weak_import));
 extern "C" volatile int32_t enuma_torch_stats[10] __attribute__((weak_import));
+extern "C" volatile int32_t enuma_bt_diag[10] __attribute__((weak_import));
 extern "C" void sheng_display_standby_notify(bool standby) __attribute__((weak_import));
 extern "C" uint64_t arm_vm_outside_base __attribute__((weak_import));
 extern "C" uint64_t arm_vm_outside_end __attribute__((weak_import));
@@ -156,6 +157,9 @@ extern volatile uint32_t native_adreno_method_stats[24][4] __attribute__((weak_i
 
 // Exported USB diagnostic counters: [0]=stage, [1]=gsnpsid, [2]=dsts, [3]=events, [4]=tx_bytes, [5]=rx_bytes
 extern "C" volatile uint32_t enuma_usb_diag[6] = {0u, 0u, 0u, 0u, 0u, 0u};
+// Heartbeat bumped every main loop iteration (2ms) so EnumaPowerControl's APCS WDT can detect wedges.
+extern "C" volatile uint32_t enuma_usb_cdc_hb = 0u;
+extern "C" void enuma_wdog_disarm_for_reboot(void) __attribute__((weak_import));
 
 // Cross-driver battery diagnostic snapshot for `COM4 batt`
 struct enuma_batt_full_diag {
@@ -453,6 +457,7 @@ static int tx_write_all(UsbCdcContext *c, const uint8_t *buf, size_t len)
         if (tx_wait_bulk_in_idle(c, 3000u) != 0)
             return -1;
         tx_flush_step(c);
+        __atomic_fetch_add(&enuma_usb_cdc_hb, 1u, __ATOMIC_RELAXED);
     }
     if (tx_wait_bulk_in_idle(c, 3000u) != 0)
         return -1;
@@ -467,6 +472,7 @@ static int tx_write_all(UsbCdcContext *c, const uint8_t *buf, size_t len)
         if (tx_wait_bulk_in_idle(c, 3000u) != 0)
             return -1;
         off += chunk;
+        __atomic_fetch_add(&enuma_usb_cdc_hb, 1u, __ATOMIC_RELAXED);
     }
     return 0;
 }
@@ -843,6 +849,8 @@ static void trigger_psci_reboot(bool to_fastboot, uint32_t lh_reason = 0u)
             __asm__ volatile("dsb sy" ::: "memory");
             imem.release();
         }
+    } else if (&enuma_wdog_disarm_for_reboot) {
+        enuma_wdog_disarm_for_reboot();
     }
     enuma_lasthang_capture_lockless(
         lh_reason ? lh_reason
@@ -2644,8 +2652,31 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
             }
         }
         tx_enqueue_str(c, "=== END TORCH ===\r\n");
+    } else if (strcmp(cmd, "bt") == 0) {
+        if (&enuma_bt_diag == nullptr) {
+            tx_enqueue_str(c, "ERR bt driver not linked\r\n");
+        } else {
+            char line[256];
+            const uint32_t d4 = static_cast<uint32_t>(enuma_bt_diag[4]);
+            const uint32_t d7 = static_cast<uint32_t>(enuma_bt_diag[7]);
+            const uint32_t d8 = static_cast<uint32_t>(enuma_bt_diag[8]);
+            snprintf(line, sizeof(line),
+                     "BT st=%d stg=%d err=%d soc=0x%08x rom=0x%04x patch=0x%04x tx=%d rx=%d ibs=%u/%u/%u/%u act=0x%08x\r\n",
+                     static_cast<int>(enuma_bt_diag[0]),
+                     static_cast<int>(enuma_bt_diag[1]),
+                     static_cast<int>(enuma_bt_diag[2]),
+                     static_cast<unsigned>(enuma_bt_diag[3]),
+                     d4 & 0xFFFFu, (d4 >> 16) & 0xFFFFu,
+                     static_cast<int>(enuma_bt_diag[5]),
+                     static_cast<int>(enuma_bt_diag[6]),
+                     d7 & 0xFFFFu, (d7 >> 16) & 0xFFFFu,
+                     d8 & 0xFFFFu, (d8 >> 16) & 0xFFFFu,
+                     static_cast<unsigned>(enuma_bt_diag[9]));
+            tx_enqueue_str(c, line);
+        }
+        tx_enqueue_str(c, "=== END BT ===\r\n");
     } else if (strcmp(cmd, "help") == 0) {
-        tx_enqueue_str(c, "commands: ping | status | batt | torch [0..1000] | psci [0..4] | dpu | fps | fps-reset | gpu | wifi | bb | audio | audio-retry | audio-tone | rtc | rtc-set <epoch> | tap | swipe | key | snap [preview|full] | ls | cat | klog | trace-start | trace-stop | trace-dump | fw-open | fw-hex | fw-close | temp | crash | fastboot | reboot-fastboot | reboot | help\r\n");
+        tx_enqueue_str(c, "commands: ping | status | batt | torch [0..1000] | bt | psci [0..4] | dpu | fps | fps-reset | gpu | wifi | bb | audio | audio-retry | audio-tone | rtc | rtc-set <epoch> | tap | swipe | key | snap [preview|full] | ls | cat | klog | trace-start | trace-stop | trace-dump | fw-open | fw-hex | fw-close | temp | crash | fastboot | reboot-fastboot | reboot | help\r\n");
     } else if (cmd[0] != '\0') {
         tx_enqueue_str(c, "unknown command (try: ping, status, dpu, fastboot, reboot, help)\r\n");
     }
@@ -2812,6 +2843,7 @@ static void usb_cdc_worker(void *, wait_result_t)
         enuma_usb_diag[4] = g_ctx.dev.tx_bytes;
         enuma_usb_diag[5] = g_ctx.dev.rx_bytes;
 
+        __atomic_fetch_add(&enuma_usb_cdc_hb, 1u, __ATOMIC_RELAXED);
         IOSleep(2u);
     }
 }

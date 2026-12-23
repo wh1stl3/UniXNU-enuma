@@ -17,6 +17,9 @@ artwork-display-gamut = "sRGB"
 udid-version = 2
 thin-bezel = 1
 
+[adt.product.camera.u32]
+flash = 1
+
 [adt.buttons.string]
 compatible = "buttons"
 device_type = "buttons"

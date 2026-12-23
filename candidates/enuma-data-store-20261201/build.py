@@ -200,7 +200,7 @@ static bool storeWriteAllowedLocked ()
   return gStoreGeometry.storeBound && gStoreOpen;
 }
 
-static bool windowTransfer (StoreWindow window, uint64_t rel, uint32_t blocks, void *dst, const void *src)
+static bool windowTransfer (StoreWindow window, uint64_t rel, uint32_t blocks, void *dst, const void *src, bool fua = true)
 {
   if ((!dst && !src) || !blocks) return false;
   IOLock *lock = publishedStoreLock ();
@@ -222,7 +222,7 @@ static bool windowTransfer (StoreWindow window, uint64_t rel, uint32_t blocks, v
       const uint64_t base = data ? gStoreRegionFirst :
                              window == StoreWindow::Export ? gLogRegionFirst - kExportBlocks : gLogRegionFirst;
       const uint64_t lba = base + rel;
-      const IOReturn status = src ? hostWrite4kLocked (0, lba, chunk, src, data) :
+      const IOReturn status = src ? hostWrite4kLocked (0, lba, chunk, src, data && fua) :
                                     hostRead4kLocked (0, lba, chunk, dst);
       if (status != kIOReturnSuccess) return false;
     }
@@ -242,7 +242,9 @@ static bool windowTransfer (StoreWindow window, uint64_t rel, uint32_t blocks, v
     edits.body("int native_ufs_store_read (", lambda s: transfer + endpoint(
         s, "  return windowTransfer (StoreWindow::Data, rel, blocks, dst, nullptr);\n"))
     edits.body("int native_ufs_store_write (", lambda s: endpoint(
-        s, "  return windowTransfer (StoreWindow::Data, rel, blocks, nullptr, src);\n"))
+        s, "  return windowTransfer (StoreWindow::Data, rel, blocks, nullptr, src, true);\n") +
+        'extern "C" int native_ufs_store_write_cached (uint64_t rel, uint32_t blocks, const void *src)\n{\n'
+        "  return windowTransfer (StoreWindow::Data, rel, blocks, nullptr, src, false);\n}\n")
     edits.body("int native_ufs_store_sync (", lambda s: endpoint(
         s, guard + "  return guard && gStoreGeometry.valid && gStoreGeometry.ownerVerified &&\n"
         "         storeWriteAllowedLocked () && hostSyncCacheLocked () == kIOReturnSuccess;\n"))

@@ -6,8 +6,11 @@
 // torch sequence follow mainline Linux drivers/leds/flash/leds-qcom-flash.c (mvflash_3ch_regs).
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
+#include <IOKit/IOService.h>
+#include <IOKit/IOUserClient.h>
 #include <kern/clock.h>
 #include <libkern/OSAtomic.h>
+#include <libkern/c++/OSMetaClass.h>
 #include <stdint.h>
 
 extern "C" int enuma_spmi_read(uint32_t ppid, uint8_t addr, uint8_t *val);
@@ -85,9 +88,18 @@ uint32_t readStatusPacked(uint8_t *s1, uint8_t *s2, uint8_t *s3)
 int probeHardware(bool log_identity)
 {
     uint8_t type = 0u, subtype = 0u;
-    int rc = enuma_spmi_read(kPpid, kType, &type);
-    if (!rc)
-        rc = enuma_spmi_read(kPpid, kSubtype, &subtype);
+    int rc = 0;
+    for (unsigned attempt = 0u; attempt < 3u; ++attempt) {
+        type = 0u;
+        subtype = 0u;
+        rc = enuma_spmi_read(kPpid, kType, &type);
+        if (!rc)
+            rc = enuma_spmi_read(kPpid, kSubtype, &subtype);
+        if (!rc && type == kTypeFlash && subtype == kSubtype3ch)
+            break;
+        if (attempt + 1u < 3u)
+            IODelay(50);
+    }
     enuma_torch_stats[6] = type;
     enuma_torch_stats[7] = subtype;
     const int apid = enuma_spmi_writable(kPpid);
@@ -190,4 +202,144 @@ extern "C" int enuma_torch_set(int level)
     printf("ENUMA TORCH level %d -> %u mA x %u rc %d status %02x %02x %02x\n",
            level, ma, kChannels, rc, s1, s2, s3);
     return rc;
+}
+
+class EnumaTorchService : public IOService {
+    OSDeclareDefaultStructors(EnumaTorchService)
+
+public:
+    virtual bool start(IOService *provider) override;
+    virtual IOReturn newUserClient(task_t owningTask,
+                                   void *securityID,
+                                   UInt32 type,
+                                   OSDictionary *properties,
+                                   IOUserClient **handler) override;
+};
+
+class EnumaTorchUserClient : public IOUserClient {
+    OSDeclareDefaultStructors(EnumaTorchUserClient)
+
+private:
+    EnumaTorchService *m_owner = nullptr;
+
+public:
+    virtual bool start(IOService *provider) override;
+    virtual void stop(IOService *provider) override;
+    virtual IOReturn clientClose() override;
+    virtual IOReturn externalMethod(uint32_t selector,
+                                    IOExternalMethodArguments *arguments,
+                                    IOExternalMethodDispatch *dispatch = nullptr,
+                                    OSObject *target = nullptr,
+                                    void *reference = nullptr) override;
+};
+
+OSDefineMetaClassAndStructors(EnumaTorchService, IOService)
+OSDefineMetaClassAndStructors(EnumaTorchUserClient, IOUserClient)
+
+bool EnumaTorchService::start(IOService *provider)
+{
+    if (!IOService::start(provider))
+        return false;
+    setProperty("NativeSandboxGrantProcess", "SpringBoard");
+    registerService();
+    return true;
+}
+
+IOReturn EnumaTorchService::newUserClient(task_t owningTask,
+                                          void *securityID,
+                                          UInt32 type,
+                                          OSDictionary *properties,
+                                          IOUserClient **handler)
+{
+    (void)owningTask;
+    (void)securityID;
+    (void)type;
+    (void)properties;
+    if (!handler)
+        return kIOReturnBadArgument;
+    EnumaTorchUserClient *client = new EnumaTorchUserClient;
+    if (!client)
+        return kIOReturnNoMemory;
+    if (!client->initWithTask(owningTask, securityID, type, properties)) {
+        client->release();
+        return kIOReturnError;
+    }
+    if (!client->attach(this)) {
+        client->release();
+        return kIOReturnError;
+    }
+    if (!client->start(this)) {
+        client->detach(this);
+        client->release();
+        return kIOReturnError;
+    }
+    *handler = client;
+    return kIOReturnSuccess;
+}
+
+bool EnumaTorchUserClient::start(IOService *provider)
+{
+    if (!IOUserClient::start(provider))
+        return false;
+    m_owner = OSDynamicCast(EnumaTorchService, provider);
+    return m_owner != nullptr;
+}
+
+void EnumaTorchUserClient::stop(IOService *provider)
+{
+    m_owner = nullptr;
+    IOUserClient::stop(provider);
+}
+
+IOReturn EnumaTorchUserClient::clientClose()
+{
+    if (!isInactive())
+        terminate();
+    return kIOReturnSuccess;
+}
+
+IOReturn EnumaTorchUserClient::externalMethod(uint32_t selector,
+                                              IOExternalMethodArguments *arguments,
+                                              IOExternalMethodDispatch *dispatch,
+                                              OSObject *target,
+                                              void *reference)
+{
+    (void)dispatch;
+    (void)target;
+    (void)reference;
+    if (!m_owner)
+        return kIOReturnNotAttached;
+    if (selector != 0u || !arguments || !arguments->scalarInput || arguments->scalarInputCount < 1u)
+        return kIOReturnBadArgument;
+    uint64_t pct = arguments->scalarInput[0];
+    if (pct > 100u)
+        pct = 100u;
+    const int rc = enuma_torch_set(static_cast<int>(pct * 10u));
+    return (rc == 0) ? kIOReturnSuccess : kIOReturnIOError;
+}
+
+static EnumaTorchService *gTorchService = nullptr;
+
+extern "C" void enuma_torch_service_start(IOService *provider)
+{
+    if (gTorchService || !provider)
+        return;
+    EnumaTorchService *svc = new EnumaTorchService;
+    if (!svc)
+        return;
+    if (!svc->init()) {
+        svc->release();
+        return;
+    }
+    if (!svc->attach(provider)) {
+        svc->release();
+        return;
+    }
+    if (!svc->start(provider)) {
+        svc->detach(provider);
+        svc->release();
+        return;
+    }
+    gTorchService = svc;
+    printf("ENUMA TORCH IOService registered (NativeSandboxGrantProcess=SpringBoard)\n");
 }

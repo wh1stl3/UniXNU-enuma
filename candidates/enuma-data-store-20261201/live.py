@@ -77,8 +77,8 @@ static unsigned dsOpenReason (const char *reason)
                  "  enuma_ds_reason (ok ? DS_CLEAR : dsOpenReason (reason));\n"
                  "  if (why) *why = reason;\n")
     text = text[:begin] + opened + text[end:]
-    text = one(text, "  return windowTransfer (StoreWindow::Data, rel, blocks, nullptr, src);\n", """  const bool first = enuma_ds_write_begin ();
-  const bool ok = windowTransfer (StoreWindow::Data, rel, blocks, nullptr, src);
+    text = one(text, "  return windowTransfer (StoreWindow::Data, rel, blocks, nullptr, src, true);\n", """  const bool first = enuma_ds_write_begin ();
+  const bool ok = windowTransfer (StoreWindow::Data, rel, blocks, nullptr, src, true);
   if (ok) __atomic_fetch_add (&enuma_ufs_gate_diag[2], 1u, __ATOMIC_RELAXED);
   if (gRootDiagnostic.sense) enuma_ufs_gate_diag[5] = gRootDiagnostic.sense;
   if (first) enuma_ds_set (3u << DS_WRITE, (ok ? DS_OK : DS_FAIL) << DS_WRITE);
@@ -131,7 +131,7 @@ def stage_ram(text, one):
                "")
     text = one(text,
                "int native_ufs_store_write_cached(uint64_t, uint32_t, const void *) __attribute__((weak_import));\n",
-               "")
+               "int native_ufs_store_write_cached(uint64_t, uint32_t, const void *);\n")
     text = one(text, """  struct StoreOps {
     bool cached = false;
     bool read(uint64_t b, uint32_t n, void *d) { __atomic_fetch_add(&native_data_persist_loaded, n, __ATOMIC_RELAXED); return native_ufs_store_read(b, n, d); }
@@ -163,15 +163,14 @@ def stage_ram(text, one):
       return true;
     }
     bool write(uint64_t b, uint32_t n, const void *s) {
-      (void)cached;
-      return track(native_ufs_store_write(b, n, s));
+      return track(cached ? native_ufs_store_write_cached(b, n, s) : native_ufs_store_write(b, n, s));
     }
     bool sync() { return track(native_ufs_store_sync()); }
   };
 """)
     text = one(text,
                "        if (direct && overlay.active && !overlay.readOnly && &native_ufs_store_write_cached && !fuaRequested()) {\n",
-               "        if (false && direct && overlay.active && !overlay.readOnly && !fuaRequested()) {\n")
+               "        if (direct && overlay.active && !overlay.readOnly && !fuaRequested()) {\n")
     text = one(text, """      if (!ok) {
         __atomic_store_n(&directFailed, true, __ATOMIC_RELEASE);""", """      if (!ok) {
         enuma_ds_reason(DS_IO);
