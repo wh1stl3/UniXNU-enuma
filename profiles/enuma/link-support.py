@@ -38,7 +38,7 @@ GROUPS = {
     "arm64-cpu": ("cpu.o",),
     "outside-mem": ("pmap.o", "pmap_data.o", "pmap_cs.o", "pmap_iommu.o",
                     "pmap_misc.o", "pmap_ppl_interface.o", "arm_vm_init.o",
-                    "machine_routines.o", "sleh.o"),
+                    "machine_routines.o", "sleh.o", "ipc_kobject.o"),
 }
 
 

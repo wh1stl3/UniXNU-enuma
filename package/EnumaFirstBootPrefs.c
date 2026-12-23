@@ -310,10 +310,11 @@ enuma_ensure_skip_setup_plists(proc_t p, uint64_t scratch)
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
             "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
             "<plist version=\"1.0\"><dict>"
-            "<key>TMAutomaticTimeOnlyEnabled</key><true/>"
+            "<key>TMAutomaticTimeEnabled</key><false/>"
+            "<key>TMAutomaticTimeOnlyEnabled</key><false/>"
             "<key>TMAutomaticTimeZoneEnabled</key><false/>"
             "</dict></plist>\n",
-            0,
+            1,
             0,
             266,
             266,
@@ -323,13 +324,40 @@ enuma_ensure_skip_setup_plists(proc_t p, uint64_t scratch)
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
             "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
             "<plist version=\"1.0\"><dict>"
-            "<key>TMAutomaticTimeOnlyEnabled</key><true/>"
+            "<key>TMAutomaticTimeEnabled</key><false/>"
+            "<key>TMAutomaticTimeOnlyEnabled</key><false/>"
             "<key>TMAutomaticTimeZoneEnabled</key><false/>"
             "</dict></plist>\n",
-            0,
+            1,
             0,
             266,
             266,
+        },
+        {
+            "/private/var/mobile/Library/Preferences/com.apple.timed.plist",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+            "<plist version=\"1.0\"><dict>"
+            "<key>TMAutomaticTimeEnabled</key><false/>"
+            "<key>TMAutomaticTimeOnlyEnabled</key><false/>"
+            "<key>TMAutomaticTimeZoneEnabled</key><false/>"
+            "</dict></plist>\n",
+            1,
+            0,
+            501,
+            501,
+        },
+        {
+            "/private/var/mobile/Library/Preferences/com.apple.preferences.datetime.plist",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+            "<plist version=\"1.0\"><dict>"
+            "<key>timezoneset</key><true/>"
+            "</dict></plist>\n",
+            1,
+            0,
+            501,
+            501,
         },
     };
 
@@ -732,14 +760,14 @@ static void
 enuma_clear_stale_widgets_and_poster_cache(proc_t p, uint64_t scratch)
 {
     static const char sb_dir[] = "/private/var/mobile/Library/SpringBoard";
-    static const char marker[] = "/private/var/mobile/Library/SpringBoard/.enuma-widgets-v4";
+    static const char marker[] = "/private/var/mobile/Library/SpringBoard/.enuma-widgets-v7";
     static const struct {
         const char *src;
         const char *dst;
     } moves[] = {
         {
             "/private/var/mobile/Library/Caches/com.apple.chronod",
-            "/private/var/mobile/Library/Caches/com.apple.chronod.stale-w4",
+            "/private/var/mobile/Library/Caches/com.apple.chronod.stale-w7",
         },
     };
     unsigned cleared = 0, skipped = 0, failed = 0;
@@ -912,6 +940,22 @@ enuma_ensure_hakios_config(proc_t p, uint64_t scratch)
     (void)sys_close(p, &cl, &result);
 }
 
+static void
+enuma_ensure_timezone_link(proc_t p, uint64_t scratch)
+{
+    static const char kTarget[] = "/var/db/timezone/zoneinfo/Asia/Shanghai";
+    static const char kLink[] = "/private/var/db/timezone/localtime";
+    int32_t result = 0;
+
+    if (copyout(kTarget, scratch, sizeof(kTarget)) != 0 ||
+        copyout(kLink, scratch + 0x200, sizeof(kLink)) != 0) {
+        return;
+    }
+    struct symlink_args sa = {.path = scratch, .link = scratch + 0x200};
+    int err = symlink(p, &sa, &result);
+    printf("enuma timezone link: err=%d\n", err);
+}
+
 void enuma_first_boot_prefs_prepare(void *process, uint64_t scratch);
 
 void
@@ -924,6 +968,7 @@ enuma_first_boot_prefs_prepare(void *process, uint64_t scratch)
     enuma_clear_stale_mg_cache(p, scratch);
     enuma_ensure_ls_dirs(p, scratch);
     enuma_ensure_persist_dirs(p, scratch);
+    enuma_ensure_timezone_link(p, scratch);
     enuma_ensure_hakios_config(p, scratch);
     enuma_ensure_skip_setup_plists(p, scratch);
     enuma_restore_rtc_offset(p, scratch);

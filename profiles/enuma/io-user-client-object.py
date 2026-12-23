@@ -54,6 +54,33 @@ def stage(text, recipe):
             '\tOSString * list = OSDynamicCast(OSString, service->getProperty("NativeSandboxGrantProcess"));\n'
         )
         out = out.replace(anchor, ent_check, 1)
+    kobj_anchor = "/* Routine io_connect_map_memory_into_task */\n"
+    if out.count(kobj_anchor) == 1:
+        kobj_fn = (
+            "/*\n"
+            " * pdx203: allow sandboxed processes (e.g. WebKit.GPU) to send kobject MIG messages\n"
+            " * (io_connect_map_memory_into_task) to connection ports of services granting them.\n"
+            " */\n"
+            'extern "C" io_object_t iokit_lookup_connect_port(ipc_port_t port);\n'
+            'extern "C" bool\n'
+            "native_sandbox_grant_connect_port(ipc_port_t port)\n"
+            "{\n"
+            "\tio_object_t object = iokit_lookup_connect_port(port);\n"
+            "\tif (!object) {\n"
+            "\t\treturn false;\n"
+            "\t}\n"
+            "\tbool granted = false;\n"
+            "\tif (IOUserClient * client = OSDynamicCast(IOUserClient, object)) {\n"
+            "\t\tif (IOService * provider = client->getProvider()) {\n"
+            "\t\t\tgranted = native_sandbox_grant(provider);\n"
+            "\t\t}\n"
+            "\t}\n"
+            "\tiokit_remove_connect_reference(object);\n"
+            "\treturn granted;\n"
+            "}\n\n"
+            + kobj_anchor
+        )
+        out = out.replace(kobj_anchor, kobj_fn, 1)
     return out
 
 

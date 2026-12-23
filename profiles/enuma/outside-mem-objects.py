@@ -42,6 +42,7 @@ PATCHED_FILES = (
     "osfmk/arm64/sleh.c",
     "osfmk/vm/pmap.h",
     "osfmk/mach/arm/thread_status.h",
+    "osfmk/kern/ipc_kobject.c",
 )
 
 COMPILE_UNITS = (
@@ -54,6 +55,7 @@ COMPILE_UNITS = (
     ("osfmk/arm64/arm_vm_init.c", "arm_vm_init.o", ("osfmk/arm64", "osfmk/arm")),
     ("osfmk/arm64/machine_routines.c", "machine_routines.o", ("osfmk/arm64", "osfmk/arm")),
     ("osfmk/arm64/sleh.c", "sleh.o", ("osfmk/arm64", "osfmk/arm")),
+    ("osfmk/kern/ipc_kobject.c", "ipc_kobject.o", ("osfmk/kern", "osfmk/ipc")),
 )
 
 
@@ -93,6 +95,33 @@ def build(headers, output):
     # Apply enuma outside-memory adoption patch on top of pinned series
     subprocess.run(["/usr/bin/git", "apply", str(PATCH.resolve())],
                    cwd=stage_tree, env=git_env, check=True)
+
+    # Apply pdx203 native_sandbox_grant_connect_port exemption to ipc_kobject.c (WebKit.GPU BO map)
+    kobj_path = stage_tree / "osfmk/kern/ipc_kobject.c"
+    kobj_txt = kobj_path.read_text()
+    kobj_old_sig = (
+        "static kern_return_t\n"
+        "ipc_kobject_server_internal(\n"
+        "\t__unused ipc_port_t port,"
+    )
+    kobj_new_sig = (
+        "extern bool native_sandbox_grant_connect_port(ipc_port_t port);\n\n"
+        "static kern_return_t\n"
+        "ipc_kobject_server_internal(\n"
+        "\tipc_port_t          port,"
+    )
+    kobj_old_chk = (
+        "\t    !bitstr_test(filter_mask, idx) &&\n"
+        "\t    mac_task_kobj_msg_evaluate != NULL) {"
+    )
+    kobj_new_chk = (
+        "\t    !bitstr_test(filter_mask, idx) &&\n"
+        "\t    mac_task_kobj_msg_evaluate != NULL &&\n"
+        "\t    !(ip_kotype(port) == IKOT_IOKIT_CONNECT && native_sandbox_grant_connect_port(port))) {"
+    )
+    if kobj_txt.count(kobj_old_sig) != 1 or kobj_txt.count(kobj_old_chk) != 1:
+        raise ValueError("ipc_kobject.c anchor mismatch for native_sandbox_grant_connect_port")
+    kobj_path.write_text(kobj_txt.replace(kobj_old_sig, kobj_new_sig, 1).replace(kobj_old_chk, kobj_new_chk, 1))
 
     # Overlay patched headers into unpacked header_dir (both source/osfmk and EXPORT_HDRS/osfmk)
     for rel in ("osfmk/arm/pmap/pmap_data.h", "osfmk/vm/pmap.h", "osfmk/mach/arm/thread_status.h"):

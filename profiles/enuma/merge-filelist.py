@@ -42,6 +42,7 @@ REPLACEMENTS = {
     "osfmk/DEVELOPMENT/arm_vm_init.o": "arm_vm_init.o",
     "osfmk/DEVELOPMENT/machine_routines.o": "machine_routines.o",
     "osfmk/DEVELOPMENT/sleh.o": "sleh.o",
+    "osfmk/DEVELOPMENT/ipc_kobject.o": "ipc_kobject.o",
 }
 INSERT_AFTER = "bsd/DEVELOPMENT/kern_exec.o"
 INSERTIONS = ("EnumaDataArkv.o", "EnumaDataArk.o", "EnumaDataArkMetadata.o")

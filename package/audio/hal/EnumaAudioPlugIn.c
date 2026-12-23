@@ -8,6 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "EnumaAudioVolume.h"
+#include "../EnumaAudioAbi.h"
 
 // Exact Darwin arm64 pthread_mutex_t ABI (64 bytes, _PTHREAD_MUTEX_SIG_init = 0x32AAABA7)
 typedef struct _opaque_pthread_mutex_t {
@@ -150,6 +151,9 @@ extern kern_return_t IOConnectCallScalarMethod(io_connect_t connection, uint32_t
 extern kern_return_t IOConnectCallStructMethod(io_connect_t connection, uint32_t selector,
                                                const void *inputStruct, size_t inputStructCnt,
                                                void *outputStruct, size_t *outputStructCnt);
+extern kern_return_t IOConnectMapMemory64(io_connect_t connect, uint32_t memoryType,
+                                          mach_port_t intoTask, uint64_t *atAddress,
+                                          uint64_t *ofSize, uint32_t options);
 extern kern_return_t IOObjectRelease(io_object_t object);
 
 // ---------------------------------------------------------------------------
@@ -214,7 +218,25 @@ typedef struct AudioServerPlugInClientInfo {
     CFStringRef mBundleID;
 } AudioServerPlugInClientInfo;
 
-typedef struct AudioServerPlugInIOCycleInfo AudioServerPlugInIOCycleInfo;
+typedef struct AudioTimeStamp {
+    Float64 mSampleTime;
+    UInt64  mHostTime;
+    Float64 mRateScalar;
+    UInt64  mWordClockTime;
+    UInt32  mSMPTETime[6];
+    UInt32  mFlags;
+    UInt32  mReserved;
+} AudioTimeStamp;
+
+typedef struct AudioServerPlugInIOCycleInfo {
+    UInt64         mIOCycleCounter;
+    UInt32         mNominalIOBufferFrameSize;
+    AudioTimeStamp mCurrentTime;
+    AudioTimeStamp mInputTime;
+    AudioTimeStamp mOutputTime;
+    Float64        mMasterHostTicksPerFrame;
+    Float64        mDeviceHostTicksPerFrame;
+} AudioServerPlugInIOCycleInfo;
 
 typedef const struct AudioServerPlugInHostInterface *AudioServerPlugInHostRef;
 typedef struct AudioServerPlugInDriverInterface    **AudioServerPlugInDriverRef;
@@ -443,8 +465,8 @@ enum {
 
 #define ENUMA_SAMPLE_RATE        48000.0
 #define ENUMA_CHANNELS           2u
-#define ENUMA_ZERO_TS_PERIOD     512u
-#define ENUMA_SAFETY_OFFSET      64u
+#define ENUMA_ZERO_TS_PERIOD     4096u
+#define ENUMA_SAFETY_OFFSET      (ENUMA_AUDIO_LEAD_FRAMES + 2u * ENUMA_AUDIO_PERIOD_FRAMES)
 #define ENUMA_DEVICE_UID         "EnumaSpeaker_UID"
 #define ENUMA_MODEL_UID          "EnumaSpeaker_ModelUID"
 #define ENUMA_DEVICE_NAME        "iPad Speakers"
@@ -470,6 +492,8 @@ static EnumaSoftLimiterState gLimiterState = { ENUMA_LIMITER_Q16_UNITY };
 static io_service_t gKernelAudioSvc = 0;
 static io_connect_t gKernelAudioConn = 0;
 static Boolean      gHostClockPatched = 0;
+static EnumaAudioControl *gAudioCtrl = NULL;
+static int16_t           *gAudioRing = NULL;
 
 #define ENUMA_AUDIO_SEL_START_IO       0u
 #define ENUMA_AUDIO_SEL_STOP_IO        1u
@@ -583,6 +607,19 @@ static io_connect_t get_kernel_audio_conn_locked(void)
     if (IOServiceOpen(svc, mach_task_self_, 0u, &opened) == 0 && opened != 0) {
         __atomic_store_n(&gKernelAudioConn, opened, __ATOMIC_RELEASE);
         patch_host_clock_locked(opened);
+        uint64_t ctrlAddr = 0, ctrlSize = 0, ringAddr = 0, ringSize = 0;
+        if (IOConnectMapMemory64(opened, EnumaAudioMemoryControl, mach_task_self_,
+                                 &ctrlAddr, &ctrlSize, 1u) == 0 &&
+            ctrlAddr != 0 && ctrlSize >= sizeof(EnumaAudioControl) &&
+            IOConnectMapMemory64(opened, EnumaAudioMemoryOutput, mach_task_self_,
+                                 &ringAddr, &ringSize, 1u) == 0 &&
+            ringAddr != 0 && ringSize >= ENUMA_AUDIO_RING_BYTES) {
+            EnumaAudioControl *ctrl = (EnumaAudioControl *)(uintptr_t)ctrlAddr;
+            if (ctrl->magic == ENUMA_AUDIO_MAGIC && ctrl->version == ENUMA_AUDIO_VERSION) {
+                gAudioRing = (int16_t *)(uintptr_t)ringAddr;
+                __atomic_store_n(&gAudioCtrl, ctrl, __ATOMIC_RELEASE);
+            }
+        }
         return opened;
     }
     return 0;
@@ -1761,11 +1798,25 @@ static OSStatus Enuma_GetZeroTimeStamp(AudioServerPlugInDriverRef inDriver,
     if (!outSampleTime || !outHostTime || !outSeed) return kAudioHardwareIllegalOperationError;
 
     UInt64 now = mach_absolute_time();
-    pthread_mutex_lock(&gStateLock);
-    UInt64 anchor = gAnchorHostTime;
-    UInt64 seed = gTimestampSeed;
-    Float64 ticksPerFrame = gHostTicksPerFrame;
-    pthread_mutex_unlock(&gStateLock);
+    EnumaAudioControl *ctrl = __atomic_load_n(&gAudioCtrl, __ATOMIC_ACQUIRE);
+    UInt64 anchor = 0;
+    UInt64 seed = 1;
+    Float64 ticksPerFrame = 0.0;
+    if (ctrl && ctrl->state != 0u) {
+        uint32_t seq;
+        do {
+            seq = ctrl->out_seq;
+            anchor = ctrl->out_anchor_host;
+        } while ((seq & 1u) || seq != ctrl->out_seq);
+        seed = 1u + (seq / 2u);
+        ticksPerFrame = (Float64)ctrl->ticks_per_frame_q32 / 4294967296.0;
+    } else {
+        pthread_mutex_lock(&gStateLock);
+        anchor = gAnchorHostTime;
+        seed = gTimestampSeed;
+        ticksPerFrame = gHostTicksPerFrame;
+        pthread_mutex_unlock(&gStateLock);
+    }
 
     if (ticksPerFrame <= 0.0) {
         ticksPerFrame = 400.0; // 19.2 MHz / 48 kHz fallback
@@ -1827,6 +1878,39 @@ static OSStatus Enuma_DoIOOperation(AudioServerPlugInDriverRef inDriver,
     (void)inClientID; (void)inIOCycleInfo; (void)ioSecondaryBuffer;
     if (inOperationID != kAudioServerPlugInIOOperationWriteMix ||
         !ioMainBuffer || inIOBufferFrameSize == 0u) {
+        return kAudioHardwareNoError;
+    }
+
+    EnumaAudioControl *ctrl = __atomic_load_n(&gAudioCtrl, __ATOMIC_ACQUIRE);
+    int16_t *ring = gAudioRing;
+    if (ctrl && ring && inIOCycleInfo) {
+        const Float32 *src = (const Float32 *)ioMainBuffer;
+        uint64_t t = (uint64_t)inIOCycleInfo->mOutputTime.mSampleTime;
+        for (UInt32 i = 0u; i < inIOBufferFrameSize; ++i, ++t) {
+            int16_t *dst = ring + 2u * (t & (ENUMA_AUDIO_RING_FRAMES - 1u));
+            int32_t sl = (int32_t)dst[0] + (int32_t)(src[2u * i + 0u] * 16384.0f);
+            int32_t sr = (int32_t)dst[1] + (int32_t)(src[2u * i + 1u] * 16384.0f);
+            /* Smooth soft-knee compression above +/-24576 (-2.5 dBFS) to avoid hard-clip harshness. */
+            if (sl > 24576) {
+                int32_t ov = sl - 24576;
+                sl = 24576 + (ov * 8191) / (ov + 8191);
+            } else if (sl < -24576) {
+                int32_t ov = -24576 - sl;
+                sl = -24576 - (ov * 8192) / (ov + 8192);
+            }
+            if (sr > 24576) {
+                int32_t ov = sr - 24576;
+                sr = 24576 + (ov * 8191) / (ov + 8191);
+            } else if (sr < -24576) {
+                int32_t ov = -24576 - sr;
+                sr = -24576 - (ov * 8192) / (ov + 8192);
+            }
+            dst[0] = (int16_t)sl;
+            dst[1] = (int16_t)sr;
+        }
+        if (t > ctrl->out_written) {
+            ctrl->out_written = t;
+        }
         return kAudioHardwareNoError;
     }
 

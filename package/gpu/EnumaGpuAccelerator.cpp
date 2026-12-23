@@ -99,9 +99,12 @@ extern "C" uint32_t enuma_gpu_accelerator_publish(void)
         "GradientPosterExtension,EmojiPosterExtension,PridePosterExtension,"
         "UnityPosterExtension,ExtragalacticPoster,"
         "WidgetRenderer_Default,WidgetRenderer_System,"
-        "WeatherWidget,CalendarWidgetExtension,ClockWidget,ClockWidgetExtension,NotesWidget,PhotosWidget,"
-        "FilesWidget,BatteriesWidget,TipsWidget,StocksWidget,SiriSuggestionsWidget,FitnessWidget,"
-        "NewsToday2,RemindersWidgetExtension,ShortcutsWidgetExtension,ContactsWidget");
+        "WidgetRenderer_D,WidgetRenderer_S,"
+        "WeatherWidget,CalendarWidgetExtension,CalendarWidgetEx,ClockWidget,ClockWidgetExtension,"
+        "NotesWidget,PhotosWidget,FilesWidget,BatteriesWidget,TipsWidget,StocksWidget,"
+        "SiriSuggestionsWidget,SiriSuggestions,FitnessWidget,"
+        "NewsToday2,RemindersWidgetExtension,RemindersWidget,ShortcutsWidgetExtension,ShortcutsWidget,"
+        "ContactsWidget");
     (void)accel->setProperty(
         "NativeSandboxGrantEntitlement",
         "com.apple.security.ts.opengl-or-metal,com.apple.posterkit.provider");

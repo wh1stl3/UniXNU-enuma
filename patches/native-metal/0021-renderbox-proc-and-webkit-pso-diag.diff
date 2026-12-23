@@ -1,0 +1,35 @@
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm	2026-12-23 19:42:06
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm	2026-12-23 20:03:13
+@@ -1455,6 +1455,7 @@
+     return sLog;
+ }
+ 
++extern "C" void abort_with_reason(uint32_t, uint64_t, const char *, uint64_t) __attribute__((noreturn));
+ static void nm_v2_oslog_err(const char *fmt, ...) {
+     static std::atomic<uint32_t> sOsLogCount{0};
+     const uint32_t seq = sOsLogCount.fetch_add(1u, std::memory_order_relaxed);
+@@ -1467,6 +1468,11 @@
+     if (n <= 0) return;
+     // Driver messages carry formats, sizes, selectors and error text only, so they are public.
+     os_log(nm_v2_os_log(), "nmv2-err #%u: %{public}s", seq, msg);
++    const char *prog = getprogname();
++    if (prog && strstr(prog, "WebKit.GPU") != nullptr &&
++        strncmp(msg, "newRenderPSO -> nil", 19) == 0) {
++        abort_with_reason(13u, 99ULL, msg, 0ULL);
++    }
+ }
+ 
+ struct NMV2DiagCounters {
+@@ -36202,6 +36208,12 @@
+     return (st && st->_devInfo.chip_id == NM_ADRENO750_CHIP_ID) ? @"Adreno750" : @"Adreno740";
+ }
+ static inline BOOL nm_v2_caller_is_renderbox(const void *retAddr) {
++    static int sWidgetProc = -1;
++    if (sWidgetProc < 0) {
++        const char *prog = getprogname();
++        sWidgetProc = (prog && (strcmp(prog, "chronod") == 0 || strstr(prog, "WidgetRenderer") != nullptr)) ? 1 : 0;
++    }
++    if (sWidgetProc == 1) return YES;
+     Dl_info info{};
+     return (retAddr && dladdr(retAddr, &info) && info.dli_fname &&
+             strstr(info.dli_fname, "/RenderBox.framework/") != nullptr);

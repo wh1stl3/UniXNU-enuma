@@ -31,6 +31,7 @@
 extern "C" {
 #include "EnumaGeniI2c.h"
 #include "Cs35l41Amp.h"
+#include "EnumaAudioAbi.h"
 #include "J716fFat16.h"
 #include "Sm8250LpassAudio.h"
 int native_ufs_part_find(const char *name, uint32_t *lun, uint64_t *first, uint64_t *blocks) __attribute__((weak_import));
@@ -1020,6 +1021,13 @@ private:
     IOMemoryMap *m_smemMap = nullptr;
     IOBufferMemoryDescriptor *m_pcmBuf = nullptr;
     bool m_pcmPrepared = false;
+    IOBufferMemoryDescriptor *m_ctrlBuf = nullptr;
+    IOBufferMemoryDescriptor *m_ringBuf = nullptr;
+    EnumaAudioControl *m_ctrl = nullptr;
+    int16_t *m_ring = nullptr;
+    bool m_pacingRunning = false;
+    volatile bool m_pacingStop = false;
+    uint64_t m_paceNextFrame = 0u;
     IOLock *m_lock = nullptr;
 
     struct enuma_audio_hw_ctx m_hw = {};
@@ -1070,6 +1078,9 @@ public:
     int testPcmOnly(uint32_t freq_hz, uint32_t duration_ms, uint32_t *out_done);
     int tryBringupLpass();
     void submitStereoPcm(const int16_t *stereo_in, uint32_t frames);
+    IOBufferMemoryDescriptor *retainSharedMemory(UInt32 type);
+    void ensurePacingThread();
+    void runPacingLoop();
     void fillAprDiag(uint32_t out_apr[6]) const;
     void fillGlinkDiag(uint32_t out_glink[11]);
 };
@@ -1164,6 +1175,21 @@ public:
             m_owner->setIoActive(false);
         }
         terminate();
+        return kIOReturnSuccess;
+    }
+
+    virtual IOReturn clientMemoryForType(UInt32 type, IOOptionBits *options,
+                                         IOMemoryDescriptor **memory) override
+    {
+        if (!m_owner || !options || !memory) {
+            return kIOReturnBadArgument;
+        }
+        IOBufferMemoryDescriptor *m = m_owner->retainSharedMemory(type);
+        if (!m) {
+            return kIOReturnBadArgument;
+        }
+        *options = 0;
+        *memory = m;
         return kIOReturnSuccess;
     }
 
@@ -1501,15 +1527,142 @@ bool EnumaAudioDriver::start(IOService *provider)
     // auto-boots after UFS Data mounts or on first StartIO (opt-out via `enuma-adsp-auto=0`).
     enuma_audio_diag[4] = static_cast<uint32_t>(LPASS_ERR_NOENT);
 
+    m_ctrlBuf = IOBufferMemoryDescriptor::withOptions(
+        kIODirectionInOut | kIOMemoryKernelUserShared, ENUMA_AUDIO_CTRL_BYTES, 4096u);
+    m_ringBuf = IOBufferMemoryDescriptor::withOptions(
+        kIODirectionInOut | kIOMemoryKernelUserShared, ENUMA_AUDIO_RING_BYTES, 4096u);
+    if (m_ctrlBuf && m_ringBuf) {
+        m_ctrl = static_cast<EnumaAudioControl *>(m_ctrlBuf->getBytesNoCopy());
+        m_ring = static_cast<int16_t *>(m_ringBuf->getBytesNoCopy());
+        memset(m_ctrl, 0, ENUMA_AUDIO_CTRL_BYTES);
+        memset(m_ring, 0, ENUMA_AUDIO_RING_BYTES);
+        mach_timebase_info_data_t tb = {0, 0};
+        clock_timebase_info(&tb);
+        const uint64_t hz = (tb.numer != 0u) ? (1000000000ULL * tb.denom / tb.numer) : 19200000ULL;
+        m_ctrl->magic = ENUMA_AUDIO_MAGIC;
+        m_ctrl->version = ENUMA_AUDIO_VERSION;
+        m_ctrl->rate = ENUMA_AUDIO_RATE;
+        m_ctrl->out_channels = ENUMA_AUDIO_OUT_CHANNELS;
+        m_ctrl->period_frames = ENUMA_AUDIO_PERIOD_FRAMES;
+        m_ctrl->ring_frames = ENUMA_AUDIO_RING_FRAMES;
+        m_ctrl->lead_frames = ENUMA_AUDIO_LEAD_FRAMES;
+        m_ctrl->ticks_per_frame_q32 = (hz << 32) / ENUMA_AUDIO_RATE;
+        m_ctrl->out_seq = 2u;
+    }
+
     g_enumaAudioInstance = this;
     publishAudioProperties();
     return true;
 }
 
+static void audio_pacing_worker(void *, wait_result_t)
+{
+    if (g_enumaAudioInstance) {
+        g_enumaAudioInstance->runPacingLoop();
+    }
+}
+
+IOBufferMemoryDescriptor *EnumaAudioDriver::retainSharedMemory(UInt32 type)
+{
+    IOBufferMemoryDescriptor *m = nullptr;
+    if (type == EnumaAudioMemoryControl) {
+        m = m_ctrlBuf;
+    } else if (type == EnumaAudioMemoryOutput) {
+        m = m_ringBuf;
+    }
+    if (m) {
+        m->retain();
+    }
+    return m;
+}
+
+void EnumaAudioDriver::ensurePacingThread()
+{
+    if (!m_ctrl || !m_ring) {
+        return;
+    }
+    bool spawn = false;
+    IOLockLock(m_lock);
+    if (!m_pacingRunning && m_ioActiveCount > 0u && m_lpass.state >= LPASS_STATE_ASM_RUNNING) {
+        m_pacingRunning = true;
+        m_pacingStop = false;
+        spawn = true;
+    }
+    IOLockUnlock(m_lock);
+    if (spawn) {
+        thread_t thread = THREAD_NULL;
+        if (kernel_thread_start(audio_pacing_worker, nullptr, &thread) == KERN_SUCCESS && thread) {
+            thread_deallocate(thread);
+        } else {
+            IOLockLock(m_lock);
+            m_pacingRunning = false;
+            IOLockUnlock(m_lock);
+        }
+    }
+}
+
+void EnumaAudioDriver::runPacingLoop()
+{
+    if (!m_ctrl || !m_ring) {
+        return;
+    }
+    const uint64_t ticks_per_frame_q32 = m_ctrl->ticks_per_frame_q32;
+    const uint64_t anchor = mach_absolute_time();
+    uint32_t seq = m_ctrl->out_seq;
+    if (seq & 1u) seq++;
+    m_ctrl->out_seq = seq + 1u;
+    __asm__ volatile("dmb ishst" ::: "memory");
+    m_ctrl->out_anchor_host = anchor;
+    m_ctrl->out_frames = 0u;
+    m_ctrl->out_written = 0u;
+    m_ctrl->out_late = 0u;
+    m_ctrl->state = 1u;
+    __asm__ volatile("dmb ishst" ::: "memory");
+    m_ctrl->out_seq = seq + 2u;
+
+    memset(m_ring, 0, ENUMA_AUDIO_RING_BYTES);
+    m_paceNextFrame = 0u;
+    int16_t chunk[ENUMA_AUDIO_PERIOD_FRAMES * ENUMA_AUDIO_OUT_CHANNELS];
+
+    while (!m_pacingStop) {
+        const uint64_t take = m_paceNextFrame;
+        for (uint32_t i = 0u; i < ENUMA_AUDIO_PERIOD_FRAMES; ++i) {
+            const uint32_t idx = static_cast<uint32_t>((take + i) & (ENUMA_AUDIO_RING_FRAMES - 1u));
+            int16_t *slot = m_ring + static_cast<size_t>(idx) * ENUMA_AUDIO_OUT_CHANNELS;
+            chunk[i * 2u + 0u] = slot[0];
+            chunk[i * 2u + 1u] = slot[1];
+            slot[0] = 0;
+            slot[1] = 0;
+        }
+        __atomic_fetch_add(&enuma_audio_uc_diag[3], 1u, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&enuma_audio_uc_diag[4], ENUMA_AUDIO_PERIOD_FRAMES, __ATOMIC_RELAXED);
+        submitStereoPcm(chunk, ENUMA_AUDIO_PERIOD_FRAMES);
+        m_paceNextFrame = take + ENUMA_AUDIO_PERIOD_FRAMES;
+        m_ctrl->out_frames = m_paceNextFrame;
+
+        const uint64_t rel_ticks = static_cast<uint64_t>(
+            (static_cast<unsigned __int128>(m_paceNextFrame) * ticks_per_frame_q32) >> 32);
+        const uint64_t deadline = anchor + rel_ticks;
+        const uint64_t now = mach_absolute_time();
+        if (now < deadline) {
+            clock_delay_until(deadline);
+        } else {
+            m_ctrl->out_late = m_ctrl->out_late + 1u;
+        }
+    }
+
+    m_ctrl->state = 0u;
+    IOLockLock(m_lock);
+    m_pacingRunning = false;
+    IOLockUnlock(m_lock);
+}
+
 static void audio_ondemand_bringup_worker(void *, wait_result_t)
 {
     if (g_enumaAudioInstance) {
-        (void)g_enumaAudioInstance->tryBringupLpass();
+        if (g_enumaAudioInstance->tryBringupLpass() == LPASS_OK) {
+            g_enumaAudioInstance->ensurePacingThread();
+        }
     }
 }
 
@@ -1604,6 +1757,10 @@ int EnumaAudioDriver::applyVolumeDbQ8(int16_t db_q8)
 {
     if (!m_lock) return CS35L41_ERR_PARAM;
     IOLockLock(m_lock);
+    if (db_q8 == m_volumeDbQ8) {
+        IOLockUnlock(m_lock);
+        return CS35L41_OK;
+    }
     m_volumeDbQ8 = db_q8;
     int rc = cs35l41_array_set_volume_db_q8(m_amps, db_q8);
     enuma_audio_diag[6] = static_cast<uint32_t>(static_cast<int32_t>(m_volumeDbQ8));
@@ -1628,6 +1785,7 @@ void EnumaAudioDriver::setIoActive(bool active)
 {
     if (!m_lock) return;
     bool spawnBringup = false;
+    bool spawnPacing = false;
     IOLockLock(m_lock);
     if (active) {
         m_ioActiveCount++;
@@ -1638,7 +1796,10 @@ void EnumaAudioDriver::setIoActive(bool active)
                 (void)cs35l41_array_set_power(m_amps, 1);
                 (void)cs35l41_array_set_mute(m_amps, m_muted ? 1 : 0);
                 m_ampsPowered = true;
-            } else if (m_lpass.state < LPASS_STATE_ASM_RUNNING && !m_adspBringupSpawned) {
+            }
+            if (m_lpass.state >= LPASS_STATE_ASM_RUNNING) {
+                spawnPacing = true;
+            } else if (!m_adspBringupSpawned) {
                 uint32_t adsp_auto = 1u;
                 (void)PE_parse_boot_argn("enuma-adsp-auto", &adsp_auto, sizeof(adsp_auto));
                 if (adsp_auto != 0u) {
@@ -1651,18 +1812,24 @@ void EnumaAudioDriver::setIoActive(bool active)
         if (m_ioActiveCount > 0u) {
             m_ioActiveCount--;
         }
-        if (m_ioActiveCount == 0u && m_ampsPowered) {
-            m_wfHpfL = m_wfHpfR = m_twHpfL = m_twHpfR = {};
-            m_wfLpfL = m_wfLpfR = 0;
-            (void)cs35l41_array_set_mute(m_amps, 1);
-            (void)cs35l41_array_set_power(m_amps, 0);
-            m_ampsPowered = false;
+        if (m_ioActiveCount == 0u) {
+            m_pacingStop = true;
+            if (m_ampsPowered) {
+                m_wfHpfL = m_wfHpfR = m_twHpfL = m_twHpfR = {};
+                m_wfLpfL = m_wfLpfR = 0;
+                (void)cs35l41_array_set_mute(m_amps, 1);
+                (void)cs35l41_array_set_power(m_amps, 0);
+                m_ampsPowered = false;
+            }
         }
     }
     enuma_audio_otp_diag[2] = m_ampsPowered ? 1u : 0u;
     enuma_audio_otp_diag[3] = m_ioActiveCount;
     IOLockUnlock(m_lock);
 
+    if (spawnPacing) {
+        ensurePacingThread();
+    }
     if (spawnBringup) {
         thread_t thread = THREAD_NULL;
         if (kernel_thread_start(audio_ondemand_bringup_worker, nullptr, &thread) == KERN_SUCCESS && thread) {
@@ -1719,6 +1886,16 @@ int EnumaAudioDriver::playTestTone(uint32_t freq_hz, uint32_t duration_ms)
                                                 activeCh,
                                                 ENUMA_AUDIO_SAMPLE_RATE,
                                                 freq_hz, 8192);
+    if (rc == LPASS_OK && activeCh == 8u) {
+        /* Route 450 Hz test tone strictly to woofers (ch 2,3,6,7); mute tweeters (ch 0,1,4,5). */
+        for (uint32_t f = 0u; f < ENUMA_AUDIO_TONE_FRAMES; ++f) {
+            int16_t *slot = pcmVa + static_cast<size_t>(f) * 8u;
+            slot[0] = 0;
+            slot[1] = 0;
+            slot[4] = 0;
+            slot[5] = 0;
+        }
+    }
     if (rc == LPASS_OK) {
         clean_dcache_range(pcmVa, chunkBytes);
     }
@@ -1880,9 +2057,10 @@ void EnumaAudioDriver::submitStereoPcm(const int16_t *stereo_in, uint32_t frames
         m_lpass.pcm_dma_size < kPcmPeriodBytes) {
         return;
     }
-    if (!m_lock || !IOLockTryLock(m_lock)) {
+    if (!m_lock) {
         return;
     }
+    IOLockLock(m_lock);
     if (m_lpass.state >= LPASS_STATE_ASM_RUNNING && m_lpass.mem_map_handle != 0u &&
         m_lpass.pcm_dma_va && m_lpass.pcm_dma_phys != 0ULL &&
         m_lpass.pcm_dma_size >= kPcmPeriodBytes) {

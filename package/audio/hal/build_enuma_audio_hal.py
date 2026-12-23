@@ -67,6 +67,7 @@ install-name:    '/System/Library/Frameworks/IOKit.framework/IOKit'
 exports:
   - targets:         [ arm64-ios ]
     symbols:         [ _IOConnectCallScalarMethod, _IOConnectCallStructMethod,
+                       _IOConnectMapMemory64,
                        _IOObjectRelease, _IORegistryEntrySetCFProperties,
                        _IOServiceClose, _IOServiceGetMatchingService,
                        _IOServiceMatching, _IOServiceOpen ]
