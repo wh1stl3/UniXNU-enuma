@@ -141,7 +141,49 @@ uint32_t gAuthLower = 1, gAuthUpper = 0;
 uint32_t gJoinCount = 0, gJoinLastKeyLen = 0, gJoinLastCipher = 0;
 int gJoinLastErr = 0;
 bool gJoinPending;
-unsigned gScanCursor, gScanning;
+extern "C" int proc_selfpid(void);
+struct ScanCursorSlot {
+    int pid;
+    unsigned cursor;
+    uint64_t last_ms;
+};
+constexpr unsigned kScanCursorSlots = 16u;
+ScanCursorSlot gScanCursors[kScanCursorSlots];
+unsigned gScanning;
+
+static void scan_cursors_reset_all() {
+    for (unsigned i = 0; i < kScanCursorSlots; ++i) {
+        gScanCursors[i].pid = 0;
+        gScanCursors[i].cursor = 0;
+        gScanCursors[i].last_ms = 0;
+    }
+}
+
+static unsigned *scan_cursor_for_self(uint64_t now_ms) {
+    const int pid = proc_selfpid();
+    unsigned victim = 0u;
+    uint64_t oldest = ~0ULL;
+    for (unsigned i = 0; i < kScanCursorSlots; ++i) {
+        if (gScanCursors[i].pid == pid) {
+            gScanCursors[i].last_ms = now_ms;
+            return &gScanCursors[i].cursor;
+        }
+        if (gScanCursors[i].pid == 0) {
+            gScanCursors[i].pid = pid;
+            gScanCursors[i].cursor = 0u;
+            gScanCursors[i].last_ms = now_ms;
+            return &gScanCursors[i].cursor;
+        }
+        if (gScanCursors[i].last_ms < oldest) {
+            oldest = gScanCursors[i].last_ms;
+            victim = i;
+        }
+    }
+    gScanCursors[victim].pid = pid;
+    gScanCursors[victim].cursor = 0u;
+    gScanCursors[victim].last_ms = now_ms;
+    return &gScanCursors[victim].cursor;
+}
 sheng_wifi_air gAir;
 uint64_t gLinkUpMs;
 volatile uint32_t gLinkSettleSeq;
@@ -269,7 +311,7 @@ void visible_status(nw_wifi_status &st) {
 
 void on_scan_done() {
     __atomic_store_n(&gScanning, 0u, __ATOMIC_RELEASE);
-    gScanCursor = 0;
+    scan_cursors_reset_all();
     post_event(kEvScanDone, nullptr, 0);
 }
 
@@ -808,7 +850,7 @@ int apple80211(bool set, apple80211req &rq) {
             const uint32_t wantSsidLen = wantSsid ? ssidLength : 0;
             const bool fresh = has_fresh_bss(wantSsid, wantSsidLen);
             if (scanType == kScanTypeCached && nw_wifi_bss_count() > 0) {
-                gScanCursor = 0;
+                *scan_cursor_for_self(continuous_ms()) = 0u;
                 return 0;
             }
             const uint64_t now = continuous_ms();
@@ -820,7 +862,7 @@ int apple80211(bool set, apple80211req &rq) {
             if (!sheng_wifi_scan_on_air(&gAir, link, now - gLinkUpMs, fresh, mhz, frequencies, now)) {
                 if (!gCachedScan) gCachedScan = thread_call_allocate(cached_scan_done, nullptr);
                 gScanning = 1;
-                gScanCursor = 0;
+                *scan_cursor_for_self(now) = 0u;
                 uint64_t at;
                 clock_interval_to_deadline(2000, kMillisecondScale, &at);
                 thread_call_enter_delayed(gCachedScan, at);
@@ -828,7 +870,7 @@ int apple80211(bool set, apple80211req &rq) {
             }
             const bool merged = __atomic_load_n(&gScanning, __ATOMIC_ACQUIRE) != 0;
             gScanning = 1;
-            gScanCursor = 0;
+            scan_cursors_reset_all();
             const int result = nw_wifi_scan_frequencies(
                 wantSsid, wantSsidLen,
                 frequencies ? mhz : nullptr, frequencies);
@@ -911,6 +953,7 @@ int apple80211(bool set, apple80211req &rq) {
         case kAuthType:
         case kCipherKey:
         case kAbortScan:
+        case 365:
         case 383:
         case 470:
         case 471:
@@ -1006,13 +1049,15 @@ int apple80211(bool set, apple80211req &rq) {
     case kScanResult: {
         nw_bss_info b;
         const int count = nw_wifi_bss_count();
+        unsigned *cursor = scan_cursor_for_self(continuous_ms());
+        const bool joined = (st.state == NW_STA_UP);
         do {
-            if (gScanCursor >= static_cast<unsigned>(count) || nw_wifi_bss_get(static_cast<int>(gScanCursor), &b)) {
-                gScanCursor = 0;
+            if (*cursor >= static_cast<unsigned>(count) || nw_wifi_bss_get(static_cast<int>(*cursor), &b)) {
+                *cursor = 0u;
                 return EIO;
             }
-            ++gScanCursor;
-        } while (sheng_wifi_held_stale(b.age_ms));
+            ++(*cursor);
+        } while (joined ? (b.age_ms > 3600000u) : sheng_wifi_held_stale(b.age_ms));
         ++gScanResultCount;
         fill_result(out.res, b, rq.req_len);
         return copy_out(rq, &out.res, sizeof(out.res));

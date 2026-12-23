@@ -489,10 +489,10 @@ int cs35l41_configure_tdm(struct cs35l41_amp *amp, uint32_t sample_rate_hz,
     // Without Halo DSP excursion/limiter firmware, 3.5 dB provides 2 dB extra analog headroom across 8 parallel amps.
     rc = cs35l41_reg_update_bits(amp, CS35L41_REG_DAC_PCM1_SRC, 0x3Fu, 0x08u);
     if (rc != CS35L41_OK) return rc;
-    // 5.5 dB (0x05 << 5) compensates -4.0 dBFS digital crossover headroom while keeping safe analog margin.
+    // 4.0 dB (0x02 << 5) leaves extra -1.5 dB analog headroom to prevent Daybreak max-volume distortion.
     rc = cs35l41_reg_update_bits(amp, CS35L41_REG_AMP_GAIN_CTRL,
                                  (0x1Fu << 5) | CS35L41_AMP_GAIN_ZC_BIT,
-                                 (0x05u << 5) | CS35L41_AMP_GAIN_ZC_BIT);
+                                 (0x02u << 5) | CS35L41_AMP_GAIN_ZC_BIT);
     if (rc != CS35L41_OK) return rc;
 
     // Enable ASP RX1 and TX1.

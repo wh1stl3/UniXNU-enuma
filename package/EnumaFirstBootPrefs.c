@@ -314,7 +314,7 @@ enuma_ensure_skip_setup_plists(proc_t p, uint64_t scratch)
             "<key>TMAutomaticTimeOnlyEnabled</key><false/>"
             "<key>TMAutomaticTimeZoneEnabled</key><false/>"
             "</dict></plist>\n",
-            1,
+            0,
             0,
             266,
             266,
@@ -328,7 +328,7 @@ enuma_ensure_skip_setup_plists(proc_t p, uint64_t scratch)
             "<key>TMAutomaticTimeOnlyEnabled</key><false/>"
             "<key>TMAutomaticTimeZoneEnabled</key><false/>"
             "</dict></plist>\n",
-            1,
+            0,
             0,
             266,
             266,
@@ -342,7 +342,7 @@ enuma_ensure_skip_setup_plists(proc_t p, uint64_t scratch)
             "<key>TMAutomaticTimeOnlyEnabled</key><false/>"
             "<key>TMAutomaticTimeZoneEnabled</key><false/>"
             "</dict></plist>\n",
-            1,
+            0,
             0,
             501,
             501,
@@ -354,7 +354,7 @@ enuma_ensure_skip_setup_plists(proc_t p, uint64_t scratch)
             "<plist version=\"1.0\"><dict>"
             "<key>timezoneset</key><true/>"
             "</dict></plist>\n",
-            1,
+            0,
             0,
             501,
             501,
