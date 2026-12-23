@@ -98,15 +98,16 @@
 - **`Patch 0015`（[0015-a650-ubwc4-stage1-rb-render-cntl-tileall-fche.diff](file:///d:/Code/PortingiOS/enuma/UniXNU-enuma/patches/native-metal/0015-a650-ubwc4-stage1-rb-render-cntl-tileall-fche.diff)）**：修复 3 项 Gen6 vs Gen7 必炸差异（`RB_RENDER_CNTL` `FLAG_MRTS/FLAG_DEPTH`、`A6XX_TEX_MEMOBJ_3_TILE_ALL`、`allow_a740_ubwc_uche` 非相干 `TEX_FCHE` 失效），**`v109` 首启 100% 锐利零花屏（`GPU_REC n=0`, `fsr=0x400`, `rbbm=0x1`, `CRASH=2`）**。
 - **`Patch 0016`（[0016-a650-wallpaper-freeze-ubwc-optin.diff](file:///d:/Code/PortingiOS/enuma/UniXNU-enuma/patches/native-metal/0016-a650-wallpaper-freeze-ubwc-optin.diff)）**：完整保留 UBWC 4.0 代码并改为 `NATIVE_METAL_ENABLE_A650_UBWC=1` opt-in，同时补齐 `wallpaper-freeze=1`（`*Poster*` 首 8 帧后停止后台 GPU 提交，对齐 `AdrenoMetal`）。
 
-| 场景（11.4 s） | 指标 | `v108b (P14 P1+P2)` | `v109 (+UBWC Stg1)` | `v110 (+P16 wallpaper-freeze, UBWC off)` | `v107 AdrenoMetal` |
-| --- | --- | ---: | ---: | ---: | ---: |
-| **桌面第 1↔2 页 10×** | `avg / p50 / p95` | **`80.6 / 8.50 / 18.24`** | `77.1 / 8.60 / 25.33` | `78.2 / 8.58 / 18.40` | `83.9 / 8.42 / 17.16` |
-| | `jank16 / jank33` | `41 / 7` | `43 / 9` | **`48 / 6`** | `39 / 4` |
-| **负一屏模糊页 10×** | `avg / p50 / jank16/33` | — | — | **`101.5 / 8.54 / 3 / 0`** | `119.6 / 8.33 / 0 / 0` |
-| **设置左侧栏 10×** | `avg / p50 / low1 / jank33` | **`102.7 / 9.10 / 39.9 / 0`** | `98.9 / 9.32 / 24.9 / 2` | `95.7 / 9.47 / 20.9 / 3` | `109.7 / 8.33 / 23.6 / 2` |
-| **设置右侧详情 10×** | `avg / p50 / p99` | **`85.1 / 8.58 / 42.08`** | `84.0 / 8.70 / 42.11` | `75.6 / 9.14 / 49.43` | `84.4 / 8.34 / 49.81` |
+| 场景（11.4 s） | 指标 | `v108b (P14 P1+P2)` | `v109 (+UBWC Stg1)` | `v110 (+P16 wallpaper-freeze, UBWC off)` | **`v111 (+P17 gate Fast-Z/RB/TEX_FCHE)`** | `v107 AdrenoMetal` |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| **桌面第 1↔2 页 10×** | `avg / p50 / p95` | **`80.6 / 8.50 / 18.24`** | `77.1 / 8.60 / 25.33` | `78.2 / 8.58 / 18.40` | `66.7 / 9.73 / 32.21`（后台 `MTLAssetUpgraderD` 2 次退出干扰） | `83.9 / 8.42 / 17.16` |
+| | `jank16 / jank33` | `41 / 7` | `43 / 9` | **`48 / 6`** | `64 / 11` | `39 / 4` |
+| **负一屏模糊页 10×** | `avg / p50 / jank16/33` | — | — | **`101.5 / 8.54 / 3 / 0`** | — | `119.6 / 8.33 / 0 / 0` |
+| **设置左侧栏 10×** | `avg / p50 / low1 / jank33` | **`102.7 / 9.10 / 39.9 / 0`** | `98.9 / 9.32 / 24.9 / 2` | `95.7 / 9.47 / 20.9 / 3` | **`95.1 / 9.51 / 33.2 / 1`**（`p99=17.74ms`, `jank8/16=252/16`, `dFlips=1128`） | `109.7 / 8.33 / 23.6 / 2` |
+| **设置右侧详情 10×** | `avg / p50 / p99` | **`85.1 / 8.58 / 42.08`** | `84.0 / 8.70 / 42.11` | `75.6 / 9.14 / 49.43` | `77.2 / 8.77 / 49.96` | `84.4 / 8.34 / 49.81` |
 
 - **实测结论与下步方向**：
-  1. `A650 UBWC 4.0` Stage 1（仅压缩独立 `Private` RT、`IOSurface` 保持线性）已实机验证零花屏，但引入非相干 `TEX_FCHE` 失效与 `UBWC_4→LINEAR` 解压拷贝税，需推进 **Stage 2 直扫 `IOSurface` UBWC 4.0** 才能兑现带宽收益；
-  2. `Patch 0015` 在无 UBWC 时也因关掉 A650 `disable_fs`（Fast-Z）及新增 `RB_RENDER_CNTL`/barrier 开销使设置侧边栏从 `v108b` `102.7 fps` 降至 `95.7 fps`（下轮可将 `disable_fs`/`TEX_FCHE` 失效收敛为仅在 UBWC 启用时生效，并保留 `out/boot-v108b-nm-p1p2.img` 作为最稳高帧检查点）；
-  3. `air-cache.nmpack` 核查确认 `21h461-metallibs/` 的 7 个系统 `.metallib`（`462` shader / `834K`）已全部预编译，无额外本地 `.metallib`，后续需从实机 `/var/mobile/Library/Caches/com.apple.backboardd/air-v3` 采集特化变体。
+  1. `A650 UBWC 4.0` Stage 1（仅压缩独立 `Private` RT、`IOSurface` 保持线性）已实机验证零花屏，但引入非相干 `TEX_FCHE` 失效与 `UBWC_4→LINEAR` 解压拷贝税；
+  2. **`v111`（Patch `0017`，[0017-a650-gate-ubwc-fastz-barrier-overhead.diff](file:///d:/Code/PortingiOS/enuma/UniXNU-enuma/patches/native-metal/0017-a650-gate-ubwc-fastz-barrier-overhead.diff)）** 将 `Patch 0015` 的 Fast-Z 禁用、额外 `RB_RENDER_CNTL` 发射与 `TEX_FCHE` 失效收敛为仅在活动 UBWC pass 生效；实机 `GPU_REC n=0`、截屏零花屏，设置左侧栏对比 `v110` `1% Low` 提升 `+59%`（`20.9→33.2 fps`）、`jank33` 降至 `1`（`3→1`），但平均帧率（`95.1 fps`）仍略低于 `v108b` 的 `102.7 fps`；
+  3. **Part ②（`IOSurface` UBWC 4.0 零拷贝直扫）** 需在 [binding_display.py](file:///d:/Code/PortingiOS/enuma/UniXNU-enuma/profiles/enuma/binding_display.py) 补齐 SM8250 DPU 6.0 SSPP UBWC 4.0 编程（对照 Linux `drivers/gpu/drm/msm/disp/dpu1/dpu_hw_sspp.c` / `catalog/dpu_6_0_sm8250.h`）与 `IOSurface` 元数据交接，作为下一阶段独立工作项；
+  4. `air-cache.nmpack` 核查确认 `21h461-metallibs/` 的 7 个系统 `.metallib`（`462` shader / `834K`）已全部预编译，无额外本地 `.metallib`，后续需从实机 `/var/mobile/Library/Caches/com.apple.backboardd/air-v3` 采集特化变体。

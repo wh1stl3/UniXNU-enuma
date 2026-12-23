@@ -1,0 +1,52 @@
+--- a/cpp/pm4-a650/src/sysmem_3d.cpp
++++ b/cpp/pm4-a650/src/sysmem_3d.cpp
+@@ -2645,7 +2645,8 @@
+     // (FS_DISABLE=1 on RB/GRAS_SU/SP_RENDER_CNTL) on depth/stencil-only draws with no FS side
+     // effects, no color writes (or empty FS), and early-Z depth/stencil mode.
+     const bool disable_fs =
+-        !writer.is_a6xx() &&
++        (!writer.is_a6xx() ||
++         (writer.active_rb_flag_mrts() == 0u && !writer.active_rb_flag_depth())) &&
+         !sDisableFastZ &&
+         !binning_only &&
+         !force_late_z &&
+--- a/cpp/pm4-a650/src/gmem_a740.cpp
++++ b/cpp/pm4-a650/src/gmem_a740.cpp
+@@ -2464,7 +2464,7 @@
+     st = writer.emit_reg32(SP_PS_CONST_CONFIG(A6XX, .constlen = 4u, .enabled = false));
+     if (st != NM_EMIT_OK) return st;
+ 
+-    if (writer.is_a6xx()) {
++    if (writer.is_a6xx() && (writer.active_rb_flag_mrts() != 0u || writer.active_rb_flag_depth())) {
+         st = writer.emit_reg32(RB_RENDER_CNTL(A6XX, .ccusinglecachelinesize = 2u, .fs_disable = true));
+         if (st != NM_EMIT_OK) return st;
+     }
+@@ -2708,7 +2708,7 @@
+     const auto a2d_tl = GRAS_A2D_SCISSOR_TL(A6XX, .x = x1, .y = y1);
+     const auto a2d_br = GRAS_A2D_SCISSOR_BR(A6XX, .x = x2, .y = y2);
+ 
+-    if (writer.is_a6xx()) {
++    if (writer.is_a6xx() && (writer.active_rb_flag_mrts() != 0u || writer.active_rb_flag_depth())) {
+         st = writer.emit_reg32(RB_RENDER_CNTL(A6XX,
+             .ccusinglecachelinesize = 2u,
+             .fs_disable = false,
+--- a/cpp/pm4-a650/src/ib_writer.cpp
++++ b/cpp/pm4-a650/src/ib_writer.cpp
+@@ -1665,7 +1665,7 @@
+         (dst_stages == 0u) || ((dst_stages & (NM_STAGE_COLOR_OUTPUT | NM_STAGE_BLIT)) != 0u);
+     const bool dst_wants_ccu_depth =
+         (dst_stages == 0u) || ((dst_stages & (NM_STAGE_DEPTH_STENCIL | NM_STAGE_BLIT)) != 0u);
+-    const bool blit_dirty_for_inv = (is_a750() || is_a6xx()) && has_dirty_blit;
++    const bool blit_dirty_for_inv = (is_a750() || (is_a6xx() && ((resource_hints & 2u) != 0u))) && has_dirty_blit;
+     const bool ccu_inv_color_needed =
+         invalidate_reads && clean_ccu &&
+         (fast_ccu
+@@ -1707,7 +1707,7 @@
+         eff_clean_ccu && has_dirty_blit && !barrier_ccu_flushed_ &&
+         (!fast_ccu ||
+          is_explicit_untracked ||
+-         ((is_a750() || is_a6xx())
++         ((is_a750() || (is_a6xx() && ((resource_hints & 2u) != 0u)))
+               ? (src_stages == 0u || dst_has_non_ccu || (src_stages & NM_STAGE_BLIT) != 0u)
+               : (dst_has_non_ccu_color && (src_stages == 0u || (src_stages & NM_STAGE_BLIT) != 0u))) ||
+          ccu_inv_color_needed ||
