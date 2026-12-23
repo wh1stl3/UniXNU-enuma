@@ -71,3 +71,23 @@
 
 - `sm8250-xiaomi-enuma.dtb` 启用 `/soc/qcom,wdt@17c10000`（`enuma-hw-wdog=1`），硬死锁自动热复位回 `fastboot`。
 - `EnumaLastHangCore.h` v2（`0xB03E0000`，`0xF000 B`）+ `EnumaCpuTraceCore.h`（`0xB03EF000`，`4 KiB` 无锁每核 `PC/LR/thread/IPI` 快照）+ `debug-object.py` panic 字符串快照，杜绝缓存属性别名并支持 `COM4` 读回上一轮死锁/panic 现场。
+
+## 5. `v107`/`v108b` 同底座 `NativeMetal` vs `AdrenoMetal` A/B 与 Patch `0014` 二分
+
+相同 `v107` A77 内核（`armcpu-edge=1`、`1536×2458`、`wallpaper-freeze=1`、`ab_fps.py` 三场景各 11.4 s）：
+
+| 场景 | 指标 | `v107 Native P0013` | `v108 Native (P1+P2+P3)` | **`v108b Native (P1+P2)`** | `v107 AdrenoMetal` |
+| --- | --- | ---: | ---: | ---: | ---: |
+| **桌面第 1↔2 页 10×** | `avg / p50 / p95` | `76.2 fps / 8.58 / 18.42 ms` | `81.1 fps / 8.34 / 19.69 ms` | **`80.6 fps / 8.50 / 18.24 ms`** | `83.9 fps / 8.42 / 17.16 ms` |
+| | `jank8 / 16 / 33` | `149 / 50 / 10` | `151 / 37 / 7` | **`153 / 41 / 7`（`jank33 -30%`）** | `155 / 39 / 4` |
+| | `sub19 / wait6` | `602 / 602` | `675 / 675` | **`594 / 594`（少 4.9× `wait6`）** | `598 / 2944` |
+| **设置左侧栏 10×** | `avg / p50 / p95 / p99` | `103.4 fps / 9.04 / 14.70 / 17.32 ms` | `92.1–93.8 fps / 9.69–9.93 / 16.86 / 23.75 ms` | **`102.7 fps / 9.10 / 16.13 / 17.26 ms`** | `109.7 fps / 8.33 / 16.44 / 17.49 ms` |
+| | `low1 / jank8/16/33` | `29.1 fps / 246 / 9 / 1` | `29.8–32.9 / 255 / 16 / 1` | **`39.9 fps (+37%) / 242 / 9 / 0`** | `23.6 fps / 125 / 10 / 2` |
+| **设置右侧详情 10×** | `avg / p50 / p99 / low1` | `86.8 fps / 8.78 / 49.50 / 18.3` | `72.9–83.2 / 8.92 / 50.05 / 14.0` | **`85.1 fps / 8.58 / 42.08 / 19.9`** | `84.4 fps / 8.34 / 49.81 / 13.8` |
+
+- **负一屏模糊页单测（`v107 AdrenoMetal`）**：`119.6 fps / p50=8.33 ms / p95=8.76 ms / p99=9.08 ms / jank16/33=0/0`（注：`AdrenoMetal` 使用旧版 `v84` addon，缺少 `bt-sbin`/`locationd` shim，期间存在 `CRASH=75`）。
+- **Patch `0014`（`patches/native-metal/0014-a650-perf-ws-offload-inline-sched-fast-prologue.diff`，`v108b` 在线运行，`SHA256 7DA120C9…`）**：
+  - **保留 P1**：`nm_v2_init_ca_pacing_from_bootargs` 放开 `backboardd`（`nextWakeupTime` 仍由 `ca-free-wakeup=1` 控制），记录实际渲染线程 ID 解锁 `_rtSubmitExecutor` 双核提交；`isWs && completionQueue==nil` 时内联执行 `scheduledHandlers`。
+  - **保留 P2**：A650 第 0 段恢复 `fast_prologue`；`emit_a740_safe_uche_invalidate()` 移除 `is_a6xx()`（省掉 4-dword `CACHE_FLUSH_TS` + `CP_WAIT_MEM_WRITES`）。
+  - **已舍弃 P3**：二分实证修改 Rust `metal-plan` A650 GMEM（`896 KiB / 1024×1024`）会让设置侧边栏退化 `-9.6 fps`（`103.4→93.8 fps`、`FENCE b[2..5]` 从 `128` 暴增至 `3721`）。
+- **剩余与 `AdrenoMetal` `p50=8.33 ms / jank8=125` 的差距来源**：`NativeMetal` 尚未实现 A650 **UBWC 3.0** 带宽压缩、尚未接入 `wallpaper-freeze=1`（`AdrenoMetal` 已实现），以及 `air-cache.nmpack` 仍仅含 `462` 个启动 shader（可扩展至 `750+`）。

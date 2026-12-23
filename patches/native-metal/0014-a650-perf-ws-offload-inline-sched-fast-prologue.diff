@@ -1,0 +1,150 @@
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -2629,12 +2629,14 @@
+ static std::atomic<bool> gNmWsFinishHooked{false};
+ static std::atomic<bool> gNmWsInExternalUpdate{false};
+ static std::atomic<uint64_t> gNmWsExternalUpdateStartNs{0};
++static std::atomic<bool> gNmWsExtTidValid{false};
++static pthread_t gNmWsExternalUpdateTid;
+ static void nm_v2_ws_register_queue(id queue);
+ static void nm_v2_ws_drain_pending_submits(void);
+ 
+ __attribute__((constructor)) static void nm_v2_init_ca_pacing_from_bootargs(void) {
+     const char *prog = getprogname();
+-    if (!prog || strcmp(prog, "WindowServer") != 0) return;
++    if (!prog || (strcmp(prog, "WindowServer") != 0 && strcmp(prog, "backboardd") != 0)) return;
+ 
+     // 1. ca-triple-buffer=1 -> CA_FORCE_TRIPLE_BUFFERED_LATENCY
+     if (nm_v2_bootarg_set("ca-triple-buffer=1")) {
+@@ -2661,8 +2663,11 @@
+                ok ? "set" : "not found", index);
+     }
+ 
+-    // 2. ca-free-wakeup=1 -> CAWindowServerDisplay nextWakeupTime / beginExternalUpdate hook
+-    if (nm_v2_bootarg_set("ca-free-wakeup=1")) {
++    // 2. CAWindowServerDisplay beginExternalUpdate / finishExternalUpdate hooks (always enabled for
++    //    WindowServer/backboardd so _rtSubmitExecutor drains before DPU scanout); nextWakeupTime
++    //    override remains strictly gated behind ca-free-wakeup=1.
++    {
++        const bool wantFreeWakeup = nm_v2_bootarg_set("ca-free-wakeup=1");
+         char args[2048] = {};
+         size_t sz = sizeof(args) - 1;
+         unsigned hz = 120u;
+@@ -2678,19 +2683,19 @@
+         static SEL beginSel = sel_registerName("beginExternalUpdate:usingSoftwareRenderer:");
+         Method wake = display ? class_getInstanceMethod(display, wakeSel) : nullptr;
+         Method begin = display ? class_getInstanceMethod(display, beginSel) : nullptr;
+-        if (!wake || !begin || method_getTypeEncoding(wake)[0] != 'd' || method_getNumberOfArguments(begin) != 4) {
+-            os_log(OS_LOG_DEFAULT, "NativeAdrenoMetalV2: ca-free-wakeup skipped: CAWindowServerDisplay lacks %{public}s",
+-                   !wake ? "nextWakeupTime" : "beginExternalUpdate:usingSoftwareRenderer:");
++        if (!begin || method_getNumberOfArguments(begin) != 4) {
++            os_log(OS_LOG_DEFAULT, "NativeAdrenoMetalV2: WS externalUpdate hook skipped: lacks beginExternalUpdate:usingSoftwareRenderer:");
+             return;
+         }
+         gNmCaFreeWakeupDisabled.store(access("/tmp/nm_disable_free_wakeup", F_OK) == 0, std::memory_order_relaxed);
+-        static auto wakeGrid = reinterpret_cast<double (*)(id, SEL)>(method_getImplementation(wake));
+         static auto beginOriginal = reinterpret_cast<uint64_t (*)(id, SEL, void *, uint64_t)>(method_getImplementation(begin));
+         method_setImplementation(begin, imp_implementationWithBlock(^uint64_t(id selfObj, void *update, uint64_t software) {
+             const uint64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+             const uint64_t askedNs = gNmCaLastAskNs.load(std::memory_order_relaxed);
+             gNmCaUpdateBeganNs.store((askedNs && nowNs > askedNs && (nowNs - askedNs) < 3000000ULL) ? askedNs : nowNs,
+                                      std::memory_order_relaxed);
++            gNmWsExternalUpdateTid = pthread_self();
++            gNmWsExtTidValid.store(true, std::memory_order_release);
+             gNmWsExternalUpdateStartNs.store(nowNs, std::memory_order_relaxed);
+             gNmWsInExternalUpdate.store(true, std::memory_order_release);
+             if (__builtin_expect(gNmCpuProf.active.load(std::memory_order_relaxed), 0)) {
+@@ -2717,8 +2722,10 @@
+             gNmWsFinishHooked.store(true, std::memory_order_release);
+             os_log(OS_LOG_DEFAULT, "NativeAdrenoMetalV2: hooked CAWindowServerDisplay finishExternalUpdate:withFlags:debugInfo:");
+         }
+-        method_setImplementation(wake, imp_implementationWithBlock(^double(id selfObj) {
+-            const double grid = wakeGrid(selfObj, wakeSel);
++        if (wantFreeWakeup && wake && method_getTypeEncoding(wake)[0] == 'd') {
++            static auto wakeGrid = reinterpret_cast<double (*)(id, SEL)>(method_getImplementation(wake));
++            method_setImplementation(wake, imp_implementationWithBlock(^double(id selfObj) {
++                const double grid = wakeGrid(selfObj, wakeSel);
+             const uint64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+             gNmCaLastAskNs.store(nowNs, std::memory_order_relaxed);
+             nm_v2_ca_refresh_live_toggles(nowNs);
+@@ -2736,7 +2743,8 @@
+             const double ahead = start + 1.25 * refresh + 0.001;
+             if (now < due) return due < grid ? due : grid;
+             return now > ahead ? now : ahead;
+-        }));
++            }));
++        }
+         os_log(OS_LOG_DEFAULT, "NativeAdrenoMetalV2: ca-free-wakeup on (%.2f ms, hz=%u)", refresh * 1e3, hz);
+     }
+ }
+@@ -22549,6 +22557,9 @@
+     }
+ }
+ - (void)_runScheduledDrainerOnQueue:(dispatch_queue_t)cbQ {
++    [self _runScheduledDrainerOnQueue:cbQ inlineNow:NO];
++}
++- (void)_runScheduledDrainerOnQueue:(dispatch_queue_t)cbQ inlineNow:(BOOL)inlineNow {
+     void (^runBlock)(void) = ^{
+         NMV2ThreadPtrScope qScope(&tNMV2ActiveCallbackQueue, cbQ ? (__bridge const void *)cbQ : tNMV2ActiveCallbackQueue);
+         NMV2ThreadPtrScope cbScope(&tNMV2ActiveScheduledCB, (__bridge const void *)self);
+@@ -22579,7 +22590,7 @@
+             [self _startCompletedDeliveryOnQueue:cbQ];
+         }
+     };
+-    if (cbQ) {
++    if (cbQ && !inlineNow) {
+         [self _dispatchHandlerBlock:runBlock onQueue:cbQ];
+     } else {
+         runBlock();
+@@ -24720,7 +24731,8 @@
+     }
+     if (needSchedDrainer) {
+         [self _markSubmitDoneWithQueue:cbQ];
+-        [self _runScheduledDrainerOnQueue:cbQ];
++        const BOOL wsInlineSched = nm_v2_is_window_server_proc() && (!_queue || [_queue completionQueue] == nil);
++        [self _runScheduledDrainerOnQueue:cbQ inlineNow:wsInlineSched];
+     } else {
+         // Fast path (99.9% of WindowServer/CA frames): zero scheduledHandlers -> mark done inline!
+         [self _markScheduledHandlersDoneWithQueue:cbQ];
+@@ -25534,7 +25546,9 @@
+         }();
+         const BOOL isWs = nm_v2_is_window_server_proc();
+         BOOL wsInExtUpdate = NO;
+-        if (isWs && pthread_main_np() != 0 &&
++        const BOOL isWsUpdateThread = (pthread_main_np() != 0) ||
++            (gNmWsExtTidValid.load(std::memory_order_acquire) && pthread_equal(pthread_self(), gNmWsExternalUpdateTid));
++        if (isWs && isWsUpdateThread &&
+             gNmWsFinishHooked.load(std::memory_order_acquire) &&
+             gNmWsInExternalUpdate.load(std::memory_order_acquire)) {
+             const uint64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+@@ -25605,7 +25619,9 @@
+     // Rust plan + PM4 emit + kernel SubmitManifestFlex with main-thread encoding of the next CB
+     // (saving ~1.5-2.0 ms/frame on Thread 0), while `finishExternalUpdate` drains all pending
+     // submissions strictly before handing the frame to DPU scanout (zero race).
+-    if (_queue && isWs && !sWsSyncCaw && pthread_main_np() != 0 &&
++    const BOOL isWsUpdateThreadCaw = (pthread_main_np() != 0) ||
++        (gNmWsExtTidValid.load(std::memory_order_acquire) && pthread_equal(pthread_self(), gNmWsExternalUpdateTid));
++    if (_queue && isWs && !sWsSyncCaw && isWsUpdateThreadCaw &&
+         _queue->_rtSubmitExecutor != nullptr && _hasGpuCommands &&
+         gNmWsFinishHooked.load(std::memory_order_acquire) &&
+         gNmWsInExternalUpdate.load(std::memory_order_acquire)) {
+--- a/cpp/pm4-a650/src/ib_writer.cpp
++++ b/cpp/pm4-a650/src/ib_writer.cpp
+@@ -2114,7 +2114,7 @@
+         const uint32_t w0 = static_cast<uint32_t>(ev0.value);
+         return emit_pkt7(CP_EVENT_WRITE7, &w0, 1);
+     };
+-    if ((is_a750() || is_a6xx()) && has_dirty_uche()) {
++    if (is_a750() && has_dirty_uche()) {
+         NmEmitStatus st = emit_ev(CACHE_CLEAN);
+         if (st != NM_EMIT_OK) return st;
+         st = emit_pkt7(CP_WAIT_MEM_WRITES, nullptr, 0);
+@@ -2321,7 +2321,7 @@
+     //    CCU_INVALIDATE_DEPTH + CCU_INVALIDATE_COLOR, so skip those 4 redundant packets + first
+     //    WFI while keeping LRZ_CACHE_INVALIDATE + SP_UPDATE_CNTL + single WFI!
+     const bool fast_prologue =
+-        !is_a6xx() && !is_a750() && !present_only_ && !fast_sync_disabled() && !fast_static_init_disabled() &&
++        !is_a750() && !present_only_ && !fast_sync_disabled() && !fast_static_init_disabled() &&
+         (batch_.segments.size() == 1u);
+     NmEmitStatus st = NM_EMIT_OK;
+     if (!fast_prologue) {
