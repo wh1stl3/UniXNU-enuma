@@ -61,6 +61,9 @@ CB_SLIDER_TELEMETRY_TEXT_FIXUP = "dyld_shared_cache_arm64.17,29e8088,e02700f9,ff
 # scaled-compatibility idiom downgrade loop (26/24) and stays on native UIUserInterfaceIdiomPad (1),
 # fixing both initial right-shift and .?123 / Emoji keyplane switching.
 UIKB_TRAITS_800PT_TEXT_FIXUP = "dyld_shared_cache_arm64.03,33f51c4,c9008052,09008052"
+# PUIPrivacyController::refreshLocationServicesAvailable (dyld_shared_cache_arm64.27, VA 0x1d9cc4e5c):
+# cbz x23, +44 -> b +44 so CommCenter XPC error falls through with nil subscriptions and caches @YES.
+PUI_LOCATION_AVAIL_TEXT_FIXUP = "dyld_shared_cache_arm64.27,50ece5c,770100b4,0b000014"
 # CMCapture FigFlashlight (dyld_shared_cache_arm64.13) -> syscall 535 enuma_torch(level * 1000).
 # Derived from shinyquagsire23-UniXNU-pdx203/board.toml:263-276 (BSD-2-Clause-Patent, same 21H461 donor).
 FIG_FLASHLIGHT_TEXT_FIXUPS = (
@@ -232,7 +235,8 @@ def payload_step(out, kernel, audit, random_file, random_sha256, diag_level=2):
     text_fixups = list(ctx.board["payload"].get("text_fixups", ()))
     for fixup in (LS_PREFS_TEXT_FIXUP, LS_CONTAINER_WAIT_TEXT_FIXUP,
                   BB_COREACC_TEXT_FIXUP, CB_SLIDER_TELEMETRY_TEXT_FIXUP,
-                  UIKB_TRAITS_800PT_TEXT_FIXUP, *FIG_FLASHLIGHT_TEXT_FIXUPS):
+                  UIKB_TRAITS_800PT_TEXT_FIXUP, PUI_LOCATION_AVAIL_TEXT_FIXUP,
+                  *FIG_FLASHLIGHT_TEXT_FIXUPS):
         if fixup not in text_fixups:
             text_fixups.append(fixup)
     ctx.board["payload"]["text_fixups"] = text_fixups

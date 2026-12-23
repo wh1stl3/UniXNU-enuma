@@ -215,6 +215,8 @@ enuma_ensure_skip_setup_plists(proc_t p, uint64_t scratch)
         const char *body;
         int overwrite;
         int skip_for_staged_mig;
+        uid_t uid;
+        gid_t gid;
     } plists[] = {
         {
             "/private/var/mobile/Library/Preferences/com.apple.managedconfiguration.notbackedup.plist",
@@ -288,6 +290,20 @@ enuma_ensure_skip_setup_plists(proc_t p, uint64_t scratch)
             "</dict></plist>\n",
             0,
             0,
+            501,
+            501,
+        },
+        {
+            "/private/var/root/Library/Preferences/com.apple.locationd.plist",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+            "<plist version=\"1.0\"><dict>"
+            "<key>LocationServicesEnabledIn8.0</key><true/>"
+            "</dict></plist>\n",
+            0,
+            0,
+            0,
+            0,
         },
     };
 
@@ -326,7 +342,9 @@ enuma_ensure_skip_setup_plists(proc_t p, uint64_t scratch)
             }
             sent += piece;
         }
-        struct fchown_args ow = {.fd = fd, .uid = 501, .gid = 501};
+        uid_t want_uid = plists[i].uid ? plists[i].uid : (strncmp(plists[i].path, "/private/var/root/", 18) == 0 ? 0 : 501);
+        gid_t want_gid = plists[i].gid ? plists[i].gid : (strncmp(plists[i].path, "/private/var/root/", 18) == 0 ? 0 : 501);
+        struct fchown_args ow = {.fd = fd, .uid = want_uid, .gid = want_gid};
         struct fchmod_args ch = {.fd = fd, .mode = 0600};
         struct fsync_args sy = {.fd = fd};
         struct close_args cl = {.fd = fd};
@@ -688,34 +706,14 @@ static void
 enuma_clear_stale_widgets_and_poster_cache(proc_t p, uint64_t scratch)
 {
     static const char sb_dir[] = "/private/var/mobile/Library/SpringBoard";
-    static const char marker[] = "/private/var/mobile/Library/SpringBoard/.enuma-widgets-v2";
+    static const char marker[] = "/private/var/mobile/Library/SpringBoard/.enuma-widgets-v3";
     static const struct {
         const char *src;
         const char *dst;
     } moves[] = {
         {
-            "/private/var/db/lsd/com.apple.LaunchServices-05028-v2.csstore",
-            "/private/var/db/lsd/com.apple.LaunchServices-05028-v2.csstore.stale-w2",
-        },
-        {
-            "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache/Library/Caches/com.apple.IconsCache",
-            "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache/Library/Caches/com.apple.IconsCache.stale-w2",
-        },
-        {
-            "/private/var/mobile/Library/Caches/com.apple.IconsCache",
-            "/private/var/mobile/Library/Caches/com.apple.IconsCache.stale-w2",
-        },
-        {
             "/private/var/mobile/Library/Caches/com.apple.chronod",
-            "/private/var/mobile/Library/Caches/com.apple.chronod.stale-w2",
-        },
-        {
-            "/private/var/mobile/Library/PosterBoard",
-            "/private/var/mobile/Library/PosterBoard.stale-w2",
-        },
-        {
-            "/private/var/mobile/Library/SplashBoard/Snapshots",
-            "/private/var/mobile/Library/SplashBoard/Snapshots.stale-w2",
+            "/private/var/mobile/Library/Caches/com.apple.chronod.stale-w3",
         },
     };
     unsigned cleared = 0, skipped = 0, failed = 0;
@@ -803,9 +801,12 @@ enuma_ensure_persist_dirs(proc_t p, uint64_t scratch)
         {"/private/var/hakios/fairplay", 0, 0, 0700},
         {"/private/var/root", 0, 0, 0755},
         {"/private/var/root/Library", 0, 0, 0755},
+        {"/private/var/root/Library/Preferences", 0, 0, 0755},
         {"/private/var/root/Library/Caches", 0, 0, 0755},
         {"/private/var/root/Library/Caches/locationd", 0, 0, 0755},
         {"/private/var/db/locationd", 0, 0, 0755},
+        {"/private/var/db/timed", 266, 266, 0755},
+        {"/private/var/db/timezone", 0, 0, 0755},
         {"/private/var/mobile/Library/locationd", 501, 501, 0755},
     };
     unsigned created = 0, existed = 0, failed = 0;

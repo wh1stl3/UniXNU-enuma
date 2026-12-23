@@ -1,0 +1,55 @@
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm	2026-12-23 18:09:58
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm	2026-12-23 19:01:54
+@@ -36201,10 +36201,19 @@
+     NMV2DeviceState *st = nm_v2_state(self);
+     return (st && st->_devInfo.chip_id == NM_ADRENO750_CHIP_ID) ? @"Adreno750" : @"Adreno740";
+ }
+-- (BOOL)supportsFeatureSet:(NSUInteger)featureSet {
++static inline BOOL nm_v2_caller_is_renderbox(const void *retAddr) {
++    Dl_info info{};
++    return (retAddr && dladdr(retAddr, &info) && info.dli_fname &&
++            strstr(info.dli_fname, "/RenderBox.framework/") != nullptr);
++}
++static inline BOOL nm_v2_supports_feature_set_impl(id self, NSUInteger featureSet, const void *retAddr) {
+     if (featureSet >= 10000 && featureSet <= 10005) {
+         return YES;
+     }
++    if ((featureSet == 4 || featureSet == 7 || featureSet == 10 || featureSet == 14) &&
++        nm_v2_caller_is_renderbox(retAddr)) {
++        return NO;
++    }
+     // iOS GPUFamily 1..3 (enum 0..10 and 12..14; excludes 11/15/16 which require Apple tile
+     // shaders/imageblocks). Default YES on Adreno 750 and iOS/iPadOS; default NO on macOS
+     // Adreno 740 (opt-in via NATIVE_METAL_DISABLE_IOS_FEATURE_SETS=0 or
+@@ -36215,11 +36224,14 @@
+     }
+     return NO;
+ }
++- (BOOL)supportsFeatureSet:(NSUInteger)featureSet {
++    return nm_v2_supports_feature_set_impl(self, featureSet, __builtin_return_address(0));
++}
+ - (BOOL)deviceSupportsFeatureSet:(NSUInteger)featureSet {
+-    return [self supportsFeatureSet:featureSet];
++    return nm_v2_supports_feature_set_impl(self, featureSet, __builtin_return_address(0));
+ }
+ - (BOOL)deviceOrFeatureProfileSupportsFeatureSet:(NSUInteger)featureSet {
+-    return [self supportsFeatureSet:featureSet];
++    return nm_v2_supports_feature_set_impl(self, featureSet, __builtin_return_address(0));
+ }
+ - (BOOL)supportsSampleCount:(NSUInteger)sampleCount {
+     return [self supportsTextureSampleCount:sampleCount];
+@@ -36637,10 +36649,13 @@
+         }
+ #if !TARGET_OS_OSX
+         // iOS/iPadOS 27: CoreImage (CIMetalDeviceIsSupported) requires Apple2 and QuartzCore/Poster
+-        // extensions require Apple1..3.
++        // extensions require Apple1..3. Withhold Apple3 strictly from RenderBox.framework so
++        // Today View widgets fall back to standard non-Apple3 composition (avoids white blocks).
+         case MTLGPUFamilyApple1:
+         case MTLGPUFamilyApple2:
++            return YES;
+         case MTLGPUFamilyApple3:
++            if (nm_v2_caller_is_renderbox(__builtin_return_address(0))) return NO;
+             return YES;
+ #else
+         case MTLGPUFamilyApple3: {

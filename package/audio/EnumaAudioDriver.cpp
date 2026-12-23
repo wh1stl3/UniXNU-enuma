@@ -31,7 +31,10 @@
 extern "C" {
 #include "EnumaGeniI2c.h"
 #include "Cs35l41Amp.h"
+#include "J716fFat16.h"
 #include "Sm8250LpassAudio.h"
+int native_ufs_part_find(const char *name, uint32_t *lun, uint64_t *first, uint64_t *blocks) __attribute__((weak_import));
+int native_ufs_part_read(uint32_t lun, uint64_t lba, uint32_t blocks, void *dst) __attribute__((weak_import));
 }
 #include "../AppsSmmuLock.h"
 
@@ -337,6 +340,115 @@ static int load_adsp_mbn_from_vfs(uint8_t **out_buf, size_t *out_len)
     return LPASS_ERR_NOENT;
 }
 
+static int adsp_ufs_read_cb(void *ctx, uint64_t lba4k, uint32_t count4k, uint8_t *dst)
+{
+    uint32_t lun = *static_cast<const uint32_t *>(ctx);
+    if (!&native_ufs_part_read) return J716F_FAT_ERR_IO;
+    return native_ufs_part_read(lun, lba4k, count4k, dst) ? J716F_FAT_OK : J716F_FAT_ERR_IO;
+}
+
+static inline uint16_t adsp_le16(const uint8_t *p) { return uint16_t(p[0]) | (uint16_t(p[1]) << 8); }
+static inline uint32_t adsp_le32(const uint8_t *p) {
+    return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
+}
+
+static int load_adsp_mbn_from_modem_lun4(uint8_t **out_buf, size_t *out_len)
+{
+    if (!out_buf || !out_len) return LPASS_ERR_PARAM;
+    *out_buf = nullptr;
+    *out_len = 0u;
+    if (!&native_ufs_part_find || !&native_ufs_part_read) return LPASS_ERR_NOENT;
+
+    uint32_t lun = 0u;
+    uint64_t first = 0u, blocks = 0u;
+    if (!native_ufs_part_find("modem_a", &lun, &first, &blocks) &&
+        !native_ufs_part_find("modem_b", &lun, &first, &blocks)) {
+        printf("enuma audio pil: modem_a/modem_b GPT not found\n");
+        return LPASS_ERR_NOENT;
+    }
+
+    J716fFat16Vol vol = {};
+    int frc = j716f_fat16_mount(&vol, adsp_ufs_read_cb, &lun, first, blocks);
+    if (frc != J716F_FAT_OK) {
+        printf("enuma audio pil: modem FAT16 mount failed rc=%d lun=%u lba=%llu\n",
+               frc, lun, static_cast<unsigned long long>(first));
+        return LPASS_ERR_IO;
+    }
+
+    J716fFat16File mdt = {};
+    frc = j716f_fat16_find(&vol, "/image/adsp.mdt", &mdt);
+    if (frc != J716F_FAT_OK || mdt.size < 52u || mdt.size > 65536u) {
+        printf("enuma audio pil: /image/adsp.mdt missing/bad rc=%d sz=%u\n", frc, mdt.size);
+        return LPASS_ERR_NOENT;
+    }
+
+    uint8_t *hdr = static_cast<uint8_t *>(IOMallocData(mdt.size));
+    if (!hdr) return LPASS_ERR_NOMEM;
+    frc = j716f_fat16_read(&vol, &mdt, 0u, hdr, mdt.size);
+    if (frc != J716F_FAT_OK || hdr[0] != 0x7fu || hdr[1] != 'E' || hdr[2] != 'L' || hdr[3] != 'F' || hdr[4] != 1u) {
+        IOFreeData(hdr, mdt.size);
+        return LPASS_ERR_IO;
+    }
+
+    const uint32_t phoff = adsp_le32(hdr + 28u);
+    const uint16_t phentsize = adsp_le16(hdr + 42u);
+    const uint16_t phnum = adsp_le16(hdr + 44u);
+    if (phentsize < 32u || phnum == 0u || phnum > 32u ||
+        uint64_t(phoff) + uint64_t(phentsize) * phnum > mdt.size) {
+        IOFreeData(hdr, mdt.size);
+        return LPASS_ERR_IO;
+    }
+
+    uint64_t maxEnd = mdt.size;
+    for (uint16_t i = 0u; i < phnum; ++i) {
+        const uint8_t *ph = hdr + phoff + uint32_t(i) * phentsize;
+        const uint32_t off = adsp_le32(ph + 4u);
+        const uint32_t fsz = adsp_le32(ph + 16u);
+        if (fsz == 0u) continue;
+        const uint64_t end = uint64_t(off) + fsz;
+        if (end > maxEnd) maxEnd = end;
+    }
+    if (maxEnd > (48ULL * 1024ULL * 1024ULL)) {
+        IOFreeData(hdr, mdt.size);
+        return LPASS_ERR_NOMEM;
+    }
+
+    uint8_t *buf = static_cast<uint8_t *>(IOMallocData(static_cast<size_t>(maxEnd)));
+    if (!buf) {
+        IOFreeData(hdr, mdt.size);
+        return LPASS_ERR_NOMEM;
+    }
+    memset(buf, 0, static_cast<size_t>(maxEnd));
+    memcpy(buf, hdr, mdt.size);
+
+    bool ok = true;
+    for (uint16_t i = 0u; i < phnum; ++i) {
+        const uint8_t *ph = hdr + phoff + uint32_t(i) * phentsize;
+        const uint32_t off = adsp_le32(ph + 4u);
+        const uint32_t fsz = adsp_le32(ph + 16u);
+        if (fsz == 0u) continue;
+        char bname[32];
+        snprintf(bname, sizeof(bname), "/image/adsp.b%02u", unsigned(i));
+        J716fFat16File bf = {};
+        if (j716f_fat16_find(&vol, bname, &bf) != J716F_FAT_OK || bf.size < fsz ||
+            j716f_fat16_read(&vol, &bf, 0u, buf + off, fsz) != J716F_FAT_OK) {
+            printf("enuma audio pil: failed reading %s (need=%u got=%u)\n", bname, fsz, bf.size);
+            ok = false;
+            break;
+        }
+    }
+    IOFreeData(hdr, mdt.size);
+    if (!ok) {
+        IOFreeData(buf, static_cast<size_t>(maxEnd));
+        return LPASS_ERR_IO;
+    }
+    *out_buf = buf;
+    *out_len = static_cast<size_t>(maxEnd);
+    printf("enuma audio pil: loaded ADSP ELF read-only from LUN%u modem (%u segs, %zu B)\n",
+           lun, unsigned(phnum), *out_len);
+    return LPASS_OK;
+}
+
 static int lpass_pil_boot_cb(void *ctx)
 {
     auto *hw = static_cast<struct enuma_audio_hw_ctx *>(ctx);
@@ -347,16 +459,19 @@ static int lpass_pil_boot_cb(void *ctx)
         if (hw->lpass) hw->lpass->pil_substep = static_cast<uint32_t>(step);
     };
 
-    // Prefer embedded adsp.mbn if linked; otherwise dynamically load from Data volume VFS.
+    // Prefer embedded adsp.mbn if linked; next read-only LUN 4 modem_a/modem_b FAT16; fallback Data VFS.
     set_substep(PIL_SUBSTEP_VFS_LOAD);
     const uint8_t *mbn = g_enuma_adsp_mbn_ptr;
     size_t mbn_len = g_enuma_adsp_mbn_len;
     uint8_t *vfs_buf = nullptr;
     size_t vfs_len = 0u;
     if (!mbn || mbn_len == 0u) {
-        int vfs_rc = load_adsp_mbn_from_vfs(&vfs_buf, &vfs_len);
-        if (vfs_rc != LPASS_OK) {
-            return vfs_rc;
+        int mrc = load_adsp_mbn_from_modem_lun4(&vfs_buf, &vfs_len);
+        if (mrc != LPASS_OK) {
+            mrc = load_adsp_mbn_from_vfs(&vfs_buf, &vfs_len);
+        }
+        if (mrc != LPASS_OK) {
+            return mrc;
         }
         mbn = vfs_buf;
         mbn_len = vfs_len;
@@ -418,194 +533,199 @@ static int lpass_pil_boot_cb(void *ctx)
         }
     }
 
-    // Vote LPASS-dedicated ARC power rails (lcx.lvl, lmx.lvl -> TURBO 0x180) via RPMh before PAS reset.
-    if (hw->cmd_db_base && hw->rsc_base) {
-        int rail_rc = sm8250_lpass_vote_arc_rails(hw->cmd_db_base, SM8250_LPASS_CMD_DB_SIZE,
-                                                  hw->rsc_base, SM8250_LPASS_ARC_CORNER_TURBO,
-                                                  pas_delay_us, nullptr);
-        if (hw->lpass) hw->lpass->rail_last_rc = rail_rc;
-        printf("enuma audio pil: RPMh lcx/lmx ARC vote rc=%d\n", rail_rc);
-    } else if (hw->lpass) {
-        hw->lpass->rail_last_rc = LPASS_ERR_STATE;
-    }
-
-    // Notify AOP of ADSP load_state=on via QMP mailbox (guarded by descriptor sanity + optional boot-arg).
-    uint32_t no_qmp = 0u;
-    (void)PE_parse_boot_argn("enuma-adsp-no-qmp", &no_qmp, sizeof(no_qmp));
-    if (hw->aoss_qmp && hw->ipcc_base && no_qmp == 0u) {
-        const uint32_t magic  = hw->aoss_qmp[QMP_DESC_MAGIC_OFF / 4u];
-        const uint32_t u_link = hw->aoss_qmp[QMP_DESC_UCORE_LINK_STATE_OFF / 4u];
-        const uint32_t u_ch   = hw->aoss_qmp[QMP_DESC_UCORE_CH_STATE_OFF / 4u];
-        const uint32_t m_link = hw->aoss_qmp[QMP_DESC_MCORE_LINK_STATE_OFF / 4u];
-        const uint32_t m_ch   = hw->aoss_qmp[QMP_DESC_MCORE_CH_STATE_OFF / 4u];
-        const uint32_t m_sz   = hw->aoss_qmp[QMP_DESC_MCORE_MBOX_SIZE_OFF / 4u];
-        const uint32_t m_off  = hw->aoss_qmp[QMP_DESC_MCORE_MBOX_OFF / 4u];
-        const bool mbox_ok = (magic == QMP_DESC_MAGIC) &&
-                             (m_off >= 0x40u) && ((m_off & 3u) == 0u) &&
-                             (m_sz >= 64u) && (m_sz <= SM8250_AOSS_QMP_MBOX_LIMIT) &&
-                             ((uint64_t)m_off + (uint64_t)m_sz <= SM8250_AOSS_QMP_MBOX_LIMIT);
-        uint32_t qflags = (magic == QMP_DESC_MAGIC ? (1u << 0) : 0u) |
-                          (m_link == QMP_STATE_UP  ? (1u << 1) : 0u) |
-                          (m_ch == QMP_STATE_UP    ? (1u << 2) : 0u) |
-                          (u_link == QMP_STATE_UP  ? (1u << 3) : 0u) |
-                          (u_ch == QMP_STATE_UP    ? (1u << 4) : 0u) |
-                          (mbox_ok                 ? (1u << 5) : 0u) |
-                          ((m_link == QMP_STATE_DOWN || m_ch == QMP_STATE_DOWN) ? (1u << 6) : 0u);
-        if (hw->lpass) hw->lpass->qmp_diag_flags = qflags;
-        int qmp_rc = LPASS_ERR_PROTO;
-        if (mbox_ok) {
-            qmp_rc = sm8250_qmp_send_adsp_load_state(hw->aoss_qmp, hw->ipcc_base, 1,
-                                                     audio_delay_us, nullptr, 1000u);
-        }
-        if (hw->lpass) hw->lpass->qmp_last_rc = qmp_rc;
-        printf("enuma audio pil: AOP QMP load_state=on rc=%d flags=0x%x\n", qmp_rc, qflags);
-    } else if (hw->lpass) {
-        hw->lpass->qmp_last_rc = (no_qmp != 0u) ? 0 : LPASS_ERR_STATE;
-    }
-
-    // Build contiguous .mdt metadata buffer (ehdr + phdrs + hash segment) for TZ PAS.
-    set_substep(PIL_SUBSTEP_META_ALLOC);
-    IOBufferMemoryDescriptor *metaBuf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
-        kernel_task, kIODirectionOut | kIOMemoryPhysicallyContiguous | kIOMemoryMapperNone,
-        static_cast<mach_vm_size_t>(plan.meta_bytes), 0x00000000FFFFF000ULL);
-    if (!metaBuf) {
-        if (vfs_buf) IOFreeData(vfs_buf, vfs_len);
-        return LPASS_ERR_NOMEM;
-    }
-    if (metaBuf->prepare(kIODirectionOut) != kIOReturnSuccess) {
-        metaBuf->release();
-        if (vfs_buf) IOFreeData(vfs_buf, vfs_len);
-        return LPASS_ERR_NOMEM;
-    }
-    uint8_t *metaVa = static_cast<uint8_t *>(metaBuf->getBytesNoCopy());
-    IOByteCount metaSegLen = 0;
-    uint64_t metaPhys = static_cast<uint64_t>(metaBuf->getPhysicalSegment(0, &metaSegLen, kIOMemoryMapperNone));
-    if (!metaVa || metaPhys == 0ULL || metaSegLen < plan.meta_bytes) {
-        metaBuf->complete(kIODirectionOut);
-        metaBuf->release();
-        if (vfs_buf) IOFreeData(vfs_buf, vfs_len);
-        return LPASS_ERR_NOMEM;
-    }
-    memset(metaVa, 0, static_cast<size_t>(plan.meta_bytes));
-    memcpy(metaVa, mbn, static_cast<size_t>(plan.ehdr_bytes));
-    memcpy(metaVa + plan.ehdr_bytes, mbn + plan.hash_offset,
-           static_cast<size_t>(plan.hash_bytes));
-    clean_dcache_range(metaVa, static_cast<size_t>(plan.meta_bytes));
-
+    // Serialize QMP, RPMh ARC rail vote, TZ PAS SMC64, and SMEM pre-alloc under AppsSmmuLock
+    // (m_lock -> AppsSmmuLock order across all callers: audio_start_worker, ondemand, lpass-retry, enuma_audio_retry_lpass).
     struct sm8250_pas_ops pas = { nullptr, sm8250_tz_smc_default, pas_delay_us };
     int64_t smc_r0 = 0;
     uint64_t smc_r1 = 0;
+    {
+        AppsSmmuLock smmuGuard;
 
-    set_substep(PIL_SUBSTEP_PAS_INIT);
-    rc = sm8250_pas_call_ex(&pas, TZ_PIL_INIT_ID, TZ_PIL_INIT_ARGINFO,
-                            SM8250_LPASS_PAS_ID, metaPhys, 0ULL, &smc_r0, &smc_r1);
-    if (hw->lpass) {
-        hw->lpass->pas_last_r0 = static_cast<int32_t>(smc_r0);
-        hw->lpass->pas_last_r1 = static_cast<uint32_t>(smc_r1);
-    }
-    if (rc == LPASS_OK) {
-        set_substep(PIL_SUBSTEP_PAS_MEM_SETUP);
-        rc = sm8250_pas_call_ex(&pas, TZ_PIL_MEM_ID, TZ_PIL_MEM_ARGINFO,
-                                SM8250_LPASS_PAS_ID, SM8250_PIL_ADSP_PHYS,
-                                plan.span_size, &smc_r0, &smc_r1);
+        // Vote LPASS-dedicated ARC power rails (lcx.lvl, lmx.lvl -> TURBO 0x180) via RPMh before PAS reset.
+        if (hw->cmd_db_base && hw->rsc_base) {
+            int rail_rc = sm8250_lpass_vote_arc_rails(hw->cmd_db_base, SM8250_LPASS_CMD_DB_SIZE,
+                                                      hw->rsc_base, SM8250_LPASS_ARC_CORNER_TURBO,
+                                                      pas_delay_us, nullptr);
+            if (hw->lpass) hw->lpass->rail_last_rc = rail_rc;
+            printf("enuma audio pil: RPMh lcx/lmx ARC vote rc=%d\n", rail_rc);
+        } else if (hw->lpass) {
+            hw->lpass->rail_last_rc = LPASS_ERR_STATE;
+        }
+
+        // Notify AOP of ADSP load_state=on via QMP mailbox (guarded by descriptor sanity + optional boot-arg).
+        uint32_t no_qmp = 0u;
+        (void)PE_parse_boot_argn("enuma-adsp-no-qmp", &no_qmp, sizeof(no_qmp));
+        if (hw->aoss_qmp && hw->ipcc_base && no_qmp == 0u) {
+            const uint32_t magic  = hw->aoss_qmp[QMP_DESC_MAGIC_OFF / 4u];
+            const uint32_t u_link = hw->aoss_qmp[QMP_DESC_UCORE_LINK_STATE_OFF / 4u];
+            const uint32_t u_ch   = hw->aoss_qmp[QMP_DESC_UCORE_CH_STATE_OFF / 4u];
+            const uint32_t m_link = hw->aoss_qmp[QMP_DESC_MCORE_LINK_STATE_OFF / 4u];
+            const uint32_t m_ch   = hw->aoss_qmp[QMP_DESC_MCORE_CH_STATE_OFF / 4u];
+            const uint32_t m_sz   = hw->aoss_qmp[QMP_DESC_MCORE_MBOX_SIZE_OFF / 4u];
+            const uint32_t m_off  = hw->aoss_qmp[QMP_DESC_MCORE_MBOX_OFF / 4u];
+            const bool mbox_ok = (magic == QMP_DESC_MAGIC) &&
+                                 (m_off >= 0x40u) && ((m_off & 3u) == 0u) &&
+                                 (m_sz >= 64u) && (m_sz <= SM8250_AOSS_QMP_MBOX_LIMIT) &&
+                                 ((uint64_t)m_off + (uint64_t)m_sz <= SM8250_AOSS_QMP_MBOX_LIMIT);
+            uint32_t qflags = (magic == QMP_DESC_MAGIC ? (1u << 0) : 0u) |
+                              (m_link == QMP_STATE_UP  ? (1u << 1) : 0u) |
+                              (m_ch == QMP_STATE_UP    ? (1u << 2) : 0u) |
+                              (u_link == QMP_STATE_UP  ? (1u << 3) : 0u) |
+                              (u_ch == QMP_STATE_UP    ? (1u << 4) : 0u) |
+                              (mbox_ok                 ? (1u << 5) : 0u) |
+                              ((m_link == QMP_STATE_DOWN || m_ch == QMP_STATE_DOWN) ? (1u << 6) : 0u);
+            if (hw->lpass) hw->lpass->qmp_diag_flags = qflags;
+            int qmp_rc = LPASS_ERR_PROTO;
+            if (mbox_ok) {
+                qmp_rc = sm8250_qmp_send_adsp_load_state(hw->aoss_qmp, hw->ipcc_base, 1,
+                                                         audio_delay_us, nullptr, 1000u);
+            }
+            if (hw->lpass) hw->lpass->qmp_last_rc = qmp_rc;
+            printf("enuma audio pil: AOP QMP load_state=on rc=%d flags=0x%x\n", qmp_rc, qflags);
+        } else if (hw->lpass) {
+            hw->lpass->qmp_last_rc = (no_qmp != 0u) ? 0 : LPASS_ERR_STATE;
+        }
+
+        // Build contiguous .mdt metadata buffer (ehdr + phdrs + hash segment) for TZ PAS.
+        set_substep(PIL_SUBSTEP_META_ALLOC);
+        IOBufferMemoryDescriptor *metaBuf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
+            kernel_task, kIODirectionOut | kIOMemoryPhysicallyContiguous | kIOMemoryMapperNone,
+            static_cast<mach_vm_size_t>(plan.meta_bytes), 0x00000000FFFFF000ULL);
+        if (!metaBuf) {
+            if (vfs_buf) IOFreeData(vfs_buf, vfs_len);
+            return LPASS_ERR_NOMEM;
+        }
+        if (metaBuf->prepare(kIODirectionOut) != kIOReturnSuccess) {
+            metaBuf->release();
+            if (vfs_buf) IOFreeData(vfs_buf, vfs_len);
+            return LPASS_ERR_NOMEM;
+        }
+        uint8_t *metaVa = static_cast<uint8_t *>(metaBuf->getBytesNoCopy());
+        IOByteCount metaSegLen = 0;
+        uint64_t metaPhys = static_cast<uint64_t>(metaBuf->getPhysicalSegment(0, &metaSegLen, kIOMemoryMapperNone));
+        if (!metaVa || metaPhys == 0ULL || metaSegLen < plan.meta_bytes) {
+            metaBuf->complete(kIODirectionOut);
+            metaBuf->release();
+            if (vfs_buf) IOFreeData(vfs_buf, vfs_len);
+            return LPASS_ERR_NOMEM;
+        }
+        memset(metaVa, 0, static_cast<size_t>(plan.meta_bytes));
+        memcpy(metaVa, mbn, static_cast<size_t>(plan.ehdr_bytes));
+        memcpy(metaVa + plan.ehdr_bytes, mbn + plan.hash_offset,
+               static_cast<size_t>(plan.hash_bytes));
+        clean_dcache_range(metaVa, static_cast<size_t>(plan.meta_bytes));
+
+        set_substep(PIL_SUBSTEP_PAS_INIT);
+        rc = sm8250_pas_call_ex(&pas, TZ_PIL_INIT_ID, TZ_PIL_INIT_ARGINFO,
+                                SM8250_LPASS_PAS_ID, metaPhys, 0ULL, &smc_r0, &smc_r1);
         if (hw->lpass) {
             hw->lpass->pas_last_r0 = static_cast<int32_t>(smc_r0);
             hw->lpass->pas_last_r1 = static_cast<uint32_t>(smc_r1);
         }
-    }
-
-    // Map PIL ADSP DRAM as normal cacheable memory, copy segments, clean cache, and unmap before TZ auth_and_reset.
-    if (rc == LPASS_OK) {
-        set_substep(PIL_SUBSTEP_SEG_COPY);
-        IOMemoryDescriptor *pilDesc = nullptr;
-        IOMemoryMap *pilMap = nullptr;
-        void *pilVaRaw = nullptr;
-        if (!audio_map_dram(SM8250_PIL_ADSP_PHYS, SM8250_PIL_ADSP_SIZE,
-                            &pilDesc, &pilMap, &pilVaRaw)) {
-            rc = LPASS_ERR_NOMEM;
-        } else {
-            uint8_t *pilVa = static_cast<uint8_t *>(pilVaRaw);
-            for (uint32_t i = 0u; i < plan.seg_count; ++i) {
-                const struct pil_elf_seg *s = &plan.segs[i];
-                uint8_t *dst = pilVa + s->region_offset;
-                if (s->filesz > 0u) {
-                    memcpy(dst, mbn + s->file_offset, static_cast<size_t>(s->filesz));
-                }
-                if (s->memsz > s->filesz) {
-                    memset(dst + s->filesz, 0, static_cast<size_t>(s->memsz - s->filesz));
-                }
+        if (rc == LPASS_OK) {
+            set_substep(PIL_SUBSTEP_PAS_MEM_SETUP);
+            rc = sm8250_pas_call_ex(&pas, TZ_PIL_MEM_ID, TZ_PIL_MEM_ARGINFO,
+                                    SM8250_LPASS_PAS_ID, SM8250_PIL_ADSP_PHYS,
+                                    plan.span_size, &smc_r0, &smc_r1);
+            if (hw->lpass) {
+                hw->lpass->pas_last_r0 = static_cast<int32_t>(smc_r0);
+                hw->lpass->pas_last_r1 = static_cast<uint32_t>(smc_r1);
             }
-            __asm__ volatile("dsb sy" ::: "memory");
-            OSSafeReleaseNULL(pilMap);
-            OSSafeReleaseNULL(pilDesc);
         }
-    }
 
-    // Release VFS firmware buffer as soon as metadata & segments are copied (never hold 19 MB).
-    if (vfs_buf) {
-        IOFreeData(vfs_buf, vfs_len);
-        vfs_buf = nullptr;
-        vfs_len = 0u;
-    }
-
-    // Pre-allocate outbound SMP2P item 443 and SMEM GLINK-SMEM ring (items 478/479/480) BEFORE
-    // PAS_AUTH_AND_RESET (matching NuwaAdsp.cpp:608-641) so ADSP sees clean descriptors and
-    // APPS SMP2P endpoint immediately on boot.
-    if (rc == LPASS_OK && hw->smem_base) {
-        uint32_t partOff = 0u, partSize = 0u;
-        if (sm8250_smem_find_partition(hw->smem_base, SM8250_SMEM_SIZE,
-                                       SMEM_HOST_APPS, SMEM_HOST_ADSP,
-                                       &partOff, &partSize) == LPASS_OK) {
-            uint8_t *partBase = hw->smem_base + partOff;
-            uint32_t descOff = 0u, descSize = 0u;
-            uint32_t txOff = 0u, txSize = 0u;
-            uint32_t smpOff = 0u, smpSize = 0u;
-            bool hwlock_held = (hw->tcsr_hwlock != nullptr) &&
-                               (sm8250_tcsr_hwlock_try_lock(hw->tcsr_hwlock, 1000u) == LPASS_OK);
-            int smpRc = sm8250_smp2p_init_outbound(partBase, partSize,
-                                                   SMEM_ITEM_SMP2P_ADSP_OUT,
-                                                   SMEM_HOST_APPS, SMEM_HOST_ADSP,
-                                                   &smpOff, &smpSize);
-            int dRc = LPASS_ERR_STATE, tRc = LPASS_ERR_STATE;
-            if (!hw->glink_ready) {
-                // Linux qcom_glink_smem.c allocates 32 bytes for item 478 (XPRT_DESC)
-                // and 16 KiB for item 479 (TX FIFO); ADSP itself allocates item 480 (RX FIFO).
-                dRc = sm8250_smem_alloc_item(partBase, partSize, SMEM_ITEM_GLINK_XPRT_DESC,
-                                             32u, &descOff, &descSize);
-                tRc = (dRc == LPASS_OK)
-                          ? sm8250_smem_alloc_item(partBase, partSize, SMEM_ITEM_GLINK_TX_FIFO,
-                                                   16384u, &txOff, &txSize)
-                          : dRc;
-            }
-            if (hwlock_held) {
-                sm8250_tcsr_hwlock_unlock(hw->tcsr_hwlock);
-            }
-            if (smpRc == LPASS_OK && smpSize >= SM8250_SMP2P_ITEM_SIZE) {
-                clean_dcache_range(partBase + smpOff, smpSize);
-            }
-            if (dRc == LPASS_OK && descSize >= 16u) {
-                volatile uint32_t *d32 = reinterpret_cast<volatile uint32_t *>(partBase + descOff);
-                uint32_t nwords = (descSize >= 32u) ? 8u : 4u;
-                for (uint32_t wi = 0u; wi < nwords; ++wi) d32[wi] = 0u;
+        // Map PIL ADSP DRAM as normal cacheable memory, copy segments, clean cache, and unmap before TZ auth_and_reset.
+        if (rc == LPASS_OK) {
+            set_substep(PIL_SUBSTEP_SEG_COPY);
+            IOMemoryDescriptor *pilDesc = nullptr;
+            IOMemoryMap *pilMap = nullptr;
+            void *pilVaRaw = nullptr;
+            if (!audio_map_dram(SM8250_PIL_ADSP_PHYS, SM8250_PIL_ADSP_SIZE,
+                                &pilDesc, &pilMap, &pilVaRaw)) {
+                rc = LPASS_ERR_NOMEM;
+            } else {
+                uint8_t *pilVa = static_cast<uint8_t *>(pilVaRaw);
+                for (uint32_t i = 0u; i < plan.seg_count; ++i) {
+                    const struct pil_elf_seg *s = &plan.segs[i];
+                    uint8_t *dst = pilVa + s->region_offset;
+                    if (s->filesz > 0u) {
+                        memcpy(dst, mbn + s->file_offset, static_cast<size_t>(s->filesz));
+                    }
+                    if (s->memsz > s->filesz) {
+                        memset(dst + s->filesz, 0, static_cast<size_t>(s->memsz - s->filesz));
+                    }
+                }
                 __asm__ volatile("dsb sy" ::: "memory");
-                clean_dcache_range(partBase + descOff, descSize);
+                OSSafeReleaseNULL(pilMap);
+                OSSafeReleaseNULL(pilDesc);
             }
-            (void)tRc; (void)txOff; (void)txSize;
         }
-    }
 
-    if (rc == LPASS_OK) {
-        set_substep(PIL_SUBSTEP_PAS_AUTH_RESET);
-        rc = sm8250_pas_call_ex(&pas, TZ_PIL_AUTH_RESET_ID, TZ_PIL_AUTH_ARGINFO,
-                                SM8250_LPASS_PAS_ID, 0ULL, 0ULL, &smc_r0, &smc_r1);
-        if (hw->lpass) {
-            hw->lpass->pas_last_r0 = static_cast<int32_t>(smc_r0);
-            hw->lpass->pas_last_r1 = static_cast<uint32_t>(smc_r1);
+        // Release VFS firmware buffer as soon as metadata & segments are copied (never hold 19 MB).
+        if (vfs_buf) {
+            IOFreeData(vfs_buf, vfs_len);
+            vfs_buf = nullptr;
+            vfs_len = 0u;
         }
-    }
 
-    metaBuf->complete(kIODirectionOut);
-    metaBuf->release();
+        // Pre-allocate outbound SMP2P item 443 and SMEM GLINK-SMEM ring (items 478/479/480) BEFORE
+        // PAS_AUTH_AND_RESET (matching NuwaAdsp.cpp:608-641) so ADSP sees clean descriptors and
+        // APPS SMP2P endpoint immediately on boot.
+        if (rc == LPASS_OK && hw->smem_base) {
+            uint32_t partOff = 0u, partSize = 0u;
+            if (sm8250_smem_find_partition(hw->smem_base, SM8250_SMEM_SIZE,
+                                           SMEM_HOST_APPS, SMEM_HOST_ADSP,
+                                           &partOff, &partSize) == LPASS_OK) {
+                uint8_t *partBase = hw->smem_base + partOff;
+                uint32_t descOff = 0u, descSize = 0u;
+                uint32_t txOff = 0u, txSize = 0u;
+                uint32_t smpOff = 0u, smpSize = 0u;
+                bool hwlock_held = (hw->tcsr_hwlock != nullptr) &&
+                                   (sm8250_tcsr_hwlock_try_lock(hw->tcsr_hwlock, 1000u) == LPASS_OK);
+                int smpRc = sm8250_smp2p_init_outbound(partBase, partSize,
+                                                       SMEM_ITEM_SMP2P_ADSP_OUT,
+                                                       SMEM_HOST_APPS, SMEM_HOST_ADSP,
+                                                       &smpOff, &smpSize);
+                int dRc = LPASS_ERR_STATE, tRc = LPASS_ERR_STATE;
+                if (!hw->glink_ready) {
+                    // Linux qcom_glink_smem.c allocates 32 bytes for item 478 (XPRT_DESC)
+                    // and 16 KiB for item 479 (TX FIFO); ADSP itself allocates item 480 (RX FIFO).
+                    dRc = sm8250_smem_alloc_item(partBase, partSize, SMEM_ITEM_GLINK_XPRT_DESC,
+                                                 32u, &descOff, &descSize);
+                    tRc = (dRc == LPASS_OK)
+                              ? sm8250_smem_alloc_item(partBase, partSize, SMEM_ITEM_GLINK_TX_FIFO,
+                                                       16384u, &txOff, &txSize)
+                              : dRc;
+                }
+                if (hwlock_held) {
+                    sm8250_tcsr_hwlock_unlock(hw->tcsr_hwlock);
+                }
+                if (smpRc == LPASS_OK && smpSize >= SM8250_SMP2P_ITEM_SIZE) {
+                    clean_dcache_range(partBase + smpOff, smpSize);
+                }
+                if (dRc == LPASS_OK && descSize >= 16u) {
+                    volatile uint32_t *d32 = reinterpret_cast<volatile uint32_t *>(partBase + descOff);
+                    uint32_t nwords = (descSize >= 32u) ? 8u : 4u;
+                    for (uint32_t wi = 0u; wi < nwords; ++wi) d32[wi] = 0u;
+                    __asm__ volatile("dsb sy" ::: "memory");
+                    clean_dcache_range(partBase + descOff, descSize);
+                }
+                (void)tRc; (void)txOff; (void)txSize;
+            }
+        }
+
+        if (rc == LPASS_OK) {
+            set_substep(PIL_SUBSTEP_PAS_AUTH_RESET);
+            rc = sm8250_pas_call_ex(&pas, TZ_PIL_AUTH_RESET_ID, TZ_PIL_AUTH_ARGINFO,
+                                    SM8250_LPASS_PAS_ID, 0ULL, 0ULL, &smc_r0, &smc_r1);
+            if (hw->lpass) {
+                hw->lpass->pas_last_r0 = static_cast<int32_t>(smc_r0);
+                hw->lpass->pas_last_r1 = static_cast<uint32_t>(smc_r1);
+            }
+        }
+
+        metaBuf->complete(kIODirectionOut);
+        metaBuf->release();
+    }
     if (rc != LPASS_OK) {
         printf("enuma audio pil: failed step=%u rc=%d r0=%d r1=0x%x\n",
                hw->lpass ? hw->lpass->pil_substep : 0u, rc,
@@ -914,16 +1034,15 @@ private:
     bool m_ampsPowered = false;
     bool m_adspBringupSpawned = false;
     uint32_t m_ioActiveCount = 0u;
-    static constexpr uint32_t kPcmNumPeriods = 8u;
-    static constexpr uint32_t kPcmPeriodBytes = 4096u;
-    static constexpr uint32_t kPcmDmaBytes = kPcmNumPeriods * kPcmPeriodBytes; // 32 KiB
-    static constexpr uint32_t kStreamChunkFrames = 256u;
+    static constexpr uint32_t kPcmNumPeriods = 16u;
+    static constexpr uint32_t kPcmPeriodBytes = 8192u;
+    static constexpr uint32_t kPcmDmaBytes = kPcmNumPeriods * kPcmPeriodBytes; // 128 KiB (170.7 ms @ 48 kHz)
+    static constexpr uint32_t kStreamChunkFrames = 512u;
     int16_t m_tdm8Scratch[kStreamChunkFrames * ENUMA_AUDIO_CHANNELS] = {};
-    // 1st-order ~2.0 kHz integer HPF state (alpha = 203/256 @ 48 kHz) for the 4 tweeter slots (BRH/BLH/TRH/TLH).
-    int32_t m_twPrevInL = 0;
-    int32_t m_twPrevOutL = 0;
-    int32_t m_twPrevInR = 0;
-    int32_t m_twPrevOutR = 0;
+    // Q14 2nd-order Butterworth DF-II-T crossover state @ 48 kHz (woofers: 200 Hz HPF + 2.8 kHz LPF; tweeters: 2.4 kHz HPF -3 dB).
+    struct BiquadQ14 { int64_t z1 = 0, z2 = 0; };
+    BiquadQ14 m_wfHpfL, m_wfHpfR, m_twHpfL, m_twHpfR;
+    int32_t m_wfLpfL = 0, m_wfLpfR = 0;
     uint32_t m_streamPeriodIdx = 0u;
 
     bool mapMmio(uint64_t phys, uint64_t size, IOMemoryDescriptor **outDesc,
@@ -1788,7 +1907,7 @@ void EnumaAudioDriver::submitStereoPcm(const int16_t *stereo_in, uint32_t frames
             if (chunk > kStreamChunkFrames) {
                 chunk = kStreamChunkFrames;
             }
-            uint32_t slot = (m_streamPeriodIdx++) % maxInFlight;
+            uint32_t slot = m_streamPeriodIdx % maxInFlight;
             uint32_t dmaOff = slot * kPcmPeriodBytes;
             uint8_t *dst = m_lpass.pcm_dma_va + dmaOff;
             uint32_t byteLen = 0u;
@@ -1803,29 +1922,43 @@ void EnumaAudioDriver::submitStereoPcm(const int16_t *stereo_in, uint32_t frames
                 byteLen = chunk * ENUMA_AUDIO_CHANNELS * sizeof(int16_t);
                 if (m_muted) {
                     memset(m_tdm8Scratch, 0, byteLen);
-                    m_twPrevInL = m_twPrevOutL = m_twPrevInR = m_twPrevOutR = 0;
+                    m_wfHpfL = m_wfHpfR = m_twHpfL = m_twHpfR = {};
+                    m_wfLpfL = m_wfLpfR = 0;
                 } else {
+                    auto biquad_step = [](BiquadQ14 &st, int32_t x,
+                                          int64_t b0, int64_t b1, int64_t b2,
+                                          int64_t a1, int64_t a2) -> int32_t {
+                        int64_t y = (b0 * x + st.z1) >> 14;
+                        st.z1 = b1 * x - a1 * y + st.z2;
+                        st.z2 = b2 * x - a2 * y;
+                        if (y > 32767) y = 32767; else if (y < -32768) y = -32768;
+                        return static_cast<int32_t>(y);
+                    };
                     const int16_t *src = stereo_in + static_cast<size_t>(offset) * 2u;
                     for (uint32_t f = 0u; f < chunk; ++f) {
                         const int32_t xl = src[static_cast<size_t>(f) * 2u + 0u];
                         const int32_t xr = src[static_cast<size_t>(f) * 2u + 1u];
-                        // 1st-order ~2.0 kHz HPF (alpha=203/256) for 4 tweeters (slots 0,1,4,5: BRH/BLH/TRH/TLH)
-                        // to prevent low-frequency excursion buzz when Halo DSP crossover is halted.
-                        int32_t yl = (203 * (m_twPrevOutL + xl - m_twPrevInL)) >> 8;
-                        int32_t yr = (203 * (m_twPrevOutR + xr - m_twPrevInR)) >> 8;
-                        m_twPrevInL = xl; m_twPrevOutL = yl;
-                        m_twPrevInR = xr; m_twPrevOutR = yr;
+                        // Woofers: 2nd-order Butterworth 200 Hz HPF + 1st-order 2.8 kHz LPF.
+                        int32_t wl = biquad_step(m_wfHpfL, xl, 16083, -32166, 16083, -32161, 15789);
+                        int32_t wr = biquad_step(m_wfHpfR, xr, 16083, -32166, 16083, -32161, 15789);
+                        m_wfLpfL += (79 * (wl - m_wfLpfL)) >> 8;
+                        m_wfLpfR += (79 * (wr - m_wfLpfR)) >> 8;
+                        wl = m_wfLpfL; if (wl > 32767) wl = 32767; else if (wl < -32768) wl = -32768;
+                        wr = m_wfLpfR; if (wr > 32767) wr = 32767; else if (wr < -32768) wr = -32768;
+                        // Tweeters: 2nd-order Butterworth 2400 Hz HPF + -3.0 dB pad (*181>>8).
+                        int32_t yl = (biquad_step(m_twHpfL, xl, 13117, -26234, 13117, -25576, 10508) * 181) >> 8;
+                        int32_t yr = (biquad_step(m_twHpfR, xr, 13117, -26234, 13117, -25576, 10508) * 181) >> 8;
                         if (yl > 32767) yl = 32767; else if (yl < -32768) yl = -32768;
                         if (yr > 32767) yr = 32767; else if (yr < -32768) yr = -32768;
                         int16_t *out8 = m_tdm8Scratch + static_cast<size_t>(f) * 8u;
                         out8[0] = static_cast<int16_t>(yl); // BRH (tweeter)
                         out8[1] = static_cast<int16_t>(yl); // BLH (tweeter)
-                        out8[2] = static_cast<int16_t>(xl); // BRL (woofer)
-                        out8[3] = static_cast<int16_t>(xl); // BLL (woofer)
+                        out8[2] = static_cast<int16_t>(wl); // BRL (woofer)
+                        out8[3] = static_cast<int16_t>(wl); // BLL (woofer)
                         out8[4] = static_cast<int16_t>(yr); // TRH (tweeter)
                         out8[5] = static_cast<int16_t>(yr); // TLH (tweeter)
-                        out8[6] = static_cast<int16_t>(xr); // TLL (woofer)
-                        out8[7] = static_cast<int16_t>(xr); // TRL (woofer)
+                        out8[6] = static_cast<int16_t>(wr); // TLL (woofer)
+                        out8[7] = static_cast<int16_t>(wr); // TRL (woofer)
                     }
                 }
                 memcpy(dst, m_tdm8Scratch, byteLen);
@@ -1843,6 +1976,7 @@ void EnumaAudioDriver::submitStereoPcm(const int16_t *stereo_in, uint32_t frames
             if (rc != LPASS_OK) {
                 break;
             }
+            m_streamPeriodIdx++;
             m_lpass.pcm_periods_sent++;
             offset += chunk;
         }
@@ -1992,11 +2126,7 @@ static void audio_start_worker(void *, wait_result_t)
              (static_cast<int32_t>(enuma_audio_diag[4]) == LPASS_ERR_NOENT ||
               static_cast<int32_t>(enuma_audio_diag[4]) == -16);
              ++attempt) {
-            int rc = LPASS_ERR_NOENT;
-            {
-                AppsSmmuLock smmuGuard;
-                rc = g_enumaAudioInstance->tryBringupLpass();
-            }
+            int rc = g_enumaAudioInstance->tryBringupLpass();
             if (rc == LPASS_OK || (rc != LPASS_ERR_NOENT && rc != -16)) {
                 break;
             }

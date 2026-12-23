@@ -16,7 +16,7 @@
 #define ENUMA_VOLUME_MIN_DB (-72.0f)
 #define ENUMA_VOLUME_MAX_DB (0.0f)
 
-#define ENUMA_LIMITER_CEILING_S16 29204   /* -1 dBFS peak ceiling in s16 scale */
+#define ENUMA_LIMITER_CEILING_S16 20675   /* -4.0 dBFS peak ceiling in s16 scale (prevents biquad overshoot clipping) */
 #define ENUMA_LIMITER_Q16_UNITY   65536u
 
 static const float enuma_volume_db_steps[17] = {

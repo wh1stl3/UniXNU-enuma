@@ -120,6 +120,7 @@ def build_board(output, record, headers):
     for hdr in ("nw_abi.h", "nw_control.h", "nw_control_endpoint.h"):
         shutil.copyfile(ath11k_inc / hdr, out / hdr)
     shutil.copyfile(audio_dir / "Cs35l41Amp.h", out / "Cs35l41Amp.h")
+    shutil.copyfile(audio_dir / "J716fFat16.h", out / "J716fFat16.h")
     shutil.copyfile(audio_dir / "Sm8250LpassAudio.h", out / "Sm8250LpassAudio.h")
     shutil.copyfile(camera_dir / "Pm8008Regulator.h", out / "Pm8008Regulator.h")
     shutil.copyfile(camera_dir / "Sm8250Camss.h", out / "Sm8250Camss.h")
@@ -207,6 +208,7 @@ def build_board(output, record, headers):
     compile_c(record, wifi_dir / "Sm8250Pcie.c", out / "Sm8250Pcie.o", (out,), call)
     compile_c(record, wifi_dir / "Qca6390Wifi.c", out / "Qca6390Wifi.o", (out,), call)
     compile_c(record, audio_dir / "Cs35l41Amp.c", out / "Cs35l41Amp.o", (out,), call)
+    compile_c(record, audio_dir / "J716fFat16.c", out / "J716fFat16.o", (out,), call)
     compile_c(record, audio_dir / "Sm8250LpassAudio.c", out / "Sm8250LpassAudio.o", (out,), call)
     compile_c(record, baseband_dir / "Sm8250Pcie2Modem.c", out / "Sm8250Pcie2Modem.o", (out,), call)
     compile_c(record, camera_dir / "Pm8008Regulator.c", out / "Pm8008Regulator.o", (out,), call)
@@ -276,7 +278,7 @@ def build_board(output, record, headers):
                           out / "EnumaAth11kStack.o", ath_net_late,
                           *ath11k_objs,
                           out / "EnumaAudioDriver.o", audio_hal_late, audio_bind_obj,
-                          out / "Cs35l41Amp.o", out / "Sm8250LpassAudio.o",
+                          out / "Cs35l41Amp.o", out / "J716fFat16.o", out / "Sm8250LpassAudio.o",
                           out / "EnumaBasebandDriver.o", out / "coachz_baseband.o",
                           out / "Sm8250Pcie2Modem.o", out / "Sdx55Mhi.o", out / "Sdx55Rmtfs.o",
                           out / "EnumaCameraDriver.o", out / "Pm8008Regulator.o",

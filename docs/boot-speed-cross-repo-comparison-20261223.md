@@ -98,18 +98,16 @@
 - **`Patch 0015`（[0015-a650-ubwc4-stage1-rb-render-cntl-tileall-fche.diff](file:///d:/Code/PortingiOS/enuma/UniXNU-enuma/patches/native-metal/0015-a650-ubwc4-stage1-rb-render-cntl-tileall-fche.diff)）**：修复 3 项 Gen6 vs Gen7 必炸差异（`RB_RENDER_CNTL` `FLAG_MRTS/FLAG_DEPTH`、`A6XX_TEX_MEMOBJ_3_TILE_ALL`、`allow_a740_ubwc_uche` 非相干 `TEX_FCHE` 失效），**`v109` 首启 100% 锐利零花屏（`GPU_REC n=0`, `fsr=0x400`, `rbbm=0x1`, `CRASH=2`）**。
 - **`Patch 0016`（[0016-a650-wallpaper-freeze-ubwc-optin.diff](file:///d:/Code/PortingiOS/enuma/UniXNU-enuma/patches/native-metal/0016-a650-wallpaper-freeze-ubwc-optin.diff)）**：完整保留 UBWC 4.0 代码并改为 `NATIVE_METAL_ENABLE_A650_UBWC=1` opt-in，同时补齐 `wallpaper-freeze=1`（`*Poster*` 首 8 帧后停止后台 GPU 提交，对齐 `AdrenoMetal`）。
 
-| 场景（11.4 s） | 指标 | `v108b (P14 P1+P2)` | `v110 (+P16, UBWC off)` | `v111 (+P17)` | **`v112 (DPU 6.0 UBWC 4.0 + P18)`** | `v107 AdrenoMetal` |
+| 场景（11.4 s） | 指标 | `v108b (P14 P1+P2)` | `v111 (+P17)` | `v112 (DPU 6.0 UBWC 4.0 + P18)` | **`v114 (+P19 RenderBox/LUN4 ADSP/Audio/Loc/TZ)`** | `v107 AdrenoMetal` |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| **桌面第 1↔2 页 10×** | `avg / p50 / p95` | `80.6 / 8.50 / 18.24` | `78.2 / 8.58 / 18.40` | `66.7 / 9.73 / 32.21` | `71.8 / 8.72 / 24.82`（`dFlips=710`，后台 `MTLAssetUpgraderD` 退出 1 次干扰） | `83.9 / 8.42 / 17.16` |
-| | `jank16 / jank33` | `41 / 7` | `48 / 6` | `64 / 11` | `35 / 12` | `39 / 4` |
-| **负一屏模糊页 10×** | `avg / p50 / jank16/33` | — | `101.5 / 8.54 / 3 / 0` | — | — | `119.6 / 8.33 / 0 / 0` |
-| **设置左侧栏 10×** | `avg / p50 / low1 / jank33` | `102.7 / 9.10 / 39.9 / 0` | `95.7 / 9.47 / 20.9 / 3` | `95.1 / 9.51 / 33.2 / 1` | **`111.7 / 8.35 / 51.0 / 0`**（`p99=16.99ms`, `jank8/16=137/10`, **`dFlips=1289`**） | `109.7 / 8.33 / 23.6 / 2` |
-| **设置右侧详情 10×** | `avg / p50 / p99` | `85.1 / 8.58 / 42.08` | `75.6 / 9.14 / 49.43` | `77.2 / 8.77 / 49.96` | **`86.9 / 8.41 / 49.30`**（`jank8/16/33=155/35/7`, `dFlips=889`） | `84.4 / 8.34 / 49.81` |
+| **桌面第 1↔2 页 10×** | `avg / p50 / p95` | `80.6 / 8.50 / 18.24` | `66.7 / 9.73 / 32.21` | `71.8 / 8.72 / 24.82` | **`76.5 / 8.66 / 24.84`**（`dFlips=740`, `jank16/33=33/10`） | `83.9 / 8.42 / 17.16` |
+| **设置左侧栏 10×** | `avg / p50 / low1 / jank33` | `102.7 / 9.10 / 39.9 / 0` | `95.1 / 9.51 / 33.2 / 1` | **`111.7 / 8.35 / 51.0 / 0`**（`dFlips=1289`） | **`110.1 / 8.34 / 29.8 / 1`**（`p95=16.35ms`, **`dFlips=1312`**, `jank8/16=131/8`） | `109.7 / 8.33 / 23.6 / 2` |
+| **设置右侧详情 10×** | `avg / p50 / p99` | `85.1 / 8.58 / 42.08` | `77.2 / 8.77 / 49.96` | **`86.9 / 8.41 / 49.30`** | **`86.6 / 8.41 / 49.30`**（`jank8/16/33=153/35/7`） | `84.4 / 8.34 / 49.81` |
 
-- **实测结论与下步方向**：
-  1. **里程碑突破：`v112`（SM8250 DPU 6.0 SSPP UBWC 4.0 零拷贝直扫，[0018-a650-iosurface-ubwc4-scanout.diff](file:///d:/Code/PortingiOS/enuma/UniXNU-enuma/patches/native-metal/0018-a650-iosurface-ubwc4-scanout.diff)）** 首启成功（`LOCKSCREEN_READY +116.3 s`、`GPU st=10`、`GPU_REC n=0`、`fsr=0x400`、`CRASH=2`、`BT`/`Wi-Fi`/`UFS fua=0` 全绿）：
-     - **设置左侧栏 10× 创历史新高**：**`111.7 fps`（全段 `dFlips=1289` ≈ `112.9 fps`） / `p50=8.35 ms` / `1% Low=51.0 fps` / `jank33=0`**，一举超越 **`v107 AdrenoMetal`**（`109.7 fps / low1=23.6 / jank33=2`）与 `v108b`（`+9.0 fps`, `low1 +28%`）；
-     - **设置右侧详情 10× 同步创新高**：**`86.9 fps` / `p50=8.41 ms` / `jank33=7`**（超越 `v107 AdrenoMetal` `84.4`、`v108b` `85.1`、`v111` `77.2`）；
-     - 镜像 `out/boot-v112-dpu-ubwc4.img`（`199,323,648 B`, `SHA256 c4400f438f754d73f367238ac4c3b63087cde86f39d3efa88ad2f98ff208796e`）；`COM4 snap` 读回原始 CB4 L3 PTEs 显示 UBWC 4.0 元数据头与 `TILE6_3` 宏块条带（属预期行为，验证硬件直扫已激活），**肉眼真机画面（色彩/圆角/双 VIG 接缝）待用户实屏确认**。
-  2. `v111`（Patch `0017`，`bd8eb04`）仍作为线性扫描稳定回退基线（设置左侧栏 `95.1 fps / low1=33.2 / jank33=1`）；若需要一键回退线性扫描，去掉 `dpu-ubwc=1` boot-arg 即可。
-  3. 后续可选：`COM4 snap` 可按需增加 host 端 UBWC 4.0 解码辅助脚本；`air-cache.nmpack` 可从实机采集特化变体进一步压低首次动画抖动。
+- **实测结论与 `v114` 汇总**：
+  1. **体积瘦身（Task 1）**：移除 `firmware/adsp/adsp.mbn`（改为从 UFS LUN 4 `modem_a`/`modem_b` 只读加载 `adsp.mdt`+`.bNN`，`J716fFat16` 单测 PASS）并保留无损 `J120{,-Dark}.png` 壁纸（`v113` 曾试 JPEG 致壁纸偏色已回退），`gpuaddon-nativemetal.bin` **`37.84 → 29.12 MiB`（`-8.72 MiB`）**，`boot-v114-wave2.img` **`182,546,432 B`（`174.09 MiB`，`-16.00 MiB` vs `v112`，`17.91 MiB` 余量）**。
+  2. **定位入口与自动时区（Task 2）**：合入 `PUI_LOCATION_AVAIL_TEXT_FIXUP`（`dyld_shared_cache_arm64.27,50ece5c`）绕过 `CommCenter` XPC 错误对「定位服务」行的隐藏；补齐 `/private/var/db/timed` (`266:266`)、`/private/var/db/timezone` 与 `/private/var/root/Library/Preferences/com.apple.locationd.plist` (`0:0`)。
+  3. **负一屏小组件（Task 4）**：合入 `Patch 0019`（[0019-renderbox-withhold-apple3.diff](file:///d:/Code/PortingiOS/enuma/UniXNU-enuma/patches/native-metal/0019-renderbox-withhold-apple3.diff)，对 `RenderBox.framework` 隐藏 `MTLGPUFamilyApple3` 与 `iOS_GPUFamily3_v1..v4`），升级 `.enuma-widgets-v3`（仅轮转 `com.apple.chronod`），放开 `com.apple.siriactionsd`；实机 `WidgetRenderer`/`chronod` 0 崩溃。
+  4. **Safari Bing（Task 5）**：`v113` 实机点击 Safari 静置 15s 确认 `WebKit`/`Safari` **0 崩溃**、`GPU st=10 / GPU_REC n=0 / fsr=0x400`。
+  5. **8×CS35L41 音频破音（Task 6）**：数字上限降为 `-4.0 dBFS`（`20675`），接入 Q14 2 阶 Butterworth 分频（低音 200 Hz HPF + 2.8 kHz LPF；高音 2.4 kHz HPF `-3 dB`），Q6ASM 扩至 `16×8 KiB`（`170.7 ms`），`Cs35l41Amp.c` 补写 `8.0V` 升压、`VPBR` 与 `DIG_VOL` 软斜坡；主机单测 `wf_clip=0 tw_clip=0` PASS，实机 ADSP `LUN4` 加载与 `8/8` 功放全绿。
+  6. **性能对比**：`v114` 设置左侧栏全段 **`dFlips=1312`（`≈114.7 fps`，历史新高）**、`FRAMETIME 110.1 fps / p50=8.34 ms / jank16/33=8/1`（超越 `v107 AdrenoMetal`），设置右侧详情 **`86.6 fps / p50=8.41 ms`**，`LOCKSCREEN_READY +116.2 s`，`GPU_REC n=0`，`CRASH=2`。

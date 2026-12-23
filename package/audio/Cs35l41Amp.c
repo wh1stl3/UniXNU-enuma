@@ -375,12 +375,23 @@ int cs35l41_configure_boost_and_gpio(struct cs35l41_amp *amp)
                                  CS35L41_BST_IPK_MASK, peak_code);
     if (rc != CS35L41_OK) return rc;
 
-    // Enable Boost (BST_EN=0x20) and Class-H tracking in PWR_CTRL2/PWR_CTRL3 (Linux cs35l41.c).
+    // Explicit 8.0V boost ceiling + Class-H tracking (matching gts7xlwifi T970Audio.cpp).
+    rc = cs35l41_reg_write32(amp, CS35L41_REG_BSTCVRT_VCTRL1, 0x0000006Eu);
+    if (rc != CS35L41_OK) return rc;
+    rc = cs35l41_reg_write32(amp, CS35L41_REG_BSTCVRT_VCTRL2, 0x00000001u);
+    if (rc != CS35L41_OK) return rc;
+
+    // Enable VBAT brownout prevention (VPBR) across 8 parallel boost converters.
+    rc = cs35l41_reg_write32(amp, CS35L41_REG_VPBR_CFG, 0x02005206u);
+    if (rc != CS35L41_OK) return rc;
+
+    // Enable Boost (BST_EN=0x20), Class-H tracking (BIT(4)), and VPBR (BIT(12)).
     rc = cs35l41_reg_update_bits(amp, CS35L41_REG_PWR_CTRL2,
                                  CS35L41_BST_EN_MASK, CS35L41_BST_EN_ENABLE);
     if (rc != CS35L41_OK) return rc;
     rc = cs35l41_reg_update_bits(amp, CS35L41_REG_PWR_CTRL3,
-                                 CS35L41_CLASS_H_EN_BIT, CS35L41_CLASS_H_EN_BIT);
+                                 CS35L41_CLASS_H_EN_BIT | (1u << 12),
+                                 CS35L41_CLASS_H_EN_BIT | (1u << 12));
     if (rc != CS35L41_OK) return rc;
 
     // GPIO2 configured as output with src-select = 4 (from fdt-live.dts cirrus,gpio-config2).
@@ -483,9 +494,10 @@ int cs35l41_configure_tdm(struct cs35l41_amp *amp, uint32_t sample_rate_hz,
     // Without Halo DSP excursion/limiter firmware, 3.5 dB provides 2 dB extra analog headroom across 8 parallel amps.
     rc = cs35l41_reg_update_bits(amp, CS35L41_REG_DAC_PCM1_SRC, 0x3Fu, 0x08u);
     if (rc != CS35L41_OK) return rc;
+    // 5.5 dB (0x05 << 5) compensates -4.0 dBFS digital crossover headroom while keeping safe analog margin.
     rc = cs35l41_reg_update_bits(amp, CS35L41_REG_AMP_GAIN_CTRL,
                                  (0x1Fu << 5) | CS35L41_AMP_GAIN_ZC_BIT,
-                                 (0x03u << 5) | CS35L41_AMP_GAIN_ZC_BIT);
+                                 (0x05u << 5) | CS35L41_AMP_GAIN_ZC_BIT);
     if (rc != CS35L41_OK) return rc;
 
     // Enable ASP RX1 and TX1.
@@ -514,9 +526,9 @@ int cs35l41_set_volume_db_q8(struct cs35l41_amp *amp, int16_t db_q8)
     if (amp->muted) {
         return CS35L41_OK;
     }
-    uint32_t reg_val = encode_vol_q8_to_reg(db_q8);
+    uint32_t reg_val = encode_vol_q8_to_reg(db_q8) | 0x1u; /* bit 0: soft volume ramp */
     return cs35l41_reg_update_bits(amp, CS35L41_REG_AMP_DIG_VOL_CTRL,
-                                   (0x7FFu << 3), reg_val);
+                                   (0x7FFu << 3) | 0x1u, reg_val);
 }
 
 int cs35l41_set_mute(struct cs35l41_amp *amp, int mute)
@@ -526,10 +538,10 @@ int cs35l41_set_mute(struct cs35l41_amp *amp, int mute)
         return CS35L41_ERR_PARAM;
     }
     amp->muted = mute ? 1u : 0u;
-    uint32_t reg_val = amp->muted ? (CS35L41_VOL_MUTE_RAW << 3)
-                                  : encode_vol_q8_to_reg(amp->vol_db_q8);
+    uint32_t reg_val = (amp->muted ? (CS35L41_VOL_MUTE_RAW << 3)
+                                   : encode_vol_q8_to_reg(amp->vol_db_q8)) | 0x1u;
     return cs35l41_reg_update_bits(amp, CS35L41_REG_AMP_DIG_VOL_CTRL,
-                                   (0x7FFu << 3), reg_val);
+                                   (0x7FFu << 3) | 0x1u, reg_val);
 }
 
 int cs35l41_set_power(struct cs35l41_amp *amp, int enable)
