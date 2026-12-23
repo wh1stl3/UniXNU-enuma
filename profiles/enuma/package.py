@@ -55,11 +55,11 @@ BB_COREACC_TEXT_FIXUP = "backboardd,23bcc,03cd0114,c0035fd6"
 # str x0, [sp, #72] -> str xzr, [sp, #72] so scalar DisplayBrightness from DisplayOpen does not throw
 # -[__NSCFNumber objectForKey:@"NitsPhysical"] on brightness slider release after sleep/wake.
 CB_SLIDER_TELEMETRY_TEXT_FIXUP = "dyld_shared_cache_arm64.17,29e8088,e02700f9,ff2700f9"
-# Portrait 810pt keyboard width & .?123 fix (restored from 4a21db2):
+# Portrait 768pt keyboard width & .?123 fix (restored from 4a21db2):
 # UIKitCore UIKBScreenTraits idiom lookup (0x18a1a11c4, file_off 0x33f51c4).
-# At 1620x2592 @2x (810x1296 pt), w+h=2106 >= 2028 (834+1194), so the loop skips (810,1080) and matches (834,1194).
-# mov w9, #6 -> mov w9, #0 skips the scaled-compatibility idiom downgrade loop (26/24) and stays on native
-# UIUserInterfaceIdiomPad (1), fixing both initial right-shift and .?123 keyplane switching.
+# At 1536x2458 @2x (768x1229 pt), w+h=1997 >= 1946, so mov w9, #6 -> mov w9, #0 skips the
+# scaled-compatibility idiom downgrade loop (26/24) and stays on native UIUserInterfaceIdiomPad (1),
+# fixing both initial right-shift and .?123 / Emoji keyplane switching.
 UIKB_TRAITS_800PT_TEXT_FIXUP = "dyld_shared_cache_arm64.03,33f51c4,c9008052,09008052"
 # CMCapture FigFlashlight (dyld_shared_cache_arm64.13) -> syscall 535 enuma_torch(level * 1000).
 # Derived from shinyquagsire23-UniXNU-pdx203/board.toml:263-276 (BSD-2-Clause-Patent, same 21H461 donor).
@@ -81,11 +81,12 @@ KERNEL_ARGS = (
     "offline-legacy-transfer=1", "offline-legacy-cpu-present=1", "sheng-vsync=120",
     "sheng-vsync-fixed=1", "sheng-fb-gpu=1", "fb-gpu=1", "sheng-dpu-scanout=2",
     "fb-logical-w=1536", "fb-logical-h=2458", "dpu-scale=1",
-    "sheng-aks=1", "amfi_get_out_of_my_way=1", "sheng-disable-watchdogd=1", "sheng-lite=1", "-no_corpses",
+    "sheng-aks=1", "amfi_get_out_of_my_way=1", "sheng-disable-watchdogd=1", "sheng-lite=1", "-no_corpses", "-no_slto_panic",
+    "ml-timeout-lock-panic-scale=40", "kt_fixed_zones=120", "use_contiguous_hint=0",
     "sheng-no-lc=1", "enuma-cpufreq=2",
     "sheng-staged-apps=1", "sheng-touch-hid=1", "dk=0", "sheng-smp=1", "smp=1", "armcpu-diagnostics=1",
-    "armcpu-self-ipi=1", "armcpu-psci-idle=1", "boot-progress=2", "enuma-gpu=1", "enuma-usb-cdc=1", "enuma-usb-pc-icl-ma=1500", "enuma-wifi=1", "enuma-bt=1",
-    "enuma-baseband=0", "enuma-camera=1", "sheng-data-persist=2", "sheng-data-auto-init=1",
+    "armcpu-self-ipi=1", "armcpu-edge=1", "armcpu-psci-idle=0", "boot-progress=2", "enuma-gpu=1", "enuma-usb-cdc=1", "enuma-usb-pc-icl-ma=1500", "enuma-wifi=1", "enuma-bt=1",
+    "enuma-camera=1", "sheng-data-persist=2", "sheng-data-auto-init=1",
     "sched_preemption_disable_debug_mode=0", "interrupt-masked-debug-mode=0", "validation_disables=0x11040",
     "wallpaper-freeze=1",
 )

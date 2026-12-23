@@ -135,6 +135,9 @@ static void epss_discover_lut(struct epss_domain *dom, uint32_t idx)
         uint32_t l_val = val & 0xffu;
         if (row > 0u && src == prev_src && l_val == prev_lval)
             break;
+        // Peer alignment (j716f/pdx203): skip single-core-only turbo rows on multi-core domains.
+        if (idx < EPSS_DOM_PRIME && dom->rows > 0u && ((val >> 16) & 7u) == 1u)
+            break;
         dom->freq_khz[row] = src ? (EPSS_XO_KHZ * l_val) : EPSS_GPLL0_FALLBACK_KHZ;
         dom->rows = row + 1u;
         prev_src = src;

@@ -10,9 +10,9 @@
 #include <stdint.h>
 
 #define ENUMA_LASTHANG_PHYS      UINT64_C(0xB03E0000)
-#define ENUMA_LASTHANG_SIZE      0x10000u
+#define ENUMA_LASTHANG_SIZE      0xF000u /* 60 KiB; last 4 KiB (0xB03EF000) reserved for ArmCpu trace */
 #define ENUMA_LASTHANG_MAGIC     UINT32_C(0x474E4845) /* "EHNG" */
-#define ENUMA_LASTHANG_VERSION   1u
+#define ENUMA_LASTHANG_VERSION   2u
 #define ENUMA_LASTHANG_KLOG_CAP  16384u
 
 enum enuma_lasthang_reason {
@@ -66,6 +66,12 @@ struct enuma_lasthang_record {
     uint32_t gpu_busy;
     uint32_t coh_diag;
     uint32_t cpu_freq[4];
+
+    /* Formatted panic message captured in debug.c before gPanicBase/msgbufp */
+    uint32_t panic_str_valid;
+    uint32_t panic_cpu;
+    uint64_t panic_caller;
+    char     panic_str[512];
 
     /* Last 16 KiB klog tail (lockless snapshot of msgbufp ring) */
     uint32_t klog_len;

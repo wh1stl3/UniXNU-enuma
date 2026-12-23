@@ -136,7 +136,115 @@ def build(headers_archive, xnu_archive, output):
                 raise RuntimeError("ArmCpu.cpp weak-hook anchor mismatch")
             # Upstream ArmCpu@d606344 (3c6a409) natively provides P-core SPI round-robin routing
             # (spiSelectAffinity / retargetSpisAfterSmp); local duplicate patch removed.
-            dst_file.write_text(src.replace(a, b, 1).replace(c, d, 1).replace(w_old, w_new, 1))
+            # Lockless per-CPU PC/LR/thread/IPI breadcrumb at ramoops 0xB03EF000 (last 4 KiB of 0xB03E0000..0xB03F0000).
+            t_hdr_old = 'extern "C" kern_return_t thread_terminate (thread_t);'
+            t_hdr_new = (
+                t_hdr_old + '\n'
+                'extern "C" void enuma_get_irq_regs (uint64_t *pc, uint64_t *lr, uint64_t *sp, uint64_t *thr) __attribute__((weak));\n'
+                'extern "C" uint8_t armcpu_prev_cpu_trace[1024] = {};\n'
+                'extern "C" volatile uint32_t armcpu_prev_cpu_trace_ready = 0;\n'
+                'struct EnumaCpuTraceSlot {\n'
+                '  uint32_t magic, seq, cpu, stage, irq_id, target;\n'
+                '  uint64_t cntvct, pc, lr, sp, thread;\n'
+                '  uint32_t sgi_cnt, timer_cnt, sent_cnt, mpidr;\n'
+                '  uint64_t pad[6];\n'
+                '};\n'
+                'static_assert(sizeof(EnumaCpuTraceSlot) == 128U, "EnumaCpuTraceSlot must be 128B");\n'
+                'static OSSharedPtr<IOMemoryMap> gCpuTraceMap;\n'
+                'static volatile uint8_t *gCpuTraceBase = nullptr;\n'
+                'static uint32_t gCpuTraceSeq[8] = {};\n'
+                'static uint64_t gCpuTraceLastTmr[8] = {};\n'
+                'static inline void enuma_ct_write (uint32_t cpu, uint32_t stage, uint32_t irq_id, uint32_t target, uint32_t sgi_cnt, uint32_t timer_cnt, uint32_t sent_cnt, uint64_t mpidr) {\n'
+                '  volatile uint8_t *base = __atomic_load_n (&gCpuTraceBase, __ATOMIC_ACQUIRE);\n'
+                '  if (base == nullptr) { return; }\n'
+                '  const uint32_t idx = cpu & 7U;\n'
+                '  uint64_t cnt = 0, pc = 0, lr = 0, sp = 0, thr = 0;\n'
+                '  __asm__ volatile ("mrs %0, cntvct_el0" : "=r" (cnt));\n'
+                '  if (&enuma_get_irq_regs != nullptr) { enuma_get_irq_regs (&pc, &lr, &sp, &thr); }\n'
+                '  else { thr = reinterpret_cast<uint64_t> (current_thread ()); }\n'
+                '  volatile EnumaCpuTraceSlot *s = reinterpret_cast<volatile EnumaCpuTraceSlot *> (base + idx * 128U);\n'
+                '  s->magic = 0x43505431U;\n'
+                '  s->seq = ++gCpuTraceSeq[idx];\n'
+                '  s->cpu = idx; s->stage = stage; s->irq_id = irq_id; s->target = target;\n'
+                '  s->cntvct = cnt; s->pc = pc; s->lr = lr; s->sp = sp; s->thread = thr;\n'
+                '  s->sgi_cnt = sgi_cnt; s->timer_cnt = timer_cnt; s->sent_cnt = sent_cnt;\n'
+                '  s->mpidr = static_cast<uint32_t> (mpidr);\n'
+                '  __asm__ volatile ("dsb ishst\\n\\tdc cvac, %0\\n\\tdc cvac, %1\\n\\tdsb sy" :: "r" (reinterpret_cast<uintptr_t>(s)), "r" (reinterpret_cast<uintptr_t>(s) + 64U) : "memory");\n'
+                '}'
+            )
+            t_map_old = '  gFramesSize = redistSize;\n  return true;'
+            t_map_new = (
+                '  gFramesSize = redistSize;\n'
+                '  if (gCpuTraceBase == nullptr) {\n'
+                '    OSSharedPtr<IOMemoryDescriptor> ctMem (IOMemoryDescriptor::withPhysicalAddress (0xB03EF000ULL, 0x1000ULL, kIODirectionInOut), OSNoRetain);\n'
+                '    if (ctMem) {\n'
+                '      OSSharedPtr<IOMemoryMap> ctMap (ctMem->map (kIOMapAnywhere | kIOMapDefaultCache), OSNoRetain);\n'
+                '      if (ctMap) {\n'
+                '        volatile uint8_t *va = reinterpret_cast<volatile uint8_t *> (ctMap->getVirtualAddress ());\n'
+                '        for (unsigned z = 0; z < 1024U; ++z) { armcpu_prev_cpu_trace[z] = va[z]; }\n'
+                '        __atomic_store_n (&armcpu_prev_cpu_trace_ready, 1U, __ATOMIC_RELEASE);\n'
+                '        for (unsigned z = 0; z < 1024U; ++z) { va[z] = 0; }\n'
+                '        __asm__ volatile ("dsb ishst" ::: "memory");\n'
+                '        for (uintptr_t p = reinterpret_cast<uintptr_t>(va); p < reinterpret_cast<uintptr_t>(va) + 1024U; p += 64U) { __asm__ volatile ("dc cvac, %0" :: "r" (p) : "memory"); }\n'
+                '        __asm__ volatile ("dsb sy" ::: "memory");\n'
+                '        gCpuTraceMap = ctMap;\n'
+                '        __atomic_store_n (&gCpuTraceBase, va, __ATOMIC_RELEASE);\n'
+                '      }\n'
+                '    }\n'
+                '  }\n'
+                '  return true;'
+            )
+            t_tmr_old = '      timerTaken (core, core.wakeOpen != 0);\n      wokenBy (core, 0);'
+            t_tmr_new = (
+                '      timerTaken (core, core.wakeOpen != 0);\n      wokenBy (core, 0);\n'
+                '      { uint64_t ct_now = 0; __asm__ volatile ("mrs %0, cntvct_el0" : "=r" (ct_now));\n'
+                '        const uint64_t ct_step = gCounterHz ? (gCounterHz / 50ULL) : 384000ULL;\n'
+                '        if (ct_now - gCpuTraceLastTmr[logicalId & 7] >= ct_step) {\n'
+                '          gCpuTraceLastTmr[logicalId & 7] = ct_now;\n'
+                '          enuma_ct_write (logicalId & 7, 1U, 27U, 0U, armcpu_core_sgi[logicalId & 7], armcpu_core_timer[logicalId & 7], static_cast<uint32_t>(armcpu_ipi_sent), affinity);\n'
+                '        }\n'
+                '      }'
+            )
+            t_sgi_old = '      wokenBy (core, 1);\n      ipiTaken (core, fromIdle);\n      armcpu_irq_phase=4;'
+            t_sgi_new = (
+                '      wokenBy (core, 1);\n      ipiTaken (core, fromIdle);\n'
+                '      { const uint32_t sc = armcpu_core_sgi[logicalId & 7];\n'
+                '        if (sc < 64U || (sc & 63U) == 0U) {\n'
+                '          enuma_ct_write (logicalId & 7, 2U, 0U, 0U, sc, armcpu_core_timer[logicalId & 7], static_cast<uint32_t>(armcpu_ipi_sent), affinity);\n'
+                '        }\n'
+                '      }\n'
+                '      armcpu_irq_phase=4;'
+            )
+            t_sig_old = '  ArmCpuCoreStats &core = gCore[logicalId & 7];\n  core.sent = core.sent + 1;'
+            t_sig_new = (
+                '  ArmCpuCoreStats &core = gCore[logicalId & 7];\n  core.sent = core.sent + 1;\n'
+                '  { const uint32_t sn = core.sent;\n'
+                '    if (sn < 64U || (sn & 63U) == 0U) {\n'
+                '      enuma_ct_write (logicalId & 7, 4U, 0U, peer->logicalId & 7, armcpu_core_sgi[logicalId & 7], armcpu_core_timer[logicalId & 7], static_cast<uint32_t>(armcpu_ipi_sent), affinity);\n'
+                '    }\n'
+                '  }'
+            )
+            t_edge_old = '    if (edge != 0) {\n      ml_cpu_init_completed ();\n      armcpu_cpu_init_completed = 1;\n    }'
+            t_edge_new = (
+                '    if (edge != 0) {\n'
+                '      enuma_ct_write (self->logicalId & 7, 5U, 0U, 0U, armcpu_core_sgi[self->logicalId & 7], armcpu_core_timer[self->logicalId & 7], static_cast<uint32_t>(armcpu_ipi_sent), self->affinity);\n'
+                '      ml_cpu_init_completed ();\n'
+                '      armcpu_cpu_init_completed = 1;\n'
+                '      enuma_ct_write (self->logicalId & 7, 6U, 0U, 0U, armcpu_core_sgi[self->logicalId & 7], armcpu_core_timer[self->logicalId & 7], static_cast<uint32_t>(armcpu_ipi_sent), self->affinity);\n'
+                '    }'
+            )
+            for label, old in (("t_hdr", t_hdr_old), ("t_map", t_map_old), ("t_tmr", t_tmr_old), ("t_sgi", t_sgi_old), ("t_sig", t_sig_old), ("t_edge", t_edge_old)):
+                if src.count(old) != 1:
+                    raise RuntimeError(f"ArmCpu.cpp trace anchor mismatch: {label} (count={src.count(old)})")
+            dst_file.write_text(
+                src.replace(a, b, 1).replace(c, d, 1).replace(w_old, w_new, 1)
+                   .replace(t_hdr_old, t_hdr_new, 1)
+                   .replace(t_map_old, t_map_new, 1)
+                   .replace(t_tmr_old, t_tmr_new, 1)
+                   .replace(t_sgi_old, t_sgi_new, 1)
+                   .replace(t_sig_old, t_sig_new, 1)
+                   .replace(t_edge_old, t_edge_new, 1)
+            )
     shutil.copyfile(BASE / "drivers/SoftwareAES/OriginalAESABI.h",
                     tree / "drivers/SoftwareAES/OriginalAESABI.h")
     env = environment(tree, os.environ)

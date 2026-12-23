@@ -4,3 +4,6 @@ enuma-pid1-observer.patch
 enuma-pmgr-publisher.patch
 enuma-data-ark.patch
 enuma-torch-syscall.patch
+enuma-edge-ui-p-steal.patch
+enuma-amfi-dyld-inject.patch
+enuma-cpu-trace-hook.patch

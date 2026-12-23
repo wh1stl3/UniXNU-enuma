@@ -252,7 +252,7 @@ unsigned g_gmu_flush_count = 0;
 unsigned g_gmu_flush_budget = 0;
 
 int gmu_wait_us(void *, unsigned us) {
-    spin_us(us);
+    IODelay(us);
     return 0;
 }
 
@@ -267,11 +267,6 @@ int gmu_runtime_wait_us(void *, unsigned us) {
 }
 
 int gmu_io_barrier(void *) {
-    const unsigned start = (g_gmu_flush_budget > 0u) ? (--g_gmu_flush_budget, 0u) : 1u;
-    for (unsigned r = start; r < g_gmu_flush_count; ++r) {
-        for (size_t off = 0; off < g_gmu_flush[r].bytes; off += 64u)
-            __asm__ volatile("dc civac, %0" :: "r"(g_gmu_flush[r].base + off) : "memory");
-    }
     __asm__ volatile("dsb sy" ::: "memory");
     return 0;
 }
@@ -313,28 +308,32 @@ struct DmaBuffer {
             desc = nullptr;
             return false;
         }
-        map = desc->createMappingInTask(
-            kernel_task, 0, kIOMapAnywhere | kIOMapInhibitCache);
         IOPhysicalAddress pa = desc->getPhysicalAddress();
-        if (!map || !pa) {
-            if (map) {
-                map->release();
-                map = nullptr;
-            }
+        void *cached = desc->getBytesNoCopy();
+        if (!pa || !cached) {
+            desc->complete(kIODirectionInOut);
+            desc->release();
+            desc = nullptr;
+            return false;
+        }
+        // Peer alignment (j716f/gts7xlwifi/pdx203): zero & dc civac the cached VA once,
+        // then map as Normal-NC (WriteCombineCache) matching GMU SMMU MAIR0[0]=0x44.
+        memset(cached, 0, bytes);
+        uintptr_t p = reinterpret_cast<uintptr_t>(cached);
+        for (size_t off = 0; off < bytes; off += 64u) {
+            __asm__ volatile("dc civac, %0" :: "r"(p + off) : "memory");
+        }
+        __asm__ volatile("dsb sy" ::: "memory");
+        IODeviceMemory *devMem = IODeviceMemory::withRange(pa, bytes);
+        map = devMem ? devMem->map(kIOMapAnywhere | kIOMapWriteCombineCache) : nullptr;
+        if (devMem) devMem->release();
+        if (!map) {
             desc->complete(kIODirectionInOut);
             desc->release();
             desc = nullptr;
             return false;
         }
         void *va = reinterpret_cast<void *>(map->getVirtualAddress());
-        // Flush any dirty cached zero-fill lines from vm_page_grab before using kIOMapInhibitCache.
-        uintptr_t p = reinterpret_cast<uintptr_t>(va);
-        for (size_t off = 0; off < bytes; off += 64u) {
-            __asm__ volatile("dc civac, %0" :: "r"(p + off) : "memory");
-        }
-        __asm__ volatile("dsb sy; isb" ::: "memory");
-        memset(va, 0, bytes);
-        __asm__ volatile("dsb sy" ::: "memory");
         mem.cpu = reinterpret_cast<volatile uint32_t *>(va);
         mem.bytes = bytes;
         mem.iova = static_cast<uint64_t>(pa);
@@ -468,7 +467,6 @@ void gpu_stage1_thread(void *, wait_result_t) {
         cmd_db.release();
         return;
     }
-    enuma_rpmh_vote_ddr(db_res.mc0, db_res.sh0, db_res.acv);
 
     AdrenoHfiStartupConfig startup_cfg;
     memset(&startup_cfg, 0, sizeof(startup_cfg));
@@ -1068,6 +1066,8 @@ void gpu_stage1_thread(void *, wait_result_t) {
             enuma_gpu_diag3[4] = pll0_opmode;
             enuma_gpu_diag3[5] = pll0_user;
         } else {
+            // Peer alignment (gts7xlwifi/pdx203): vote DDR BCMs only after A650GmuPowerGx succeeds.
+            enuma_rpmh_vote_ddr(db_res.mc0, db_res.sh0, db_res.acv);
             uint32_t ok_pll0 = 0u, ok_gdscr = 0u, ok_1054 = 0u, ok_101c = 0u;
             ctx.win[A650GpuWinGpucc].read32(0x0000u, &ok_pll0);
             ctx.win[A650GpuWinGpucc].read32(0x100cu, &ok_gdscr);

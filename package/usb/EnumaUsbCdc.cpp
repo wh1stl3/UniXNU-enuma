@@ -25,6 +25,7 @@ extern "C" {
 #include "EnumaFrameTrace.h"
 #include "EnumaAutotestCore.h"
 #include "EnumaLastHangCore.h"
+#include "EnumaCpuTraceCore.h"
 }
 
 // Live diagnostic globals from sibling drivers (weak so standalone builds never break)
@@ -646,6 +647,16 @@ static UsbMmio g_lasthang_mmio = {};
 static struct enuma_lasthang_record g_prev_hang = {};
 static bool g_prev_hang_valid = false;
 static struct enuma_lasthang_record g_cap_hang = {};
+static struct enuma_cpu_trace_slot g_prev_cpu_trace[ENUMA_CPU_TRACE_SLOTS] = {};
+static uint32_t g_prev_cpu_trace_valid = 0u;
+
+extern "C" uint8_t armcpu_prev_cpu_trace[1024];
+extern "C" volatile uint32_t armcpu_prev_cpu_trace_ready;
+extern "C" char enuma_panic_str[512];
+extern "C" uint32_t enuma_panic_cpu;
+extern "C" uint64_t enuma_panic_caller;
+extern "C" uint32_t enuma_panic_str_valid;
+extern "C" int64_t enuma_cntvoff_delta[8];
 
 static void init_lasthang_ramoops(void)
 {
@@ -664,6 +675,17 @@ static void init_lasthang_ramoops(void)
     } else {
         memset(&g_prev_hang, 0, sizeof(g_prev_hang));
         g_prev_hang_valid = false;
+    }
+    // Preserve previous boot's lockless per-CPU PC/LR trace snapshotted by ArmCpu::mapGic()
+    // before it zeroed 0xB03EF000 (no cache-attribute alias with 0xB03E0000..0xB03EEFFF).
+    g_prev_cpu_trace_valid = 0u;
+    if (__atomic_load_n(&armcpu_prev_cpu_trace_ready, __ATOMIC_ACQUIRE) == 1u) {
+        memcpy(g_prev_cpu_trace, armcpu_prev_cpu_trace, sizeof(g_prev_cpu_trace));
+        for (unsigned c = 0u; c < ENUMA_CPU_TRACE_SLOTS; ++c) {
+            if (g_prev_cpu_trace[c].magic == ENUMA_CPU_TRACE_MAGIC) {
+                g_prev_cpu_trace_valid |= (1u << c);
+            }
+        }
     }
 }
 
@@ -690,9 +712,12 @@ extern "C" void enuma_lasthang_capture_lockless(uint32_t reason)
     r->lr = lr;
     r->sp = sp;
 #endif
-    // Lockless direct GPU MMIO snapshot (only if GPU window is already pre-mapped and not normal reboot/fastboot where GMU IFPC may have collapsed GX).
+    // Lockless direct GPU MMIO snapshot only for non-panic/non-WDT paths (avoids SError if GX is IFPC/sleep-collapsed).
     const bool allow_gpu_mmio =
-        (reason != ENUMA_LH_REASON_REBOOT && reason != ENUMA_LH_REASON_REBOOT_FASTBOOT);
+        (reason != ENUMA_LH_REASON_REBOOT &&
+         reason != ENUMA_LH_REASON_REBOOT_FASTBOOT &&
+         reason != ENUMA_LH_REASON_WDT_HANG &&
+         reason != ENUMA_LH_REASON_PANIC);
     volatile uint8_t *gm = (&enuma_gpu_mmio_base)
         ? __atomic_load_n(&enuma_gpu_mmio_base, __ATOMIC_ACQUIRE) : nullptr;
     const size_t gm_sz = (&enuma_gpu_mmio_bytes)
@@ -752,6 +777,17 @@ extern "C" void enuma_lasthang_capture_lockless(uint32_t reason)
     if (&enuma_cpufreq_mhz) {
         for (unsigned i = 0; i < 4u; ++i) r->cpu_freq[i] = enuma_cpufreq_mhz[i];
     }
+    // Formatted panic message captured directly in panic_trap_to_debugger (works even with gPanicBase==0).
+    if (__atomic_load_n(&enuma_panic_str_valid, __ATOMIC_ACQUIRE) != 0u) {
+        r->panic_str_valid = 1u;
+        r->panic_cpu = enuma_panic_cpu;
+        r->panic_caller = enuma_panic_caller;
+        for (size_t i = 0; i < sizeof(r->panic_str) - 1u; ++i) {
+            r->panic_str[i] = enuma_panic_str[i];
+            if (r->panic_str[i] == '\0') break;
+        }
+        r->panic_str[sizeof(r->panic_str) - 1u] = '\0';
+    }
     // Lockless last 16 KiB klog tail from msgbufp ring (never acquires bsd_log_lock).
     struct msgbuf *mb = (&msgbufp) ? msgbufp : nullptr;
     if (mb && mb->msg_magic == MSG_MAGIC && mb->msg_size > 0 && mb->msg_bufc) {
@@ -767,14 +803,39 @@ extern "C" void enuma_lasthang_capture_lockless(uint32_t reason)
     enuma_lasthang_flush_poc(dst, sizeof(*r));
 }
 
+static void handle_lasthang_cpu_trace(UsbCdcContext *c)
+{
+    char line[256];
+    if (g_prev_cpu_trace_valid == 0u) {
+        (void)tx_write_str(c, "LH_CPU none\r\n");
+        return;
+    }
+    for (unsigned i = 0u; i < ENUMA_CPU_TRACE_SLOTS; ++i) {
+        if ((g_prev_cpu_trace_valid & (1u << i)) == 0u) continue;
+        const struct enuma_cpu_trace_slot *s = &g_prev_cpu_trace[i];
+        snprintf(line, sizeof(line),
+                 "LH_CPU[%u] seq=%u stg=%u irq=%u tgt=%u pc=0x%llx lr=0x%llx sp=0x%llx thr=0x%llx sgi=%u tmr=%u sent=%u mpidr=0x%x cnt=0x%llx\r\n",
+                 s->cpu, s->seq, s->stage, s->irq_id, s->target,
+                 static_cast<unsigned long long>(s->pc),
+                 static_cast<unsigned long long>(s->lr),
+                 static_cast<unsigned long long>(s->sp),
+                 static_cast<unsigned long long>(s->thread),
+                 s->sgi_cnt, s->timer_cnt, s->sent_cnt, s->mpidr,
+                 static_cast<unsigned long long>(s->cntvct));
+        (void)tx_write_str(c, line);
+    }
+}
+
 static void handle_lasthang_cmd(UsbCdcContext *c, bool with_klog)
 {
     if (!g_prev_hang_valid) {
-        (void)tx_write_str(c, "LAST_HANG none\r\n=== END LAST_HANG ===\r\n");
+        (void)tx_write_str(c, "LAST_HANG none\r\n");
+        handle_lasthang_cpu_trace(c);
+        (void)tx_write_str(c, "=== END LAST_HANG ===\r\n");
         return;
     }
     const struct enuma_lasthang_record *r = &g_prev_hang;
-    char line[320];
+    char line[600];
     snprintf(line, sizeof(line),
              "LAST_HANG reason=%s up=%llu.%03llus cpu=0x%llx pc=0x%llx lr=0x%llx sp=0x%llx klog=%uB\r\n",
              enuma_lasthang_reason_str(r->reason),
@@ -812,6 +873,15 @@ static void handle_lasthang_cmd(UsbCdcContext *c, bool with_klog)
              r->gpu_fence[0], r->gpu_fence[1], r->gpu_fence[2], r->gpu_fence[3],
              r->gpu_fence[4], r->gpu_fence[5], r->gpu_fence[6], r->gpu_fence[7]);
     (void)tx_write_str(c, line);
+    if (r->panic_str_valid) {
+        snprintf(line, sizeof(line),
+                 "LH_PANIC cpu=%u caller=0x%llx msg=%s\r\n",
+                 r->panic_cpu,
+                 static_cast<unsigned long long>(r->panic_caller),
+                 r->panic_str);
+        (void)tx_write_str(c, line);
+    }
+    handle_lasthang_cpu_trace(c);
     if (with_klog && r->klog_len > 0u) {
         (void)tx_write_str(c, "--- LH_KLOG ---\r\n");
         const uint32_t chunk = 512u;
@@ -2313,6 +2383,13 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
         tx_enqueue_str(c, "=== END CRASH ===\r\n");
     } else if (strcmp(cmd, "gpu") == 0) {
         char line[256];
+        if (&enuma_gpu_diag) {
+            snprintf(line, sizeof(line),
+                     "GPU_DIAG d=0x%x,0x%x,0x%x,0x%x,0x%x,0x%x\r\n",
+                     enuma_gpu_diag[0], enuma_gpu_diag[1], enuma_gpu_diag[2],
+                     enuma_gpu_diag[3], enuma_gpu_diag[4], enuma_gpu_diag[5]);
+            tx_enqueue_str(c, line);
+        }
         if (&enuma_gpu_diag2 && &enuma_gpu_diag3) {
             snprintf(line, sizeof(line),
                      "GPU_HW diag2=0x%x,0x%x,0x%x,0x%x,0x%x,0x%x | fsr=0x%x rbbm=0x%x rptr=0x%x wptr=0x%x\r\n",
@@ -2524,6 +2601,13 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
         tx_enqueue_str(c, "=== END BATT ===\r\n");
     } else if (strcmp(cmd, "psci") == 0 || strncmp(cmd, "psci ", 5) == 0) {
         char line[320];
+        snprintf(line, sizeof(line),
+                 "CNTVOFF_DELTA ticks=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld\r\n",
+                 (long long)enuma_cntvoff_delta[0], (long long)enuma_cntvoff_delta[1],
+                 (long long)enuma_cntvoff_delta[2], (long long)enuma_cntvoff_delta[3],
+                 (long long)enuma_cntvoff_delta[4], (long long)enuma_cntvoff_delta[5],
+                 (long long)enuma_cntvoff_delta[6], (long long)enuma_cntvoff_delta[7]);
+        (void)tx_write_str(c, line);
         if (strncmp(cmd, "psci ", 5) == 0 && &armcpu_psci_idle_control != nullptr) {
             int req = 0;
             const char *p = cmd + 5;

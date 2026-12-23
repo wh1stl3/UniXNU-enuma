@@ -40,11 +40,12 @@ def main():
     ap.add_argument("--out-trust", default="owner-trust-nativemetal.bundle")
     ap.add_argument("--drop-locationd", action="store_true", default=True)
     ap.add_argument("--keep-locationd", action="store_false", dest="drop_locationd")
+    ap.add_argument("--drop-flashlight-shim", action="store_true", default=False)
     args = ap.parse_args()
 
     fw = args.firmware_dir.resolve()
     shim_p = args.shim.resolve()
-    if not shim_p.is_file():
+    if not args.drop_flashlight_shim and not shim_p.is_file():
         raise FileNotFoundError(f"Missing flashlight shim: {shim_p}")
 
     base_addon = fw / args.base_addon
@@ -56,8 +57,8 @@ def main():
     if not base_trust.is_file():
         shutil.copyfile(out_trust, base_trust)
 
-    shim_raw = shim_p.read_bytes()
-    shim_cd = ria.macho_cdhash_sha256(shim_raw)
+    shim_raw = None if args.drop_flashlight_shim else shim_p.read_bytes()
+    shim_cd = None if shim_raw is None else ria.macho_cdhash_sha256(shim_raw)
 
     entries_raw = ria.read_ngpuadd2(base_addon)
     entries_map = {rel: (mode, raw) for rel, mode, raw in entries_raw}
@@ -66,8 +67,9 @@ def main():
     launchd_obj = plistlib.loads(launchd_raw)
     ld = launchd_obj["LaunchDaemons"]
 
-    inject_dyld_insert(ld, "/System/Library/LaunchDaemons/com.apple.SpringBoard.plist",
-                       "/usr/lib/enuma_flashlight_shim.dylib")
+    if not args.drop_flashlight_shim:
+        inject_dyld_insert(ld, "/System/Library/LaunchDaemons/com.apple.SpringBoard.plist",
+                           "/usr/lib/enuma_flashlight_shim.dylib")
     if args.drop_locationd:
         inject_dyld_insert(ld, "/System/Library/LaunchDaemons/com.apple.locationd.plist",
                            "/usr/lib/enuma_locationd_shim.dylib")
@@ -89,22 +91,25 @@ def main():
         drop_rels.add("wifi-bin/locationd")
 
     new_entries = [(rel, mode, raw) for rel, mode, raw in entries_raw if rel not in drop_rels]
+    if shim_raw is not None:
+        new_entries.append(("appsync-lib/enuma_flashlight_shim.dylib", 0o755, shim_raw))
     new_entries.extend([
-        ("appsync-lib/enuma_flashlight_shim.dylib", 0o755, shim_raw),
         ("xpc/launchd.plist", 0o644, new_launchd_raw),
         ("xpc/launchd.plist.sig", 0o644, new_launchd_sig),
     ])
 
     ria.write_ngpuadd2(out_addon, new_entries)
-    mod = ria.build_tc_v2_module([shim_cd, sig_cd])
+    cds = [sig_cd] if shim_cd is None else [shim_cd, sig_cd]
+    mod = ria.build_tc_v2_module(cds)
     ria.append_trust_bundle(base_trust, out_trust, mod)
 
     print(
-        f"PACKED torch shim onto {base_addon.name} -> {out_addon.name}: "
+        f"PACKED {'clean (no torch shim)' if shim_raw is None else 'torch shim'} onto {base_addon.name} -> {out_addon.name}: "
         f"entries={len(entries_raw)}->{len(new_entries)} "
         f"addon={out_addon.stat().st_size} B (saved {base_addon.stat().st_size - out_addon.stat().st_size} B) "
         f"trust={out_trust.stat().st_size} B "
-        f"drop_loc={args.drop_locationd} shim_cd={shim_cd.hex()} sig_cd={sig_cd.hex()}"
+        f"drop_loc={args.drop_locationd} drop_fb_shim={args.drop_flashlight_shim} "
+        f"sig_cd={sig_cd.hex()}"
     )
 
 

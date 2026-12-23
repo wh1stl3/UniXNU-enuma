@@ -279,6 +279,16 @@ enuma_ensure_skip_setup_plists(proc_t p, uint64_t scratch)
             1,
             0,
         },
+        {
+            "/private/var/mobile/Library/Preferences/com.apple.locationd.plist",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+            "<plist version=\"1.0\"><dict>"
+            "<key>LocationServicesEnabledIn8.0</key><true/>"
+            "</dict></plist>\n",
+            0,
+            0,
+        },
     };
 
     unsigned written_n = 0, existed_n = 0, failed_n = 0;
@@ -791,6 +801,12 @@ enuma_ensure_persist_dirs(proc_t p, uint64_t scratch)
         {"/private/var/mobile/Library/ApplePushService", 501, 501, 0755},
         {"/private/var/hakios", 0, 0, 0755},
         {"/private/var/hakios/fairplay", 0, 0, 0700},
+        {"/private/var/root", 0, 0, 0755},
+        {"/private/var/root/Library", 0, 0, 0755},
+        {"/private/var/root/Library/Caches", 0, 0, 0755},
+        {"/private/var/root/Library/Caches/locationd", 0, 0, 0755},
+        {"/private/var/db/locationd", 0, 0, 0755},
+        {"/private/var/mobile/Library/locationd", 501, 501, 0755},
     };
     unsigned created = 0, existed = 0, failed = 0;
 

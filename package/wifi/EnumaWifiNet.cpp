@@ -1242,9 +1242,9 @@ void publish_registry(const char *ifname)
     iface->setProperty("IO80211DriverVersion", "enuma-1.0");
     iface->setProperty("IO80211InterfaceRole", "Infrastructure");
     iface->setProperty("NativeSandboxGrantProcess",
-                       "wifid,airportd,symptomsd,configd,Preferences,SpringBoard");
+                       "wifid,airportd,symptomsd,configd,Preferences,SpringBoard,locationd");
     controller->setProperty("NativeSandboxGrantProcess",
-                            "wifid,airportd,symptomsd,configd,Preferences,SpringBoard");
+                            "wifid,airportd,symptomsd,configd,Preferences,SpringBoard,locationd");
     publish_link_properties();
 
     if (!publish_service(iface, controller, ifname)) {

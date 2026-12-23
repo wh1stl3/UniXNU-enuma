@@ -103,18 +103,17 @@ appsync_trust_user_code(struct vnode *vp, const uint8_t cdhash[kTCEntryHashSize]
 \tif (trust_cache_rt == NULL || amfi == NULL || amfi->TrustCache.version < 2) {
 \t\treturn;
 \t}
+\tTrustCacheQueryToken_t token;
+\tmemset(&token, 0, sizeof(token));
+\tif (xnu_query_trust_cache(kTCQueryTypeAll, cdhash, &token) == KERN_SUCCESS) {
+\t\treturn;
+\t}
 \tint len = MAXPATHLEN;
 \tchar *path = kalloc_data(MAXPATHLEN, Z_WAITOK);
 \tif (path == NULL) {
 \t\treturn;
 \t}
 \tif (vn_getpath(vp, path, &len) != 0 || !appsync_is_user_path(path)) {
-\t\tkfree_data(path, MAXPATHLEN);
-\t\treturn;
-\t}
-\tTrustCacheQueryToken_t token;
-\tmemset(&token, 0, sizeof(token));
-\tif (xnu_query_trust_cache(kTCQueryTypeAll, cdhash, &token) == KERN_SUCCESS) {
 \t\tkfree_data(path, MAXPATHLEN);
 \t\treturn;
 \t}

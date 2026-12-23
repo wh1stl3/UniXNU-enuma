@@ -1,0 +1,39 @@
+diff --git a/security/mac_base.c b/security/mac_base.c
+--- a/security/mac_base.c
++++ b/security/mac_base.c
+@@ -74,6 +74,7 @@
+ #include <security/mac_internal.h>
+ #include <security/mac_mach_internal.h>
+ #include <sys/param.h>
++#include <sys/codesign.h>
+ #include <sys/vnode.h>
+ #include <sys/vnode_internal.h>
+ #include <sys/vfs_context.h>
+@@ -1614,6 +1615,27 @@
+ 	}
+ 
+ done:
++	/*
++	 * Derived from Kerfand-UniXNU-fuxi/patches/xnu/fuxi-appleid-compat-inject.patch (MIT).
++	 * Release 21H461 AMFI ignores amfi_get_out_of_my_way=1, so dyld4 strips
++	 * DYLD_INSERT_LIBRARIES from platform binary locationd unless call 90 sets
++	 * ALLOW_AT_PATH | ALLOW_PATH_VARS | ALLOW_ENV_VARS.
++	 */
++	if (error == 0 && p != NULL && strcmp(target, "AMFI") == 0 && uap->call == 90 &&
++	    strcmp(p->p_name, "locationd") == 0 && csproc_get_platform_binary(p)) {
++		struct {
++			uint64_t input;
++			user_addr_t output;
++		} req;
++		uint64_t flags = 0;
++		if (copyin(uap->arg, &req, sizeof(req)) == 0 &&
++		    copyin(req.output, &flags, sizeof(flags)) == 0) {
++			flags |= (UINT64_C(1) << 0) | (UINT64_C(1) << 1) | (UINT64_C(1) << 6);
++			if (copyout(&flags, req.output, sizeof(flags)) != 0) {
++				error = EFAULT;
++			}
++		}
++	}
+ 	return error;
+ }
+ 

@@ -84,17 +84,17 @@
     },
     {
       "path": "package/gpu/EnumaGpuStage1.cpp",
-      "sha256": "c635eda6c7e1308fc58cfaa91b29a45fabad1f8af83f986c7f703e536fb86cf5",
+      "sha256": "c8ba3ae26da3b98a676e9260bcfffcfe85d456cda99eb53a16f5f2dd081f1718",
       "bytes": 108056
     },
     {
       "path": "package/usb/EnumaUsbCdc.cpp",
-      "sha256": "5ccf2cebfa176e023232ba48522c169ae03db465472b0c3586a059a6c5bc4e57",
+      "sha256": "3b9bb644a680207912aeb863c93aab9abfae0b4edc3789d3f9514813e98a08f1",
       "bytes": 129744
     },
     {
       "path": "package/usb/EnumaLastHangCore.h",
-      "sha256": "ef1ab6b3bb4fd35c27998c811b651f3b82c922d04aa827b29ea8bc1489c67e6f",
+      "sha256": "2f4ead71e1b08fcaf412a417008848096e264ad89dcc3cff134b6ad58eb9382c",
       "bytes": 5294
     }
   ],
@@ -187,12 +187,12 @@
         },
         {
           "path": "patches/xnu",
-          "sha256": "70b0bd3f66452d681e89999da26f1b9ffe31f57bb3b88124999ccfa191eed2c5",
+          "sha256": "6001f56e45f4bb2ff44f532c56a26e84611b56c1c62c3a5701edeb96a9e8041b",
           "kind": "patched-source"
         },
         {
           "path": "patches/xnu/series",
-          "sha256": "ca8e49d6968c6eaf2773b74ae3c3d5cc434373ee91340bcc4c5de45a4fd913a4",
+          "sha256": "7e1c2616a762e33e8e2cac349abd1e70eab12006a5b24afc0025da6acbb7b644",
           "kind": "source"
         },
         {
@@ -2566,12 +2566,12 @@
         },
         {
           "path": "patches/xnu",
-          "sha256": "70b0bd3f66452d681e89999da26f1b9ffe31f57bb3b88124999ccfa191eed2c5",
+          "sha256": "6001f56e45f4bb2ff44f532c56a26e84611b56c1c62c3a5701edeb96a9e8041b",
           "kind": "patched-source"
         },
         {
           "path": "patches/xnu/series",
-          "sha256": "ca8e49d6968c6eaf2773b74ae3c3d5cc434373ee91340bcc4c5de45a4fd913a4",
+          "sha256": "7e1c2616a762e33e8e2cac349abd1e70eab12006a5b24afc0025da6acbb7b644",
           "kind": "source"
         },
         {
@@ -2665,12 +2665,12 @@
         },
         {
           "path": "package/BootWatchdogPolicy.c",
-          "sha256": "448cf2e2e777988c0de19b234495eb3aca6776f4d0a8540be704fa0472fb9535",
+          "sha256": "8332c12eb19e5dbd251a2e77c67a3966b9ba3f4f830b96701abb71e4c329014c",
           "kind": "source"
         },
         {
           "path": "package/EnumaFirstBootPrefs.c",
-          "sha256": "ccb96e64f8c5c30616af51f0d2b9039bf07c6e02fbf7206a9a43e7a6866cf6d0",
+          "sha256": "327cb0e98317339cc931df405353a3b6af09d0928b87b0199ac6fc93b02f31ea",
           "kind": "source"
         }
       ],
@@ -2945,12 +2945,12 @@
         },
         {
           "path": "patches/xnu",
-          "sha256": "70b0bd3f66452d681e89999da26f1b9ffe31f57bb3b88124999ccfa191eed2c5",
+          "sha256": "6001f56e45f4bb2ff44f532c56a26e84611b56c1c62c3a5701edeb96a9e8041b",
           "kind": "patched-source"
         },
         {
           "path": "patches/xnu/series",
-          "sha256": "ca8e49d6968c6eaf2773b74ae3c3d5cc434373ee91340bcc4c5de45a4fd913a4",
+          "sha256": "7e1c2616a762e33e8e2cac349abd1e70eab12006a5b24afc0025da6acbb7b644",
           "kind": "source"
         },
         {
@@ -4177,7 +4177,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "05eef120592f11161c2e5c2eed8099702d36f82308cd9703d70a932c763da84f"
+          "sha256": "58286ce8907a57f0abca18b777d1d75d1f422611291c32629a5287d389bd52db"
         },
         {
           "path": "scripts/validate_enuma_adt_gate.py",
@@ -4279,7 +4279,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "05eef120592f11161c2e5c2eed8099702d36f82308cd9703d70a932c763da84f"
+          "sha256": "58286ce8907a57f0abca18b777d1d75d1f422611291c32629a5287d389bd52db"
         }
       ],
       "outputs": [
@@ -4306,7 +4306,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "05eef120592f11161c2e5c2eed8099702d36f82308cd9703d70a932c763da84f"
+          "sha256": "58286ce8907a57f0abca18b777d1d75d1f422611291c32629a5287d389bd52db"
         },
         {
           "path": "configs/enuma_ufs_boot.toml",
@@ -4733,7 +4733,7 @@
         {
           "path": "package/power/EnumaCpuFreq.cpp",
           "kind": "source",
-          "sha256": "57453e33bcc485fd97f1902827f3525f1d046783f7795ae2decb13c1b2ac7430"
+          "sha256": "25d873152f836fbf2f3c9f34e0e451ee1e923ce04ac443dfd8a4c99a90dd6f42"
         },
         {
           "path": "package/usb/Sm8250Dwc3.h",
@@ -4761,6 +4761,10 @@
         },
         {
           "path": "package/usb/EnumaUsbCdc.cpp",
+          "kind": "source"
+        },
+        {
+          "path": "package/usb/EnumaCpuTraceCore.h",
           "kind": "source"
         },
         {
@@ -4986,7 +4990,7 @@
         {
           "path": "profiles/enuma/arm64-cpu-object.py",
           "kind": "source",
-          "sha256": "1ed12d08b307d18320ad0d3cf756d572b5d115bc9cf29360386fa252c17c4bdc"
+          "sha256": "39faae3a756370d798a2ba7e22a4e028f3759ab2aabc45e1b01c39b35790deae"
         },
         {
           "path": "scripts/enuma_core_common.py",

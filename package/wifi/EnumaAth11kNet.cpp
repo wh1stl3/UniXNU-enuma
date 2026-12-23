@@ -1162,7 +1162,7 @@ void publish_registry(const char *ifname) {
     if (OSData *mac = OSData::withBytes(gMac, 6)) { controller->setProperty("IOMACAddress", mac); mac->release(); }
     controller->setProperty("IOBuiltin", true);
     controller->setProperty("NativeSandboxGrantProcess",
-                            "wifid,airportd,symptomsd,configd,Preferences,SpringBoard");
+                            "wifid,airportd,symptomsd,configd,Preferences,SpringBoard,locationd");
     controller = static_cast<IO80211Controller *>(publishSvc(controller, platform, "J716fWLANController"));
     if (!controller) { wlan->release(); return; }
     wlan->setProperty("IOInterfaceName", ifname);
@@ -1174,7 +1174,7 @@ void publish_registry(const char *ifname) {
     wlan->setProperty("IOPrimaryInterface", true);
     wlan->setProperty("IO80211InterfaceRole", "Infrastructure");
     wlan->setProperty("NativeSandboxGrantProcess",
-                      "wifid,airportd,symptomsd,configd,Preferences,SpringBoard");
+                      "wifid,airportd,symptomsd,configd,Preferences,SpringBoard,locationd");
     if (publishSvc(wlan, controller, "J716fWLAN")) wlan->release();
     controller->release();
 }

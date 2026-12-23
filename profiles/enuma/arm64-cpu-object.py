@@ -189,6 +189,42 @@ extern void arm64_force_wfi_clock_gate(void);
         "\tsheng_clean_poc(CpuDataEntries, sizeof(CpuDataEntries));\n"
         "\tsheng_clean_poc(&cpu_ttep, sizeof(cpu_ttep));\n}\n",
     )
+
+    # 8. Measure and compensate cross-cluster CNTVOFF_EL2 (CNTPCT_EL0 - CNTVCT_EL0) skew
+    #    via cpu_base_timebase so mach_absolute_time() stays monotonic across E<->P migration.
+    text = replace_once(
+        text,
+        "\tcdp->cpu_base_timebase = rtclock_base_abstime;\n}\n",
+        "\t{\n"
+        "\t\textern uint64_t enuma_boot_cntvoff;\n"
+        "\t\textern uint32_t enuma_boot_cntvoff_valid;\n"
+        "\t\textern int64_t enuma_cntvoff_delta[8];\n"
+        "\t\tuint64_t _ep = 0, _ev = 0;\n"
+        "\t\t__asm__ volatile(\"isb; mrs %0, cntpct_el0\" : \"=r\"(_ep));\n"
+        "\t\t__asm__ volatile(\"isb; mrs %0, cntvct_el0\" : \"=r\"(_ev));\n"
+        "\t\tuint64_t _voff = _ep - _ev;\n"
+        "\t\tif (cdp == &BootCpuData && from_boot) {\n"
+        "\t\t\tenuma_boot_cntvoff = _voff;\n"
+        "\t\t\tenuma_cntvoff_delta[cdp->cpu_number & 7] = 0;\n"
+        "\t\t\t__atomic_store_n(&enuma_boot_cntvoff_valid, 1u, __ATOMIC_RELEASE);\n"
+        "\t\t\tcdp->cpu_base_timebase = rtclock_base_abstime;\n"
+        "\t\t} else if (__atomic_load_n(&enuma_boot_cntvoff_valid, __ATOMIC_ACQUIRE) != 0u) {\n"
+        "\t\t\tint64_t _d = (int64_t)(_voff - enuma_boot_cntvoff);\n"
+        "\t\t\tenuma_cntvoff_delta[cdp->cpu_number & 7] = _d;\n"
+        "\t\t\tcdp->cpu_base_timebase = rtclock_base_abstime + (uint64_t)_d;\n"
+        "\t\t} else {\n"
+        "\t\t\tcdp->cpu_base_timebase = rtclock_base_abstime;\n"
+        "\t\t}\n"
+        "\t}\n}\n",
+    )
+    text = replace_once(
+        text,
+        "extern void arm64_force_wfi_clock_gate(void);\n",
+        "uint64_t enuma_boot_cntvoff = 0;\n"
+        "uint32_t enuma_boot_cntvoff_valid = 0;\n"
+        "int64_t enuma_cntvoff_delta[8] = {0};\n"
+        "extern void arm64_force_wfi_clock_gate(void);\n",
+    )
     return text
 
 

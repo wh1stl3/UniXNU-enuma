@@ -11,9 +11,10 @@
 | `enuma` `v92`（Patch `0013`） | `21H461` / SM8250-AC | `+21.0 s` | `+191.8 s`（`flips=40`） | **`+194.9 s`**（`flips=77`） | `Patch 0013` + `A650GmuDdrVote=1`；发现空闲 `225/s` `UFS FUA=1` |
 | `enuma` `v96`（稳态） | `21H461` / SM8250-AC | `+28.5 s` | `+199.3 s` | **`+202.4 s`**（`flips=79`） | `FUA=0`（`fua=0`）、`QCA6390 BT` 首启成功、`CRASH=0`、`hw-wdog=1` |
 | `enuma` `v99`（键盘修复） | `21H461` / SM8250-AC | `+26.1 s` | `+196.9 s` | **`+196.9 s`**（`flips=65`） | `UIKB_TRAITS` + 4×MG/键盘缓存清理；`1620×2592` 下仍右移/`.?123` 失效 |
-| **`enuma` `v101`（当前在线）** | `21H461` / SM8250-AC | **`+22.0 s`** | **`+81.2~88.4 s`** | **`+192.8~196.8 s`** | **`535 enuma_torch` + `FigFlashlight` + `1536×2458` + `BT` + `FUA=0` + `Patch 0013` + `hw-wdog=1`** |
+| `enuma` `v101`（`d2e7261`） | `21H461` / SM8250-AC | `+22.0 s` | `+81.2~88.4 s` | **`+192.8~196.8 s`** | 仅 A55 小核基线：`535 enuma_torch` + `1536×2458` + `BT` + `FUA=0` + `Patch 0013` + `hw-wdog=1` |
+| **`enuma` `v107`（当前在线）** | **`21H461` / SM8250-AC** | **`+32.2 s`** | **`+66.7 s`**（Boot 1） | **`+116.3 s`**（双启一致） | **A77 大核解锁（`armcpu-edge=1` + `sched init completed=1`）+ `GPU st=10`（GMU `WriteCombineCache`）+ `slot 345 cancelSwapsAfterTimeout` + `appsync` 快查；较 `v101` 提速 `-76.5~80.5 s`（`-40%`）** |
 
-### A77 大核（`cpu4..7`）与 `reassertWriteCombined` 二分矩阵
+### A77 大核（`cpu4..7`）与 `GPU st=5` 排查矩阵
 
 | 构建 | 关键变量 | `COM4_OPEN` / `IPI` | 结果 |
 | --- | --- | --- | --- |
@@ -24,21 +25,49 @@
 | `v100` | `edge=0`, `pcore=0`, 移除 `reassertWriteCombined` 短路 | `+24.1 s` / `1,848` | 死锁 → **`hw-wdog` 自动回落 `fastboot`（`+163.1 s`）** |
 | `v102` | `edge=0`, `pcore=0x70`, `owned-coherent=1` | `+24.0 s` / `25,277`, `GPU st=5 coh=0x0` | 死锁 → **`hw-wdog` 自动回落 `fastboot`（`+137.0 s`）** |
 | `v103` | `edge=1`, `cpufreq=0`, `psci=0` | 未到 `COM4_OPEN`（`LAST_HANG none`） | 死锁/硬复位 → **自动回落 `fastboot`（`+22.0 s`）** |
+| `v104` | `edge=1` + `enuma-edge-ui-p-steal.patch` + `LH_CPU`/`CNTVOFF_DELTA` | 跑到 `amsengagementd[175]` | `118.236s` `CPU6` panic：并非 `pmap`/`tlbi` 死锁，而是 `IOMFB` 5s 超时调用未实现 vtable **slot `345`（`cancelSwapsAfterTimeout()`）** 触发 guard panic |
+| `v105` | `v104` + `binding_display.py` slot `345` + `-DNATIVE_LEGACY_CANCEL_SWAPS=1` | `CNTVOFF_DELTA=0` | **0 panic、0 死锁**；停在 `GPU st=5` 超时 → `hw-wdog` 回落 `fastboot` |
+| `v106` | `v105` + `GPU_DIAG d=0..5` | `d=0x5,0x10006,0xdead0000,0x6060000,0x540004,0x80010100` | 锁定 `AdrenoHfiStageCoreStart (msg 14)` 超时（`FW_INIT_RESULT=0x0100`、`cb1/g/ao_fault=0`、`Performance`/`Bandwidth` 已 ACK） |
+| **`v107`** | **`v106` + `EnumaGpuStage1.cpp` GMU `WriteCombineCache` / `dsb sy` / `IODelay` / post-`PowerGx` DDR vote + `EnumaCpuFreq` 多核域跳过单核 turbo** | **`sched init completed=1`, `CNTVOFF_DELTA=0`, `GPU st=10`** | **双启稳过！`LOCKSCREEN_READY +116.3 s`，`CRASH=2`（仅 `launchd`/`MSUEarlyBootTask` exit=1），`0` panic，`0` 死锁** |
 
-结论：`enuma` 上 `cpu4..6` 在 `GPU st=5` / `COM4_OPEN` 前即死锁，且 `enuma` 仍缺 `j716f` 的 `native-smp-type-clusters.patch` 两处 hunk（`.sce_steal_allowed=1`、`sched_edge_ui_bucket_stays_on_p()`）；后续提速建议优先验证 **UFS 4 槽并发 `readv`**（零 CPU 风险，参考 `nuwa` 省 `~21 s`）与同步 `j716f` 的 `sched_clutch` 补丁。
+### 根因沉淀（事实核查）
+1. **`v104` `armcpu-edge=1` panic 根因**：`LH_CPU[0,1,3,4,7]` 位于 `tlbi *e1is; dsb ish; isb` 仅为 panic 触发瞬间的在途工作；真正触发者是 `IOMFB: swap_wait_gated: CommandWake didn't happen even after 5 seconds`（`118.181s`）调用了 `binding_display.py` 缺失的 vtable slot `345`（`cancelSwapsAfterTimeout()`），对齐 `pdx203` `f6de04f` / `UniXNU-sheng` / `nuwa` 补齐 `-DNATIVE_LEGACY_CANCEL_SWAPS=1` 后 0 panic。
+2. **`v105`/`v106` `GPU st=5`（A77 时序下 `CoreStart` 超时）根因**：`EnumaGpuStage1.cpp` 原先将 `icache`/`dummy`/`log`/`hfi` 映射为 `kIOMapInhibitCache`（与 GMU SMMU `MAIR0[0]=0x44` Normal-NC 不一致），在 `CoreStart` 门铃后执行 23,296 次 `dc civac`，且在 `A650GmuColdStart` 前无锁调用 `enuma_rpmh_vote_ddr()`。对齐 `j716f`/`gts7xlwifi`/`pdx203` 改为 `kIOMapWriteCombineCache`、`dsb sy`、`IODelay`、`PowerGx` 后投 DDR 票，首启即通 `GPU st=10`。
+3. **关于 `armcpu-spi-ipi=1` 与 `CNTVOFF_EL2` 的事实核查**：`enuma`（`ArmCpu@d6063448`）无需 `armcpu-spi-ipi=1`（`j716f` 实测 `GICD_TYPER=0x7b041d` 仅 960 INTID < 1008）；`v105`/`v107` 实测 `CNTVOFF_DELTA ticks=0,0,0,0,0,0,0,0`，8 核虚拟计时器零偏移（`attrlistbulk_iterator (18446744073709)s` 为无符号 µs 下溢 `UINT64_MAX/1e6`）。
+4. **关于 `ShengUfs r64` `readv`**：核查确认 `enuma` 钉死的 `ShengUfs r64`（`RootCommands.h` / `NativeUfs.cpp`）为单槽 `512 KiB` 轮询实现，不存在 `native_ufs_store_readv` 符号；若直接解开 `live.py` 会链接失败，需后续独立升级传输层。
 
-## 2. 跨仓关键差异（`enuma` vs `nuwa` / `j716f` / `fuxi` / `pdx203`）
+## 2. `v107` 实机量化验收（vs `v101` 基线）
 
-| 维度 | `enuma` 原先状态 | 对标仓做法 | 已落地/计划 |
+| 指标 | `v101`（仅 A55，`d2e7261`） | **`v107`（8 核 A77 解锁）** | 变化 |
+| --- | ---: | ---: | ---: |
+| `LOCKSCREEN_READY (flips>=48)` | `+192.8~196.8 s` | **`+116.3 s`**（Boot 1 & Boot 2 双启一致） | **`-76.5~80.5 s`（`-40%`）** |
+| `FLIPS>=4` | `+81.2~88.4 s` | **`+66.7 s`**（Boot 1） | **`-14.5~21.7 s`** |
+| `App Store` 冷启（空壳 / 完整图文 Feed） | `7.00 s` / `24.77 s`（无图 `28 KB`） | **`<=5.06 s`** / **`<=8.03 s`（全图 `95 KB`）** | **Feed `3.1×` 提速** |
+| `Music` 冷启（进主页） | `4.16 s` | **`<=4.08 s`**（`+1.59s` 峰值 `2457MHz`，`+4.08s` 已回落空闲） | **稳态更快** |
+| `WeChat` 冷启 | `32.6 s+` 仍滞留桌面 | **`+2.09 s` 拉起并入 Dock、`appsync=0→1`**（随后因延后提取 `credential.bin` 退出） | **拉起阻塞消除** |
+| 10× 自动滑动帧率 | `80~85 fps` 级 | **`avg=81.2 fps (12.31ms) / p50=8.33ms / p95=17.41ms / 1% Low=10.0fps / jank8/16/33=141/30/8 / slow=0`** | **120Hz VSync 锁帧** |
+| 温度（空闲 / 10× 滑动后） | — | **`36~39/33~35/27°C`** / **`51/43/27°C`** | **低温无降频（`th=0`）** |
+| `BT` / `Wi-Fi` / `UFS` / `GPU` | 正常 | `BT st=2 stg=10 err=0` / `Wi-Fi 1200.9 Mbps` / `fua=0 sense=0x0` / `GPU st=10 ok=316 err=0 GPU_REC n=0` | **零回归** |
+
+- **镜像信息**：`out/boot-v107-edge-a77-gmu-wc.img`（`199,323,648 B`，余 `2,002,944 B` / `1.91 MiB`，`SHA256 c3510a94856b41e2d4b5621f8870cc18ffec22fb478a496cc818e6d63c9b8984`）。
+- **待跟进已知项**：
+  1. `设置 → 隐私与安全性` 仍以 `跟踪` 置顶、暂无 `定位服务` 行（`locationd[63]` 存活 0 崩溃，但 `enuma` 代码与 ADT 尚未显式声明 `location-services` 能力位，待下轮专项定位）。
+  2. `boot_a` 槽未刷写（仅 `fastboot -s d0fd0840 boot` 实机双启验证并在线运行）。
+  3. 第三方 App FairPlay `credential.bin` 按用户要求暂缓提取。
+
+## 3. 跨仓关键差异（`enuma` vs `nuwa` / `j716f` / `fuxi` / `pdx203`）
+
+| 维度 | `enuma` 原先状态 | 对标仓做法 | 当前状态 |
 | --- | --- | --- | --- |
-| **大核调度** | `sched init completed=0`，UI/启动线程留在 A55 小核；强开 `armcpu-edge=1` 在 `enuma` 触发 `40,153` IPI/15s 活锁死锁（`v89`/`v90`/`v93`） | `pdx203/package/CpuFreqProbe.cpp:284-289,371` 用 `sched_perfcontrol_update_recommended_cores(0xf0)` 将线程导向 A77 大核；`j716f`/`pdx203` 均不开 `armcpu-psci-idle` | **`v95` 已落地**：`recommended_cores(0xf0)` + `armcpu-psci-idle=0` + 忽略 `brightness-nits<=0`（避免虚假 `panel_off=1`） |
-| **PSCI / `cpufreq` 门控** | `EnumaPowerControl` 在 `flips=4`（早于锁屏 115s）升 `mode=2`；`EnumaCpuFreq` 在 `flips=15` 关 `boot_boost` | `nuwa` 仅在真正进入锁屏后降频/休眠 | **已落地**：均抬升至 `flips >= 48`，并加 `max_util_pm < 200` 保护 |
-| **UFS 写入模式** | `live.py:174` 硬编码 `false &&` 屏蔽 `native_ufs_store_write_cached`，每笔 Data/位图写强制 `WRITE(10) FUA=1`；`v92` 实测空闲持续 **`145~225 次/秒 FUA 同步写`**（`50,915 -> 353,107`） | `RamBlock@847e720` 默认 `write_cached`（`FUA=0`），`doSynchronizeCache()` 统一落盘 | **`v95` 已落地**：恢复 `native_ufs_store_write_cached`（`data && fua`） |
-| **UFS 并发读 (`readv`)** | `live.py:129-131,161-164` 屏蔽 `native_ufs_store_readv`，单槽串行读 | `nuwa` 4 槽 `readv`（省 `~21 s`）；`fuxi` 多槽 IRQ | 待 `v95` 验收后按需跟进 |
-| **后台守护进程 (`lite_jobs`)** | 仅禁用 19 个 job | `j716f`/`nuwa`/`fuxi` 禁用 `coreduetd`、`PerfPowerServices*`、`siri*`、`passd`、`backupd`、`mobileassetd` 等 40+ 重负载 job | **已落地**：`BootWatchdogPolicy.c` 已扩展至对标列表（`enuma-bt=1` 时放行 `bluetoothd`） |
-| **LaunchServices `.csstore`** | 每次开机连 `/private/var/db/lsd` 与 `SystemDataOnly-*` 一并删除 | `j716f`/`fuxi` 保留系统 `.csstore`（仅清用户侧，后续配合 `ATTR_VOL_UUID` 实现全持久） | **已落地**：`drop_sys=0` 并跳过 `/private/var/db/lsd` |
+| **大核调度** | `sched init completed=0`，UI/启动线程留在 A55 小核 | `j716f` `native-smp-type-clusters.patch`（`sched_edge_ui_bucket_stays_on_p()` + `E->P .sce_steal_allowed=1`）；`pdx203`/`j716f` 关 `psci-idle` | **`v107` 已打通**：`armcpu-edge=1` + `armcpu-psci-idle=0` + `enuma-edge-ui-p-steal.patch` |
+| **GMU DMA 缓存属性** | `kIOMapInhibitCache` + 23K 次 `dc civac` + `ColdStart` 前 DDR 票 | `j716f`/`gts7xlwifi`/`pdx203` 使用 `kIOMapWriteCombineCache` + `dsb sy` + `IODelay` + `PowerGx` 后 DDR 票 | **`v107` 已修复**：`GPU st=10` |
+| **IOMFB 超时取消** | `binding_display.py` slot `345` 为 guard panic | `pdx203` `f6de04f` / `UniXNU-sheng` / `nuwa` 实现 `cancelSwapsAfterTimeout()` | **`v107` 已修复** |
+| **UFS 写入模式** | `live.py` 硬编码 `FUA=1` | `RamBlock@847e720` 默认 `write_cached`（`FUA=0`） | **`v95+` 已落地** |
+| **UFS 并发读 (`readv`)** | `ShengUfs r64` 单槽 `512 KiB` 无 `native_ufs_store_readv` | `nuwa` 4 槽 `readv`（省 `~21 s`）；`fuxi` 多槽 IRQ | 需独立升级 UFS 传输层 |
+| **后台守护进程 (`lite_jobs`)** | 仅禁用 19 个 job | `j716f`/`nuwa`/`fuxi` 禁用 40+ 重负载 job | **已落地**（`v107` 新增 `com.apple.gpsd`） |
+| **LaunchServices `.csstore`** | 每次开机全删 | `j716f`/`fuxi` 保留系统 `.csstore` | **已落地**（`drop_sys=0`） |
 
-## 3. 硬件看门狗核查（防硬死锁）
+## 4. 硬件看门狗与死锁现场留存
 
-- `sm8250-xiaomi-enuma.dtb` 已核实存在 `/soc/qcom,wdt@17c10000`（`qcom,msm-watchdog`，默认 `bark=20000 ms` / `pet=15000 ms`）。
-- 后续可在 `enuma-hw-wdog=1` 下复用现有 `enuma_panic_spmi_premap` 预埋 `PON_SOFT_RB_SPARE (0x8F) = 0x04`，实现全核硬死锁后自动硬件复位进入 `fastboot`。
+- `sm8250-xiaomi-enuma.dtb` 启用 `/soc/qcom,wdt@17c10000`（`enuma-hw-wdog=1`），硬死锁自动热复位回 `fastboot`。
+- `EnumaLastHangCore.h` v2（`0xB03E0000`，`0xF000 B`）+ `EnumaCpuTraceCore.h`（`0xB03EF000`，`4 KiB` 无锁每核 `PC/LR/thread/IPI` 快照）+ `debug-object.py` panic 字符串快照，杜绝缓存属性别名并支持 `COM4` 读回上一轮死锁/panic 现场。

@@ -1,0 +1,33 @@
+diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -716,6 +716,29 @@
+ }
+ 
+ /*
++ * Lockless helper for ArmCpu per-CPU ramoops trace (0xB03EF000): returns the
++ * interrupted PC/LR/SP from cpu_data->cpu_int_state (or zeroes if called outside
++ * an interrupt) plus current_thread().
++ */
++void enuma_get_irq_regs(uint64_t *pc, uint64_t *lr, uint64_t *sp, uint64_t *thr);
++void
++enuma_get_irq_regs(uint64_t *pc, uint64_t *lr, uint64_t *sp, uint64_t *thr)
++{
++	cpu_data_t *cdp = getCpuDatap();
++	*thr = (uint64_t)current_thread();
++	arm_saved_state_t *ss = (cdp != NULL) ? (arm_saved_state_t *)cdp->cpu_int_state : NULL;
++	if (ss != NULL) {
++		*pc = get_saved_state_pc(ss);
++		*lr = get_saved_state_lr(ss);
++		*sp = get_saved_state_sp(ss);
++	} else {
++		*pc = 0;
++		*lr = 0;
++		*sp = 0;
++	}
++}
++
++/*
+  * These are called from the machine-independent routine cpu_up()
+  * to perform machine-dependent info updates.
+  *

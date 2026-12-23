@@ -20,6 +20,7 @@
 extern "C" {
 extern int (*PE_halt_restart)(unsigned int type);
 extern void enuma_panic_fastboot_reboot(void) __attribute__((weak_import));
+extern void enuma_lasthang_capture_lockless(uint32_t reason) __attribute__((weak_import));
 extern int armcpu_psci_idle_control(int set, int value) __attribute__((weak_import));
 extern volatile uint32_t enuma_usb_diag[6] __attribute__((weak_import));
 extern volatile uint32_t enuma_usb_cdc_hb __attribute__((weak_import));
@@ -316,6 +317,9 @@ int enuma_pe_halt_restart(unsigned int type) {
     case kPEPanicDiagnosticsDone:
     case kPEPanicDiagnosticsInProgress:
         __atomic_store_n(&g_pwr.panicking, 1, __ATOMIC_RELEASE);
+        if (type == kPEPanicBegin && &enuma_lasthang_capture_lockless) {
+            enuma_lasthang_capture_lockless(5u /* ENUMA_LH_REASON_PANIC */);
+        }
         return g_prev_halt_restart ? g_prev_halt_restart(type) : 0;
 
     case kPEPanicRestartCPU:
@@ -469,6 +473,9 @@ static void hw_wdog_worker(void *, wait_result_t) {
             __atomic_load_n(&native_legacy_swapstat[9], __ATOMIC_RELAXED) < 4u) {
             if (!boot_to_logged) {
                 boot_to_logged = true;
+                if (&enuma_lasthang_capture_lockless) {
+                    enuma_lasthang_capture_lockless(4u /* ENUMA_LH_REASON_WDT_HANG */);
+                }
                 printf("enuma wdog: boot flips<4 after %us, withholding pet for fastboot reset\n",
                        alive_ticks * (kWdtPetMs / 1000u));
             }
@@ -496,6 +503,9 @@ static void hw_wdog_worker(void *, wait_result_t) {
         if (usb_stalled) {
             if (!stall_logged) {
                 stall_logged = true;
+                if (&enuma_lasthang_capture_lockless) {
+                    enuma_lasthang_capture_lockless(4u /* ENUMA_LH_REASON_WDT_HANG */);
+                }
                 printf("enuma wdog: usb_cdc stalled >=%us, withholding pet for fastboot reset\n",
                        kWdtUsbStallMax * (kWdtPetMs / 1000u));
             }

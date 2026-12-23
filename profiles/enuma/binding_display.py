@@ -722,6 +722,7 @@ def build_display(prelink, output, headers, tree, record, diag_level=2):
         296: "bool validateSwap(const OriginalLegacySwapRequest *)",
         301: "bool getRefreshAttributes(uint64_t *,bool)",
         337: "IOReturn collectCompletionReports(uint32_t,void *,uint32_t *,uint32_t)",
+        345: "bool cancelSwapsAfterTimeout()",
         354: "int applyStateRequest(OriginalLegacyStateRequest *,bool)",
     }
     virtuals = []
@@ -753,7 +754,7 @@ def build_display(prelink, output, headers, tree, record, diag_level=2):
     )
     abi_header = abi_header.replace("// @VIRTUALS@", "\n".join(virtuals))
     abi_header = abi_header.replace("// @LEAVES@", "#define NATIVE_LEGACY_LEAVES(LEAF) " +
-                                    " ".join("LEAF(%d)" % i for i in abi["pure"] if i not in (213, 337)))
+                                    " ".join("LEAF(%d)" % i for i in abi["pure"] if i not in (213, 337, 345)))
     (base / "OriginalLegacyFramebufferABI.h").write_text(abi_header)
     # 2. Copy all upstream GopFramebuffer *.h headers + enuma display-events/live-banner headers into live/
     gop_dir = BASE / "drivers/GopFramebuffer"
@@ -792,6 +793,7 @@ def build_display(prelink, output, headers, tree, record, diag_level=2):
                 argv.append(arg)
         argv.extend(("-I", live, "-I", base, "-I", base / "source",
                      "-I", gop_dir, "-I", headers / "source/osfmk",
+                     "-DNATIVE_LEGACY_CANCEL_SWAPS=1",
                      f"-DENUMA_DIAG_LEVEL={diag_level}"))
         run("compile-" + unit, argv, record["directory"], output)
     # 5. Verify 358-slot vtable ABI and generate original-bindings.o + display-base/result.json

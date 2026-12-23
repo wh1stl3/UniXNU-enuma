@@ -22,8 +22,37 @@ def stage(text):
     anchor = "\t/* call machine-layer panic handler */"
     if text.count(anchor) != 1:
         raise ValueError("panic observer source anchor differs")
-    return text.replace(anchor, "\textern void enuma_bp_panic(void);\n"
-                        "\tenuma_bp_panic();\n\n" + anchor, 1)
+    capture = (
+        "char enuma_panic_str[512] = {0};\n"
+        "uint32_t enuma_panic_cpu = 0;\n"
+        "uint64_t enuma_panic_caller = 0;\n"
+        "uint32_t enuma_panic_str_valid = 0;\n"
+    )
+    top_anchor = "void\npanic_trap_to_debugger("
+    if text.count(top_anchor) != 1:
+        raise ValueError("panic capture top anchor differs")
+    text = text.replace(top_anchor, capture + "\n" + top_anchor, 1)
+    hook = (
+        "\textern void enuma_bp_panic(void);\n"
+        "\tenuma_bp_panic();\n"
+        "\tif (__atomic_exchange_n(&enuma_panic_str_valid, 1u, __ATOMIC_ACQ_REL) == 0u) {\n"
+        "\t\tenuma_panic_cpu = (uint32_t)cpu_number();\n"
+        "\t\tenuma_panic_caller = (uint64_t)panic_caller;\n"
+        "\t\tif (panic_format_str != NULL && panic_args != NULL) {\n"
+        "\t\t\tva_list _ap;\n"
+        "\t\t\tva_copy(_ap, *panic_args);\n"
+        "#pragma clang diagnostic push\n"
+        "#pragma clang diagnostic ignored \"-Wformat-nonliteral\"\n"
+        "\t\t\tvsnprintf(enuma_panic_str, sizeof(enuma_panic_str), panic_format_str, _ap);\n"
+        "#pragma clang diagnostic pop\n"
+        "\t\t\tva_end(_ap);\n"
+        "\t\t} else if (panic_format_str != NULL) {\n"
+        "\t\t\tstrlcpy(enuma_panic_str, panic_format_str, sizeof(enuma_panic_str));\n"
+        "\t\t}\n"
+        "\t}\n\n"
+        + anchor
+    )
+    return text.replace(anchor, hook, 1)
 
 
 def stage_panic_fastboot(text):
