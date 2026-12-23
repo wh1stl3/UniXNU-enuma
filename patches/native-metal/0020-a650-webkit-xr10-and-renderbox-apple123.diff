@@ -1,0 +1,43 @@
+--- a/rust/native-metal-v2-ffi/src/lib.rs	2026-12-23 08:02:34
++++ b/rust/native-metal-v2-ffi/src/lib.rs	2026-12-23 19:42:05
+@@ -12744,10 +12744,12 @@
+         325 => PixelFormat::Rgba32Float as u16,         // MTLPixelFormatRGB32Float
+         // Apple extended-range 10-bit XR formats (iPadOS QuartzCore apply_apl_dimming_lph / 'w30r').
+         550 => PixelFormat::Bgr10A2Unorm as u16,        // MTLPixelFormatBGR10_XR_2P_Plane0 ('b3a8' plane 0)
++        551 => PixelFormat::Bgr10A2Unorm as u16,        // MTLPixelFormatBGR10_XR_2P_Plane0_sRGB ('0551')
+         552 => PixelFormat::Rgba16Unorm as u16,         // MTLPixelFormatBGRA10_XR
+         553 => PixelFormat::Rgba16Unorm as u16,         // MTLPixelFormatBGRA10_XR_sRGB
+         554 => PixelFormat::Bgr10A2Unorm as u16,        // MTLPixelFormatBGR10_XR ('w30r')
+         555 => PixelFormat::Bgr10A2Unorm as u16,        // MTLPixelFormatBGR10_XR_sRGB
++        556 => PixelFormat::Bgr10A2Unorm as u16,        // QuartzCore '0556' extended XR10
+         _ => PixelFormat::None as u16,
+     }
+ }
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm	2026-12-23 19:01:54
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm	2026-12-23 19:42:05
+@@ -36210,7 +36210,7 @@
+     if (featureSet >= 10000 && featureSet <= 10005) {
+         return YES;
+     }
+-    if ((featureSet == 4 || featureSet == 7 || featureSet == 10 || featureSet == 14) &&
++    if ((featureSet <= 10 || (featureSet >= 12 && featureSet <= 14)) &&
+         nm_v2_caller_is_renderbox(retAddr)) {
+         return NO;
+     }
+@@ -36399,7 +36399,7 @@
+ - (BOOL)supportsTextureSwizzle { return YES; }
+ - (BOOL)supportsSRGBwrites { return YES; }
+ - (BOOL)supportsBGR10A2 { return YES; }
+-- (BOOL)supportsExtendedXR10Formats { return YES; }
++- (BOOL)supportsExtendedXR10Formats { return nm_v2_state_chip_id(nm_v2_state(self)) == NM_ADRENO650_CHIP_ID ? NO : YES; }
+ - (BOOL)supportsExtendedYUVFormats { return YES; }
+ - (BOOL)supportsNonUniformThreadgroupSize { return YES; }
+ - (BOOL)supportsBaseVertexInstanceDrawing { return YES; }
+@@ -36653,7 +36653,6 @@
+         // Today View widgets fall back to standard non-Apple3 composition (avoids white blocks).
+         case MTLGPUFamilyApple1:
+         case MTLGPUFamilyApple2:
+-            return YES;
+         case MTLGPUFamilyApple3:
+             if (nm_v2_caller_is_renderbox(__builtin_return_address(0))) return NO;
+             return YES;

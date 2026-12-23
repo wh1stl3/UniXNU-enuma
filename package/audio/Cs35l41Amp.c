@@ -375,23 +375,18 @@ int cs35l41_configure_boost_and_gpio(struct cs35l41_amp *amp)
                                  CS35L41_BST_IPK_MASK, peak_code);
     if (rc != CS35L41_OK) return rc;
 
-    // Explicit 8.0V boost ceiling + Class-H tracking (matching gts7xlwifi T970Audio.cpp).
-    rc = cs35l41_reg_write32(amp, CS35L41_REG_BSTCVRT_VCTRL1, 0x0000006Eu);
+    // Fixed 8.0V control-port boost ceiling (matching gts7xlwifi T970Audio.cpp; no Class-H lag or VPBR pumping without Halo DSP).
+    rc = cs35l41_reg_update_bits(amp, CS35L41_REG_BSTCVRT_VCTRL1, 0xFFu, 0x6Eu);
     if (rc != CS35L41_OK) return rc;
-    rc = cs35l41_reg_write32(amp, CS35L41_REG_BSTCVRT_VCTRL2, 0x00000001u);
-    if (rc != CS35L41_OK) return rc;
-
-    // Enable VBAT brownout prevention (VPBR) across 8 parallel boost converters.
-    rc = cs35l41_reg_write32(amp, CS35L41_REG_VPBR_CFG, 0x02005206u);
+    rc = cs35l41_reg_update_bits(amp, CS35L41_REG_BSTCVRT_VCTRL2, 0x3u, 0u);
     if (rc != CS35L41_OK) return rc;
 
-    // Enable Boost (BST_EN=0x20), Class-H tracking (BIT(4)), and VPBR (BIT(12)).
+    // Enable Boost (BST_EN=0x20); keep CLASS_H_EN and VPBR disabled in fixed 8.0V mode.
     rc = cs35l41_reg_update_bits(amp, CS35L41_REG_PWR_CTRL2,
                                  CS35L41_BST_EN_MASK, CS35L41_BST_EN_ENABLE);
     if (rc != CS35L41_OK) return rc;
     rc = cs35l41_reg_update_bits(amp, CS35L41_REG_PWR_CTRL3,
-                                 CS35L41_CLASS_H_EN_BIT | (1u << 12),
-                                 CS35L41_CLASS_H_EN_BIT | (1u << 12));
+                                 CS35L41_CLASS_H_EN_BIT | (1u << 12), 0u);
     if (rc != CS35L41_OK) return rc;
 
     // GPIO2 configured as output with src-select = 4 (from fdt-live.dts cirrus,gpio-config2).
@@ -559,6 +554,13 @@ int cs35l41_set_power(struct cs35l41_amp *amp, int enable)
             amp->powered = 1u;
             return CS35L41_OK;
         }
+        // Enable BST_EN | AMP_EN BEFORE pup_patch and GLOBAL_EN=1 so the internal sequencer
+        // calibrates the Class-D output stage during PUP (matches 055afea, gts7xlwifi, j716f, Linux cs35l41.c).
+        rc = cs35l41_reg_update_bits(amp, CS35L41_REG_PWR_CTRL2,
+                                     CS35L41_BST_EN_MASK | CS35L41_AMP_EN_MASK,
+                                     CS35L41_BST_EN_ENABLE | CS35L41_AMP_EN_MASK);
+        if (rc != CS35L41_OK) return rc;
+
         // Apply cs35l41_pup_patch (Linux cs35l41.c:492-498) before GLOBAL_EN=1
         rc = cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0x00000055u);
         if (rc != CS35L41_OK) return rc;
@@ -571,9 +573,6 @@ int cs35l41_set_power(struct cs35l41_amp *amp, int enable)
         rc = cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0x00000033u);
         if (rc != CS35L41_OK) return rc;
 
-        rc = cs35l41_reg_update_bits(amp, CS35L41_REG_PWR_CTRL2,
-                                     CS35L41_BST_EN_MASK, CS35L41_BST_EN_ENABLE);
-        if (rc != CS35L41_OK) return rc;
         rc = cs35l41_reg_update_bits(amp, CS35L41_REG_PWR_CTRL1,
                                      CS35L41_GLOBAL_EN_MASK, CS35L41_GLOBAL_EN_MASK);
         if (rc != CS35L41_OK) return rc;
@@ -596,20 +595,13 @@ int cs35l41_set_power(struct cs35l41_amp *amp, int enable)
         if (!pup_done) {
             return CS35L41_ERR_TIMEOUT;
         }
-        // Enable AMP_EN AFTER PUP_DONE (matching Linux cs35l41.c & pdx203 ampStart()).
-        rc = cs35l41_reg_update_bits(amp, CS35L41_REG_PWR_CTRL2,
-                                     CS35L41_AMP_EN_MASK, CS35L41_AMP_EN_MASK);
-        if (rc != CS35L41_OK) return rc;
         amp->powered = 1u;
     } else {
         uint32_t cur_pwr1 = 0u;
         rc = cs35l41_reg_read32(amp, CS35L41_REG_PWR_CTRL1, &cur_pwr1);
         if (rc != CS35L41_OK) return rc;
-        // Clear AMP_EN first, then GLOBAL_EN, wait PDN_DONE, then apply pdn_patch 0x002F1AA3.
-        // Keep BST_EN=0x20 intact across power cycles (matching Linux cs35l41.c & pdx203 ampStop()).
-        rc = cs35l41_reg_update_bits(amp, CS35L41_REG_PWR_CTRL2,
-                                     CS35L41_AMP_EN_MASK, 0u);
-        if (rc != CS35L41_OK) return rc;
+        // Clear GLOBAL_EN=0 FIRST, wait PDN_DONE, apply pdn_patch 0x002F1AA3, THEN clear AMP_EN=0.
+        // Keep BST_EN=0x20 intact across power cycles (matches gts7xlwifi, j716f, Linux cs35l41.c).
         rc = cs35l41_reg_update_bits(amp, CS35L41_REG_PWR_CTRL1,
                                      CS35L41_GLOBAL_EN_MASK, 0u);
         if (rc != CS35L41_OK) return rc;
@@ -631,6 +623,8 @@ int cs35l41_set_power(struct cs35l41_amp *amp, int enable)
         (void)cs35l41_reg_write32(amp, CS35L41_REG_PUP_PATCH, 0x002F1AA3u);
         (void)cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0x000000CCu);
         (void)cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0x00000033u);
+        (void)cs35l41_reg_update_bits(amp, CS35L41_REG_PWR_CTRL2,
+                                      CS35L41_AMP_EN_MASK, 0u);
         amp->powered = 0u;
     }
     return CS35L41_OK;

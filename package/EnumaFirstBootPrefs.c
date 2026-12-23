@@ -305,6 +305,32 @@ enuma_ensure_skip_setup_plists(proc_t p, uint64_t scratch)
             0,
             0,
         },
+        {
+            "/private/var/db/timed/Library/Preferences/com.apple.timed.plist",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+            "<plist version=\"1.0\"><dict>"
+            "<key>TMAutomaticTimeOnlyEnabled</key><true/>"
+            "<key>TMAutomaticTimeZoneEnabled</key><false/>"
+            "</dict></plist>\n",
+            0,
+            0,
+            266,
+            266,
+        },
+        {
+            "/private/var/db/timed/com.apple.timed.plist",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+            "<plist version=\"1.0\"><dict>"
+            "<key>TMAutomaticTimeOnlyEnabled</key><true/>"
+            "<key>TMAutomaticTimeZoneEnabled</key><false/>"
+            "</dict></plist>\n",
+            0,
+            0,
+            266,
+            266,
+        },
     };
 
     unsigned written_n = 0, existed_n = 0, failed_n = 0;
@@ -706,14 +732,14 @@ static void
 enuma_clear_stale_widgets_and_poster_cache(proc_t p, uint64_t scratch)
 {
     static const char sb_dir[] = "/private/var/mobile/Library/SpringBoard";
-    static const char marker[] = "/private/var/mobile/Library/SpringBoard/.enuma-widgets-v3";
+    static const char marker[] = "/private/var/mobile/Library/SpringBoard/.enuma-widgets-v4";
     static const struct {
         const char *src;
         const char *dst;
     } moves[] = {
         {
             "/private/var/mobile/Library/Caches/com.apple.chronod",
-            "/private/var/mobile/Library/Caches/com.apple.chronod.stale-w3",
+            "/private/var/mobile/Library/Caches/com.apple.chronod.stale-w4",
         },
     };
     unsigned cleared = 0, skipped = 0, failed = 0;
@@ -806,6 +832,8 @@ enuma_ensure_persist_dirs(proc_t p, uint64_t scratch)
         {"/private/var/root/Library/Caches/locationd", 0, 0, 0755},
         {"/private/var/db/locationd", 0, 0, 0755},
         {"/private/var/db/timed", 266, 266, 0755},
+        {"/private/var/db/timed/Library", 266, 266, 0755},
+        {"/private/var/db/timed/Library/Preferences", 266, 266, 0755},
         {"/private/var/db/timezone", 0, 0, 0755},
         {"/private/var/mobile/Library/locationd", 501, 501, 0755},
     };

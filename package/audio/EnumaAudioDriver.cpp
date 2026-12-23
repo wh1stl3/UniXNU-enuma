@@ -1632,6 +1632,8 @@ void EnumaAudioDriver::setIoActive(bool active)
     if (active) {
         m_ioActiveCount++;
         if (m_ioActiveCount == 1u) {
+            m_wfHpfL = m_wfHpfR = m_twHpfL = m_twHpfR = {};
+            m_wfLpfL = m_wfLpfR = 0;
             if (m_lpass.state >= LPASS_STATE_ASM_RUNNING && !m_ampsPowered) {
                 (void)cs35l41_array_set_power(m_amps, 1);
                 (void)cs35l41_array_set_mute(m_amps, m_muted ? 1 : 0);
@@ -1650,6 +1652,8 @@ void EnumaAudioDriver::setIoActive(bool active)
             m_ioActiveCount--;
         }
         if (m_ioActiveCount == 0u && m_ampsPowered) {
+            m_wfHpfL = m_wfHpfR = m_twHpfL = m_twHpfR = {};
+            m_wfLpfL = m_wfLpfR = 0;
             (void)cs35l41_array_set_mute(m_amps, 1);
             (void)cs35l41_array_set_power(m_amps, 0);
             m_ampsPowered = false;
