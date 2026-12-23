@@ -1,0 +1,79 @@
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -2625,6 +2625,20 @@
+     const bool disableFree = (access("/tmp/nm_disable_free_wakeup", F_OK) == 0);
+     gNmCaFreeWakeupDisabled.store(disableFree, std::memory_order_relaxed);
+ }
++
++static inline BOOL nm_v2_wallpaper_freeze_on(void) {
++    static BOOL sEnabled = NO;
++    static dispatch_once_t sOnce;
++    dispatch_once(&sOnce, ^{
++        const char *prog = getprogname();
++        sEnabled = (prog != nullptr && strstr(prog, "Poster") != nullptr &&
++                    strcmp(prog, "PosterBoard") != 0 &&
++                    nm_v2_bootarg_set("wallpaper-freeze=1")) ? YES : NO;
++    });
++    return sEnabled;
++}
++static std::atomic<uint32_t> gNmWallpaperAllowedFrames{0};
++static std::atomic<uint32_t> gNmWallpaperParkedCommits{0};
+ 
+ static std::atomic<bool> gNmWsFinishHooked{false};
+ static std::atomic<bool> gNmWsInExternalUpdate{false};
+@@ -25453,6 +25467,38 @@
+     }
+ }
+ - (void)commit {
++    if (nm_v2_wallpaper_freeze_on()) {
++        const uint32_t prev = gNmWallpaperAllowedFrames.fetch_add(1u, std::memory_order_relaxed);
++        if (prev >= 8u && _hasGpuCommands) {
++            const uint32_t parked = gNmWallpaperParkedCommits.fetch_add(1u, std::memory_order_relaxed) + 1u;
++            if (parked == 1u) {
++                os_log(OS_LOG_DEFAULT, "NativeAdrenoMetalV2: wallpaper-freeze=1 parked Poster GPU commits after %u frames", prev);
++            }
++            dispatch_queue_t cbQ = _queue ? ([_queue completionQueue] ?: _queue->_callbackQueue) : nil;
++            BOOL runSched = NO;
++            NMV2_LOCK(self) {
++                _resolvedCallbackQueue = cbQ;
++                _status = MTLCommandBufferStatusCompleted;
++                _committedFlag = YES;
++                if (_scheduledHandlers.count == 0) {
++                    _schedHandlersSealed = YES;
++                } else {
++                    _schedDrainerActive = YES;
++                    _schedDispatchInFlight = YES;
++                    runSched = YES;
++                }
++            }
++            [self _markSubmitDoneWithQueue:cbQ];
++            if (runSched) {
++                [self _runScheduledDrainerOnQueue:cbQ inlineNow:YES];
++            } else {
++                [self _markScheduledHandlersDoneWithQueue:cbQ];
++            }
++            [self _startCompletedDeliveryOnQueue:cbQ];
++            [self _markCompletionStatePublished];
++            return;
++        }
++    }
+     if (_queue) {
+         nm_v2_diag_on_commit();
+         static dispatch_once_t inlineCommitOnce;
+@@ -37251,12 +37297,12 @@
+          ((desc.usage & (MTLTextureUsageRenderTarget | MTLTextureUsageShaderWrite |
+                          MTLTextureUsagePixelFormatView)) == 0));
+     NmA740Ubwc4Layout ubwc{};
+-    static const BOOL sDisableA650Ubwc = []() {
+-        const char *e = getenv("NATIVE_METAL_DISABLE_A650_UBWC");
+-        return (e && e[0] != '\0' && e[0] != '0') ? YES : NO;
++    static const BOOL sEnableA650Ubwc = []() {
++        const char *e = getenv("NATIVE_METAL_ENABLE_A650_UBWC");
++        return (e && e[0] == '1') ? YES : NO;
+     }();
+     const BOOL a650Stage1ColorRtUbwc =
+-        (isA650 && !sDisableUbwc && !sDisableA650Ubwc &&
++        (isA650 && !sDisableUbwc && sEnableA650Ubwc &&
+          desc.textureType == MTLTextureType2D &&
+          isPrivOrMem && !isDepthStencil &&
+          sampleCount == 1 && mips == 1 && layers == 1 &&

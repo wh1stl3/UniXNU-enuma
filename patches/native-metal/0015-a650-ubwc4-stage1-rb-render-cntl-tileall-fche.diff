@@ -1,0 +1,279 @@
+--- a/rust/backend-xnu-adreno/src/lib.rs
++++ b/rust/backend-xnu-adreno/src/lib.rs
+@@ -1965,7 +1965,7 @@
+             visibility_flags::GMEM_APPROVED_BY_BACKEND
+         };
+         if prep.is_ubwc {
+-            if !self.is_a650() { eff_vis_flags |= visibility_flags::UBWC_APPROVED_BY_BACKEND; }
++            eff_vis_flags |= visibility_flags::UBWC_APPROVED_BY_BACKEND;
+         } else if !is_compressed && prep.req.layout == native_metal_schema::ImageLayout::Linear as u16 {
+             eff_vis_flags |= visibility_flags::SCANOUT_COMPATIBLE;
+         }
+@@ -4622,6 +4622,9 @@
+         let (handle, cpu_ptr, cpu_token, is_imported, coherency, vis_flags) =
+             if let Some(host_addr) = req.external_handle {
+                 if req.layout == native_metal_schema::ImageLayout::Ubwc4 as u16 {
++                    if self.is_a650() {
++                        return Err(XnuAdrenoError::InvalidArgument("A650 external IOSurface UBWC disabled".into()));
++                    }
+                     let is_bgra8 = req.pixel_format == native_metal_schema::PixelFormat::Bgra8Unorm as u16
+                         || req.pixel_format == native_metal_schema::PixelFormat::Bgra8UnormSrgb as u16;
+                     let Some(u) = (is_bgra8
+@@ -4832,7 +4835,7 @@
+                 if ubwc_layout.is_some() {
+                     // Owned GPU-private UBWC 4.0 surface: approved for UBWC, NOT directly scanout-compatible
+                     // (GopFramebuffer scanout is linear BGRA8 and requires A2D UBWC_4 -> LINEAR decompress).
+-                    if !self.is_a650() { flags |= visibility_flags::UBWC_APPROVED_BY_BACKEND; }
++                    flags |= visibility_flags::UBWC_APPROVED_BY_BACKEND;
+                 } else if !is_compressed && req.layout == native_metal_schema::ImageLayout::Linear as u16 {
+                     flags |= visibility_flags::SCANOUT_COMPATIBLE;
+                 }
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -37251,16 +37251,32 @@
+          ((desc.usage & (MTLTextureUsageRenderTarget | MTLTextureUsageShaderWrite |
+                          MTLTextureUsagePixelFormatView)) == 0));
+     NmA740Ubwc4Layout ubwc{};
+-    const BOOL ubwcEligible =
+-        !isA650 && !sDisableUbwc &&
+-        (is2dOrMsaa || isDepthArrayUbwc || is3dUbwc) &&
+-        mips == 1 && (layers == 1 || isDepthArrayUbwc || is3dUbwc) &&
+-        desc.width >= NM_A740_UBWC_MIN_WIDTH &&
+-        ((isDepthStencil && nm_v2_is_depth_ubwc_format(fmt) && (isPrivOrMem || isSharedRtUbwc)) ||
+-         is3dUbwc ||
+-         (!isDepthStencil && sampleCount == 1 && desc.height >= 16 &&
+-          (isA750 || (uint64_t)desc.width * (uint64_t)desc.height >= 16384ULL) &&
+-          !isSmallCsOnlyColor && (isPrivOrMem || isSharedRtUbwc || isSharedSrTiled)));
++    static const BOOL sDisableA650Ubwc = []() {
++        const char *e = getenv("NATIVE_METAL_DISABLE_A650_UBWC");
++        return (e && e[0] != '\0' && e[0] != '0') ? YES : NO;
++    }();
++    const BOOL a650Stage1ColorRtUbwc =
++        (isA650 && !sDisableUbwc && !sDisableA650Ubwc &&
++         desc.textureType == MTLTextureType2D &&
++         isPrivOrMem && !isDepthStencil &&
++         sampleCount == 1 && mips == 1 && layers == 1 &&
++         desc.width >= NM_A740_UBWC_MIN_WIDTH && desc.height >= 16 &&
++         ((uint64_t)desc.width * (uint64_t)desc.height >= 16384ULL) &&
++         (fmt == NM_FMT_BGRA8_UNORM || fmt == NM_FMT_BGRA8_UNORM_SRGB ||
++          fmt == NM_FMT_RGBA8_UNORM || fmt == NM_FMT_RGBA8_UNORM_SRGB) &&
++         ((desc.usage & MTLTextureUsageRenderTarget) != 0) &&
++         ((desc.usage & (MTLTextureUsageShaderWrite | MTLTextureUsagePixelFormatView)) == 0));
++    const BOOL ubwcEligible = isA650
++        ? a650Stage1ColorRtUbwc
++        : (!sDisableUbwc &&
++           (is2dOrMsaa || isDepthArrayUbwc || is3dUbwc) &&
++           mips == 1 && (layers == 1 || isDepthArrayUbwc || is3dUbwc) &&
++           desc.width >= NM_A740_UBWC_MIN_WIDTH &&
++           ((isDepthStencil && nm_v2_is_depth_ubwc_format(fmt) && (isPrivOrMem || isSharedRtUbwc)) ||
++            is3dUbwc ||
++            (!isDepthStencil && sampleCount == 1 && desc.height >= 16 &&
++             (isA750 || (uint64_t)desc.width * (uint64_t)desc.height >= 16384ULL) &&
++             !isSmallCsOnlyColor && (isPrivOrMem || isSharedRtUbwc || isSharedSrTiled))));
+     if (ubwcEligible &&
+         nm_a740_compute_ubwc4_layout((uint32_t)desc.width, (uint32_t)desc.height, fmt,
+                                      (uint32_t)sampleCount, 1, (uint32_t)layers, &ubwc) == NM_EMIT_OK) {
+--- a/cpp/pm4-a650/src/ubwc_a740.cpp
++++ b/cpp/pm4-a650/src/ubwc_a740.cpp
+@@ -401,10 +401,6 @@
+     }
+     std::memset(out_mip_layout, 0, sizeof(*out_mip_layout));
+ 
+-    // Adreno 650 (Gen6) uses UBWC 3.0, not A740/A750 UBWC 4.0; cleanly fall back to TILE6_3/LINEAR.
+-    (void)width; (void)height; (void)pixel_format; (void)sample_count; (void)mip_levels; (void)layers;
+-    return NM_EMIT_ERR_UNSUPPORTED_FEATURE;
+-
+     if (width == 0 || height == 0 || width > 16384u || height > 16384u) {
+         return NM_EMIT_ERR_INVALID_ARGUMENT;
+     }
+--- a/cpp/pm4-a650/src/descriptors_a740.cpp
++++ b/cpp/pm4-a650/src/descriptors_a740.cpp
+@@ -1369,9 +1369,8 @@
+          params->pixel_format == NM_FMT_DEPTH32_FLOAT ||
+          params->pixel_format == NM_FMT_STENCIL8 ||
+          params->pixel_format == NM_FMT_DEPTH32_FLOAT_STENCIL8);
+-    if (is_tiled63 ||
+-        (is_ubwc && (is_depth_stencil_fmt || mips > 1u || explicit_ubwc ||
+-                     params->tex_type == NM_A740_TEX_3D))) {
++    // A650 (a6xx_gen3) has has_ubwc_linear_mipmap_fallback=false, so ALL UBWC textures need TILE_ALL.
++    if (is_tiled63 || is_ubwc) {
+         out_dwords[3] |= A6XX_TEX_MEMOBJ_3_TILE_ALL;
+     }
+     out_dwords[4] = static_cast<uint32_t>(pixel_va & 0xFFFFFFFFULL);
+--- a/cpp/pm4-a650/include/pm4_a650/ib_writer.hpp
++++ b/cpp/pm4-a650/include/pm4_a650/ib_writer.hpp
+@@ -717,6 +717,12 @@
+     [[nodiscard]] uint8_t ccu_mode() const { return ccu_mode_; }
+     void set_ccu_mode(uint8_t mode) { ccu_mode_ = mode; }
+     void mark_ccu_cntl_emitted() { if (ccu_mode_ == 0u) ccu_mode_ = 1u; }
++    void set_active_rb_flags(uint8_t mrts, bool depth) {
++        active_rb_flag_mrts_ = mrts;
++        active_rb_flag_depth_ = depth;
++    }
++    [[nodiscard]] uint8_t active_rb_flag_mrts() const { return active_rb_flag_mrts_; }
++    [[nodiscard]] bool active_rb_flag_depth() const { return active_rb_flag_depth_; }
+     [[nodiscard]] uint32_t chip_id() const { return limits_.chip_id; }
+     [[nodiscard]] bool is_a6xx() const { return (limits_.chip_id >> 24) == 0x06u; }
+     [[nodiscard]] bool is_a750() const { return limits_.chip_id == NM_ADRENO750_CHIP_ID; }
+@@ -812,6 +818,8 @@
+     bool segment_open_ = false;
+     bool hw_3d_init_emitted_ = false;
+     uint8_t ccu_mode_ = 0u; // 0=none, 1=sysmem, 2=gmem
++    uint8_t active_rb_flag_mrts_ = 0u;
++    bool active_rb_flag_depth_ = false;
+     bool concurrent_bin_active_ = false;
+     int8_t last_vpc_attr_gmem_ = -1; // -1 = unknown, 0 = sysmem, 1 = gmem (caches A750 VPC_ATTR_BUF_GMEM_* + CP_THREAD_CONTROL)
+     bool in_barrier_emit_ = false;
+--- a/cpp/pm4-a650/src/ib_writer.cpp
++++ b/cpp/pm4-a650/src/ib_writer.cpp
+@@ -212,6 +212,8 @@
+     segment_open_ = false;
+     hw_3d_init_emitted_ = false;
+     ccu_mode_ = 0u;
++    active_rb_flag_mrts_ = 0u;
++    active_rb_flag_depth_ = false;
+     concurrent_bin_active_ = false;
+     last_vpc_attr_gmem_ = -1;
+     in_barrier_emit_ = false;
+@@ -297,6 +299,8 @@
+     segment_open_ = true;
+     hw_3d_init_emitted_ = false;
+     ccu_mode_ = 0u;
++    active_rb_flag_mrts_ = 0u;
++    active_rb_flag_depth_ = false;
+     concurrent_bin_active_ = false;
+     last_vpc_attr_gmem_ = -1;
+     ccu_color_multi_mrt_or_layered_ = false;
+@@ -1539,7 +1543,7 @@
+     const bool dirty_non_buf = dirty_ccu_or_blit || ((dirty_domains_ & NM_DIRTY_IMAGE_WRITE) != 0u);
+     const bool is_indirect_read = (resource_hints & 64u) != 0u;
+     const bool is_explicit_untracked = (resource_hints & 128u) != 0u;
+-    const bool allow_a740_ubwc_uche = !is_a750() && !sDisableUbwcUcheCoherent;
++    const bool allow_a740_ubwc_uche = (limits_.chip_id == NM_ADRENO740_CHIP_ID) && !sDisableUbwcUcheCoherent;
+     const bool ubwc_ok = ((resource_hints & 2u) == 0u) || allow_a740_ubwc_uche;
+     const bool ccu_ok_for_sp =
+         !dirty_ccu_or_blit ||
+@@ -1661,7 +1665,7 @@
+         (dst_stages == 0u) || ((dst_stages & (NM_STAGE_COLOR_OUTPUT | NM_STAGE_BLIT)) != 0u);
+     const bool dst_wants_ccu_depth =
+         (dst_stages == 0u) || ((dst_stages & (NM_STAGE_DEPTH_STENCIL | NM_STAGE_BLIT)) != 0u);
+-    const bool blit_dirty_for_inv = is_a750() && has_dirty_blit;
++    const bool blit_dirty_for_inv = (is_a750() || is_a6xx()) && has_dirty_blit;
+     const bool ccu_inv_color_needed =
+         invalidate_reads && clean_ccu &&
+         (fast_ccu
+@@ -1703,7 +1707,7 @@
+         eff_clean_ccu && has_dirty_blit && !barrier_ccu_flushed_ &&
+         (!fast_ccu ||
+          is_explicit_untracked ||
+-         (is_a750()
++         ((is_a750() || is_a6xx())
+               ? (src_stages == 0u || dst_has_non_ccu || (src_stages & NM_STAGE_BLIT) != 0u)
+               : (dst_has_non_ccu_color && (src_stages == 0u || (src_stages & NM_STAGE_BLIT) != 0u))) ||
+          ccu_inv_color_needed ||
+--- a/cpp/pm4-a650/src/sysmem_3d.cpp
++++ b/cpp/pm4-a650/src/sysmem_3d.cpp
+@@ -1426,11 +1426,19 @@
+         .rt6_sysmem = true,
+         .rt7_sysmem = true,
+     );
++    uint8_t a6xx_flag_mrts = 0u;
++    for (uint32_t i = 0; i < 8u; ++i) {
++        if (color_is_ubwc[i]) a6xx_flag_mrts |= static_cast<uint8_t>(1u << i);
++    }
++    const bool a6xx_flag_depth = (ds_is_ubwc && !ds_is_s8_only);
++    writer.set_active_rb_flags(a6xx_flag_mrts, a6xx_flag_depth);
+     const auto rb_render = RB_RENDER_CNTL(A6XX,
+         .ccusinglecachelinesize = 2u,
+         .fs_disable = false,
+         .raster_mode = TYPE_TILED,
+         .raster_direction = LR_TB,
++        .flag_depth = writer.is_a6xx() && a6xx_flag_depth,
++        .flag_mrts = writer.is_a6xx() ? a6xx_flag_mrts : 0u,
+     );
+     const auto gras_render_init = GRAS_SU_RENDER_CNTL(A7XX, .fs_disable = false);
+     const auto sp_render_init = SP_RENDER_CNTL(A7XX, .fs_disable = false);
+@@ -2637,6 +2645,7 @@
+     // (FS_DISABLE=1 on RB/GRAS_SU/SP_RENDER_CNTL) on depth/stencil-only draws with no FS side
+     // effects, no color writes (or empty FS), and early-Z depth/stencil mode.
+     const bool disable_fs =
++        !writer.is_a6xx() &&
+         !sDisableFastZ &&
+         !binning_only &&
+         !force_late_z &&
+@@ -2648,6 +2657,8 @@
+         .fs_disable = disable_fs,
+         .raster_mode = TYPE_TILED,
+         .raster_direction = LR_TB,
++        .flag_depth = (!binning_only && writer.is_a6xx()) ? writer.active_rb_flag_depth() : false,
++        .flag_mrts = (!binning_only && writer.is_a6xx()) ? writer.active_rb_flag_mrts() : 0u,
+     );
+     const auto gras_render_pso = GRAS_SU_RENDER_CNTL(A7XX, .fs_disable = disable_fs);
+     const auto sp_render_pso = SP_RENDER_CNTL(A7XX, .fs_disable = disable_fs);
+--- a/cpp/pm4-a650/src/gmem_a740.cpp
++++ b/cpp/pm4-a650/src/gmem_a740.cpp
+@@ -1807,10 +1807,24 @@
+     st = writer.emit_pkt7(CP_SKIP_IB2_ENABLE_LOCAL, &skip_ib2_off, 1);
+     if (st != NM_EMIT_OK) return st;
+ 
++    uint8_t a6xx_gmem_flag_mrts = 0u;
++    for (uint32_t i = 0; i < rp.color_count && i < 8u; ++i) {
++        if (rp.colors[i].pixel_format != NM_FMT_NONE && rp.colors[i].layout == NM_LAYOUT_UBWC_4) {
++            a6xx_gmem_flag_mrts |= static_cast<uint8_t>(1u << i);
++        }
++    }
++    const bool a6xx_gmem_flag_depth =
++        (rp.depth_stencil.pixel_format != NM_FMT_NONE &&
++         rp.depth_stencil.pixel_format != NM_FMT_STENCIL8 &&
++         rp.depth_stencil.layout == NM_LAYOUT_UBWC_4);
++    writer.set_active_rb_flags(a6xx_gmem_flag_mrts, a6xx_gmem_flag_depth);
+     const auto rb_render = RB_RENDER_CNTL(A6XX,
++        .ccusinglecachelinesize = writer.is_a6xx() ? 2u : 0u,
+         .fs_disable = false,
+         .raster_mode = TYPE_TILED,
+         .raster_direction = LR_TB,
++        .flag_depth = writer.is_a6xx() && a6xx_gmem_flag_depth,
++        .flag_mrts = writer.is_a6xx() ? a6xx_gmem_flag_mrts : 0u,
+     );
+     const auto gras_render_init = GRAS_SU_RENDER_CNTL(A7XX, .fs_disable = false);
+     const auto sp_render_init = SP_RENDER_CNTL(A7XX, .fs_disable = false);
+@@ -2450,6 +2464,10 @@
+     st = writer.emit_reg32(SP_PS_CONST_CONFIG(A6XX, .constlen = 4u, .enabled = false));
+     if (st != NM_EMIT_OK) return st;
+ 
++    if (writer.is_a6xx()) {
++        st = writer.emit_reg32(RB_RENDER_CNTL(A6XX, .ccusinglecachelinesize = 2u, .fs_disable = true));
++        if (st != NM_EMIT_OK) return st;
++    }
+     st = emit_event_write7(writer, VSC_BINNING_START);
+     if (st != NM_EMIT_OK) return st;
+ 
+@@ -2690,6 +2708,17 @@
+     const auto a2d_tl = GRAS_A2D_SCISSOR_TL(A6XX, .x = x1, .y = y1);
+     const auto a2d_br = GRAS_A2D_SCISSOR_BR(A6XX, .x = x2, .y = y2);
+ 
++    if (writer.is_a6xx()) {
++        st = writer.emit_reg32(RB_RENDER_CNTL(A6XX,
++            .ccusinglecachelinesize = 2u,
++            .fs_disable = false,
++            .raster_mode = TYPE_TILED,
++            .raster_direction = LR_TB,
++            .flag_depth = writer.active_rb_flag_depth(),
++            .flag_mrts = writer.active_rb_flag_mrts(),
++        ));
++        if (st != NM_EMIT_OK) return st;
++    }
+     const auto rb_wo = A6XX_RB_WINDOW_OFFSET(.x = x1, .y = y1);
+     const auto rbr_wo = A6XX_RB_RESOLVE_WINDOW_OFFSET(.x = x1, .y = y1);
+     const auto sp_wo = SP_WINDOW_OFFSET(A6XX, .x = x1, .y = y1);
+--- a/cpp/pm4-a650/src/emitter.cpp
++++ b/cpp/pm4-a650/src/emitter.cpp
+@@ -2366,7 +2366,7 @@
+                     if (rs != NM_EMIT_OK) return rs;
+                     rs = dst_writer.emit_reg32(GRAS_SU_DEPTH_PLANE_CNTL(A6XX, .z_mode = A6XX_LATE_Z));
+                     if (rs != NM_EMIT_OK) return rs;
+-                    rs = dst_writer.emit_reg32(RB_RENDER_CNTL(A6XX, .ccusinglecachelinesize = 2u, .fs_disable = false, .raster_mode = TYPE_TILED, .raster_direction = LR_TB));
++                    rs = dst_writer.emit_reg32(RB_RENDER_CNTL(A6XX, .ccusinglecachelinesize = 2u, .fs_disable = false, .raster_mode = TYPE_TILED, .raster_direction = LR_TB, .flag_depth = dst_writer.is_a6xx() && dst_writer.active_rb_flag_depth(), .flag_mrts = dst_writer.is_a6xx() ? dst_writer.active_rb_flag_mrts() : 0u));
+                     if (rs != NM_EMIT_OK) return rs;
+                     rs = dst_writer.emit_reg32(GRAS_SU_RENDER_CNTL(A7XX, .fs_disable = false));
+                     if (rs != NM_EMIT_OK) return rs;

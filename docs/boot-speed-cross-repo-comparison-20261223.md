@@ -90,4 +90,23 @@
   - **保留 P1**：`nm_v2_init_ca_pacing_from_bootargs` 放开 `backboardd`（`nextWakeupTime` 仍由 `ca-free-wakeup=1` 控制），记录实际渲染线程 ID 解锁 `_rtSubmitExecutor` 双核提交；`isWs && completionQueue==nil` 时内联执行 `scheduledHandlers`。
   - **保留 P2**：A650 第 0 段恢复 `fast_prologue`；`emit_a740_safe_uche_invalidate()` 移除 `is_a6xx()`（省掉 4-dword `CACHE_FLUSH_TS` + `CP_WAIT_MEM_WRITES`）。
   - **已舍弃 P3**：二分实证修改 Rust `metal-plan` A650 GMEM（`896 KiB / 1024×1024`）会让设置侧边栏退化 `-9.6 fps`（`103.4→93.8 fps`、`FENCE b[2..5]` 从 `128` 暴增至 `3721`）。
-- **剩余与 `AdrenoMetal` `p50=8.33 ms / jank8=125` 的差距来源**：`NativeMetal` 尚未实现 A650 **UBWC 3.0** 带宽压缩、尚未接入 `wallpaper-freeze=1`（`AdrenoMetal` 已实现），以及 `air-cache.nmpack` 仍仅含 `462` 个启动 shader（可扩展至 `750+`）。
+- **剩余与 `AdrenoMetal` `p50=8.33 ms / jank8=125` 的差距来源**：`NativeMetal` 尚未实现 A650 **UBWC 4.0** Stage 2 直扫 `IOSurface` 压缩、以及 `air-cache.nmpack` 仍仅含 `462` 个启动 shader（可扩展至 `750+`）。
+
+## 6. `v109`（A650 UBWC 4.0 Stage 1）与 `v110`（`wallpaper-freeze=1`）实机验收
+
+- **硬件事实纠正**：经 `enuma` `.dts`、`a6xx_gpu.c`、`freedreno_devices.py` 与 `EnumaA650HwInit.c` 交叉验证，**SM8250-AC Adreno 650（`0x06050002`, `a6xx_gen3`）是硬件 `UBWC 4.0`**（`ubwc_version=4`, `highest_bank_bit=16`, `macrotile_mode=1`, `ubwc_swizzle=0x6`），并非 UBWC 3.0；内核 `EnumaGpuStage1.cpp:1541-1544` 与 `EnumaA650HwInit.c` 无需修改。
+- **`Patch 0015`（[0015-a650-ubwc4-stage1-rb-render-cntl-tileall-fche.diff](file:///d:/Code/PortingiOS/enuma/UniXNU-enuma/patches/native-metal/0015-a650-ubwc4-stage1-rb-render-cntl-tileall-fche.diff)）**：修复 3 项 Gen6 vs Gen7 必炸差异（`RB_RENDER_CNTL` `FLAG_MRTS/FLAG_DEPTH`、`A6XX_TEX_MEMOBJ_3_TILE_ALL`、`allow_a740_ubwc_uche` 非相干 `TEX_FCHE` 失效），**`v109` 首启 100% 锐利零花屏（`GPU_REC n=0`, `fsr=0x400`, `rbbm=0x1`, `CRASH=2`）**。
+- **`Patch 0016`（[0016-a650-wallpaper-freeze-ubwc-optin.diff](file:///d:/Code/PortingiOS/enuma/UniXNU-enuma/patches/native-metal/0016-a650-wallpaper-freeze-ubwc-optin.diff)）**：完整保留 UBWC 4.0 代码并改为 `NATIVE_METAL_ENABLE_A650_UBWC=1` opt-in，同时补齐 `wallpaper-freeze=1`（`*Poster*` 首 8 帧后停止后台 GPU 提交，对齐 `AdrenoMetal`）。
+
+| 场景（11.4 s） | 指标 | `v108b (P14 P1+P2)` | `v109 (+UBWC Stg1)` | `v110 (+P16 wallpaper-freeze, UBWC off)` | `v107 AdrenoMetal` |
+| --- | --- | ---: | ---: | ---: | ---: |
+| **桌面第 1↔2 页 10×** | `avg / p50 / p95` | **`80.6 / 8.50 / 18.24`** | `77.1 / 8.60 / 25.33` | `78.2 / 8.58 / 18.40` | `83.9 / 8.42 / 17.16` |
+| | `jank16 / jank33` | `41 / 7` | `43 / 9` | **`48 / 6`** | `39 / 4` |
+| **负一屏模糊页 10×** | `avg / p50 / jank16/33` | — | — | **`101.5 / 8.54 / 3 / 0`** | `119.6 / 8.33 / 0 / 0` |
+| **设置左侧栏 10×** | `avg / p50 / low1 / jank33` | **`102.7 / 9.10 / 39.9 / 0`** | `98.9 / 9.32 / 24.9 / 2` | `95.7 / 9.47 / 20.9 / 3` | `109.7 / 8.33 / 23.6 / 2` |
+| **设置右侧详情 10×** | `avg / p50 / p99` | **`85.1 / 8.58 / 42.08`** | `84.0 / 8.70 / 42.11` | `75.6 / 9.14 / 49.43` | `84.4 / 8.34 / 49.81` |
+
+- **实测结论与下步方向**：
+  1. `A650 UBWC 4.0` Stage 1（仅压缩独立 `Private` RT、`IOSurface` 保持线性）已实机验证零花屏，但引入非相干 `TEX_FCHE` 失效与 `UBWC_4→LINEAR` 解压拷贝税，需推进 **Stage 2 直扫 `IOSurface` UBWC 4.0** 才能兑现带宽收益；
+  2. `Patch 0015` 在无 UBWC 时也因关掉 A650 `disable_fs`（Fast-Z）及新增 `RB_RENDER_CNTL`/barrier 开销使设置侧边栏从 `v108b` `102.7 fps` 降至 `95.7 fps`（下轮可将 `disable_fs`/`TEX_FCHE` 失效收敛为仅在 UBWC 启用时生效，并保留 `out/boot-v108b-nm-p1p2.img` 作为最稳高帧检查点）；
+  3. `air-cache.nmpack` 核查确认 `21h461-metallibs/` 的 7 个系统 `.metallib`（`462` shader / `834K`）已全部预编译，无额外本地 `.metallib`，后续需从实机 `/var/mobile/Library/Caches/com.apple.backboardd/air-v3` 采集特化变体。
