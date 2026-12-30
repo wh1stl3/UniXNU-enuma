@@ -6191,7 +6191,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "884c6eeaab52438cfc26c8f88393c872b855bff2e2b62a6e6d972e74cbacf1b6"
+          "sha256": "197b1ae74aace53520c11aa478d3899519392d4b1634680f77cd3dc32d083337"
         },
         {
           "path": "profiles/enuma/adt-arkv.toml",
@@ -6298,7 +6298,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "884c6eeaab52438cfc26c8f88393c872b855bff2e2b62a6e6d972e74cbacf1b6"
+          "sha256": "197b1ae74aace53520c11aa478d3899519392d4b1634680f77cd3dc32d083337"
         },
         {
           "path": "scripts/validate_enuma_adt_gate.py",
@@ -6383,7 +6383,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "884c6eeaab52438cfc26c8f88393c872b855bff2e2b62a6e6d972e74cbacf1b6"
+          "sha256": "197b1ae74aace53520c11aa478d3899519392d4b1634680f77cd3dc32d083337"
         }
       ],
       "outputs": [
@@ -6399,18 +6399,34 @@
         "bootimg",
         "--output",
         "{out}/result",
-        "--input",
-        "{node:payload}"
+        "--base",
+        "{node:payload-base}",
+        "--prelink",
+        "{node:final-prelink}",
+        "--diag-level",
+        "0"
       ],
       "inputs": [
         {
-          "node": "payload",
+          "node": "payload-base",
+          "kind": "generated"
+        },
+        {
+          "node": "final-prelink",
           "kind": "generated"
         },
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "884c6eeaab52438cfc26c8f88393c872b855bff2e2b62a6e6d972e74cbacf1b6"
+          "sha256": "197b1ae74aace53520c11aa478d3899519392d4b1634680f77cd3dc32d083337"
+        },
+        {
+          "path": "scripts/validate_enuma_adt_gate.py",
+          "kind": "source"
+        },
+        {
+          "path": "profiles/enuma/adt-arkv.toml",
+          "kind": "source"
         },
         {
           "path": "configs/enuma_ufs_boot.toml",
@@ -6456,6 +6472,11 @@
         {
           "path": "../../UniXNU/unixnu.local.toml",
           "kind": "source"
+        },
+        {
+          "path": "profiles/enuma/boot_args.json",
+          "kind": "source",
+          "sha256": "41fae5ee4e30eb0038314e744c5442d98ad209615fd9082844eebbed348b5f18"
         },
         {
           "path": "../uefi-enuma/BootShim/BootShim.S",

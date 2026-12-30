@@ -92,7 +92,9 @@ class ArkvPackageTests(unittest.TestCase):
         self.assertNotIn("definition", nodes)
         self.assertIn({"node": "final-prelink", "kind": "generated"}, nodes["payload"]["inputs"])
         self.assertIn({"node": "payload", "kind": "generated"}, nodes["ramdisk"]["inputs"])
-        self.assertIn({"node": "payload", "kind": "generated"}, nodes["bootimg"]["inputs"])
+        self.assertIn({"node": "payload-base", "kind": "generated"}, nodes["bootimg"]["inputs"])
+        self.assertIn({"node": "final-prelink", "kind": "generated"}, nodes["bootimg"]["inputs"])
+        self.assertNotIn({"node": "payload", "kind": "generated"}, nodes["bootimg"]["inputs"])
         paths = [item["path"] for name in ("payload-base", "payload", "ramdisk", "bootimg")
                  for item in nodes[name]["inputs"] if "path" in item]
         self.assertIn("out/apple-inputs/data.ls-dirs-210g.dbr", paths)
@@ -224,6 +226,26 @@ class ArkvPackageTests(unittest.TestCase):
                                  "--audit", "unused"], capture_output=True, text=True)
         self.assertEqual(result.returncode, 2)
         self.assertIn("declared ADT random seed", result.stderr)
+
+    def test_direct_bootimg_without_keyed_entropy_is_rejected(self):
+        result = subprocess.run([sys.executable, "-B", str(DEVICE / "profiles/enuma/package.py"),
+                                 "bootimg", "--output", "unused", "--base", "x", "y",
+                                 "--prelink", "a", "b"], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("declared ADT random seed", result.stderr)
+
+    def test_prepare_profile_injects_seed_into_direct_bootimg(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            seed = b"s" * 256
+            generated = build.prepare_profile(DEVICE / "profiles/enuma/profile.json", root, seed, diag_level=0)
+            cfg = json.loads(generated.read_text())
+            bootimg = cfg["nodes"]["bootimg"]
+            self.assertIn("--adt-random-file", bootimg["command"])
+            self.assertIn("--adt-random-sha256", bootimg["command"])
+            self.assertIn("--metal-backend", bootimg["command"])
+            expected_sha = hashlib.sha256(seed).hexdigest()
+            self.assertTrue(any(inp.get("sha256") == expected_sha for inp in bootimg["inputs"]))
 
     def test_seeded_builder_requires_one_exact_random_request_and_restores_module(self):
         sys.path.insert(0, str(package.BASE / "scripts"))

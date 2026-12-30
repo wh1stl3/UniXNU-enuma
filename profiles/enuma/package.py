@@ -531,6 +531,48 @@ def bootimg_step(out, ramdisk, report):
         raise ValueError("boot image exceeds the enuma boot partition budget")
 
 
+def bootimg_direct_step(out, kernel, audit, random_file, random_sha256, base, diag_level=2):
+    """Assemble dynamic payload overlay + ADT gate + boot.img in a single node.
+
+    Avoids materializing and archiving an intermediate 172 MiB payload.img node
+    output in buildkit's cache on every boot_args / kernel / ADT change.
+    """
+    out.mkdir()
+    tmp_payload_dir = out / "_payload_tmp"
+    payload_step(
+        tmp_payload_dir, kernel, audit, random_file, random_sha256,
+        diag_level=diag_level, base=base,
+    )
+    payload_img = tmp_payload_dir / "payload.img"
+    payload_report = json.loads((tmp_payload_dir / "payload.json").read_text())
+    boot_work = out / "_boot_tmp"
+    boot_work.mkdir()
+    try:
+        ctx = context(boot_work, "bootimg", payload_img)
+        from unixnu import bootimg
+        image = out / "boot.img"
+        bootimg.build(ctx, UEFI, FD, DTB, payload_img, image)
+        if image.stat().st_size > BOOT_BUDGET:
+            raise ValueError("boot image exceeds the enuma boot partition budget")
+        boot_report = {
+            "scope": "bootimg-direct",
+            "kernel_sha256": payload_report["kernel_sha256"],
+            "payload_kernel_sha256": payload_report["payload_kernel_sha256"],
+            "adt_sha256": payload_report["adt_sha256"],
+            "kernel_args": payload_report["kernel_args"],
+            "payload_base_sha256": payload_report["payload_base_sha256"],
+            "payload_sha256": payload_report["payload_sha256"],
+            "payload_bytes": payload_report["payload_bytes"],
+            "boot_sha256": sha(image),
+            "boot_bytes": image.stat().st_size,
+            "hardware_tested": False,
+        }
+        (out / "boot.json").write_text(json.dumps(boot_report, indent=2) + "\n")
+    finally:
+        shutil.rmtree(tmp_payload_dir, ignore_errors=True)
+        shutil.rmtree(boot_work, ignore_errors=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("step", choices=("payload-base", "payload", "ramdisk", "bootimg"))
@@ -562,6 +604,13 @@ def main():
             payload_step(args.output, args.prelink[0], args.audit,
                          args.adt_random_file, args.adt_random_sha256,
                          diag_level=args.diag_level, base=args.base)
+        elif args.step == "bootimg" and args.base is not None:
+            if (args.prelink is None or args.input is not None
+                    or args.adt_random_file is None or args.adt_random_sha256 is None):
+                parser.error("direct bootimg requires --base, --prelink, and a declared ADT random seed")
+            bootimg_direct_step(args.output, args.prelink[0], args.audit,
+                                args.adt_random_file, args.adt_random_sha256,
+                                args.base, diag_level=args.diag_level)
         elif (args.input is None or args.prelink is not None or args.audit is not None
               or args.adt_random_file is not None or args.adt_random_sha256 is not None):
             parser.error(f"{args.step} requires --input")

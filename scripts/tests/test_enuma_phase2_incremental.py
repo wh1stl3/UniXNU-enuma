@@ -38,7 +38,10 @@ class Phase2IncrementalTests(unittest.TestCase):
         self.assertTrue(any(i.get("path") == "profiles/enuma/boot_args.json" for i in payload_inputs))
 
         bootimg_inputs = nodes["bootimg"]["inputs"]
-        self.assertTrue(any(i.get("node") == "payload" for i in bootimg_inputs))
+        self.assertTrue(any(i.get("node") == "payload-base" for i in bootimg_inputs))
+        self.assertTrue(any(i.get("node") == "final-prelink" for i in bootimg_inputs))
+        self.assertTrue(any(i.get("path") == "profiles/enuma/boot_args.json" for i in bootimg_inputs))
+        self.assertFalse(any(i.get("node") == "payload" for i in bootimg_inputs))
 
     def test_profile_six_nodes_decoupled_and_final_link_guarded(self):
         profile = json.loads((DEVICE / "profiles/enuma/profile.json").read_text(encoding="utf-8"))

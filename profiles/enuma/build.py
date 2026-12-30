@@ -55,10 +55,21 @@ def prepare_profile(profile, directory, seed, diag_level=None):
     if metal_backend not in ("adreno", "native"):
         raise ValueError(f"Unsupported ENUMA_METAL_BACKEND={metal_backend!r}")
     node["command"].extend(["--metal-backend", metal_backend])
+    bootimg_node = config["nodes"].get("bootimg")
+    direct_bootimg = bool(bootimg_node and "--base" in bootimg_node.get("command", ()))
+    if direct_bootimg:
+        bootimg_node["inputs"].append(
+            {"path": str(random_file), "sha256": random_sha256, "kind": "external"}
+        )
+        bootimg_node["command"].extend([
+            "--adt-random-file", str(random_file),
+            "--adt-random-sha256", random_sha256,
+            "--metal-backend", metal_backend,
+        ])
     if "payload-base" in config["nodes"]:
         config["nodes"]["payload-base"]["command"].extend(["--metal-backend", metal_backend])
     if metal_backend == "native":
-        for target_name in ("payload", "payload-base"):
+        for target_name in ("payload", "payload-base", "bootimg"):
             if target_name not in config["nodes"]:
                 continue
             for inp in config["nodes"][target_name]["inputs"]:
@@ -71,7 +82,8 @@ def prepare_profile(profile, directory, seed, diag_level=None):
                     inp["path"] = ".cache/firmware/adreno/owner-trust-nativemetal.bundle"
                     inp["sha256"] = hashlib.sha256(p.read_bytes()).hexdigest()
     if diag_level is not None:
-        for name in DIAG_LEVEL_NODES:
+        targets = (*DIAG_LEVEL_NODES, "bootimg") if direct_bootimg else DIAG_LEVEL_NODES
+        for name in targets:
             if name in config["nodes"]:
                 cmd = list(config["nodes"][name]["command"])
                 if "--diag-level" in cmd:
