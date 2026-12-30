@@ -95,8 +95,11 @@ class PatchClassificationTests(unittest.TestCase):
         self.assertNotIn("patches/xnu/enuma-dyld-stable-boothash.patch", classified["prepared_sources"])
 
         vm_ap = (DEVICE / "profiles/enuma/vm-apple-protect-object.py").read_text(encoding="utf-8")
-        self.assertIn("uint32_t arg = 262144u;", vm_ap)
-        self.assertIn("uint32_t arg = 65536u;", vm_ap)
+        self.assertIn("uint32_t arg = 131072u;", vm_ap)
+        self.assertIn("uint32_t arg = 32768u;", vm_ap)
+        arkv = (DEVICE / "profiles/enuma/arkv-objects.py").read_text(encoding="utf-8")
+        self.assertIn("enuma-dyld-boothash", arkv)
+        self.assertIn("enuma-dyld-boothash-v1", arkv)
 
         profile = json.loads((DEVICE / "profiles/enuma/profile.json").read_text(encoding="utf-8"))
         nodes = profile["nodes"]

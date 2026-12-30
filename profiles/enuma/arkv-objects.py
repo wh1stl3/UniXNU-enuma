@@ -136,6 +136,37 @@ def build(headers, output, diag_level=2):
     # merge-filelist.py replaces xnu-objects's kern_exec.o with arkv-objects's.
     exec_text = one(
         exec_text,
+        '#define DYLD_FLAGS_KEY "dyld_flags="\n',
+        '#define DYLD_FLAGS_KEY "dyld_flags="\nextern char osversion[];\n',
+    )
+    exec_text = one(
+        exec_text,
+        "\t\tSHA256_Update(&sha_ctx, &exe_boothash_salt, sizeof(exe_boothash_salt));\n"
+        "\t\tSHA256_Update(&sha_ctx, bootsessionuuid_string, sizeof(bootsessionuuid_string));\n",
+        "\t\t/*\n"
+        "\t\t * enuma (#66): keep executable_boothash stable across reboots (keyed by\n"
+        "\t\t * osversion + cdhash) so dyld4 reuses PrebuiltLoaderSet (.dyld4) on 1st\n"
+        "\t\t * launch after reboot. Set enuma-dyld-boothash=0 for stock behavior.\n"
+        "\t\t */\n"
+        "\t\tstatic int enuma_stable_boothash = -1;\n"
+        "\t\tint use_stable = __atomic_load_n(&enuma_stable_boothash, __ATOMIC_RELAXED);\n"
+        "\t\tif (__improbable(use_stable < 0)) {\n"
+        "\t\t\tuint32_t arg = 1u;\n"
+        '\t\t\t(void)PE_parse_boot_argn("enuma-dyld-boothash", &arg, sizeof(arg));\n'
+        "\t\t\tuse_stable = (arg != 0u) ? 1 : 0;\n"
+        "\t\t\t__atomic_store_n(&enuma_stable_boothash, use_stable, __ATOMIC_RELAXED);\n"
+        "\t\t}\n"
+        "\t\tif (use_stable) {\n"
+        '\t\t\tstatic const char enuma_boothash_tag[] = "enuma-dyld-boothash-v1";\n'
+        "\t\t\tSHA256_Update(&sha_ctx, enuma_boothash_tag, sizeof(enuma_boothash_tag));\n"
+        "\t\t\tSHA256_Update(&sha_ctx, osversion, strlen(osversion));\n"
+        "\t\t} else {\n"
+        "\t\t\tSHA256_Update(&sha_ctx, &exe_boothash_salt, sizeof(exe_boothash_salt));\n"
+        "\t\t\tSHA256_Update(&sha_ctx, bootsessionuuid_string, sizeof(bootsessionuuid_string));\n"
+        "\t\t}\n",
+    )
+    exec_text = one(
+        exec_text,
         "\t/* Copy in arguments/environment from the old process */\n",
         "\t{\n"
         "\t\tstatic int enuma_appleid_off = -1;\n"
