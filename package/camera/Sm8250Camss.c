@@ -367,10 +367,21 @@ int sm8250_csiphy_init(struct sm8250_csiphy *phy, uint8_t phy_id,
     phy->io.wr32(phy->io.ctx, CSIPHY_COMMON_CTRL0, 0u);
 
     // 2. Enable active lanes in CTRL5 (0x814), power up CTRL6 (0x818), mode CTRL7 (0x81C).
-    uint32_t ctrl5 = 0x80u;
-    for (uint8_t l = 0u; l < 4u; l++) {
-        if ((lane_mask & (1u << l)) != 0u) {
-            ctrl5 |= (1u << (2u * l));
+    //    D-PHY uses clock bit 0x80 + even bits (1 << (2*l));
+    //    3-phase C-PHY uses odd bits (1 << (2*l + 1)) with no clock lane (cam_csiphy_core.c).
+    uint32_t ctrl5 = 0u;
+    if (cfg->mode == SM8250_CSIPHY_CPHY_3PHASE) {
+        for (uint8_t l = 0u; l < 3u; l++) {
+            if ((lane_mask & (1u << l)) != 0u) {
+                ctrl5 |= (1u << ((2u * l) + 1u));
+            }
+        }
+    } else {
+        ctrl5 = 0x80u;
+        for (uint8_t l = 0u; l < 4u; l++) {
+            if ((lane_mask & (1u << l)) != 0u) {
+                ctrl5 |= (1u << (2u * l));
+            }
         }
     }
     phy->io.wr32(phy->io.ctx, CSIPHY_COMMON_LANE_EN, ctrl5);
@@ -387,16 +398,17 @@ int sm8250_csiphy_init(struct sm8250_csiphy *phy, uint8_t phy_id,
         for (uint8_t t = 0u; t < cfg->num_lanes; t++) {
             uint32_t b = 0x0100u + ((uint32_t)t * CSIPHY_LANE_STRIDE);
             uint32_t aux = 0x0980u + ((uint32_t)t * 0x0100u);
+            uint32_t aux14 = (t == 1u) ? 0x00u : 0x08u;
+            uint32_t aux18 = (t == 1u) ? 0x1Fu : 0x1Au;
+            uint32_t aux0c = (t == 1u) ? 0xBFu : 0xAFu;
             phy->io.wr32(phy->io.ctx, aux + 0x10u, 0x00u);
             phy->io.wr32(phy->io.ctx, aux + 0x14u, 0x00u);
             phy->io.wr32(phy->io.ctx, aux + 0x18u, 0x00u);
             phy->io.wr32(phy->io.ctx, aux + 0x10u, 0x08u);
-            phy->io.wr32(phy->io.ctx, aux + 0x14u, 0x08u);
-            phy->io.wr32(phy->io.ctx, aux + 0x18u, 0x1Au);
-            phy->io.wr32(phy->io.ctx, aux + 0x0Cu, 0xAFu);
-            mmio_delay(&phy->io, 1000u);
-            phy->io.wr32(phy->io.ctx, b + 0x5Cu, 0x46u);
-            phy->io.wr32(phy->io.ctx, b + 0x68u, 0xA0u);
+            phy->io.wr32(phy->io.ctx, aux + 0x14u, aux14);
+            phy->io.wr32(phy->io.ctx, aux + 0x18u, aux18);
+            phy->io.wr32(phy->io.ctx, aux + 0x0Cu, aux0c);
+            phy->io.wr32(phy->io.ctx, b + 0x68u, 0xACu);
             phy->io.wr32(phy->io.ctx, b + 0x04u, 0x06u);
             phy->io.wr32(phy->io.ctx, b + 0x0Cu, phy->settle_cnt);
             phy->io.wr32(phy->io.ctx, b + 0x08u, 0x00u);
@@ -413,14 +425,21 @@ int sm8250_csiphy_init(struct sm8250_csiphy *phy, uint8_t phy_id,
             phy->io.wr32(phy->io.ctx, b + 0x2Cu, 0x00u);
             phy->io.wr32(phy->io.ctx, b + 0x60u, 0x02u);
             phy->io.wr32(phy->io.ctx, b + 0xCCu, 0x41u);
+            phy->io.wr32(phy->io.ctx, b + 0x64u, 0x33u);
             phy->io.wr32(phy->io.ctx, b + 0xDCu, 0x50u);
+            phy->io.wr32(phy->io.ctx, aux + 0x40u, 0x80u);
+            phy->io.wr32(phy->io.ctx, aux + 0x44u, 0x7Du);
+            phy->io.wr32(phy->io.ctx, aux + 0x48u, 0x7Fu);
             phy->io.wr32(phy->io.ctx, aux + 0x04u, 0x20u);
             phy->io.wr32(phy->io.ctx, aux + 0x08u, 0x05u);
             phy->io.wr32(phy->io.ctx, aux + 0x00u, 0x60u);
-            phy->io.wr32(phy->io.ctx, aux + 0x2Cu, 0x35u);
             phy->io.wr32(phy->io.ctx, aux + 0x30u, 0x01u);
+            /* Apply data_rate_delta_table_1_2_1 (<= 5.7 Gbps C-PHY). */
+            phy->io.wr32(phy->io.ctx, b + 0x5Cu, 0x66u);
+            phy->io.wr32(phy->io.ctx, aux + 0x34u, 0x03u);
+            phy->io.wr32(phy->io.ctx, b + 0x44u, 0x22u);
+            phy->io.wr32(phy->io.ctx, b + 0x6Cu, 0xADu);
             phy->io.wr32(phy->io.ctx, CSIPHY_COMMON_CTRL0, CSIPHY_CTRL0_CPHY_ENABLE);
-            phy->io.wr32(phy->io.ctx, CSIPHY_COMMON_CFG_DONE, 0x01u);
         }
 
         // 4. Mask PHY IRQs (offsets 0x82C..0x854).

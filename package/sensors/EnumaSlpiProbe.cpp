@@ -2669,16 +2669,26 @@ void slpiBackgroundLoop(void *, wait_result_t) {
 
 /* ==================== FastRPC Synchronous Invoke + Reverse Listener ==================== */
 
+static EnumaFrpcSlotPool gFrpcSlots = {};
+
 int frpcInvokeSync(int32_t clientId, uint32_t handle, uint32_t sc,
                    const EnumaFrpcArg *args, uint32_t timeoutMs, int32_t *outRetval) {
     if (!g.frpcOpen || !g.frpcCh || !g.frpcDmaVa) return -19;
     const uint64_t ctx = (static_cast<uint64_t>(g.frpcSeq++) << 16) | (1ULL << 8) | (g.frpcPd & 0xFFu);
+    const int slot = enuma_frpc_slot_acquire(&gFrpcSlots, nowMs(), ctx);
+    if (slot < 0) return -16;
+    const uint32_t slotOff = static_cast<uint32_t>(slot) * ENUMA_FRPC_DMA_SLOT_BYTES;
+    uint8_t *slotVa = g.frpcDmaVa + slotOff;
+    const uint64_t slotIova = g.frpcDmaIova + slotOff;
     EnumaFrpcLayout lay = {};
     EnumaFrpcMsg msg = {};
-    int rc = enuma_frpc_pack_invoke(g.frpcDmaVa, g.frpcDmaIova, kFrpcDmaBytes,
+    int rc = enuma_frpc_pack_invoke(slotVa, slotIova, ENUMA_FRPC_DMA_SLOT_BYTES,
                                     clientId, 1, ctx, handle, sc, args, &lay, &msg);
-    if (rc != 0) return rc;
-    cleanDcacheRange(g.frpcDmaVa, lay.aligned_size);
+    if (rc != 0) {
+        enuma_frpc_slot_release(&gFrpcSlots, slot);
+        return rc;
+    }
+    cleanDcacheRange(slotVa, lay.aligned_size);
     __atomic_store_n(&gFrpcRspFlag, 0u, __ATOMIC_RELEASE);
 
     const uint32_t t0 = nowMs();
@@ -2696,23 +2706,31 @@ int frpcInvokeSync(int32_t clientId, uint32_t handle, uint32_t sc,
             IOSleep(1u);
         }
     }
-    if (rc != kGlOk) return rc;
+    if (rc != kGlOk) {
+        enuma_frpc_slot_release(&gFrpcSlots, slot);
+        return rc;
+    }
     __atomic_fetch_add(&g.glinkTx, 1u, __ATOMIC_RELAXED);
 
     const uint32_t tWait = nowMs();
     unsigned rxSpin = 0u;
     while (timeoutMs == 0u || (nowMs() - tWait < timeoutMs)) {
-        if (!g.frpcOpen || !g.glinkRunning) return -19;
+        if (!g.frpcOpen || !g.glinkRunning) {
+            enuma_frpc_slot_quarantine(&gFrpcSlots, slot, nowMs());
+            return -19;
+        }
         if (__atomic_load_n(&gFrpcRspFlag, __ATOMIC_ACQUIRE)) {
             const EnumaFrpcRsp rsp = gFrpcRsp;
             __atomic_store_n(&gFrpcRspFlag, 0u, __ATOMIC_RELEASE);
             if (rsp.ctx == ctx) {
-                invDcacheRange(g.frpcDmaVa, lay.aligned_size);
-                enuma_frpc_unpack_outputs(g.frpcDmaVa, &lay, args);
+                invDcacheRange(slotVa, lay.aligned_size);
+                enuma_frpc_unpack_outputs(slotVa, &lay, args);
                 if (outRetval) *outRetval = rsp.retval;
+                enuma_frpc_slot_release(&gFrpcSlots, slot);
                 return 0;
             }
-            /* Stale mismatched ctx discarded; keep waiting */
+            /* Late reply for a previously timed-out ctx reclaims its quarantined slot. */
+            (void)enuma_frpc_slot_reclaim_ctx(&gFrpcSlots, rsp.ctx);
         }
         if (g.stage < kStStreaming && (++rxSpin % 20u) != 0u) {
             serviceGlink();
@@ -2721,6 +2739,7 @@ int frpcInvokeSync(int32_t clientId, uint32_t handle, uint32_t sc,
             IOSleep(1u);
         }
     }
+    enuma_frpc_slot_quarantine(&gFrpcSlots, slot, nowMs());
     return -110;
 }
 

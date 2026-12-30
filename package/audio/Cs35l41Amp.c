@@ -563,26 +563,32 @@ int cs35l41_set_power(struct cs35l41_amp *amp, int enable)
 
         // Apply cs35l41_pup_patch (Linux cs35l41.c:492-498) before GLOBAL_EN=1
         rc = cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0x00000055u);
-        if (rc != CS35L41_OK) return rc;
-        rc = cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0x000000AAu);
-        if (rc != CS35L41_OK) return rc;
-        rc = cs35l41_reg_write32(amp, CS35L41_REG_PUP_PATCH, 0x002F1AA0u);
-        if (rc != CS35L41_OK) return rc;
-        rc = cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0x000000CCu);
-        if (rc != CS35L41_OK) return rc;
-        rc = cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0x00000033u);
-        if (rc != CS35L41_OK) return rc;
-
-        rc = cs35l41_reg_update_bits(amp, CS35L41_REG_PWR_CTRL1,
-                                     CS35L41_GLOBAL_EN_MASK, CS35L41_GLOBAL_EN_MASK);
-        if (rc != CS35L41_OK) return rc;
+        if (rc == CS35L41_OK) rc = cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0x000000AAu);
+        if (rc == CS35L41_OK) rc = cs35l41_reg_write32(amp, CS35L41_REG_PUP_PATCH, 0x002F1AA0u);
+        if (rc == CS35L41_OK) rc = cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0x000000CCu);
+        if (rc == CS35L41_OK) rc = cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0x00000033u);
+        if (rc == CS35L41_OK) {
+            rc = cs35l41_reg_update_bits(amp, CS35L41_REG_PWR_CTRL1,
+                                         CS35L41_GLOBAL_EN_MASK, CS35L41_GLOBAL_EN_MASK);
+        }
+        if (rc != CS35L41_OK) {
+            (void)cs35l41_reg_update_bits(amp, CS35L41_REG_PWR_CTRL1, CS35L41_GLOBAL_EN_MASK, 0u);
+            (void)cs35l41_reg_update_bits(amp, CS35L41_REG_PWR_CTRL2, CS35L41_AMP_EN_MASK, 0u);
+            amp->powered = 0u;
+            return rc;
+        }
 
         // Poll IRQ1_STATUS1 & BIT(24) (PUP_DONE) and W1C it (Linux cs35l41-lib.c:1304-1312)
         int pup_done = 0;
         for (unsigned i = 0u; i < 50u; ++i) {
             uint32_t st1 = 0u;
             rc = cs35l41_reg_read32(amp, CS35L41_REG_IRQ1_STATUS1, &st1);
-            if (rc != CS35L41_OK) return rc;
+            if (rc != CS35L41_OK) {
+                (void)cs35l41_reg_update_bits(amp, CS35L41_REG_PWR_CTRL1, CS35L41_GLOBAL_EN_MASK, 0u);
+                (void)cs35l41_reg_update_bits(amp, CS35L41_REG_PWR_CTRL2, CS35L41_AMP_EN_MASK, 0u);
+                amp->powered = 0u;
+                return rc;
+            }
             if ((st1 & CS35L41_IRQ1_PUP_DONE) != 0u) {
                 (void)cs35l41_reg_write32(amp, CS35L41_REG_IRQ1_STATUS1, CS35L41_IRQ1_PUP_DONE);
                 pup_done = 1;
@@ -593,18 +599,27 @@ int cs35l41_set_power(struct cs35l41_amp *amp, int enable)
             }
         }
         if (!pup_done) {
+            (void)cs35l41_reg_update_bits(amp, CS35L41_REG_PWR_CTRL1, CS35L41_GLOBAL_EN_MASK, 0u);
+            (void)cs35l41_reg_update_bits(amp, CS35L41_REG_PWR_CTRL2, CS35L41_AMP_EN_MASK, 0u);
+            amp->powered = 0u;
             return CS35L41_ERR_TIMEOUT;
         }
         amp->powered = 1u;
     } else {
+        int first_err = CS35L41_OK;
         uint32_t cur_pwr1 = 0u;
         rc = cs35l41_reg_read32(amp, CS35L41_REG_PWR_CTRL1, &cur_pwr1);
-        if (rc != CS35L41_OK) return rc;
+        if (rc != CS35L41_OK) {
+            first_err = rc;
+            cur_pwr1 = CS35L41_GLOBAL_EN_MASK;
+        }
         // Clear GLOBAL_EN=0 FIRST, wait PDN_DONE, apply pdn_patch 0x002F1AA3, THEN clear AMP_EN=0.
         // Keep BST_EN=0x20 intact across power cycles (matches gts7xlwifi, j716f, Linux cs35l41.c).
         rc = cs35l41_reg_update_bits(amp, CS35L41_REG_PWR_CTRL1,
                                      CS35L41_GLOBAL_EN_MASK, 0u);
-        if (rc != CS35L41_OK) return rc;
+        if (rc != CS35L41_OK && first_err == CS35L41_OK) {
+            first_err = rc;
+        }
         if ((cur_pwr1 & CS35L41_GLOBAL_EN_MASK) != 0u) {
             for (unsigned i = 0u; i < 30u; ++i) {
                 uint32_t st1 = 0u;
@@ -623,9 +638,13 @@ int cs35l41_set_power(struct cs35l41_amp *amp, int enable)
         (void)cs35l41_reg_write32(amp, CS35L41_REG_PUP_PATCH, 0x002F1AA3u);
         (void)cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0x000000CCu);
         (void)cs35l41_reg_write32(amp, CS35L41_REG_TEST_KEY_CTL, 0x00000033u);
-        (void)cs35l41_reg_update_bits(amp, CS35L41_REG_PWR_CTRL2,
-                                      CS35L41_AMP_EN_MASK, 0u);
+        rc = cs35l41_reg_update_bits(amp, CS35L41_REG_PWR_CTRL2,
+                                     CS35L41_AMP_EN_MASK, 0u);
+        if (rc != CS35L41_OK && first_err == CS35L41_OK) {
+            first_err = rc;
+        }
         amp->powered = 0u;
+        return first_err;
     }
     return CS35L41_OK;
 }
@@ -712,11 +731,15 @@ int cs35l41_array_set_volume_db_q8(struct cs35l41_amp amps[ENUMA_CS35L41_COUNT],
 int cs35l41_array_set_mute(struct cs35l41_amp amps[ENUMA_CS35L41_COUNT], int mute)
 {
     if (!amps) return CS35L41_ERR_PARAM;
+    int first_err = CS35L41_OK;
     for (unsigned i = 0; i < ENUMA_CS35L41_COUNT; ++i) {
         int rc = cs35l41_set_mute(&amps[i], mute);
-        if (rc != CS35L41_OK) return rc;
+        if (rc != CS35L41_OK) {
+            if (!mute) return rc;
+            if (first_err == CS35L41_OK) first_err = rc;
+        }
     }
-    return CS35L41_OK;
+    return first_err;
 }
 
 int cs35l41_array_set_power(struct cs35l41_amp amps[ENUMA_CS35L41_COUNT], int enable)

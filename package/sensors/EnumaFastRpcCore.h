@@ -640,6 +640,64 @@ static inline uint32_t enuma_frpc_dispatch_reverse(const EnumaAppsStdOps *ops,
     }
 }
 
+#define ENUMA_FRPC_DMA_SLOTS            4u
+#define ENUMA_FRPC_DMA_SLOT_BYTES       (32u * 1024u)
+#define ENUMA_FRPC_QUARANTINE_MS        5000u
+
+/* 4 x 32 KiB FastRPC DMA slot pool with timeout quarantine to prevent late remote writes
+ * from corrupting a reused invoke buffer after -110 timeout. */
+typedef struct {
+    uint64_t ctx[ENUMA_FRPC_DMA_SLOTS];
+    uint32_t quarantine_until_ms[ENUMA_FRPC_DMA_SLOTS];
+    uint8_t  state[ENUMA_FRPC_DMA_SLOTS]; /* 0=free, 1=in_flight, 2=quarantined */
+} EnumaFrpcSlotPool;
+
+static inline int enuma_frpc_slot_acquire(EnumaFrpcSlotPool *pool, uint32_t now_ms, uint64_t ctx) {
+    if (!pool) return -22;
+    /* First reclaim any quarantined slot whose cooldown has expired. */
+    for (uint32_t i = 0u; i < ENUMA_FRPC_DMA_SLOTS; ++i) {
+        if (pool->state[i] == 2u && (int32_t)(now_ms - pool->quarantine_until_ms[i]) >= 0) {
+            pool->state[i] = 0u;
+            pool->ctx[i] = 0ULL;
+        }
+    }
+    for (uint32_t i = 0u; i < ENUMA_FRPC_DMA_SLOTS; ++i) {
+        if (pool->state[i] == 0u) {
+            pool->state[i] = 1u;
+            pool->ctx[i] = ctx;
+            pool->quarantine_until_ms[i] = 0u;
+            return (int)i;
+        }
+    }
+    return -16; /* EBUSY: all slots in-flight or quarantined */
+}
+
+static inline void enuma_frpc_slot_release(EnumaFrpcSlotPool *pool, int slot) {
+    if (!pool || slot < 0 || (uint32_t)slot >= ENUMA_FRPC_DMA_SLOTS) return;
+    pool->state[slot] = 0u;
+    pool->ctx[slot] = 0ULL;
+    pool->quarantine_until_ms[slot] = 0u;
+}
+
+static inline void enuma_frpc_slot_quarantine(EnumaFrpcSlotPool *pool, int slot, uint32_t now_ms) {
+    if (!pool || slot < 0 || (uint32_t)slot >= ENUMA_FRPC_DMA_SLOTS) return;
+    pool->state[slot] = 2u;
+    pool->quarantine_until_ms[slot] = now_ms + ENUMA_FRPC_QUARANTINE_MS;
+}
+
+static inline int enuma_frpc_slot_reclaim_ctx(EnumaFrpcSlotPool *pool, uint64_t ctx) {
+    if (!pool) return 0;
+    for (uint32_t i = 0u; i < ENUMA_FRPC_DMA_SLOTS; ++i) {
+        if (pool->state[i] == 2u && pool->ctx[i] == ctx) {
+            pool->state[i] = 0u;
+            pool->ctx[i] = 0ULL;
+            pool->quarantine_until_ms[i] = 0u;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 #ifdef __cplusplus
 }
 #endif

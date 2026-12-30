@@ -535,7 +535,7 @@ static void test_camss_csiphy_and_rdi_ring(void) {
     struct sm8250_csiphy_cfg cphy_cfg = { SM8250_CSIPHY_CPHY_3PHASE, 3u, 1500u, 0u };
     assert(sm8250_csiphy_init(&phy, 1u, &phy_io, &cphy_cfg) == CAMSS_OK);
     assert(phy_hw.regs[CSIPHY_COMMON_MODE_CFG / 4u] == CSIPHY_MODE_CPHY_3PHASE);
-    assert(phy_hw.regs[CSIPHY_COMMON_LANE_EN / 4u] == (0x80u | 0x01u | 0x04u | 0x10u));
+    assert(phy_hw.regs[CSIPHY_COMMON_LANE_EN / 4u] == 0x2Au);
 
     // RDI 4-frame ring setup & unaligned IOVA rejection.
     struct sm8250_camss_rdi_pipe pipe;
@@ -879,9 +879,11 @@ static void test_ov50c40_rear_cphy_and_demosaic(void) {
     struct sm8250_csiphy_cfg cfg = { SM8250_CSIPHY_CPHY_3PHASE, 3u, 1010u, 0u };
     assert(sm8250_csiphy_init(&phy, 1u, &ops, &cfg) == CAMSS_OK);
     assert(phy.streaming);
+    assert(mmio.regs[CSIPHY_COMMON_LANE_EN / 4u] == 0x2Au);
     assert(mmio.regs[CSIPHY_COMMON_MODE_CFG / 4u] == 0x52u);
     assert(mmio.regs[CSIPHY_COMMON_CTRL0 / 4u] == 0x0Eu);
-    assert(mmio.regs[CSIPHY_COMMON_CFG_DONE / 4u] == 0x01u);
+    assert(mmio.regs[0x015Cu / 4u] == 0x66u);
+    assert(mmio.regs[0x0A8Cu / 4u] == 0xBFu);
     assert(mmio.regs[0x010Cu / 4u] == phy.settle_cnt);
     assert(mmio.regs[0x030Cu / 4u] == phy.settle_cnt);
     assert(mmio.regs[0x050Cu / 4u] == phy.settle_cnt);

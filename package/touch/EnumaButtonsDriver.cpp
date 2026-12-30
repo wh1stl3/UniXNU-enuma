@@ -237,7 +237,8 @@ static void buttons_worker(void *, wait_result_t)
     IOMemoryMap *volChnlMap = volChnlDesc ? volChnlDesc->map(kIOMapInhibitCache) : nullptr;
     void *volChnl = volChnlMap ? reinterpret_cast<void *>(volChnlMap->getVirtualAddress()) : nullptr;
 
-    bool irq_mode = false;
+    bool pon_irq_ok = false;
+    bool volup_irq_ok = false;
     if (&enuma_spmi_irq_register && &enuma_spmi_irq_diag != nullptr) {
         for (unsigned wait = 0u; wait < 80u; ++wait) {
             const uint32_t st = __atomic_load_n(&enuma_spmi_irq_diag[0], __ATOMIC_ACQUIRE);
@@ -252,7 +253,7 @@ static void buttons_worker(void *, wait_result_t)
                 (void)spmi_write_byte(ponChnl, PMIC_INT_LATCHED_CLR, 0x03u);
                 (void)spmi_write_byte(ponChnl, PMIC_INT_EN_SET, 0x03u);
                 if (enuma_spmi_irq_register(static_cast<uint32_t>(pon_apid), btn_spmi_irq_cb) == 0) {
-                    irq_mode = true;
+                    pon_irq_ok = true;
                 }
             }
             if (volup_apid >= 0 && volChnl) {
@@ -262,12 +263,18 @@ static void buttons_worker(void *, wait_result_t)
                 (void)spmi_write_byte(volChnl, PMIC_INT_LATCHED_CLR, 0x01u);
                 (void)spmi_write_byte(volChnl, PMIC_INT_EN_SET, 0x01u);
                 if (enuma_spmi_irq_register(static_cast<uint32_t>(volup_apid), btn_spmi_irq_cb) == 0) {
-                    irq_mode = true;
+                    volup_irq_ok = true;
                 }
             }
         }
     }
-    printf("enuma buttons: irq_mode=%d\n", irq_mode ? 1 : 0);
+    const bool spmi_masked_init = (&enuma_spmi_irq_diag != nullptr) &&
+        ((__atomic_load_n(&enuma_spmi_irq_diag[0], __ATOMIC_ACQUIRE) & 0x80000000u) != 0u);
+    bool irq_mode = enuma_buttons_should_use_irq_mode(pon_irq_ok ? 1 : 0,
+                                                      volup_irq_ok ? 1 : 0,
+                                                      spmi_masked_init ? 1 : 0) != 0;
+    printf("enuma buttons: irq_mode=%d pon_irq=%d volup_irq=%d\n",
+           irq_mode ? 1 : 0, pon_irq_ok ? 1 : 0, volup_irq_ok ? 1 : 0);
 
     for (;;) {
         if (__atomic_exchange_n(&g_btn_irq_dirty, 0u, __ATOMIC_ACQ_REL) != 0u) {
@@ -331,6 +338,11 @@ static void buttons_worker(void *, wait_result_t)
                    out_mask, raw_mask, pon_val, volup_val, fn != nullptr ? 1 : 0);
 #endif
             if (fn) fn(ctx, out_mask);
+        }
+        if (irq_mode && &enuma_spmi_irq_diag != nullptr &&
+            (__atomic_load_n(&enuma_spmi_irq_diag[0], __ATOMIC_ACQUIRE) & 0x80000000u) != 0u) {
+            irq_mode = false;
+            printf("enuma buttons: spmi irq masked out, falling back to polling\n");
         }
         if (irq_mode && bst.reported_mask == 0u && bst.wake_swallow_wait_rel == 0u && bst.wake_swallow_ticks == 0u &&
             raw_mask == 0u) {

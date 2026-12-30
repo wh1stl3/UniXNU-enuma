@@ -5315,7 +5315,7 @@
         {
           "path": "package/audio/EnumaAudioDriver.cpp",
           "kind": "source",
-          "sha256": "d862e175f8604897eab8a88de3a9919e0ba3c69328801525aa14a559bd84ebaf"
+          "sha256": "7dc0f5ffa6426d9e0a230fa8c53bb4f2ed81435c61615ef4c0883f468177e049"
         },
         {
           "path": "package/wifi/EnumaWifiDriver.cpp",
@@ -5405,7 +5405,7 @@
         {
           "path": "package/camera/EnumaCameraDriver.cpp",
           "kind": "source",
-          "sha256": "26ddb6f497784a42cfc705554d4c95c4a2a0139c93bc22281ce8903dd621de90"
+          "sha256": "e37a3b41fae1d474580cd31e41192c39a66b7cc28b8b175ee8e701fb55c57a89"
         },
         {
           "path": "package/video/EnumaVenusCore.h",

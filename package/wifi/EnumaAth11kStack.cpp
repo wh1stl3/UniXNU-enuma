@@ -294,16 +294,26 @@ bool arenaInit() {
                 gStream.enabled = true;
             }
         }
-        gArena.va = baseVa;
+        Arena::Block *blocks = static_cast<Arena::Block *>(IOMallocData(kArenaBlocks * sizeof(Arena::Block)));
+        if (!blocks) {
+            gArena.map->release();
+            gArena.map = nullptr;
+            gArena.cached = false;
+            gStream.enabled = false;
+            gStream.va = nullptr;
+            gStream.pa = 0ULL;
+            gStream.bytes = 0u;
+            return false;
+        }
+        gArena.blocks = blocks;
         gArena.pa = pa;
         gArena.bytes = arenaBytes;
-        gArena.blocks = static_cast<Arena::Block *>(IOMallocData(kArenaBlocks * sizeof(Arena::Block)));
-        if (!gArena.blocks) return false;
         gArena.blocks[0] = {4096u, static_cast<uint32_t>(gArena.bytes - 4096u), false};
         gArena.count = 1u;
         gArena.used = gArena.peak = 4096u;
         gArena.failures = 0u;
-        bzero(gArena.va, 4096u);
+        bzero(baseVa, 4096u);
+        __atomic_store_n(&gArena.va, baseVa, __ATOMIC_RELEASE);
         pLog(6, gStream.enabled ? "wifi: DMA 24M COH_WB arena + 40M COH_WB slab (CB6 S1)"
                                 : "wifi: DMA 64M COH_WB arena (CB6 S1)");
         return true;
@@ -335,17 +345,23 @@ bool arenaInit() {
     gArena.cached = false;
     if (mem) mem->release();
     if (!gArena.map) return false;
-    gArena.va = reinterpret_cast<uint8_t *>(gArena.map->getVirtualAddress());
+    uint8_t *baseVa = reinterpret_cast<uint8_t *>(gArena.map->getVirtualAddress());
+    Arena::Block *blocks = static_cast<Arena::Block *>(IOMallocData(kArenaBlocks * sizeof(Arena::Block)));
+    if (!blocks) {
+        gArena.map->release();
+        gArena.map = nullptr;
+        return false;
+    }
+    gArena.blocks = blocks;
     gArena.pa = pa;
     gArena.bytes = static_cast<size_t>(bytes);
-    gArena.blocks = static_cast<Arena::Block *>(IOMallocData(kArenaBlocks * sizeof(Arena::Block)));
-    if (!gArena.blocks) return false;
     /* Reserve page 0 (4 KiB) for DesignWare iMSI target address (gArena.pa). */
     gArena.blocks[0] = {4096u, static_cast<uint32_t>(gArena.bytes - 4096u), false};
     gArena.count = 1u;
     gArena.used = gArena.peak = 4096u;
     gArena.failures = 0u;
-    bzero(gArena.va, 4096u);
+    bzero(baseVa, 4096u);
+    __atomic_store_n(&gArena.va, baseVa, __ATOMIC_RELEASE);
     pLog(6, gStream.enabled ? "wifi: DMA split 40M WC arena + 24M WB packet slab" : "wifi: DMA 64M WC arena");
     return true;
 }

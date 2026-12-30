@@ -306,12 +306,47 @@ static void test_enuma_no_gr0_write(void)
     free(hw);
 }
 
+static void test_endtransfer_error_counted_on_reset(void)
+{
+    struct FakeHw *hw = (struct FakeHw *)calloc(1u, sizeof(*hw));
+    assert(hw != NULL);
+    init_fake_hw(hw);
+    hw->smmu_regs[SM8250_SMMU_GR0_SMR(2) / 4u] = SM8250_SMMU_SMR_VALID | 0x0000u;
+    hw->smmu_regs[SM8250_SMMU_GR0_S2CR(2) / 4u] = SM8250_SMMU_S2CR_TYPE_TRANS | 2u;
+
+    struct sm8250_dwc3_ops ops = {
+        hw, fake_rd32, fake_wr32, fake_delay, fake_mb, fake_dma_alloc, fake_dma_free, NULL,
+        NULL, NULL, NULL
+    };
+    struct sm8250_dwc3 dev;
+    assert(sm8250_dwc3_init(&dev, &ops) == SM8250_DWC3_OK);
+
+    /* Simulate active Bulk OUT & IN endpoints, then stick CMDACT during USB reset */
+    dev.bulk_out_active = 1u;
+    dev.bulk_out_rsc_idx = 3u;
+    dev.bulk_in_active = 1u;
+    dev.bulk_in_rsc_idx = 4u;
+    hw->stuck_cmdact = 1;
+
+    push_evt(hw, &dev, (1u) | (DWC3_DEVT_USBRST << 8));
+    assert(sm8250_dwc3_poll(&dev) == 1);
+    assert(dev.bus_resets == 1u);
+    assert(dev.end_xfer_errors == 2u);
+    assert(dev.bulk_out_active == 0u && dev.bulk_out_rsc_idx == 0u);
+    assert(dev.bulk_in_active == 0u && dev.bulk_in_rsc_idx == 0u);
+    assert(hw->dwc3_regs[DWC3_DALEPENA / 4u] == ((1u << DWC3_DEP_EP0_OUT) | (1u << DWC3_DEP_EP0_IN)));
+
+    sm8250_dwc3_deinit(&dev);
+    free(hw);
+}
+
 int main(void)
 {
     test_smmu_and_init();
     test_ep0_and_bulk();
     test_cmdact_timeout();
     test_enuma_no_gr0_write();
+    test_endtransfer_error_counted_on_reset();
     printf("test_dwc3: ALL PASSED\n");
     return 0;
 }

@@ -2810,10 +2810,151 @@ static void test_tx_unmap_ack_and_token(void)
     printf("PASS: test_tx_unmap_ack_and_token\n");
 }
 
+struct fault_amp_bus_ctx {
+    uint32_t regs[ENUMA_CS35L41_COUNT][16];
+    uint32_t last_reg[ENUMA_CS35L41_COUNT];
+    uint8_t fail_pup_idx;
+    uint8_t fail_mute_idx;
+    uint8_t fail_pdn_read_idx;
+    unsigned pdn_writes[ENUMA_CS35L41_COUNT];
+    unsigned mute_writes[ENUMA_CS35L41_COUNT];
+};
+
+static int fault_amp_slot(uint32_t reg)
+{
+    switch (reg) {
+        case CS35L41_REG_PWR_CTRL1: return 0;
+        case CS35L41_REG_PWR_CTRL2: return 1;
+        case CS35L41_REG_IRQ1_STATUS1: return 2;
+        case CS35L41_REG_TEST_KEY_CTL: return 3;
+        case CS35L41_REG_PUP_PATCH: return 4;
+        case CS35L41_REG_AMP_DIG_VOL_CTRL: return 5;
+        default: return 6;
+    }
+}
+
+static unsigned fault_amp_index(uint8_t bus_id, uint8_t addr7)
+{
+    for (unsigned i = 0; i < ENUMA_CS35L41_COUNT; ++i) {
+        if (enuma_cs35l41_board_table[i].bus_id == bus_id &&
+            enuma_cs35l41_board_table[i].i2c_addr == addr7) {
+            return i;
+        }
+    }
+    return 0;
+}
+
+static int fault_amp_i2c_write(void *ctx, uint8_t bus_id, uint8_t addr7,
+                               const uint8_t *buf, size_t len, int stop_stretch)
+{
+    (void)stop_stretch;
+    struct fault_amp_bus_ctx *c = (struct fault_amp_bus_ctx *)ctx;
+    if (len < 4u) return -1;
+    unsigned idx = fault_amp_index(bus_id, addr7);
+    uint32_t reg = ((uint32_t)buf[0] << 24) | ((uint32_t)buf[1] << 16) |
+                   ((uint32_t)buf[2] << 8) | buf[3];
+    c->last_reg[idx] = reg;
+    if (len == 4u) return 0; /* register address phase before i2c_read */
+    if (len < 8u) return -1;
+    uint32_t val = ((uint32_t)buf[4] << 24) | ((uint32_t)buf[5] << 16) |
+                   ((uint32_t)buf[6] << 8) | buf[7];
+    if (reg == CS35L41_REG_PWR_CTRL1 && (val & CS35L41_GLOBAL_EN_MASK) == 0u) {
+        c->pdn_writes[idx]++;
+    }
+    if (reg == CS35L41_REG_AMP_DIG_VOL_CTRL && idx == c->fail_mute_idx) {
+        return -1;
+    }
+    if (reg == CS35L41_REG_AMP_DIG_VOL_CTRL) {
+        c->mute_writes[idx]++;
+    }
+    c->regs[idx][fault_amp_slot(reg)] = val;
+    return 0;
+}
+
+static int fault_amp_i2c_read(void *ctx, uint8_t bus_id, uint8_t addr7,
+                              uint8_t *rx, size_t rx_len)
+{
+    struct fault_amp_bus_ctx *c = (struct fault_amp_bus_ctx *)ctx;
+    if (rx_len < 4u) return -1;
+    unsigned idx = fault_amp_index(bus_id, addr7);
+    uint32_t reg = c->last_reg[idx];
+    if (reg == CS35L41_REG_PWR_CTRL1 && idx == c->fail_pdn_read_idx) {
+        return -1;
+    }
+    uint32_t v = c->regs[idx][fault_amp_slot(reg)];
+    if (reg == CS35L41_REG_IRQ1_STATUS1) {
+        if (idx == c->fail_pup_idx) {
+            v = 0u; /* force PUP_DONE timeout */
+        } else {
+            v = CS35L41_IRQ1_PUP_DONE | CS35L41_IRQ1_PDN_DONE;
+        }
+    }
+    rx[0] = (uint8_t)(v >> 24);
+    rx[1] = (uint8_t)(v >> 16);
+    rx[2] = (uint8_t)(v >> 8);
+    rx[3] = (uint8_t)v;
+    return 0;
+}
+
+static void test_cs35l41_rollback_and_continue_on_error(void)
+{
+    struct fault_amp_bus_ctx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.fail_pup_idx = 3u;
+    ctx.fail_mute_idx = 0xFFu;
+    ctx.fail_pdn_read_idx = 0xFFu;
+
+    struct cs35l41_bus_ops ops = {
+        .ctx = &ctx,
+        .i2c_write = fault_amp_i2c_write,
+        .i2c_read = fault_amp_i2c_read,
+        .gpio_set_output = 0,
+        .delay_us = 0,
+    };
+    struct cs35l41_amp amps[ENUMA_CS35L41_COUNT];
+    for (unsigned i = 0; i < ENUMA_CS35L41_COUNT; ++i) {
+        cs35l41_init_defaults(&amps[i], &enuma_cs35l41_board_table[i], &ops);
+        amps[i].probed = 1u;
+    }
+
+    /* 1. PUP_DONE timeout on amp 3 rolls back amp 3 and reverse-powers down amps 0..2 */
+    assert(cs35l41_array_set_power(amps, 1) == CS35L41_ERR_TIMEOUT);
+    for (unsigned i = 0; i < ENUMA_CS35L41_COUNT; ++i) {
+        assert(amps[i].powered == 0u);
+        assert((ctx.regs[i][0] & CS35L41_GLOBAL_EN_MASK) == 0u);
+        assert((ctx.regs[i][1] & CS35L41_AMP_EN_MASK) == 0u);
+    }
+
+    /* 2. Power up all 8 cleanly, then inject PWR_CTRL1 read error on amp 2 during shutdown */
+    ctx.fail_pup_idx = 0xFFu;
+    assert(cs35l41_array_set_power(amps, 1) == CS35L41_OK);
+    memset(ctx.pdn_writes, 0, sizeof(ctx.pdn_writes));
+    ctx.fail_pdn_read_idx = 2u;
+    assert(cs35l41_array_set_power(amps, 0) != CS35L41_OK);
+    for (unsigned i = 0; i < ENUMA_CS35L41_COUNT; ++i) {
+        assert(amps[i].powered == 0u);
+        if (i != 2u) {
+            assert(ctx.pdn_writes[i] >= 1u);
+        }
+    }
+
+    /* 3. Mute continue-on-error: amp 1 fails, amps 0 & 2..7 still get muted */
+    memset(ctx.mute_writes, 0, sizeof(ctx.mute_writes));
+    ctx.fail_mute_idx = 1u;
+    assert(cs35l41_array_set_mute(amps, 1) != CS35L41_OK);
+    for (unsigned i = 0; i < ENUMA_CS35L41_COUNT; ++i) {
+        if (i == 1u) continue;
+        assert(ctx.mute_writes[i] == 1u);
+    }
+
+    printf("PASS: test_cs35l41_rollback_and_continue_on_error\n");
+}
+
 int main(void)
 {
     test_cs35l41_octa_probe_and_config();
     test_cs35l41_error_paths();
+    test_cs35l41_rollback_and_continue_on_error();
     test_smem_and_glink_ring();
     test_glink_smem_fixes();
     test_pil_elf_planner();

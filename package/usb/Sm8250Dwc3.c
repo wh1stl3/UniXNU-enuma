@@ -306,12 +306,12 @@ static int dwc3_ep_start_trb(struct sm8250_dwc3 *dev, uint8_t dep,
     return rc;
 }
 
-static void dwc3_ep_end_transfer(struct sm8250_dwc3 *dev, uint8_t dep, uint8_t rsc_idx)
+static int dwc3_ep_end_transfer(struct sm8250_dwc3 *dev, uint8_t dep, uint8_t rsc_idx)
 {
-    if (!rsc_idx) return;
+    if (!rsc_idx) return SM8250_DWC3_OK;
     uint32_t cmd = DWC3_DEPCMD_ENDTRANSFER | DWC3_DEPCMD_HIPRI_FORCERM |
                    (((uint32_t)rsc_idx << DWC3_DEPCMD_PARAM_SHIFT) & DWC3_DEPCMD_PARAM_MASK);
-    (void)sm8250_dwc3_ep_cmd(dev, dep, cmd, 0u, 0u, 0u, NULL);
+    return sm8250_dwc3_ep_cmd(dev, dep, cmd, 0u, 0u, 0u, NULL);
 }
 
 static int dwc3_ep0_start_setup(struct sm8250_dwc3 *dev)
@@ -666,11 +666,17 @@ static void dwc3_handle_devt(struct sm8250_dwc3 *dev, uint32_t evt)
     if (type == DWC3_DEVT_USBRST) {
         ++dev->bus_resets;
         if (dev->bulk_out_active) {
-            dwc3_ep_end_transfer(dev, DWC3_DEP_BULK_OUT, dev->bulk_out_rsc_idx);
+            if (dwc3_ep_end_transfer(dev, DWC3_DEP_BULK_OUT, dev->bulk_out_rsc_idx) != SM8250_DWC3_OK) {
+                ++dev->end_xfer_errors;
+            }
+            dev->bulk_out_rsc_idx = 0u;
             dev->bulk_out_active = 0u;
         }
         if (dev->bulk_in_active) {
-            dwc3_ep_end_transfer(dev, DWC3_DEP_BULK_IN, dev->bulk_in_rsc_idx);
+            if (dwc3_ep_end_transfer(dev, DWC3_DEP_BULK_IN, dev->bulk_in_rsc_idx) != SM8250_DWC3_OK) {
+                ++dev->end_xfer_errors;
+            }
+            dev->bulk_in_rsc_idx = 0u;
             dev->bulk_in_active = 0u;
         }
         dev->dev_addr = 0u;

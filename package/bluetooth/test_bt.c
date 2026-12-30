@@ -237,6 +237,23 @@ static void test_bt_telemetry_and_sleep_policy(void) {
     assert(enuma_bt_idle_sleep_ms(false, false, false, false, false, 1000000000ULL, 500000000ULL) == 10u);
 }
 
+static void test_tx_failure_retention_and_recovery(void) {
+    uint32_t streak = 0u, errs = 0u, drops = 0u;
+    /* Transient failures retain frame and do not drop. */
+    assert(enuma_bt_tx_handle_result(false, &streak, &errs, &drops) == 0);
+    assert(enuma_bt_tx_handle_result(false, &streak, &errs, &drops) == 0);
+    assert(streak == 2u && errs == 2u && drops == 0u);
+    /* Success consumes frame and resets streak. */
+    assert(enuma_bt_tx_handle_result(true, &streak, &errs, &drops) == 1);
+    assert(streak == 0u && errs == 2u && drops == 0u);
+    /* Bounded retries: 5 consecutive failures trigger recovery drop (-1) and reset streak. */
+    for (unsigned i = 0u; i + 1u < ENUMA_BT_TX_MAX_RETRIES; ++i) {
+        assert(enuma_bt_tx_handle_result(false, &streak, &errs, &drops) == 0);
+    }
+    assert(enuma_bt_tx_handle_result(false, &streak, &errs, &drops) == -1);
+    assert(streak == 0u && drops == 1u && errs == 2u + ENUMA_BT_TX_MAX_RETRIES);
+}
+
 int main(void) {
     test_qca_ver_parser();
     test_nvm_patch_tags_17_27_and_bdaddr();
@@ -244,6 +261,7 @@ int main(void) {
     test_ibs_wake_sleep_transitions();
     test_uart6_clock_table();
     test_bt_telemetry_and_sleep_policy();
-    puts("enuma test_bt: PASS (6 suites)");
+    test_tx_failure_retention_and_recovery();
+    puts("enuma test_bt: PASS (7 suites)");
     return 0;
 }

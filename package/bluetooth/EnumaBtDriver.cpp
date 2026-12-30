@@ -1035,10 +1035,21 @@ void btWorker(void *, wait_result_t) {
                 }
                 if (st == ENUMA_H4_INCOMPLETE) break;
 
-                (void)uart6SendFifo(gWorkerTxBuf, static_cast<uint32_t>(flen));
-                gTxFrames++;
-                enuma_bt_telemetry_on_tx(&gBtTelem, gWorkerTxBuf, flen);
-                enuma_bt_ibs_on_tx_frame(&gIbs, btNowNs());
+                static uint32_t sTxRetryStreak = 0u;
+                static uint32_t sTxErrCount = 0u;
+                static uint32_t sTxDropCount = 0u;
+                const bool sent = uart6SendFifo(gWorkerTxBuf, static_cast<uint32_t>(flen));
+                const int txAct = enuma_bt_tx_handle_result(sent, &sTxRetryStreak,
+                                                            &sTxErrCount, &sTxDropCount);
+                if (txAct == 0) {
+                    /* Retain frame in gWorkerTxBuf and retry on next worker pass. */
+                    break;
+                }
+                if (txAct > 0) {
+                    gTxFrames++;
+                    enuma_bt_telemetry_on_tx(&gBtTelem, gWorkerTxBuf, flen);
+                    enuma_bt_ibs_on_tx_frame(&gIbs, btNowNs());
+                }
                 txLen -= static_cast<uint32_t>(flen);
                 if (txLen > 0u) memmove(gWorkerTxBuf, gWorkerTxBuf + flen, txLen);
                 busy = true;

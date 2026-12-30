@@ -809,6 +809,30 @@ static void test_proximity_event(void) {
     assert((0x0440u & 0x0400u) == 0x0400u && (0x0440u & 0x0040u) == 0x0040u);
 }
 
+static void test_fastrpc_slot_quarantine(void) {
+    EnumaFrpcSlotPool pool;
+    memset(&pool, 0, sizeof(pool));
+    int s0 = enuma_frpc_slot_acquire(&pool, 100u, 0x101ULL);
+    assert(s0 == 0);
+    enuma_frpc_slot_quarantine(&pool, s0, 100u);
+    /* Next acquire MUST skip quarantined slot 0 and pick slot 1. */
+    int s1 = enuma_frpc_slot_acquire(&pool, 200u, 0x202ULL);
+    assert(s1 == 1);
+    /* Late reply for ctx 0x101 reclaims slot 0 immediately. */
+    assert(enuma_frpc_slot_reclaim_ctx(&pool, 0x101ULL) == 1);
+    assert(pool.state[0] == 0u);
+    /* Fill all 4 slots and quarantine them; 5th acquire fails closed (-16) before cooldown. */
+    enuma_frpc_slot_release(&pool, s1);
+    for (int i = 0; i < (int)ENUMA_FRPC_DMA_SLOTS; ++i) {
+        int s = enuma_frpc_slot_acquire(&pool, 1000u, 0x300ULL + (uint64_t)i);
+        assert(s == i);
+        enuma_frpc_slot_quarantine(&pool, s, 1000u);
+    }
+    assert(enuma_frpc_slot_acquire(&pool, 1000u + ENUMA_FRPC_QUARANTINE_MS - 1u, 0x999ULL) == -16);
+    /* After cooldown expires, slot 0 is reclaimed cleanly. */
+    assert(enuma_frpc_slot_acquire(&pool, 1000u + ENUMA_FRPC_QUARANTINE_MS, 0x999ULL) == 0);
+}
+
 int main(int argc, char **argv) {
     const char *pack_path = (argc > 1) ? argv[1] : "../../.cache/firmware/slpi/sensors.pack";
     test_board_constants();
@@ -818,6 +842,7 @@ int main(int argc, char **argv) {
     test_qrtr_qmi_and_see_protobuf();
     test_orient_filter();
     test_proximity_event();
+    test_fastrpc_slot_quarantine();
     printf("EnumaSensorsTest: PASS\n");
     return 0;
 }

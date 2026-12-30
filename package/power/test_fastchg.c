@@ -16,6 +16,7 @@ struct mock_i2c_bus {
     uint32_t wdt_pet_slave;
     uint8_t disable_order[8];
     size_t disable_order_len;
+    uint8_t fail_addr;
 };
 
 static uint8_t *mock_select_chip(struct mock_i2c_bus *bus, uint8_t addr7)
@@ -32,6 +33,9 @@ static uint8_t *mock_select_chip(struct mock_i2c_bus *bus, uint8_t addr7)
 static int mock_i2c_read(void *ctx, uint8_t addr7, uint8_t reg, uint8_t *val)
 {
     struct mock_i2c_bus *bus = (struct mock_i2c_bus *)ctx;
+    if (bus->fail_addr != 0u && addr7 == bus->fail_addr) {
+        return -1;
+    }
     uint8_t *regs = mock_select_chip(bus, addr7);
     if (regs == NULL) {
         return -1;
@@ -43,6 +47,9 @@ static int mock_i2c_read(void *ctx, uint8_t addr7, uint8_t reg, uint8_t *val)
 static int mock_i2c_write(void *ctx, uint8_t addr7, uint8_t reg, uint8_t val)
 {
     struct mock_i2c_bus *bus = (struct mock_i2c_bus *)ctx;
+    if (bus->fail_addr != 0u && addr7 == bus->fail_addr) {
+        return -1;
+    }
     uint8_t *regs = mock_select_chip(bus, addr7);
     if (regs == NULL) {
         return -1;
@@ -1439,6 +1446,42 @@ static void test_dual_pump_imbalance_and_light_load(void)
     printf("PASS: test_dual_pump_imbalance_and_light_load\n");
 }
 
+static void test_pps_disable_pumps_checked_retry(void)
+{
+    struct mock_i2c_bus bus;
+    memset(&bus, 0, sizeof(bus));
+    struct bq25970_bus_ops ops = {
+        .ctx = &bus,
+        .i2c_read_reg = mock_i2c_read,
+        .i2c_write_reg = mock_i2c_write,
+        .delay_ms = NULL,
+    };
+    struct bq25970_dev master, slave;
+    assert(bq25970_init(&master, &ops, BQ25970_ADDR_MASTER, 1) == BQ25970_OK);
+    assert(bq25970_init(&slave, &ops, BQ25970_ADDR_SLAVE, 0) == BQ25970_OK);
+    master.enabled = 1u;
+    slave.enabled = 1u;
+
+    /* 1. Transient I2C failure on slave: checked helper returns error and does not silently clear slave.enabled */
+    bus.fail_addr = BQ25970_ADDR_SLAVE;
+    assert(enuma_pps_disable_pumps_checked(&slave, 1, &master, 1, 2u) != BQ25970_OK);
+    assert(master.enabled == 0u);
+
+    /* 2. Recovery once I2C clears: both pumps disable cleanly */
+    bus.fail_addr = 0u;
+    bus.disable_order_len = 0u;
+    master.enabled = 1u;
+    slave.enabled = 1u;
+    bus.regs_master[BQ25970_REG_CHG_CTRL2] = BQ25970_CHG_CTRL2_CHG_EN;
+    bus.regs_slave[BQ25970_REG_CHG_CTRL2] = BQ25970_CHG_CTRL2_CHG_EN;
+    assert(enuma_pps_disable_pumps_checked(&slave, 1, &master, 1, 2u) == BQ25970_OK);
+    assert(slave.enabled == 0u && master.enabled == 0u);
+    assert(bus.disable_order_len == 2u);
+    assert(bus.disable_order[0] == BQ25970_ADDR_SLAVE);
+    assert(bus.disable_order[1] == BQ25970_ADDR_MASTER);
+    printf("PASS: test_pps_disable_pumps_checked_retry\n");
+}
+
 int main(void)
 {
     test_bq25970_init_adc_and_faults();
@@ -1469,6 +1512,7 @@ int main(void)
     test_pe_service_rx_soft_reset();
     test_pps_entry_timeout_and_low_vbat();
     test_dual_pump_imbalance_and_light_load();
-    printf("ALL 28 FASTCHG TIER3 UNIT TESTS PASSED\n");
+    test_pps_disable_pumps_checked_retry();
+    printf("ALL 29 FASTCHG TIER3 UNIT TESTS PASSED\n");
     return 0;
 }

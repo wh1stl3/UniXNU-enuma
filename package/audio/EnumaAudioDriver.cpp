@@ -233,6 +233,8 @@ struct enuma_audio_hw_ctx {
     bool glink_ready;
     bool adsp_pil_ready;
     struct sm8250_lpass_audio *lpass;
+    IOLock *audio_lock;
+    volatile thread_t audio_lock_owner;
 };
 
 static int cs35l41_i2c_write_cb(void *ctx, uint8_t bus_id, uint8_t addr7,
@@ -1003,7 +1005,20 @@ static int lpass_send_apr_cb(void *ctx, const uint8_t *pkt, size_t len)
                 break;
             }
             if (!got_any) {
+                const bool unlock_for_sleep = hw->audio_lock &&
+                    (__atomic_load_n(&hw->audio_lock_owner, __ATOMIC_ACQUIRE) == current_thread());
+                if (unlock_for_sleep) {
+                    __atomic_store_n(&hw->audio_lock_owner, nullptr, __ATOMIC_RELEASE);
+                    IOLockUnlock(hw->audio_lock);
+                }
                 IOSleep(2u);
+                if (unlock_for_sleep) {
+                    IOLockLock(hw->audio_lock);
+                    __atomic_store_n(&hw->audio_lock_owner, current_thread(), __ATOMIC_RELEASE);
+                }
+                if (!hw->glink_ready) {
+                    return LPASS_ERR_STATE;
+                }
             }
         }
     }
@@ -1544,6 +1559,8 @@ bool EnumaAudioDriver::start(IOService *provider)
     }
 
     m_hw.lpass = &m_lpass;
+    m_hw.audio_lock = m_lock;
+    m_hw.audio_lock_owner = nullptr;
     m_csBusOps.ctx = &m_hw;
     m_csBusOps.i2c_write = cs35l41_i2c_write_cb;
     m_csBusOps.i2c_read = cs35l41_i2c_read_cb;
@@ -1817,12 +1834,14 @@ int EnumaAudioDriver::tryBringupLpass()
         return LPASS_ERR_PARAM;
     }
     IOLockLock(m_lock);
+    __atomic_store_n(&m_hw.audio_lock_owner, current_thread(), __ATOMIC_RELEASE);
     if (m_lpass.state >= LPASS_STATE_ASM_RUNNING) {
         if (m_ioActiveCount > 0u && !m_ampsPowered) {
             (void)cs35l41_array_set_power(m_amps, 1);
             (void)cs35l41_array_set_mute(m_amps, m_muted ? 1 : 0);
             m_ampsPowered = true;
         }
+        __atomic_store_n(&m_hw.audio_lock_owner, nullptr, __ATOMIC_RELEASE);
         IOLockUnlock(m_lock);
         return LPASS_OK;
     }
@@ -1866,6 +1885,7 @@ int EnumaAudioDriver::tryBringupLpass()
     enuma_audio_diag[6] = static_cast<uint32_t>(static_cast<int32_t>(m_volumeDbQ8));
     enuma_audio_diag[7] = m_lpass.apr_tx_count;
     publishAudioProperties();
+    __atomic_store_n(&m_hw.audio_lock_owner, nullptr, __ATOMIC_RELEASE);
     IOLockUnlock(m_lock);
     return lpassRc;
 }

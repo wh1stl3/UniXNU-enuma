@@ -865,15 +865,16 @@ void AppleSmartBattery::requestImmediateBuckRestore()
 
 void AppleSmartBattery::shutdownPpsOnThread(bool send_5v_fixed, bool disable_pdphy, uint32_t fault_reason)
 {
-    // 1. Immediately disable slave BEFORE master.
+    // 1. Immediately disable slave BEFORE master with bounded retry and error checking.
+    const int pump_off_rc = enuma_pps_disable_pumps_checked(
+        &m_pumpSlave, m_pumpSlaveReady ? 1 : 0,
+        &m_pumpMaster, m_pumpMasterReady ? 1 : 0, 2u);
+    const bool pumps_off_ok = (pump_off_rc == 0);
     if (m_ppsPmReady) {
         enuma_pps_pm_reset(&m_ppsPm);
-        m_ppsPm.fault_reason = fault_reason;
-    } else {
-        if (m_pumpSlaveReady)
-            (void)bq25970_set_enable(&m_pumpSlave, 0);
-        if (m_pumpMasterReady)
-            (void)bq25970_set_enable(&m_pumpMaster, 0);
+        m_ppsPm.fault_reason = pumps_off_ok
+            ? fault_reason
+            : (fault_reason | PPS_FAULT_IO);
     }
 
     // 2. Cleanly return adapter to 5V/3A Fixed PDO1 if requested and not on PC USB.
@@ -891,11 +892,16 @@ void AppleSmartBattery::shutdownPpsOnThread(bool send_5v_fixed, bool disable_pdp
     if (m_fastchgLock) {
         IOLockLock(m_fastchgLock);
         was_active = m_fastchgSnap.pps_active || m_fastchgSnap.pps_pumps_switching;
-        m_fastchgSnap.pps_active = false;
-        m_fastchgSnap.pps_pumps_switching = false;
-        m_fastchgSnap.report_vbus_mv = 0u;
-        m_fastchgSnap.report_ibus_ma = 0u;
-        m_fastchgSnap.fault_reason = fault_reason;
+        if (pumps_off_ok) {
+            m_fastchgSnap.pps_active = false;
+            m_fastchgSnap.pps_pumps_switching = false;
+            m_fastchgSnap.report_vbus_mv = 0u;
+            m_fastchgSnap.report_ibus_ma = 0u;
+            m_fastchgSnap.fault_reason = fault_reason;
+        } else {
+            // Keep active/switching latched so supervisor retries charge-pump shutdown on next tick.
+            m_fastchgSnap.fault_reason = fault_reason | PPS_FAULT_IO;
+        }
         if (was_active)
             m_fastchgSnap.buck_restore_requested = true;
         IOLockUnlock(m_fastchgLock);

@@ -751,9 +751,9 @@ static void cam_capture_rear_ov50c40_one_frame(volatile uint32_t *camcc,
         return;
     }
 
-    // Zero initial probe buffer slice so non-zero bytes prove real DMA write.
+    // Zero full probe buffer so non-zero bytes prove real DMA write.
     volatile uint32_t *p = frame;
-    for (uint32_t i = 0u; i < (frame_bytes / 4u); i += 16u) {
+    for (uint32_t i = 0u; i < (frame_bytes / 4u); ++i) {
         p[i] = 0u;
     }
     cam_dsb();
@@ -762,11 +762,7 @@ static void cam_capture_rear_ov50c40_one_frame(volatile uint32_t *camcc,
     enuma_cam_rear_cap_diag[8] = ife[IFE_LITE_HW_VERSION / 4u];
 
     CamSmmuState smmu = {};
-    int smmu_rc = -1;
-    {
-        AppsSmmuLock smmuGuard;
-        smmu_rc = cam_smmu_route_ife(smmu);
-    }
+    int smmu_rc = cam_smmu_route_ife(smmu);
     if (smmu_rc < 0) {
         enuma_cam_rear_cap_diag[0] = static_cast<uint32_t>(-10 + smmu_rc);
     } else {
@@ -816,11 +812,19 @@ static void cam_capture_rear_ov50c40_one_frame(volatile uint32_t *camcc,
                 enuma_cam_rear_cap_diag[0] = static_cast<uint32_t>(-7);
             } else {
                 uint32_t bus_irq = 0u, rx_irq = 0u, pkts = 0u, ecc = 0u, crc = 0u, hdr = 0u;
+                uint32_t rdi0_irq = 0u;
                 bool frame_done = false;
                 for (unsigned t = 0u; t < 120u; ++t) {
                     IOSleep(5u);
                     rx_irq |= csid[CSID_CSI2_RX_IRQ_STATUS / 4u];
-                    bus_irq |= ife[IFE_LITE_BUS_WR_IRQ_STATUS0 / 4u];
+                    rdi0_irq |= csid[CSID_RDI0_IRQ_STATUS / 4u];
+                    uint32_t birq = ife[IFE_LITE_BUS_WR_IRQ_STATUS0 / 4u];
+                    bus_irq |= birq;
+                    if (birq != 0u) {
+                        ife[IFE_LITE_BUS_WR_IRQ_CLEAR0 / 4u] = birq;
+                        ife[IFE_LITE_BUS_WR_IRQ_CMD / 4u] = 1u;
+                        cam_dsb();
+                    }
                     pkts = csid[CSID_CSI2_RX_TOTAL_PKTS / 4u];
                     ecc = csid[CSID_CSI2_RX_ECC_STATS / 4u];
                     crc = csid[CSID_CSI2_RX_CRC_ERRS / 4u];
@@ -829,6 +833,15 @@ static void cam_capture_rear_ov50c40_one_frame(volatile uint32_t *camcc,
                         frame_done = true;
                         break;
                     }
+                }
+                if (pkts == 0u && rx_irq == 0u) {
+                    uint16_t s0100 = 0u;
+                    (void)sm8250_cci_read_reg(cci0, 0u, OV50C40_I2C_ADDR7,
+                                              SM8250_CCI_ADDR_16BIT, OV50C40_REG_STREAM_CTRL,
+                                              SM8250_CCI_DATA_8BIT, &s0100);
+                    uint32_t phy1_st = phy1[CSIPHY_COMMON_STATUS0 / 4u];
+                    hdr = (phy1_st & 0xFFFFu) | ((static_cast<uint32_t>(s0100) & 0xFFu) << 16) |
+                          ((rdi0_irq & 0xFFu) << 24);
                 }
                 enuma_cam_rear_cap_diag[4] = rx_irq;
                 enuma_cam_rear_cap_diag[5] = pkts;
@@ -862,11 +875,7 @@ static void cam_capture_rear_ov50c40_one_frame(volatile uint32_t *camcc,
                 enuma_cam_rear_cap_diag[0] = frame_done ? 7u : (pkts > 0u ? 6u : 5u);
             }
         }
-        uint32_t fsr = 0u;
-        {
-            AppsSmmuLock smmuGuard;
-            fsr = cam_smmu_unroute_ife(smmu);
-        }
+        uint32_t fsr = cam_smmu_unroute_ife(smmu);
         enuma_cam_rear_cap_diag[11] = (enuma_cam_rear_cap_diag[11] & 0x00FFFFFFu) | ((fsr & 0xFFu) << 24);
     }
 

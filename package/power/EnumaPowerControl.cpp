@@ -165,6 +165,7 @@ PowerCtx g_pwr;
 const uint32_t g_wake_spis[1] = { kPowerWakeIntid };
 int (*g_prev_halt_restart)(unsigned int type) = nullptr;
 static IOLock *g_spmi_bus_lock = nullptr;
+static IOLock *g_spmi_irq_reg_lock = nullptr;
 
 // Shared SPMI v5 PIC dispatcher (INTID 513, level-high).
 // Handlers run in primary IRQ context: MUST NOT take IOLock or do SPMI bus I/O.
@@ -228,15 +229,37 @@ static void spmi_pic_isr(void *) {
 
 extern "C" int enuma_spmi_irq_register(uint32_t apid, void (*cb)(uint32_t st)) {
     if (apid >= kSpmiApidMax || !is_ee0_owned(apid)) return -1;
+    IOLock *lk = __atomic_load_n(&g_spmi_irq_reg_lock, __ATOMIC_ACQUIRE);
+    if (!lk) {
+        IOLock *fresh = IOLockAlloc();
+        if (!fresh) return -12;
+        IOLock *expected = nullptr;
+        if (__atomic_compare_exchange_n(&g_spmi_irq_reg_lock, &expected, fresh, false,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            lk = fresh;
+        } else {
+            IOLockFree(fresh);
+            lk = expected;
+        }
+    }
+    IOLockLock(lk);
     SpmiIrqSlot *slot = &g_spmi_irq_slots[apid];
+    if (__atomic_load_n(&slot->active, __ATOMIC_ACQUIRE) && slot->cb != cb) {
+        IOLockUnlock(lk);
+        return -16; /* EBUSY: prevent concurrent overwrite of active APID slot */
+    }
     if (!slot->chnl.base) {
         const uint64_t chnl_phys = kSpmiChnlsBase + static_cast<uint64_t>(apid) * kSpmiChnlStride;
-        if (!slot->chnl.init(chnl_phys, 0x1000u)) return -12;
+        if (!slot->chnl.init(chnl_phys, 0x1000u)) {
+            IOLockUnlock(lk);
+            return -12;
+        }
     }
     slot->chnl.wr32(kSpmiPicIrqClr, 0xFFu);
     slot->chnl.wr32(kSpmiPicAccEn, 1u);
     slot->cb = cb;
     __atomic_store_n(&slot->active, 1u, __ATOMIC_RELEASE);
+    IOLockUnlock(lk);
     return 0;
 }
 

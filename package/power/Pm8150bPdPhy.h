@@ -294,6 +294,34 @@ int enuma_pps_pm_init(struct enuma_pps_pm *pm,
                       struct bq25970_dev *slave);
 void enuma_pps_pm_reset(struct enuma_pps_pm *pm);
 
+/* Disable slave before master with bounded retries. Returns 0 iff every active pump disabled cleanly. */
+static inline int enuma_pps_disable_pumps_checked(struct bq25970_dev *slave,
+                                                  int slave_ready,
+                                                  struct bq25970_dev *master,
+                                                  int master_ready,
+                                                  unsigned max_retries)
+{
+    int rc = 0;
+    unsigned tries = (max_retries > 0u) ? max_retries : 1u;
+    if (slave_ready && slave != NULL) {
+        int s_rc = -1;
+        for (unsigned i = 0u; i < tries; ++i) {
+            s_rc = bq25970_set_enable(slave, 0);
+            if (s_rc == BQ25970_OK) break;
+        }
+        if (s_rc != BQ25970_OK) rc = s_rc;
+    }
+    if (master_ready && master != NULL) {
+        int m_rc = -1;
+        for (unsigned i = 0u; i < tries; ++i) {
+            m_rc = bq25970_set_enable(master, 0);
+            if (m_rc == BQ25970_OK) break;
+        }
+        if (m_rc != BQ25970_OK && rc == 0) rc = m_rc;
+    }
+    return rc;
+}
+
 // Tier 3 (33W-65W USB-PD PPS + Dual BQ25970) board-level safety gate inputs.
 struct enuma_pps_gate_input {
     uint8_t  ext_connected;

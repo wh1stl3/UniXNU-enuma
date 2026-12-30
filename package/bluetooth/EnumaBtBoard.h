@@ -500,6 +500,31 @@ static inline uint32_t enuma_bt_idle_sleep_ms(
     return active ? 1u : 10u;
 }
 
+#define ENUMA_BT_TX_MAX_RETRIES 5u
+
+/* Handle UART TX result without silently dropping HCI frames on transient FIFO failure.
+ * Returns: 1 = frame consumed (sent), 0 = retain frame and retry next pass, -1 = max retries exceeded (drop+recover). */
+static inline int enuma_bt_tx_handle_result(bool send_ok,
+                                            uint32_t *retry_streak,
+                                            uint32_t *tx_err_count,
+                                            uint32_t *tx_drop_count)
+{
+    if (send_ok) {
+        if (retry_streak) *retry_streak = 0u;
+        return 1;
+    }
+    if (tx_err_count) ++(*tx_err_count);
+    if (retry_streak) {
+        ++(*retry_streak);
+        if (*retry_streak >= ENUMA_BT_TX_MAX_RETRIES) {
+            *retry_streak = 0u;
+            if (tx_drop_count) ++(*tx_drop_count);
+            return -1;
+        }
+    }
+    return 0;
+}
+
 #ifdef __cplusplus
 }
 #endif

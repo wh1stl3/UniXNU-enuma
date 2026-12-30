@@ -30,6 +30,12 @@ struct enuma_btn_state {
     uint8_t  wake_swallow_wait_rel;
 };
 
+static inline int enuma_buttons_should_use_irq_mode(int pon_irq_ok, int volup_irq_ok,
+                                                    int spmi_irq_masked)
+{
+    return (pon_irq_ok && volup_irq_ok && !spmi_irq_masked) ? 1 : 0;
+}
+
 static inline void enuma_btn_init(struct enuma_btn_state *st, uint32_t init_wake_cnt)
 {
     st->reported_mask = 0u;

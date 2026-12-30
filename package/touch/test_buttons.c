@@ -125,6 +125,16 @@ static void test_volup_0xff_not_pressed(void) {
     assert(raw == 0u && st.press_ticks[2] == 0u);
 }
 
+static void test_irq_mode_policy_and_mask_fallback(void) {
+    /* Only enable 5s IRQ sleep when BOTH PON and VOLUP register AND SPMI IRQ is not masked. */
+    assert(enuma_buttons_should_use_irq_mode(0, 0, 0) == 0);
+    assert(enuma_buttons_should_use_irq_mode(1, 0, 0) == 0);
+    assert(enuma_buttons_should_use_irq_mode(0, 1, 0) == 0);
+    assert(enuma_buttons_should_use_irq_mode(1, 1, 0) == 1);
+    /* Mask-out (0x80000000 after 64 spurious IRQs) forces polling fallback. */
+    assert(enuma_buttons_should_use_irq_mode(1, 1, 1) == 0);
+}
+
 int main(void) {
     test_single_tick_glitch_rejected();
     test_symmetric_debounce_no_min_hold();
@@ -133,6 +143,7 @@ int main(void) {
     test_volume_keys_independent();
     test_wake_swallow_power_press();
     test_volup_0xff_not_pressed();
-    printf("ALL BUTTONS CORE UNIT TESTS PASSED (7/7)\n");
+    test_irq_mode_policy_and_mask_fallback();
+    printf("ALL BUTTONS CORE UNIT TESTS PASSED (8/8)\n");
     return 0;
 }
