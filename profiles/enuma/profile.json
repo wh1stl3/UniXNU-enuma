@@ -147,22 +147,22 @@
         },
         {
           "path": "/opt/unixnu-sources/AvailabilityVersions-6928d18a",
-          "sha256": "b691ed93a3ed7545446a57a34b49cc0cd02fcd6eb7951de8367f2efccce960a6",
+          "sha256": "13bf336d971afdb3a6319976e92b52e8c900a3a3f454f7c59eba101761e9b8fb",
           "kind": "external"
         },
         {
           "path": "/opt/unixnu-sources/libplatform-0f31118b",
-          "sha256": "b06d881a676820b38552df01b030c356b17ad8a07bf53f6aa0a8dfe856be5c94",
+          "sha256": "5902fd0f41eda6c5a4957bc358813ef6e7e575672655135c2aab086531e47e04",
           "kind": "external"
         },
         {
           "path": "/opt/unixnu-sources/libdispatch-d8f167ce",
-          "sha256": "78cbec4b98f4264584e4c54dba3fcd069a1e08a578155560ac402a72162e01a9",
+          "sha256": "d62c2922aeb31e489889e3f93548bfcf194942d57a17faff2dcebb18b0a97ca7",
           "kind": "external"
         },
         {
           "path": "/mnt/d/Code/PortingiOS/UniXNU/scripts",
-          "sha256": "1eff3c50dd54e8680042eddee15a50227bdf9511b1e46e312d056ac442ff2dbf",
+          "sha256": "9533e0c97960fe0268ea83fdeb7f1d494c888bfb7d1ca0854f0d363d3c70c337",
           "kind": "source"
         },
         {
@@ -172,17 +172,17 @@
         },
         {
           "path": "/mnt/d/Code/PortingiOS/UniXNU/patches/xnu",
-          "sha256": "bf8f82a06081bf57016b4ac88810b91fce0ffc14b9f5d16cc30aac09e949aab0",
+          "sha256": "6601110a58dc8c128b937d3dfe49a463d2039a6ce0fed9ac68598f4c6a3dc551",
           "kind": "patched-source"
         },
         {
           "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/XnuPrelink/patches",
-          "sha256": "ea7c04253d48a633e147e3f6ff30487af9457a900af70b4240d2de28fb812f9b",
+          "sha256": "08d21f5c63a05b7d5f857aa5bbb2ce753d51f60d4cb2110080e6e419b687cd03",
           "kind": "patched-source"
         },
         {
           "path": "/mnt/d/Code/PortingiOS/enuma/UniXNU-sm8250-common/patches/xnu",
-          "sha256": "51f31c2e3c2ef234e6d9a2c8ee7b819b7f73a5a0c13d86e151e9e38e4092ff53",
+          "sha256": "ce10cc752873b63bd98dcf67079f03968ad99d8fbf3fb6a51ba5d4f2f05b21d5",
           "kind": "patched-source"
         },
         {
@@ -410,22 +410,22 @@
         },
         {
           "path": "/opt/unixnu-sources/AvailabilityVersions-6928d18a",
-          "sha256": "b691ed93a3ed7545446a57a34b49cc0cd02fcd6eb7951de8367f2efccce960a6",
+          "sha256": "13bf336d971afdb3a6319976e92b52e8c900a3a3f454f7c59eba101761e9b8fb",
           "kind": "external"
         },
         {
           "path": "/opt/unixnu-sources/libplatform-0f31118b",
-          "sha256": "b06d881a676820b38552df01b030c356b17ad8a07bf53f6aa0a8dfe856be5c94",
+          "sha256": "5902fd0f41eda6c5a4957bc358813ef6e7e575672655135c2aab086531e47e04",
           "kind": "external"
         },
         {
           "path": "/opt/unixnu-sources/libdispatch-d8f167ce",
-          "sha256": "78cbec4b98f4264584e4c54dba3fcd069a1e08a578155560ac402a72162e01a9",
+          "sha256": "d62c2922aeb31e489889e3f93548bfcf194942d57a17faff2dcebb18b0a97ca7",
           "kind": "external"
         },
         {
           "path": "/mnt/d/Code/PortingiOS/UniXNU/scripts",
-          "sha256": "1eff3c50dd54e8680042eddee15a50227bdf9511b1e46e312d056ac442ff2dbf",
+          "sha256": "9533e0c97960fe0268ea83fdeb7f1d494c888bfb7d1ca0854f0d363d3c70c337",
           "kind": "source"
         },
         {
@@ -435,17 +435,17 @@
         },
         {
           "path": "/mnt/d/Code/PortingiOS/UniXNU/patches/xnu",
-          "sha256": "bf8f82a06081bf57016b4ac88810b91fce0ffc14b9f5d16cc30aac09e949aab0",
+          "sha256": "6601110a58dc8c128b937d3dfe49a463d2039a6ce0fed9ac68598f4c6a3dc551",
           "kind": "patched-source"
         },
         {
           "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/XnuPrelink/patches",
-          "sha256": "ea7c04253d48a633e147e3f6ff30487af9457a900af70b4240d2de28fb812f9b",
+          "sha256": "08d21f5c63a05b7d5f857aa5bbb2ce753d51f60d4cb2110080e6e419b687cd03",
           "kind": "patched-source"
         },
         {
           "path": "/mnt/d/Code/PortingiOS/enuma/UniXNU-sm8250-common/patches/xnu",
-          "sha256": "51f31c2e3c2ef234e6d9a2c8ee7b819b7f73a5a0c13d86e151e9e38e4092ff53",
+          "sha256": "ce10cc752873b63bd98dcf67079f03968ad99d8fbf3fb6a51ba5d4f2f05b21d5",
           "kind": "patched-source"
         },
         {
@@ -712,7 +712,7 @@
         },
         {
           "path": "candidates/shengufs-r64-source-20261129/Source",
-          "sha256": "38feb934ca4a9278ef69ca209e0a937881995b4bd95b7678de204160a9d1c3b8",
+          "sha256": "c7decb759ca4b5d1e64de3e6aef334627c1f45bdeb7e57b00f3260baa2819360",
           "kind": "source"
         },
         {
@@ -3204,7 +3204,7 @@
         },
         {
           "path": "inputs/enuma-core-ext/.cache/sources",
-          "sha256": "4dc8c9e1ed9c71ea98befc5791152ce8540496c20e98ab8cb9d6c5940a952973",
+          "sha256": "58837eda62d289143c75f979fcca5a48d4992cdbbc85310fcfe3c292b9229f34",
           "kind": "external"
         },
         {
@@ -3212,22 +3212,22 @@
         },
         {
           "path": "/opt/unixnu-sources/AvailabilityVersions-6928d18a",
-          "sha256": "b691ed93a3ed7545446a57a34b49cc0cd02fcd6eb7951de8367f2efccce960a6",
+          "sha256": "13bf336d971afdb3a6319976e92b52e8c900a3a3f454f7c59eba101761e9b8fb",
           "kind": "external"
         },
         {
           "path": "/opt/unixnu-sources/libplatform-0f31118b",
-          "sha256": "b06d881a676820b38552df01b030c356b17ad8a07bf53f6aa0a8dfe856be5c94",
+          "sha256": "5902fd0f41eda6c5a4957bc358813ef6e7e575672655135c2aab086531e47e04",
           "kind": "external"
         },
         {
           "path": "/opt/unixnu-sources/libdispatch-d8f167ce",
-          "sha256": "78cbec4b98f4264584e4c54dba3fcd069a1e08a578155560ac402a72162e01a9",
+          "sha256": "d62c2922aeb31e489889e3f93548bfcf194942d57a17faff2dcebb18b0a97ca7",
           "kind": "external"
         },
         {
           "path": "/mnt/d/Code/PortingiOS/UniXNU/scripts",
-          "sha256": "1eff3c50dd54e8680042eddee15a50227bdf9511b1e46e312d056ac442ff2dbf",
+          "sha256": "9533e0c97960fe0268ea83fdeb7f1d494c888bfb7d1ca0854f0d363d3c70c337",
           "kind": "source"
         },
         {
@@ -3237,22 +3237,22 @@
         },
         {
           "path": "/mnt/d/Code/PortingiOS/UniXNU/patches/xnu",
-          "sha256": "bf8f82a06081bf57016b4ac88810b91fce0ffc14b9f5d16cc30aac09e949aab0",
+          "sha256": "6601110a58dc8c128b937d3dfe49a463d2039a6ce0fed9ac68598f4c6a3dc551",
           "kind": "patched-source"
         },
         {
           "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/XnuPrelink/patches",
-          "sha256": "ea7c04253d48a633e147e3f6ff30487af9457a900af70b4240d2de28fb812f9b",
+          "sha256": "08d21f5c63a05b7d5f857aa5bbb2ce753d51f60d4cb2110080e6e419b687cd03",
           "kind": "patched-source"
         },
         {
           "path": "/mnt/d/Code/PortingiOS/enuma/UniXNU-sm8250-common/patches/xnu",
-          "sha256": "51f31c2e3c2ef234e6d9a2c8ee7b819b7f73a5a0c13d86e151e9e38e4092ff53",
+          "sha256": "ce10cc752873b63bd98dcf67079f03968ad99d8fbf3fb6a51ba5d4f2f05b21d5",
           "kind": "patched-source"
         },
         {
           "path": "patches/xnu",
-          "sha256": "b1ca61d22a9747fbfb406d1f957bf1cdb0099e5c6237e6aba16eb7e510894e04",
+          "sha256": "9d2b543fd5c805b6259e9e65fe92e24a7c891a21b11c3f2799dbe8dc9d466941",
           "kind": "patched-source"
         },
         {
@@ -3413,7 +3413,7 @@
         },
         {
           "path": "/mnt/d/Code/PortingiOS/UniXNU/patches/xnu",
-          "sha256": "bf8f82a06081bf57016b4ac88810b91fce0ffc14b9f5d16cc30aac09e949aab0",
+          "sha256": "6601110a58dc8c128b937d3dfe49a463d2039a6ce0fed9ac68598f4c6a3dc551",
           "kind": "patched-source"
         },
         {
@@ -3583,7 +3583,7 @@
         },
         {
           "path": "inputs/enuma-core-ext/.cache/sources",
-          "sha256": "4dc8c9e1ed9c71ea98befc5791152ce8540496c20e98ab8cb9d6c5940a952973",
+          "sha256": "58837eda62d289143c75f979fcca5a48d4992cdbbc85310fcfe3c292b9229f34",
           "kind": "external"
         },
         {
@@ -3591,22 +3591,22 @@
         },
         {
           "path": "/opt/unixnu-sources/AvailabilityVersions-6928d18a",
-          "sha256": "b691ed93a3ed7545446a57a34b49cc0cd02fcd6eb7951de8367f2efccce960a6",
+          "sha256": "13bf336d971afdb3a6319976e92b52e8c900a3a3f454f7c59eba101761e9b8fb",
           "kind": "external"
         },
         {
           "path": "/opt/unixnu-sources/libplatform-0f31118b",
-          "sha256": "b06d881a676820b38552df01b030c356b17ad8a07bf53f6aa0a8dfe856be5c94",
+          "sha256": "5902fd0f41eda6c5a4957bc358813ef6e7e575672655135c2aab086531e47e04",
           "kind": "external"
         },
         {
           "path": "/opt/unixnu-sources/libdispatch-d8f167ce",
-          "sha256": "78cbec4b98f4264584e4c54dba3fcd069a1e08a578155560ac402a72162e01a9",
+          "sha256": "d62c2922aeb31e489889e3f93548bfcf194942d57a17faff2dcebb18b0a97ca7",
           "kind": "external"
         },
         {
           "path": "/mnt/d/Code/PortingiOS/UniXNU/scripts",
-          "sha256": "1eff3c50dd54e8680042eddee15a50227bdf9511b1e46e312d056ac442ff2dbf",
+          "sha256": "9533e0c97960fe0268ea83fdeb7f1d494c888bfb7d1ca0854f0d363d3c70c337",
           "kind": "source"
         },
         {
@@ -3616,17 +3616,17 @@
         },
         {
           "path": "/mnt/d/Code/PortingiOS/UniXNU/patches/xnu",
-          "sha256": "bf8f82a06081bf57016b4ac88810b91fce0ffc14b9f5d16cc30aac09e949aab0",
+          "sha256": "6601110a58dc8c128b937d3dfe49a463d2039a6ce0fed9ac68598f4c6a3dc551",
           "kind": "patched-source"
         },
         {
           "path": "/mnt/d/Code/PortingiOS/UniXNU/kits/XnuPrelink/patches",
-          "sha256": "ea7c04253d48a633e147e3f6ff30487af9457a900af70b4240d2de28fb812f9b",
+          "sha256": "08d21f5c63a05b7d5f857aa5bbb2ce753d51f60d4cb2110080e6e419b687cd03",
           "kind": "patched-source"
         },
         {
           "path": "/mnt/d/Code/PortingiOS/enuma/UniXNU-sm8250-common/patches/xnu",
-          "sha256": "51f31c2e3c2ef234e6d9a2c8ee7b819b7f73a5a0c13d86e151e9e38e4092ff53",
+          "sha256": "ce10cc752873b63bd98dcf67079f03968ad99d8fbf3fb6a51ba5d4f2f05b21d5",
           "kind": "patched-source"
         },
         {
@@ -3725,12 +3725,12 @@
         },
         {
           "path": "/mnt/d/Code/PortingiOS/enuma/external/enuma-full-ext/llvm-project",
-          "sha256": "03efaf8994adc7b62d6f7ef96c869ca47bc3ba3aa99acfee3004cad533c5bb59",
+          "sha256": "577d73ebab8878f063866d95b1a095790d4450b165d3143769af555955487f05",
           "kind": "external"
         },
         {
           "path": "/mnt/d/Code/PortingiOS/enuma/external/enuma-full-ext/Libc",
-          "sha256": "d0b82fa202f7270ac7304d21df3d8f6e5f71f0dd161b9910da2bfb1bcdbeef81",
+          "sha256": "bb3a90ab250735054de455cd0026f7ba204e4400db1bb02109d9809c231dc5fb",
           "kind": "external"
         }
       ],
@@ -3803,7 +3803,7 @@
         },
         {
           "path": "/opt/unixnu-sources/libdispatch-d8f167ce",
-          "sha256": "78cbec4b98f4264584e4c54dba3fcd069a1e08a578155560ac402a72162e01a9",
+          "sha256": "d62c2922aeb31e489889e3f93548bfcf194942d57a17faff2dcebb18b0a97ca7",
           "kind": "external"
         }
       ],
@@ -3959,7 +3959,7 @@
         },
         {
           "path": "/mnt/d/Code/PortingiOS/enuma/external/enuma-full-ext/feeds/libpthread-9e5201bd",
-          "sha256": "8aa9be441c23665ad17a25acdeb64639903bde7f04bf8aed750a3d38d1be25b9",
+          "sha256": "f223970a04e2548264f8deb3ff534c9b0ce10c8e90d661bdcba5ff6efd105e90",
           "kind": "external"
         }
       ],
@@ -4037,7 +4037,7 @@
         },
         {
           "path": "/mnt/d/Code/PortingiOS/enuma/external/enuma-full-ext/corecrypto",
-          "sha256": "c61a3e8bc756478d1c5790a555e6031f2d25b24f753825f1f8936b25d3a7f4f7",
+          "sha256": "85758b93af3a473734d304c1e04981c72225ea93a72da0fd51b5b6ef0a65fc9c",
           "kind": "external"
         }
       ],
