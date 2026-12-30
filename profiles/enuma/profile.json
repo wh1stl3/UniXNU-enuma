@@ -215,7 +215,7 @@
         },
         {
           "path": "patches/xnu/series",
-          "sha256": "cf54e806a3abb6537b5cf366695746c51fd11052a8d9a5e17bfd8255f4f8176f",
+          "sha256": "cb8cec8d889c16003658a578dd9fcad6f1b268df7b99ad6590f00c3b63476e6c",
           "kind": "source"
         },
         {
@@ -478,7 +478,7 @@
         },
         {
           "path": "patches/xnu/series",
-          "sha256": "cf54e806a3abb6537b5cf366695746c51fd11052a8d9a5e17bfd8255f4f8176f",
+          "sha256": "cb8cec8d889c16003658a578dd9fcad6f1b268df7b99ad6590f00c3b63476e6c",
           "kind": "source"
         },
         {
@@ -2719,7 +2719,7 @@
         },
         {
           "path": "patches/xnu/series",
-          "sha256": "cf54e806a3abb6537b5cf366695746c51fd11052a8d9a5e17bfd8255f4f8176f"
+          "sha256": "cb8cec8d889c16003658a578dd9fcad6f1b268df7b99ad6590f00c3b63476e6c"
         },
         {
           "path": "patches/xnu/enuma-pid1-observer.patch",
@@ -3252,12 +3252,12 @@
         },
         {
           "path": "patches/xnu",
-          "sha256": "c1735c7c36260c5345fdd6c1be63d2a47cd446a93022569966f6d1f962d5a792",
+          "sha256": "b1ca61d22a9747fbfb406d1f957bf1cdb0099e5c6237e6aba16eb7e510894e04",
           "kind": "patched-source"
         },
         {
           "path": "patches/xnu/series",
-          "sha256": "cf54e806a3abb6537b5cf366695746c51fd11052a8d9a5e17bfd8255f4f8176f",
+          "sha256": "cb8cec8d889c16003658a578dd9fcad6f1b268df7b99ad6590f00c3b63476e6c",
           "kind": "source"
         },
         {
@@ -3659,7 +3659,7 @@
         },
         {
           "path": "patches/xnu/series",
-          "sha256": "cf54e806a3abb6537b5cf366695746c51fd11052a8d9a5e17bfd8255f4f8176f",
+          "sha256": "cb8cec8d889c16003658a578dd9fcad6f1b268df7b99ad6590f00c3b63476e6c",
           "kind": "source"
         },
         {

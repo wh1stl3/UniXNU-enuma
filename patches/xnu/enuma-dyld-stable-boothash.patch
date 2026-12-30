@@ -1,0 +1,41 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -6087,6 +6087,7 @@
+ #define DYLD_FSID_KEY "dyld_file="
+ #define CDHASH_KEY "executable_cdhash="
+ #define DYLD_FLAGS_KEY "dyld_flags="
++extern char osversion[];
+ #define SUBSYSTEM_ROOT_PATH_KEY "subsystem_root_path="
+ #define APP_BOOT_SESSION_KEY "executable_boothash="
+ #if __has_feature(ptrauth_calls)
+@@ -6297,8 +6298,27 @@
+ 		uint8_t sha_digest[SHA256_DIGEST_LENGTH];
+ 		SHA256_CTX sha_ctx;
+ 		SHA256_Init(&sha_ctx);
+-		SHA256_Update(&sha_ctx, &exe_boothash_salt, sizeof(exe_boothash_salt));
+-		SHA256_Update(&sha_ctx, bootsessionuuid_string, sizeof(bootsessionuuid_string));
++		/*
++		 * enuma (#66): keep executable_boothash stable across reboots (keyed by
++		 * osversion + cdhash) so dyld4 reuses PrebuiltLoaderSet (.dyld4) on 1st
++		 * launch after reboot. Set enuma-dyld-boothash=0 for stock behavior.
++		 */
++		static int enuma_stable_boothash = -1;
++		int use_stable = __atomic_load_n(&enuma_stable_boothash, __ATOMIC_RELAXED);
++		if (__improbable(use_stable < 0)) {
++			uint32_t arg = 1u;
++			(void)PE_parse_boot_argn("enuma-dyld-boothash", &arg, sizeof(arg));
++			use_stable = (arg != 0u) ? 1 : 0;
++			__atomic_store_n(&enuma_stable_boothash, use_stable, __ATOMIC_RELAXED);
++		}
++		if (use_stable) {
++			static const char enuma_boothash_tag[] = "enuma-dyld-boothash-v1";
++			SHA256_Update(&sha_ctx, enuma_boothash_tag, sizeof(enuma_boothash_tag));
++			SHA256_Update(&sha_ctx, osversion, strlen(osversion));
++		} else {
++			SHA256_Update(&sha_ctx, &exe_boothash_salt, sizeof(exe_boothash_salt));
++			SHA256_Update(&sha_ctx, bootsessionuuid_string, sizeof(bootsessionuuid_string));
++		}
+ 		SHA256_Update(&sha_ctx, cdhash, sizeof(cdhash));
+ 		SHA256_Final(sha_digest, &sha_ctx);
+ 		char app_boot_string[strlen(APP_BOOT_SESSION_KEY) + 2 * SHA1_RESULTLEN + 1];
