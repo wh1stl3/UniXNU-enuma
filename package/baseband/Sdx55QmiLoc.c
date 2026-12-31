@@ -643,6 +643,20 @@ int sdx55_probe_encode_dms_set_op_mode(uint8_t *out, size_t cap, size_t *out_len
     return finalize_qmi(out, off, SDX55_QMI_TYPE_REQ, txn, SDX55_DMS_MSG_SET_OP_MODE, out_len);
 }
 
+int sdx55_probe_encode_pdc_list(uint8_t *out, size_t cap, size_t *out_len,
+                                uint16_t txn, uint32_t config_type)
+{
+    if (!out || cap < 14u) return SDX55_LOC_ERR_PARAM;
+    uint8_t val[4];
+    val[0] = (uint8_t)(config_type & 0xFFu);
+    val[1] = (uint8_t)((config_type >> 8) & 0xFFu);
+    val[2] = (uint8_t)((config_type >> 16) & 0xFFu);
+    val[3] = (uint8_t)((config_type >> 24) & 0xFFu);
+    size_t off = append_tlv(out, 7u, cap, 0x10u, val, 4u);
+    if (off == 0u) return SDX55_LOC_ERR_TRUNC;
+    return finalize_qmi(out, off, SDX55_QMI_TYPE_REQ, txn, SDX55_PDC_MSG_LIST_CONFIGS, out_len);
+}
+
 int sdx55_probe_decode_dms_set_op_mode(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum)
 {
     if (!sum) return SDX55_LOC_ERR_PARAM;

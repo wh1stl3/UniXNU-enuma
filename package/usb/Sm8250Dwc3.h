@@ -335,6 +335,12 @@ size_t sm8250_dwc3_bulk_rx_read(struct sm8250_dwc3 *dev, uint8_t *out, size_t ma
 // guards (e.g. PC USB 500 mA ICL cap) release immediately when switching to a wall charger.
 void sm8250_dwc3_set_vbus_valid(struct sm8250_dwc3 *dev, uint32_t present);
 
+// Level 1 recovery (#34): soft-disconnect (RUN_STOP=0), reset EP0/bulk state, re-arm SETUP, reconnect.
+int sm8250_dwc3_soft_reconnect(struct sm8250_dwc3 *dev);
+
+// Level 2 recovery (#34): stop DMA/controller and run full controller re-initialization.
+int sm8250_dwc3_reinit_controller(struct sm8250_dwc3 *dev);
+
 #ifdef __cplusplus
 }
 #endif

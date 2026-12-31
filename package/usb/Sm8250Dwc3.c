@@ -941,3 +941,47 @@ void sm8250_dwc3_set_vbus_valid(struct sm8250_dwc3 *dev, uint32_t present)
         }
     }
 }
+
+int sm8250_dwc3_soft_reconnect(struct sm8250_dwc3 *dev)
+{
+    if (!dev || !dev->ops || !dev->initialized) {
+        return SM8250_DWC3_ERR_PARAM;
+    }
+    uint32_t dctl = rd32(dev, SM8250_DWC3_SPACE_DWC3, DWC3_DCTL);
+    wr32(dev, SM8250_DWC3_SPACE_DWC3, DWC3_DCTL, dctl & ~DWC3_DCTL_RUN_STOP);
+    mb(dev);
+    for (unsigned i = 0u; i < DWC3_POLL_LIMIT; ++i) {
+        if (rd32(dev, SM8250_DWC3_SPACE_DWC3, DWC3_DSTS) & DWC3_DSTS_DEVCTRLHLT) {
+            break;
+        }
+        delay_us(dev, 10u);
+    }
+
+    dev->connected = 0u;
+    dev->configuration = 0u;
+    dev->dtr = 0u;
+    dev->rts = 0u;
+    dev->dev_addr = 0u;
+    dev->bulk_out_active = 0u;
+    dev->bulk_in_active = 0u;
+    dev->bulk_tx_pending_len = 0u;
+    dev->ep0_state = SM8250_EP0_IDLE;
+    dev->ep0_out_armed = 0u;
+
+    delay_us(dev, 20000u);
+    int rc = dwc3_ep0_start_setup(dev);
+    dctl = rd32(dev, SM8250_DWC3_SPACE_DWC3, DWC3_DCTL);
+    wr32(dev, SM8250_DWC3_SPACE_DWC3, DWC3_DCTL, dctl | DWC3_DCTL_RUN_STOP);
+    mb(dev);
+    return rc;
+}
+
+int sm8250_dwc3_reinit_controller(struct sm8250_dwc3 *dev)
+{
+    if (!dev || !dev->ops) {
+        return SM8250_DWC3_ERR_PARAM;
+    }
+    const struct sm8250_dwc3_ops *ops = dev->ops;
+    sm8250_dwc3_deinit(dev);
+    return sm8250_dwc3_init(dev, ops);
+}

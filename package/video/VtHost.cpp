@@ -734,6 +734,8 @@ bool hostRequest(Session *s, Writer &w, const uint8_t *buffer, uint64_t request)
 }
 
 // --- P3: the guest's pool surfaces as CAPTURE buffers --------------------------------------------------------------------
+#include "EnumaVtDirectCore.h"
+extern "C" volatile uint64_t enuma_vt_direct_diag[ENUMA_VT_DIR_COUNT] = {};
 void pixelBufferAttributes(Session *s);
 
 // vt-direct=0: never (the pixel buffers as before P3 too, copied into); =2: P3's pixel buffers, copied into.
@@ -748,17 +750,26 @@ int directMode() {
     }
     return mode;
 }
-bool directAllowed() { return directMode() == 1; }
+bool directAllowed() {
+    if (directMode() == 1) return true;
+    __atomic_fetch_add(&enuma_vt_direct_diag[ENUMA_VT_DIR_FB_DIS], 1ULL, __ATOMIC_RELAXED);
+    return false;
+}
 bool directLayout() { return directMode() != 0; }
 
 // Whether a pool surface lies as the device's CAPTURE layout does: one plane of `length` bytes from the luma's first byte, the
 // chroma at captureStride rows times captureHeight after it, both planes captureStride a row, page aligned.
-bool surfaceFits(const Session *s, const SurfaceView &v, uint64_t length) {
-    const bool format = s->captureP010 ? v.format == cc("x420") || v.format == cc("xf20")
-                                       : v.format == 875704438 || v.format == 875704422;   // 420v, 420f
-    return format && v.planes == 2 && v.plane[0].bytesPerRow == s->captureStride && v.plane[1].bytesPerRow == s->captureStride &&
-           v.plane[1].offset == v.plane[0].offset + uint64_t(s->captureStride) * s->captureHeight &&
-           v.plane[0].offset + length <= v.size && !((v.base + v.plane[0].offset) & 4095) && !(length & 4095);
+enum enuma_vt_fit_rc classifySurface(const Session *s, const SurfaceView &v, uint64_t length) {
+    struct enuma_vt_surface_desc d = {};
+    d.format = v.format;
+    d.planes = v.planes;
+    d.base = v.base;
+    d.size = v.size;
+    d.p0_offset = v.plane[0].offset;
+    d.p0_bpr = v.plane[0].bytesPerRow;
+    d.p1_offset = v.plane[1].offset;
+    d.p1_bpr = v.plane[1].bytesPerRow;
+    return enuma_vt_classify_surface(s->captureP010, s->captureStride, s->captureHeight, length, &d);
 }
 
 // Dfub: the guest's pending pixel buffers `uuids` (taken with Dbuf, never handed over) back to its pool.
@@ -774,17 +785,26 @@ void forgetSurfaces(Session *s, const uint8_t (*uuids)[16], unsigned count) {
 // A pool surface for CAPTURE slot `index` (its length already the device's): Dbuf, the layout checked, its pages wired and
 // listed. False, the surface given back, when it does not fit or anything fails.
 bool takeSurface(Session *s, unsigned index) {
+    __atomic_fetch_add(&enuma_vt_direct_diag[ENUMA_VT_DIR_ATTEMPT], 1ULL, __ATOMIC_RELAXED);
     Mapped &m = s->capture[index];
     uint8_t message[128];
     const uint64_t request = __atomic_fetch_add(&s->nextHostRequest, 1, __ATOMIC_RELAXED);
     Writer w(message, sizeof message);
     w.header(cc("Dbuf"), FlagHostRequest, s->uuid, request);
     w.s64(cc(",frm"), 0);   // the guest answers from the pool whatever the frame (VTDecoderSessionCreatePixelBufferWithOptions)
-    if (!hostRequest(s, w, message, request) || s->replyError || !s->replyHasSurface) { failed(80, s->replyError); return false; }
+    if (!hostRequest(s, w, message, request) || s->replyError || !s->replyHasSurface) {
+        __atomic_fetch_add(&enuma_vt_direct_diag[ENUMA_VT_DIR_FALLBACK], 1ULL, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&enuma_vt_direct_diag[ENUMA_VT_DIR_FB_RPC], 1ULL, __ATOMIC_RELAXED);
+        failed(80, s->replyError);
+        return false;
+    }
     const SurfaceView view = s->replySurface;
     uint8_t uuid[16];
     memcpy(uuid, s->replyUuid, 16);
-    if (!surfaceFits(s, view, m.length)) {
+    const enum enuma_vt_fit_rc fit = classifySurface(s, view, m.length);
+    if (fit != ENUMA_VT_FIT_OK) {
+        __atomic_fetch_add(&enuma_vt_direct_diag[ENUMA_VT_DIR_FALLBACK], 1ULL, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&enuma_vt_direct_diag[fit == ENUMA_VT_FIT_FORMAT ? ENUMA_VT_DIR_FB_FMT : ENUMA_VT_DIR_FB_LAY], 1ULL, __ATOMIC_RELAXED);
         static uint32_t told;
         if (told++ < 4)
             IOLog("vt %u surf %c%c%c%c %u %llu/%llu %llu/%llu %llu %#llx !fit %ux%u %u %llu\n", s->v4l2, char(view.format >> 24), char(view.format >> 16),
@@ -797,6 +817,8 @@ bool takeSurface(Session *s, unsigned index) {
     IOMemoryDescriptor *memory = IOMemoryDescriptor::withAddressRange(view.base + view.plane[0].offset, m.length,
                                                                        kIODirectionInOut, s->client->task);
     if (!memory || memory->prepare() != kIOReturnSuccess) {
+        __atomic_fetch_add(&enuma_vt_direct_diag[ENUMA_VT_DIR_FALLBACK], 1ULL, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&enuma_vt_direct_diag[ENUMA_VT_DIR_FB_MAP], 1ULL, __ATOMIC_RELAXED);
         OSSafeReleaseNULL(memory);
         failed(81, 0);
         forgetSurfaces(s, &uuid, 1);
@@ -804,12 +826,15 @@ bool takeSurface(Session *s, unsigned index) {
     }
     m.memory = memory;
     if (!scatter(m, memory)) {
+        __atomic_fetch_add(&enuma_vt_direct_diag[ENUMA_VT_DIR_FALLBACK], 1ULL, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&enuma_vt_direct_diag[ENUMA_VT_DIR_FB_MAP], 1ULL, __ATOMIC_RELAXED);
         m.memory = nullptr;
         memory->complete();
         memory->release();
         forgetSurfaces(s, &uuid, 1);
         return false;
     }
+    __atomic_fetch_add(&enuma_vt_direct_diag[ENUMA_VT_DIR_OK], 1ULL, __ATOMIC_RELAXED);
     // The device writes the pages by DMA, past the guest's caches: whatever lines of them the guest holds dirty (the pool's own
     // clearing, an earlier frame's reader) go to memory now, before the device's frame would be overwritten by their eviction.
     // Use broadcast dc civac by VA instead of performOperation(kIOMemoryIncoherentIOFlush), which on SM8250 (FEAT_CCIDX=1)

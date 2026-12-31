@@ -1352,7 +1352,7 @@ static BbTftpRamFile g_tftp_ram[8] = {};
 static BbTftpRoHandle g_tftp_handles[SDX55_TFTP_SLOTS] = {};
 static uint32_t g_qrtr_lkp_svcs[8] = {};
 static volatile uint32_t g_qrtr_lkp_cnt = 0u;
-static uint32_t g_qrtr_srv_svcs[16] = {};
+static uint32_t g_qrtr_srv_svcs[64] = {};
 static volatile uint32_t g_qrtr_srv_cnt = 0u;
 
 static int bb_tftp_send_cb(void *, uint32_t src_port, uint32_t dst_node, uint32_t dst_port,
@@ -1672,8 +1672,12 @@ static void bb_send_service_qmi_probe(const struct sdx55_qrtr_server *srv)
             bb_qrtr_send(SDX55_PROBE_PORT_DMS, srv->node, srv->port, sdu, static_cast<uint32_t>(slen));
     } else if (srv->service == SDX55_QMI_SVC_PDC_ID && (g_qmi_probed_mask & (1u << 16)) == 0u) {
         g_qmi_probed_mask |= (1u << 16);
-        if (sdx55_probe_encode_empty_req(sdu, sizeof(sdu), &slen, 7u, SDX55_PDC_MSG_LIST_CONFIGS) == SDX55_LOC_OK)
-            bb_qrtr_send(SDX55_PROBE_PORT_PDC, srv->node, srv->port, sdu, static_cast<uint32_t>(slen));
+        uint8_t pdc_sdu[24];
+        size_t pdc_len = 0u;
+        if (sdx55_probe_encode_pdc_list(pdc_sdu, sizeof(pdc_sdu), &pdc_len, 7u, 0u /* HW */) == SDX55_LOC_OK)
+            bb_qrtr_send(SDX55_PROBE_PORT_PDC, srv->node, srv->port, pdc_sdu, static_cast<uint32_t>(pdc_len));
+        if (sdx55_probe_encode_pdc_list(pdc_sdu, sizeof(pdc_sdu), &pdc_len, 8u, 1u /* SW */) == SDX55_LOC_OK)
+            bb_qrtr_send(SDX55_PROBE_PORT_PDC, srv->node, srv->port, pdc_sdu, static_cast<uint32_t>(pdc_len));
     } else if (srv->service == SDX55_QMI_SVC_UIM && (g_qmi_probed_mask & SDX55_SVC_BIT_UIM) == 0u) {
         g_qmi_probed_mask |= SDX55_SVC_BIT_UIM;
         if (sdx55_probe_encode_empty_req(sdu, sizeof(sdu), &slen, 3u, SDX55_UIM_MSG_GET_CARD_STATUS) == SDX55_LOC_OK)
@@ -2197,7 +2201,7 @@ static void baseband_worker(void *, wait_result_t)
                 if (sdx55_qrtr_ctrl_process(&g_mhi, &pkt, &ev_type, &srv) == SDX55_OK) {
                     if (ev_type == SDX55_QRTR_TYPE_NEW_SERVER) {
                         uint32_t scnt = __atomic_load_n(&g_qrtr_srv_cnt, __ATOMIC_RELAXED);
-                        if (scnt < 16u) {
+                        if (scnt < 64u) {
                             bool sseen = false;
                             for (uint32_t si = 0u; si < scnt; ++si) {
                                 if (g_qrtr_srv_svcs[si] == srv.service) { sseen = true; break; }
@@ -2580,7 +2584,7 @@ extern "C" int enuma_baseband_get_snap_lines(char *out, size_t cap)
         if (scnt > 0u) {
             int ws = snprintf(out + n, cap - static_cast<size_t>(n), " srv=");
             if (ws > 0 && static_cast<size_t>(n + ws) < cap) n += ws;
-            for (uint32_t i = 0u; i < scnt && i < 16u; ++i) {
+            for (uint32_t i = 0u; i < scnt && i < 64u; ++i) {
                 int we = snprintf(out + n, cap - static_cast<size_t>(n), "%s0x%x",
                                   (i ? "," : ""), g_qrtr_srv_svcs[i]);
                 if (we > 0 && static_cast<size_t>(n + we) < cap) n += we;

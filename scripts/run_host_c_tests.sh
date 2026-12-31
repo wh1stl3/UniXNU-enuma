@@ -68,6 +68,7 @@ run_test test_lasthang package/usb/test_lasthang.c -Ipackage/usb
 run_test test_dwc3 package/usb/tests/test_dwc3.c package/usb/Sm8250Dwc3.c -Ipackage/usb
 run_test test_venus package/video/test_venus.c package/video/EnumaVenusCore.c -Ipackage/video
 run_test test_venus_lifecycle package/video/test_venus_lifecycle.c -Ipackage/video
+run_test test_vt_direct package/video/test_vt_direct.c -Ipackage/video
 run_test test_wifi package/wifi/test_wifi.c package/wifi/Sm8250Pcie.c package/wifi/Qca6390Wifi.c -Ipackage/wifi
 run_test test_wifi_tlv package/wifi/test_wifi_tlv.c -Ipackage/wifi
 

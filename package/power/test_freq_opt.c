@@ -159,6 +159,15 @@ static void test_half_frame_rush_and_ddr_ceiling(void) {
     assert(enuma_cpufreq_ceiling_step(15u, 15u, 8u, true, &direct) == 8u && direct);
     assert(enuma_cpufreq_ceiling_step(6u, 15u, 8u, true, &direct) == 8u && !direct);
     assert(enuma_cpufreq_ceiling_step(10u, 4u, 8u, false, &direct) == 4u && !direct);
+
+    /* #66 Wave 2: cold-launch Prime/Gold renewal & idle release. */
+    assert(enuma_cpufreq_should_renew_launch(false, 0u, 1u, 0u, 0u, false));
+    assert(enuma_cpufreq_should_renew_launch(false, 0u, 0u, 131072u, 0u, false));
+    assert(enuma_cpufreq_should_renew_launch(true, 4u, 0u, 0u, 0u, false));
+    assert(enuma_cpufreq_should_renew_launch(false, 4u, 0u, 0u, 800u, false));
+    assert(enuma_cpufreq_should_renew_launch(false, 4u, 0u, 0u, 0u, true));
+    assert(!enuma_cpufreq_should_renew_launch(false, 2u, 0u, 0u, 200u, false));
+    assert(!enuma_cpufreq_should_renew_launch(false, 4u, 0u, 0u, 200u, false));
     puts("PASS: test_half_frame_rush_and_ddr_ceiling");
 }
 

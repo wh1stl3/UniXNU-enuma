@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Host ASan+UBSan unit tests for Sm8250Dwc3.c (SMMU SID-0 safety, UEFI halt, EP0 CDC-ACM, Bulk, CMDACT timeout).
 #include "../Sm8250Dwc3.h"
+#include "../EnumaDwc3RecoveryCore.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -340,6 +341,37 @@ static void test_endtransfer_error_counted_on_reset(void)
     free(hw);
 }
 
+static void test_dwc3_two_level_recovery(void)
+{
+    struct enuma_dwc3_recovery_state st;
+    const uint64_t t0 = 1000000000ULL;
+    enuma_dwc3_recovery_init(&st, t0);
+
+    /* Configured idle or VBUS off or suspended must NEVER trigger recovery. */
+    assert(enuma_dwc3_recovery_eval(&st, t0 + 10000000000ULL, false, false, false, 2u, 0u, 3u) == ENUMA_DWC3_REC_NONE);
+    assert(enuma_dwc3_recovery_eval(&st, t0 + 20000000000ULL, true, false, true, 2u, 0u, 3u) == ENUMA_DWC3_REC_NONE);
+    assert(enuma_dwc3_recovery_eval(&st, t0 + 30000000000ULL, true, true, false, 1u, 10u, 1u) == ENUMA_DWC3_REC_NONE);
+
+    /* Unconfigured stall after bus reset: triggers L1 after 3 s (progress stopped at t0+30s). */
+    assert(enuma_dwc3_recovery_eval(&st, t0 + 31000000000ULL, true, false, false, 2u, 11u, 2u) == ENUMA_DWC3_REC_NONE);
+    assert(enuma_dwc3_recovery_eval(&st, t0 + 32900000000ULL, true, false, false, 2u, 11u, 2u) == ENUMA_DWC3_REC_NONE);
+    assert(enuma_dwc3_recovery_eval(&st, t0 + 33000000000ULL, true, false, false, 2u, 11u, 2u) == ENUMA_DWC3_REC_L1_SOFT_RECONN);
+
+    /* Cooldown blocks immediate second attempt. */
+    assert(enuma_dwc3_recovery_eval(&st, t0 + 37000000000ULL, true, false, false, 2u, 11u, 2u) == ENUMA_DWC3_REC_NONE);
+    /* After 5 s cooldown: 2nd L1. */
+    assert(enuma_dwc3_recovery_eval(&st, t0 + 38000000000ULL, true, false, false, 2u, 11u, 2u) == ENUMA_DWC3_REC_L1_SOFT_RECONN);
+    /* Escalate to L2 (2 attempts), then bounded stop. */
+    assert(enuma_dwc3_recovery_eval(&st, t0 + 43000000000ULL, true, false, false, 2u, 11u, 2u) == ENUMA_DWC3_REC_L2_REINIT_CTRL);
+    assert(enuma_dwc3_recovery_eval(&st, t0 + 48000000000ULL, true, false, false, 2u, 11u, 2u) == ENUMA_DWC3_REC_L2_REINIT_CTRL);
+    assert(enuma_dwc3_recovery_eval(&st, t0 + 53000000000ULL, true, false, false, 2u, 11u, 2u) == ENUMA_DWC3_REC_NONE);
+    assert(st.exhausted && st.l1_total == 2u && st.l2_total == 2u);
+
+    /* Reaching configured resets retry budget and increments recoveries_ok. */
+    assert(enuma_dwc3_recovery_eval(&st, t0 + 55000000000ULL, true, true, false, 1u, 20u, 2u) == ENUMA_DWC3_REC_NONE);
+    assert(!st.exhausted && st.l1_attempts == 0u && st.l2_attempts == 0u && st.recoveries_ok == 1u);
+}
+
 int main(void)
 {
     test_smmu_and_init();
@@ -347,6 +379,7 @@ int main(void)
     test_cmdact_timeout();
     test_enuma_no_gr0_write();
     test_endtransfer_error_counted_on_reset();
+    test_dwc3_two_level_recovery();
     printf("test_dwc3: ALL PASSED\n");
     return 0;
 }

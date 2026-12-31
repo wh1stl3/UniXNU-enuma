@@ -502,8 +502,11 @@ static void cpufreq_worker(void *, wait_result_t)
         prev_cs4k_bytes = cur_cs4k_bytes;
         const bool recent_touch_3s = (last_touch_ns != 0ULL) &&
                                      (now_ns <= last_touch_ns || (now_ns - last_touch_ns) <= 3000ULL * 1000000ULL);
-        const bool heavy_cold_load = (fp_dec_delta >= 8ULL) || (cs4k_delta >= 262144ULL);
-        if (thermal_boost_ok && ui_ready && ((recent_touch_3s && ufs_read_delta >= 4ULL) || heavy_cold_load)) {
+        const uint32_t prev_u2_pm = __atomic_load_n(&enuma_cpufreq_util_diag[2], __ATOMIC_RELAXED);
+        const bool launch_was_active = (now_ns < launch_boost_until_ns);
+        const bool heavy_cold_load = enuma_cpufreq_should_renew_launch(
+            recent_touch_3s, ufs_read_delta, fp_dec_delta, cs4k_delta, prev_u2_pm, launch_was_active);
+        if (thermal_boost_ok && ui_ready && heavy_cold_load) {
             launch_boost_until_ns = now_ns + static_cast<uint64_t>(ENUMA_CPU_LAUNCH_BOOST_MS_DEFAULT) * 1000000ULL;
         }
         const bool launch_boost = thermal_boost_ok && ui_ready && (now_ns < launch_boost_until_ns);

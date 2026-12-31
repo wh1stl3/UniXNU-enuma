@@ -296,6 +296,12 @@ static void test_loc_wait_reg_timeout_and_dms_set_op(void) {
     assert(sdx55_probe_encode_dms_set_op_mode(req, sizeof(req), &rlen, 11u, SDX55_DMS_OP_MODE_ONLINE) == SDX55_LOC_OK);
     assert(rlen == 11u && req[3] == 0x2Eu && req[4] == 0x00u && req[10] == 0u);
 
+    /* PDC_LIST_CONFIGS (0x0022) with TLV 0x10 config_type (0=HW, 1=SW). */
+    assert(sdx55_probe_encode_pdc_list(req, sizeof(req), &rlen, 7u, 0u) == SDX55_LOC_OK);
+    assert(rlen == 14u && req[3] == 0x22u && req[4] == 0x00u && req[7] == 0x10u && req[8] == 4u && req[10] == 0u);
+    assert(sdx55_probe_encode_pdc_list(req, sizeof(req), &rlen, 8u, 1u) == SDX55_LOC_OK);
+    assert(rlen == 14u && req[3] == 0x22u && req[4] == 0x00u && req[7] == 0x10u && req[8] == 4u && req[10] == 1u);
+
     uint8_t resp[32];
     uint8_t res[4] = { 0u, 0u, 0u, 0u };
     size_t off = put_tlv(resp, 7u, 0x02u, res, 4u);

@@ -210,6 +210,8 @@ int sdx55_probe_encode_empty_req(uint8_t *out, size_t cap, size_t *out_len,
                                  uint16_t txn, uint16_t msg_id);
 int sdx55_probe_encode_dms_set_op_mode(uint8_t *out, size_t cap, size_t *out_len,
                                        uint16_t txn, uint8_t mode);
+int sdx55_probe_encode_pdc_list(uint8_t *out, size_t cap, size_t *out_len,
+                                uint16_t txn, uint32_t config_type);
 int sdx55_probe_decode_dms_rev(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum);
 int sdx55_probe_decode_dms_cap(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum);
 int sdx55_probe_decode_pdc_list(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum);

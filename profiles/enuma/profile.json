@@ -89,7 +89,7 @@
     },
     {
       "path": "package/usb/EnumaUsbCdc.cpp",
-      "sha256": "26655abd5abc9afc592dd01df2a1080d69688d1b1404f9277fc0ea2ae7f75868",
+      "sha256": "f258538681d58fc835f2294d48f4ba9ce6826f64f40073dbc6c921b801669a69",
       "bytes": 207520
     },
     {
@@ -5199,7 +5199,7 @@
         },
         {
           "path": "package/power/EnumaFreqOptPolicy.h",
-          "sha256": "fb141703a1a4a3f9c41ba7b476703fd9a0504ba087ccacff1abd7c87a2cac339",
+          "sha256": "9986ccf4311d3762c9f11214b222dce480f4e1b630ee6a1eb6ba8d8ddc2db883",
           "kind": "source"
         },
         {
@@ -5301,7 +5301,7 @@
         {
           "path": "package/power/EnumaCpuFreq.cpp",
           "kind": "source",
-          "sha256": "5c549e1b6d280d1188e53a1a083ec229bd5dba504a3dceceee9136c9eec7e07e"
+          "sha256": "322f66aba5ff7d135aaa6ec2120ec5e9f0a2f8702405f762d4af76a344c88553"
         },
         {
           "path": "package/usb/Sm8250Dwc3.h",
@@ -5661,12 +5661,12 @@
         {
           "path": "package/baseband/Sdx55QmiLoc.h",
           "kind": "source",
-          "sha256": "d44ebeaf322a7eaa6d175b67613b8e9cd738bf02f29cd2c32c4abc150372aa98"
+          "sha256": "dc398c8df1e158c8535e5ba0e2b2c7b80d9ba7a1f4521359318c64bcfb694ff3"
         },
         {
           "path": "package/baseband/Sdx55QmiLoc.c",
           "kind": "source",
-          "sha256": "c0c419cc9df929aceccf89c3d63fdb2929f83656ce994a0e5ece0ff837dd2b88"
+          "sha256": "ad8700032040eb6382da0f519270848ad2f97d32b017d54d15537dc40560766e"
         },
         {
           "path": "package/baseband/Sdx55Tftp.h",
@@ -5690,7 +5690,7 @@
         },
         {
           "path": "package/power/EnumaFreqOptPolicy.h",
-          "sha256": "fb141703a1a4a3f9c41ba7b476703fd9a0504ba087ccacff1abd7c87a2cac339",
+          "sha256": "9986ccf4311d3762c9f11214b222dce480f4e1b630ee6a1eb6ba8d8ddc2db883",
           "kind": "source"
         }
       ],

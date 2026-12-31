@@ -20,6 +20,8 @@
 
 extern "C" {
 #include "Sm8250Dwc3.h"
+#include "EnumaDwc3RecoveryCore.h"
+static struct enuma_dwc3_recovery_state g_dwc3_rec_state = {};
 #include "EnumaThermal.h"
 #include "EnumaRtcCore.h"
 #include "EnumaFrameTrace.h"
@@ -148,6 +150,8 @@ extern "C" volatile uint32_t enuma_baseband_mhi_diag[8] __attribute__((weak_impo
 extern "C" int enuma_baseband_get_probe_line(char *out, size_t cap) __attribute__((weak_import));
 extern "C" int enuma_baseband_get_data_line(char *out, size_t cap) __attribute__((weak_import));
 extern "C" int enuma_baseband_get_snap_lines(char *out, size_t cap) __attribute__((weak_import));
+#include "../video/EnumaVtDirectCore.h"
+extern "C" volatile uint64_t enuma_vt_direct_diag[ENUMA_VT_DIR_COUNT] __attribute__((weak_import));
 extern "C" void enuma_gpu_get_purge_stats(uint64_t out[5]) __attribute__((weak_import));
 extern "C" void enuma_gpu_bo_reclaim_get_diag(uint64_t out[7]) __attribute__((weak_import));
 extern "C" int enuma_baseband_set_online(void) __attribute__((weak_import));
@@ -1322,11 +1326,12 @@ static void emit_status_line(UsbCdcContext *c)
 
     char line[384];
     snprintf(line, sizeof(line),
-             "[%u.%03us] CPU=%u/%u/%u L3=%u | GPU st=%u pub=%u lvl=%u busy=%u ok=%u err=%u rc=%u | T=%d/%d/%d th=%u | BATT icl=%u rb=%u aps=0x%x ch=0x%x | USB ev=%u tx=%u rx=%u rst=%u disc=%u vd=%u | SPMI=%u/%u | sa=%d/%d/%d/%d | appsync=%u\r\n",
+             "[%u.%03us] CPU=%u/%u/%u L3=%u | GPU st=%u pub=%u lvl=%u busy=%u ok=%u err=%u rc=%u | T=%d/%d/%d th=%u | BATT icl=%u rb=%u aps=0x%x ch=0x%x | USB ev=%u tx=%u rx=%u rst=%u disc=%u vd=%u rec=%u/%u | SPMI=%u/%u | sa=%d/%d/%d/%d | appsync=%u\r\n",
              up_s, up_ms, c0, c1, c2, c3, g_st, g_pub, g_lvl, g_busy, g_ok, g_err, g_rc,
              t_cpu, t_gpu, t_bat, th_lvl, b_icl, b_rb, b_aps, b_ch,
              c->dev.events_total, c->dev.tx_bytes, c->dev.rx_bytes,
-             c->dev.bus_resets, c->dev.disconnects, c->dev.vbus_drops, spmi_rdy, spmi_apid,
+             c->dev.bus_resets, c->dev.disconnects, c->dev.vbus_drops,
+             g_dwc3_rec_state.l1_total, g_dwc3_rec_state.l2_total, spmi_rdy, spmi_apid,
              sa_st, sa_files, sa_fail, sa_err, appsync_cnt);
     (void)g_vs; (void)g_ve; (void)g_q0; (void)g_q1; (void)g_pw; (void)g_in;
     tx_enqueue_str(c, line);
@@ -3393,6 +3398,28 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
                          &enuma_venus_clk_diag ? enuma_venus_clk_diag[0] : 0u,
                          &enuma_venus_clk_diag ? enuma_venus_clk_diag[1] : 0u);
                 tx_enqueue_str(c, line);
+                if (&enuma_vt_direct_diag) {
+                    const uint64_t att = __atomic_load_n(&enuma_vt_direct_diag[ENUMA_VT_DIR_ATTEMPT], __ATOMIC_RELAXED);
+                    const uint64_t ok  = __atomic_load_n(&enuma_vt_direct_diag[ENUMA_VT_DIR_OK], __ATOMIC_RELAXED);
+                    const uint64_t fb  = __atomic_load_n(&enuma_vt_direct_diag[ENUMA_VT_DIR_FALLBACK], __ATOMIC_RELAXED);
+                    const uint64_t rpc = __atomic_load_n(&enuma_vt_direct_diag[ENUMA_VT_DIR_FB_RPC], __ATOMIC_RELAXED);
+                    const uint64_t fmt = __atomic_load_n(&enuma_vt_direct_diag[ENUMA_VT_DIR_FB_FMT], __ATOMIC_RELAXED);
+                    const uint64_t lay = __atomic_load_n(&enuma_vt_direct_diag[ENUMA_VT_DIR_FB_LAY], __ATOMIC_RELAXED);
+                    const uint64_t mp  = __atomic_load_n(&enuma_vt_direct_diag[ENUMA_VT_DIR_FB_MAP], __ATOMIC_RELAXED);
+                    const uint64_t dis = __atomic_load_n(&enuma_vt_direct_diag[ENUMA_VT_DIR_FB_DIS], __ATOMIC_RELAXED);
+                    snprintf(line, sizeof(line),
+                             "VT_DIRECT att=%llu ok=%llu fb=%llu (rpc=%llu fmt=%llu lay=%llu map=%llu dis=%llu) hit=%u%%\r\n",
+                             static_cast<unsigned long long>(att),
+                             static_cast<unsigned long long>(ok),
+                             static_cast<unsigned long long>(fb),
+                             static_cast<unsigned long long>(rpc),
+                             static_cast<unsigned long long>(fmt),
+                             static_cast<unsigned long long>(lay),
+                             static_cast<unsigned long long>(mp),
+                             static_cast<unsigned long long>(dis),
+                             enuma_vt_direct_hit_pct(att, ok));
+                    tx_enqueue_str(c, line);
+                }
                 if (&enuma_venus_last_fault_str && enuma_venus_last_fault_str[0] != '\0') {
                     char fline[192];
                     snprintf(fline, sizeof(fline), "VFAULT %s\r\n", enuma_venus_last_fault_str);
@@ -4203,6 +4230,24 @@ static void usb_cdc_worker(void *, wait_result_t)
             }
         }
         (void)sm8250_dwc3_poll(&g_ctx.dev);
+        {
+            static bool s_rec_init = false;
+            uint64_t rec_ns = 0ULL;
+            absolutetime_to_nanoseconds(mach_absolute_time(), &rec_ns);
+            if (!s_rec_init) {
+                enuma_dwc3_recovery_init(&g_dwc3_rec_state, rec_ns);
+                s_rec_init = true;
+            }
+            const enum enuma_dwc3_rec_action ract = enuma_dwc3_recovery_eval(
+                &g_dwc3_rec_state, rec_ns, (g_vbus_applied != 0u), (g_ctx.dev.configuration != 0u),
+                false, static_cast<uint32_t>(g_ctx.dev.ep0_state),
+                g_ctx.dev.events_total, g_ctx.dev.bus_resets);
+            if (ract == ENUMA_DWC3_REC_L1_SOFT_RECONN) {
+                (void)sm8250_dwc3_soft_reconnect(&g_ctx.dev);
+            } else if (ract == ENUMA_DWC3_REC_L2_REINIT_CTRL) {
+                (void)sm8250_dwc3_reinit_controller(&g_ctx.dev);
+            }
+        }
         {
             uint8_t rx_chunk[128];
             size_t got = 0u;

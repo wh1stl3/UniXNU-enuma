@@ -175,6 +175,24 @@ static inline void enuma_ddr_bcm_encode_votes(uint32_t tier,
 #define ENUMA_CPU_TOUCH_BOOST_MS_DEFAULT  750u   /* bridges consecutive scroll swipes */
 #define ENUMA_CPU_LAUNCH_BOOST_MS_DEFAULT 900u   /* down from 1500 ms */
 
+/* ---------- #66 Wave 2: cold-launch Prime/Gold renewal helper ---------- */
+
+static inline bool enuma_cpufreq_should_renew_launch(bool recent_touch_3s,
+                                                     uint64_t ufs_read_delta,
+                                                     uint64_t fp_dec_delta,
+                                                     uint64_t cs4k_delta,
+                                                     uint32_t u2_pm,
+                                                     bool launch_active)
+{
+    if (fp_dec_delta > 0ULL || cs4k_delta >= 131072ULL) {
+        return true;
+    }
+    if (ufs_read_delta >= 4ULL && (recent_touch_3s || launch_active || u2_pm >= 750u)) {
+        return true;
+    }
+    return false;
+}
+
 /* ---------- #75: 120 Hz half-frame (4.17 ms) deadline Rush state machine ---------- */
 
 #define ENUMA_HALF_FRAME_RUSH_NS 4170000ULL /* 4.17 ms half-frame budget at 120 Hz */
