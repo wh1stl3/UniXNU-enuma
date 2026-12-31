@@ -215,7 +215,7 @@
         },
         {
           "path": "patches/xnu/series",
-          "sha256": "88a2c9456685d713a19c146c1cdc803d491e4ece94ccf6c552c9a98c2a91b029",
+          "sha256": "d41a4716e259b4c9d81a6ee2293e31b9a5f269bf73ab651eb38fb3ba9e11172d",
           "kind": "source"
         },
         {
@@ -382,6 +382,11 @@
           "path": "/usr/bin/xcrun",
           "sha256": "8da8a494abd47a6d484c217ac074c1759792732f048ffce3f65c114c5d641576",
           "kind": "external"
+        },
+        {
+          "path": "patches/xnu/arm64-el1-ssbs-default.patch",
+          "sha256": "0d2c00a6936b5b8faf30e07dfaeb9e9afc059d1ba57cb5556d05af6ec4aa1641",
+          "kind": "source"
         }
       ],
       "outputs": [
@@ -478,7 +483,7 @@
         },
         {
           "path": "patches/xnu/series",
-          "sha256": "88a2c9456685d713a19c146c1cdc803d491e4ece94ccf6c552c9a98c2a91b029",
+          "sha256": "d41a4716e259b4c9d81a6ee2293e31b9a5f269bf73ab651eb38fb3ba9e11172d",
           "kind": "source"
         },
         {
@@ -655,6 +660,11 @@
           "path": "profiles/enuma/xnu-objects.py",
           "kind": "source",
           "sha256": "87bd32f7bff23a72458d7f7e7d6127adbb0a6f01cf690164332fcfe89db581bb"
+        },
+        {
+          "path": "patches/xnu/arm64-el1-ssbs-default.patch",
+          "sha256": "0d2c00a6936b5b8faf30e07dfaeb9e9afc059d1ba57cb5556d05af6ec4aa1641",
+          "kind": "source"
         }
       ],
       "outputs": [
@@ -2719,7 +2729,7 @@
         },
         {
           "path": "patches/xnu/series",
-          "sha256": "88a2c9456685d713a19c146c1cdc803d491e4ece94ccf6c552c9a98c2a91b029"
+          "sha256": "d41a4716e259b4c9d81a6ee2293e31b9a5f269bf73ab651eb38fb3ba9e11172d"
         },
         {
           "path": "patches/xnu/enuma-pid1-observer.patch",
@@ -3252,12 +3262,12 @@
         },
         {
           "path": "patches/xnu",
-          "sha256": "1939ddd2c0fad4a5a59a49b70f734e7358db9c103bafd04e034a18febcbb59a0",
+          "sha256": "a92679604b3277148937462fdb9c141e090c7749e6d3345c7f7c30a7c12d8fe0",
           "kind": "patched-source"
         },
         {
           "path": "patches/xnu/series",
-          "sha256": "88a2c9456685d713a19c146c1cdc803d491e4ece94ccf6c552c9a98c2a91b029",
+          "sha256": "d41a4716e259b4c9d81a6ee2293e31b9a5f269bf73ab651eb38fb3ba9e11172d",
           "kind": "source"
         },
         {
@@ -3659,12 +3669,17 @@
         },
         {
           "path": "patches/xnu/series",
-          "sha256": "88a2c9456685d713a19c146c1cdc803d491e4ece94ccf6c552c9a98c2a91b029",
+          "sha256": "d41a4716e259b4c9d81a6ee2293e31b9a5f269bf73ab651eb38fb3ba9e11172d",
           "kind": "source"
         },
         {
           "path": "patches/xnu/os-series",
           "sha256": "dd4d5b17b42e829e3c3104c5893f4585bf68c4e3155fe3dba92d7008d2256eaf",
+          "kind": "source"
+        },
+        {
+          "path": "patches/xnu/arm64-el1-ssbs-default.patch",
+          "sha256": "0d2c00a6936b5b8faf30e07dfaeb9e9afc059d1ba57cb5556d05af6ec4aa1641",
           "kind": "source"
         }
       ],
@@ -5162,6 +5177,16 @@
           "path": "profiles/enuma/xnu-compile-flags.py",
           "kind": "source",
           "sha256": "55ffda729f6292f6a169429af236769e1b93f4d776b242520c22297db62065c8"
+        },
+        {
+          "path": "package/power/EnumaFreqOptPolicy.h",
+          "sha256": "0b38156c048bd6b46eefcaafdf98867fd0ba3b3f9ccd0bdba5135c93c0163e16",
+          "kind": "source"
+        },
+        {
+          "path": "package/gpu/EnumaGpuHurryPolicy.h",
+          "sha256": "d7e0e4046d597f68b2b8d573b284c2954479fa51d88ea4b94b1ecf04e9678875",
+          "kind": "source"
         }
       ],
       "outputs": [
@@ -5253,7 +5278,7 @@
         {
           "path": "package/power/EnumaCpuFreq.cpp",
           "kind": "source",
-          "sha256": "a24b97a085cd0d7d41bfa0775f3e572a7b3867c0952f314c8597d0137a98c0b4"
+          "sha256": "f5f38bfd6129851ed0622d9c850e3d959adb98e5e2d8d538a6e5fc1d27c8295f"
         },
         {
           "path": "package/usb/Sm8250Dwc3.h",
@@ -5634,6 +5659,16 @@
           "path": "package/camera/Ov50c40Init.h",
           "kind": "source",
           "sha256": "578067c6daf0290b490acecc07adf9bbbb39e2796cc7b39863c01fddc0e1c7c4"
+        },
+        {
+          "path": "package/power/EnumaBuiltinBootArgs.c",
+          "sha256": "a45dd55fcbc5248fd8255f43306ac421219ae0c8c388aac53024146b26339e0e",
+          "kind": "source"
+        },
+        {
+          "path": "package/power/EnumaFreqOptPolicy.h",
+          "sha256": "0b38156c048bd6b46eefcaafdf98867fd0ba3b3f9ccd0bdba5135c93c0163e16",
+          "kind": "source"
         }
       ],
       "outputs": [
@@ -6356,7 +6391,7 @@
         {
           "path": "profiles/enuma/boot_args.json",
           "kind": "source",
-          "sha256": "41fae5ee4e30eb0038314e744c5442d98ad209615fd9082844eebbed348b5f18"
+          "sha256": "3c802bde6412e504ae93ee29c29bb98a908644be0f3ef3c6fedcf83dc55a654a"
         }
       ],
       "outputs": [
@@ -6476,7 +6511,7 @@
         {
           "path": "profiles/enuma/boot_args.json",
           "kind": "source",
-          "sha256": "41fae5ee4e30eb0038314e744c5442d98ad209615fd9082844eebbed348b5f18"
+          "sha256": "3c802bde6412e504ae93ee29c29bb98a908644be0f3ef3c6fedcf83dc55a654a"
         },
         {
           "path": "../uefi-enuma/BootShim/BootShim.S",

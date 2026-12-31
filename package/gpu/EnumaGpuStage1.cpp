@@ -28,6 +28,8 @@ extern "C" {
 #include "ArmSmmu4KStreams.h"
 #include "EnumaA650HwInit.h"
 #include "EnumaA650Zap.h"
+#include "EnumaFreqOptPolicy.h"
+#include "EnumaGpuHurryPolicy.h"
 }
 #include "a650_fw_blobs.h"
 #include "NativeAdrenoABI.h"
@@ -385,7 +387,7 @@ volatile uint32_t enuma_ddr_boost_votes = 0u;
 volatile uint32_t enuma_ddr_boost_active = 0u;
 }
 
-static bool enuma_rpmh_send_ddr_vote(uint32_t mc0, uint32_t sh0, uint32_t acv, bool high,
+static bool enuma_rpmh_send_ddr_vote(uint32_t mc0, uint32_t sh0, uint32_t acv, uint32_t tier,
                                      unsigned *out_id, unsigned *out_polls, uint32_t status[3]) {
     MmioWindow rsc;
     if (!rsc.init(0x18220000ULL, 0x10000u)) {
@@ -416,9 +418,8 @@ static bool enuma_rpmh_send_ddr_vote(uint32_t mc0, uint32_t sh0, uint32_t acv, b
         rsc.release();
         return false;
     }
-    const uint32_t bw_val = high ? 0x3fffu : 0x1000u;
-    const uint32_t top = (1u << 30) | (1u << 29) | (bw_val << 14) | bw_val;
-    const uint32_t acv_val = (1u << 30) | (1u << 29) | 0x8u;
+    uint32_t top = 0u, acv_val = 0u;
+    enuma_ddr_bcm_encode_votes(tier, &top, &acv_val);
     const uint32_t addrs[3] = {mc0, sh0, acv};
     const uint32_t datas[3] = {top, top, acv_val};
 
@@ -468,7 +469,8 @@ extern "C" int enuma_ddr_bw_set_level(uint32_t high) {
         __atomic_store_n(&dcvs_enabled, en, __ATOMIC_RELAXED);
     }
     if (!en) return 0;
-    const uint32_t want = high ? 1u : 0u;
+    const uint32_t want = (high >= ENUMA_DDR_TIER_HIGH) ? ENUMA_DDR_TIER_HIGH :
+                          (high == ENUMA_DDR_TIER_MID ? ENUMA_DDR_TIER_MID : ENUMA_DDR_TIER_IDLE);
     if (__atomic_load_n(&enuma_ddr_boost_active, __ATOMIC_ACQUIRE) == want) return 0;
     IOLockLock(g_ddr_bw_lock);
     int rc = 0;
@@ -476,7 +478,7 @@ extern "C" int enuma_ddr_bw_set_level(uint32_t high) {
         unsigned id = 0u, polls = 0u;
         uint32_t status[3] = {0u, 0u, 0u};
         if (enuma_rpmh_send_ddr_vote(mc0, sh0, acv,
-                                     want != 0u, &id, &polls, status)) {
+                                     want, &id, &polls, status)) {
             __atomic_store_n(&enuma_ddr_boost_active, want, __ATOMIC_RELEASE);
             __atomic_add_fetch(&enuma_ddr_boost_votes, 1u, __ATOMIC_RELAXED);
         } else {
@@ -1909,10 +1911,15 @@ void gpu_stage1_thread(void *, wait_result_t) {
                             }
                             return (static_cast<uint64_t>(hi2) << 32) | static_cast<uint64_t>(lo);
                         };
-                        unsigned gpu_boost_ms = 1000u;
+                        unsigned gpu_boost_ms = ENUMA_GPU_DCVS_BOOST_MS_DEFAULT;
                         PE_parse_boot_argn("enuma-gpu-dcvs-boost-ms", &gpu_boost_ms, sizeof(gpu_boost_ms));
-                        unsigned gpu_idle_drop_ms = 2000u;
-                        PE_parse_boot_argn("enuma-idle-drop-ms", &gpu_idle_drop_ms, sizeof(gpu_idle_drop_ms));
+                        unsigned gpu_idle_drop_ms = ENUMA_GPU_DCVS_DEEP_IDLE_MS_DEFAULT;
+                        PE_parse_boot_argn("enuma-gpu-deep-idle-ms", &gpu_idle_drop_ms, sizeof(gpu_idle_drop_ms));
+                        unsigned gpu_up_span = ENUMA_GPU_DCVS_UP_SPAN_DEFAULT;
+                        PE_parse_boot_argn("enuma-gpu-dcvs-span", &gpu_up_span, sizeof(gpu_up_span));
+                        struct enuma_gpu_dcvs_state dcvs_policy_st = {};
+                        struct enuma_gpu_hurry_state hurry_st = {};
+                        uint64_t last_seen_miss_ns = 0ULL;
                         unsigned dcvs_min = 1u;
                         PE_parse_boot_argn("enuma-gpu-dcvs-min", &dcvs_min, sizeof(dcvs_min));
                         if (dcvs_min < 1u) dcvs_min = 1u;
@@ -1929,7 +1936,6 @@ void gpu_stage1_thread(void *, wait_result_t) {
                         bool was_idle = true;
 
                         unsigned cur_perf = init_perf;
-                        uint64_t low_ns = 0ULL;
                         unsigned err_streak = 0u;
                         uint32_t switches_ok = 0u;
                         uint32_t switches_err = 0u;
@@ -2048,51 +2054,42 @@ void gpu_stage1_thread(void *, wait_result_t) {
                                 was_idle = (busy_permille < 20u && inflight == 0u);
                                 const bool wake_boost_active = gpu_thermal_boost_ok && (cur_ns < wake_boost_until_ns);
 
-                                unsigned target_perf = cur_perf;
+                                if (last_miss_ns != 0ULL && last_miss_ns != last_seen_miss_ns) {
+                                    last_seen_miss_ns = last_miss_ns;
+                                    (void)enuma_gpu_hurry_note_frame(&hurry_st, cur_ns, 0ULL, true);
+                                }
+                                const bool hurry_boost_active =
+                                    enuma_gpu_hurry_active(&hurry_st, cur_ns, gpu_thermal_boost_ok);
+
                                 const uint64_t gpu_idle_drop_ns = static_cast<uint64_t>(gpu_idle_drop_ms) * 1000000ULL;
-                                const bool gpu_deep_idle =
-                                    ui_ready && !boot_boost_active && !touch_boost_active && !miss_boost_active &&
-                                    !flip_active && (inflight == 0u) && (busy_permille < 20u) && (gpu_idle_drop_ms > 0u) &&
-                                    (last_active_ns == 0ULL || (cur_ns > last_active_ns && (cur_ns - last_active_ns) >= gpu_idle_drop_ns));
-                                if (gpu_deep_idle) {
-                                    effective_min = dcvs_min;
-                                    target_perf = dcvs_min;
-                                    low_ns = 0ULL;
-                                } else if (boot_boost_active || touch_boost_active || miss_boost_active ||
-                                    disp_wait_boost || wake_boost_active || busy_permille >= 300u ||
-                                    (inflight > 0u && (touch_boost_active || busy_permille >= 150u))) {
-                                    target_perf = 7u;
-                                    low_ns = 0ULL;
-                                } else if (busy_permille >= 220u && cur_perf < 7u) {
-                                    target_perf = (cur_perf + 2u <= 7u) ? (cur_perf + 2u) : 7u;
-                                    low_ns = 0ULL;
-                                } else if (busy_permille < 200u && !wake_boost_active && cur_perf > effective_min) {
-                                    low_ns += delta_ns;
-                                    if (low_ns >= down_dwell_ns) {
-                                        target_perf = cur_perf - 1u;
-                                        low_ns = 0ULL;
-                                    }
-                                } else if (cur_perf <= effective_min) {
-                                    low_ns = 0ULL;
-                                }
-                                if (target_perf < effective_min) {
-                                    target_perf = effective_min;
-                                    low_ns = 0ULL;
-                                }
-                                if (&enuma_thermal_gpu_cap) {
-                                    const unsigned cap = __atomic_load_n(&enuma_thermal_gpu_cap, __ATOMIC_ACQUIRE);
-                                    if (cap >= 1u && cap < target_perf) {
-                                        target_perf = cap;
-                                        low_ns = 0ULL;
-                                    }
-                                }
-                                if (&enuma_bcl_gpu_cap) {
-                                    const unsigned bcl_cap = __atomic_load_n(&enuma_bcl_gpu_cap, __ATOMIC_ACQUIRE);
-                                    if (bcl_cap >= 1u && bcl_cap < target_perf) {
-                                        target_perf = bcl_cap;
-                                        low_ns = 0ULL;
-                                    }
-                                }
+                                const uint64_t idle_elapsed_ns = (last_active_ns == 0ULL)
+                                    ? gpu_idle_drop_ns
+                                    : ((cur_ns > last_active_ns) ? (cur_ns - last_active_ns) : 0ULL);
+                                struct enuma_gpu_dcvs_inputs dcvs_in = {};
+                                dcvs_in.cur_perf = cur_perf;
+                                dcvs_in.dcvs_min = dcvs_min;
+                                dcvs_in.effective_min = effective_min;
+                                dcvs_in.busy_pm = busy_permille;
+                                dcvs_in.inflight = inflight;
+                                dcvs_in.up_span = gpu_up_span;
+                                dcvs_in.delta_ns = delta_ns;
+                                dcvs_in.down_dwell_ns = down_dwell_ns;
+                                dcvs_in.idle_drop_ns = gpu_idle_drop_ns;
+                                dcvs_in.idle_elapsed_ns = idle_elapsed_ns;
+                                dcvs_in.ui_ready = ui_ready;
+                                dcvs_in.boot_boost = boot_boost_active;
+                                dcvs_in.touch_boost = touch_boost_active;
+                                dcvs_in.miss_boost = miss_boost_active;
+                                dcvs_in.disp_wait_boost = disp_wait_boost;
+                                dcvs_in.wake_boost = wake_boost_active;
+                                dcvs_in.hurry_boost = hurry_boost_active;
+                                dcvs_in.flip_active = flip_active;
+                                dcvs_in.idle_drop_enabled = (gpu_idle_drop_ms > 0u);
+                                dcvs_in.thermal_cap = (&enuma_thermal_gpu_cap)
+                                    ? __atomic_load_n(&enuma_thermal_gpu_cap, __ATOMIC_ACQUIRE) : 0u;
+                                dcvs_in.bcl_cap = (&enuma_bcl_gpu_cap)
+                                    ? __atomic_load_n(&enuma_bcl_gpu_cap, __ATOMIC_ACQUIRE) : 0u;
+                                unsigned target_perf = enuma_gpu_dcvs_eval_target(&dcvs_policy_st, &dcvs_in);
                                 if (target_perf != cur_perf && cur_ns >= dcvs_backoff_until_ns) {
                                     A650GmuGxResult dcvs_res;
                                     memset(&dcvs_res, 0, sizeof(dcvs_res));

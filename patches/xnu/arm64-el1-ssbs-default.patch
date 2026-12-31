@@ -1,0 +1,40 @@
+diff --git a/osfmk/arm64/proc_reg.h b/osfmk/arm64/proc_reg.h
+--- a/osfmk/arm64/proc_reg.h
++++ b/osfmk/arm64/proc_reg.h
+@@ -623,9 +623,13 @@
+ 
+ #if __ARM_ARCH_8_5__
+ #define SCTLR_CSEH_DEFAULT        (0)
+-#define SCTLR_DSSBS_DEFAULT       SCTLR_DSSBS
+ #else
+ #define SCTLR_CSEH_DEFAULT        (SCTLR_EIS | SCTLR_EOS)
++#endif
++
++#if __ARM_ARCH_8_5__ || defined(ARM64_BOARD_CONFIG_BCM2837)
++#define SCTLR_DSSBS_DEFAULT       SCTLR_DSSBS
++#else
+ #define SCTLR_DSSBS_DEFAULT       (0)
+ #endif
+ 
+diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -759,6 +759,18 @@
+ 	cmp		x0, x1
+ 	bne		.
+ #endif /* !VMAPPLE */
++
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++	/* #72 D6: enable EL1 PSTATE.SSBS=1 on cold boot & PSCI wake when FEAT_SSBS2 is present. */
++	mrs		x0, ID_AA64PFR1_EL1
++	ubfx	x0, x0, #4, #4
++	cmp		x0, #2
++	b.lo	1f
++	mov		x0, #(1 << 12)
++	msr		S3_3_C4_C2_6, x0
++	isb		sy
++1:
++#endif /* ARM64_BOARD_CONFIG_BCM2837 */
+ 
+ #if (!CONFIG_KERNEL_INTEGRITY || (CONFIG_KERNEL_INTEGRITY && !defined(KERNEL_INTEGRITY_WT)))
+ 	/* Watchtower

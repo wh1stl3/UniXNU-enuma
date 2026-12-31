@@ -22,3 +22,5 @@ enuma-dyld-stable-boothash.patch
 arm64-ccidx-cache-info.patch
 native-ktrace-bg-policy.patch
 enuma-corpse-min-mb.patch
+enuma-builtin-boot-args.patch
+arm64-el1-ssbs-default.patch

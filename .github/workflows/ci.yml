@@ -19,7 +19,7 @@ jobs:
       - name: Install host test toolchain
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang
 
-      - name: Run 31 host C11 ASan+UBSan unit tests
+      - name: Run 33 host C11 ASan+UBSan unit tests
         run: bash scripts/run_host_c_tests.sh
 
       - name: Run zero-proprietary Python unit tests
@@ -34,6 +34,7 @@ jobs:
             scripts/tests/test_enuma_merge_filelist.py \
             scripts/tests/test_enuma_net_log_objects.py \
             scripts/tests/test_enuma_real_bindings.py \
+            scripts/tests/test_enuma_boot_args_budget.py \
             scripts/tests/test_enuma_app_profiler.py
 
       - name: Validate TOML syntax and repo hygiene

@@ -21,6 +21,7 @@
 #include <pexpert/pexpert.h>
 #include <stdint.h>
 #include "EnumaFrameTrace.h"
+#include "EnumaFreqOptPolicy.h"
 #include "EnumaSchedPolicy.h"
 #include "EnumaThermal.h"
 
@@ -325,7 +326,7 @@ static void cpufreq_worker(void *, wait_result_t)
 {
     uint32_t mode = 0u;
     PE_parse_boot_argn("enuma-cpufreq", &mode, sizeof(mode));
-    uint32_t boost_ms = 1000u;
+    uint32_t boost_ms = ENUMA_CPU_TOUCH_BOOST_MS_DEFAULT;
     PE_parse_boot_argn("enuma-cpufreq-boost-ms", &boost_ms, sizeof(boost_ms));
     uint32_t idle_drop_ms = 2500u;
     PE_parse_boot_argn("enuma-idle-drop-ms", &idle_drop_ms, sizeof(idle_drop_ms));
@@ -501,11 +502,11 @@ static void cpufreq_worker(void *, wait_result_t)
                                      (now_ns <= last_touch_ns || (now_ns - last_touch_ns) <= 3000ULL * 1000000ULL);
         const bool heavy_cold_load = (fp_dec_delta >= 8ULL) || (cs4k_delta >= 262144ULL);
         if (thermal_boost_ok && ui_ready && ((recent_touch_3s && ufs_read_delta >= 4ULL) || heavy_cold_load)) {
-            launch_boost_until_ns = now_ns + 1500ULL * 1000000ULL;
+            launch_boost_until_ns = now_ns + static_cast<uint64_t>(ENUMA_CPU_LAUNCH_BOOST_MS_DEFAULT) * 1000000ULL;
         }
         const bool launch_boost = thermal_boost_ok && ui_ready && (now_ns < launch_boost_until_ns);
         const bool burst_touch = thermal_boost_ok && ui_ready && (last_touch_ns != 0ULL) &&
-                                 (now_ns <= last_touch_ns || (now_ns - last_touch_ns) <= 550ULL * 1000000ULL);
+                                 (now_ns <= last_touch_ns || (now_ns - last_touch_ns) <= static_cast<uint64_t>(ENUMA_CPU_TOUCH_BURST_MS_DEFAULT) * 1000000ULL);
         const bool full_boost = boot_boost || miss_boost || launch_boost || burst_touch;
         const bool touch_only = thermal_boost_ok && ui_ready && (boost_ms > 0u) && (last_touch_ns != 0ULL) &&
                                 (now_ns <= last_touch_ns || (now_ns - last_touch_ns) <= boost_ns);
@@ -635,8 +636,11 @@ static void cpufreq_worker(void *, wait_result_t)
             static uint64_t s_ddr_hold_until_ns = 0ULL;
             static uint32_t s_ddr_last_want = 0xFFFFFFFFu;
             const bool ddr_burst = !ui_ready || (!screen_off && (boot_boost || full_boost || frame_activity || venus_playing || u1_pm >= 800u || u2_pm >= 800u));
-            const uint32_t ddr_want = enuma_ddr_bw_should_boost(
-                screen_off, bright_idle_drop, ddr_burst, now_ns, &s_ddr_hold_until_ns) ? 1u : 0u;
+            const bool ddr_high = enuma_ddr_bw_should_boost(
+                screen_off, bright_idle_drop, ddr_burst, now_ns, &s_ddr_hold_until_ns);
+            const uint32_t ddr_want = (screen_off || (bright_idle_drop && max_util_pm < 200u))
+                ? ENUMA_DDR_TIER_IDLE
+                : (ddr_high ? ENUMA_DDR_TIER_HIGH : ENUMA_DDR_TIER_MID);
             if (ddr_want != s_ddr_last_want) {
                 if (enuma_ddr_bw_set_level(ddr_want) == 0) {
                     s_ddr_last_want = ddr_want;
@@ -714,12 +718,12 @@ static void cpufreq_worker(void *, wait_result_t)
             out_l3 = 0u;
             use_direct_l3 = true;
         } else if (bright_idle_drop && max_util_pm < 200u) {
-            // Bright-screen idle drop (no touch/continuous-frame >2500ms): keep responsive floor
-            // while armcpu-psci-idle=1 handles true deep power gating.
-            out_s = apply_pct_floor(0u, doms[EPSS_DOM_SILVER].rows, 35u);
-            out_g = apply_pct_floor(0u, doms[EPSS_DOM_GOLD].rows,   30u);
-            out_p = apply_pct_floor(0u, doms[EPSS_DOM_PRIME].rows,  30u);
-            out_l3 = apply_pct_floor(0u, doms[EPSS_DOM_L3].rows,    35u);
+            // #74: Bright-screen idle drop allows full drop to OPP 0 while PSCI idle gates clusters.
+            out_s = 0u;
+            out_g = 0u;
+            out_p = 0u;
+            out_l3 = 0u;
+            use_direct_l3 = true;
         } else if (venus_playing) {
             // During steady hardware video playback (no touch/launch boost), relax OPP caps.
             uint32_t cap_s = apply_pct_floor(0u, doms[EPSS_DOM_SILVER].rows, 50u);
@@ -728,6 +732,13 @@ static void cpufreq_worker(void *, wait_result_t)
             if (out_s > cap_s) out_s = cap_s;
             if (out_g > cap_g) out_g = cap_g;
             if (out_p > cap_p) out_p = cap_p;
+        }
+
+        // #74: Dynamic Prime parking with 200 ms hysteresis during bright-idle / light scroll.
+        static struct enuma_prime_park_state s_prime_park = {};
+        if (enuma_prime_park_update(&s_prime_park, now_ns, bright_idle_drop, screen_off,
+                                    burst_touch, launch_boost, miss_boost, u1_pm, u2_pm)) {
+            out_p = 0u;
         }
 
         // Single exit clamp: ALWAYS enforce TSENS thermal & BCL ceilings across ALL branches!

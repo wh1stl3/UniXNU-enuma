@@ -77,6 +77,8 @@ def build_gpu(output, record, diag_level=2):
     mem_hdr.write_text(mem_hdr_txt)
     shutil.copyfile(gpu_dir / "NativeAdrenoGpuContext.h", out / "NativeAdrenoGpuContext.h")
     shutil.copyfile(gpu_dir / "EnumaGpuPurgeCore.h", out / "EnumaGpuPurgeCore.h")
+    shutil.copyfile(gpu_dir / "EnumaGpuHurryPolicy.h", out / "EnumaGpuHurryPolicy.h")
+    shutil.copyfile(DEVICE / "package/power/EnumaFreqOptPolicy.h", out / "EnumaFreqOptPolicy.h")
     def call(tag, argv, cwd):
         return run("gpu-" + tag, argv, cwd, output)
     hid["compile_cxx"](record, gpu_dir / "EnumaGpuStage1.cpp", out / "EnumaGpuStage1.o", out, call)

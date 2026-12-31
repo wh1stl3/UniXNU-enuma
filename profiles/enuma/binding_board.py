@@ -103,6 +103,7 @@ def build_board(output, record, headers):
     shutil.copyfile(DEVICE / "package/EnumaSpmiLock.h", out / "EnumaSpmiLock.h")
     shutil.copyfile(DEVICE / "package/AppsSmmuLock.h", out / "AppsSmmuLock.h")
     shutil.copyfile(power_dir / "EnumaThermal.h", out / "EnumaThermal.h")
+    shutil.copyfile(power_dir / "EnumaFreqOptPolicy.h", out / "EnumaFreqOptPolicy.h")
     shutil.copyfile(power_dir / "Bq25970Pump.h", out / "Bq25970Pump.h")
     shutil.copyfile(power_dir / "Pm8150bPdPhy.h", out / "Pm8150bPdPhy.h")
     shutil.copyfile(power_dir / "EnumaRtcCore.h", out / "EnumaRtcCore.h")
@@ -259,6 +260,7 @@ def build_board(output, record, headers):
     compile_c(record, camera_dir / "EnumaCameraSensor.c", out / "EnumaCameraSensor.o", (out,), call)
     compile_c(record, video_dir / "EnumaVenusCore.c", out / "EnumaVenusCore.o", (out,), call)
     compile_c(record, sensors_dir / "J716fExt4Ro.c", out / "J716fExt4Ro.o", (out,), call)
+    compile_c(record, power_dir / "EnumaBuiltinBootArgs.c", out / "EnumaBuiltinBootArgs.o", (out,), call)
     compile_c(record, baseband_dir / "Sdx55Mhi.c", out / "Sdx55Mhi.o", (out,), call)
     compile_c(record, baseband_dir / "Sdx55Rmtfs.c", out / "Sdx55Rmtfs.o", (out,), call)
     compile_c(record, baseband_dir / "Sdx55QmiLoc.c", out / "Sdx55QmiLoc.o", (out,), call)
@@ -318,6 +320,7 @@ def build_board(output, record, headers):
                           out / "EnumaBacklight.o", out / "EnumaBattery.o", out / "EnumaTorch.o",
                           out / "EnumaRtc.o",
                           out / "EnumaRtcCore.o", out / "EnumaCpuFreq.o", out / "EnumaPowerControl.o",
+                          out / "EnumaBuiltinBootArgs.o",
                           out / "EnumaTimebaseCompat.o", out / "EnumaMonotonicClock.o",
                           out / "EnumaThermal.o", out / "EnumaThermalCore.o",
                           out / "Bq25970Pump.o", out / "Pm8150bPdPhy.o",

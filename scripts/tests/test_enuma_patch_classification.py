@@ -103,6 +103,8 @@ class PatchClassificationTests(unittest.TestCase):
         self.assertNotIn("patches/xnu/arm64-ccidx-cache-info.patch", classified["headers"])
         self.assertNotIn("patches/xnu/native-ktrace-bg-policy.patch", classified["headers"])
         self.assertNotIn("patches/xnu/enuma-corpse-min-mb.patch", classified["headers"])
+        self.assertNotIn("patches/xnu/enuma-builtin-boot-args.patch", classified["headers"])
+        self.assertIn("patches/xnu/arm64-el1-ssbs-default.patch", classified["headers"])
         kms = (DEVICE / "profiles/enuma/kern-memorystatus-object.py").read_text(encoding="utf-8")
         self.assertIn("_s < 30", kms)
         vmf = (DEVICE / "profiles/enuma/vm-fault-object.py").read_text(encoding="utf-8")
