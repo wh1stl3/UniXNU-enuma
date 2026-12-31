@@ -715,6 +715,7 @@ bool AppleSmartBattery::enablePdphyHw()
     // #20: Soft-reset PDPHY (disable, clear filter/FIFO/IRQs) before re-enabling so 2nd+ plug
     // starts from the exact same clean hardware state as cold boot 1st plug.
     bool ok = spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_EN_CONTROL_REG, 0x00u);
+    ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_TX_CONTROL_REG, 0x00u);
     ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_FRAME_FILTER_REG, 0x00u);
     ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_RX_ACKNOWLEDGE_REG, 0x00u);
     ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_INT_EN_CLR, 0xFFu);
@@ -758,6 +759,7 @@ void AppleSmartBattery::disablePdphyHw()
 {
     if (m_pdphyChnl.va) {
         (void)spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_FRAME_FILTER_REG, 0x00u);
+        (void)spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_TX_CONTROL_REG, 0x00u);
         (void)spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_EN_CONTROL_REG, 0x00u);
         (void)spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_RX_ACKNOWLEDGE_REG, 0x00u);
         (void)spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_INT_EN_CLR, 0xFFu);
@@ -832,35 +834,44 @@ int AppleSmartBattery::pdphyTxMsgCb(void *ctx, uint8_t msg_type, const uint32_t 
                                    static_cast<uint8_t>(PMIC_PDPHY_INT_MSG_TX_BIT |
                                                         PMIC_PDPHY_INT_MSG_TX_DISCARD |
                                                         PMIC_PDPHY_INT_MSG_TX_FAIL));
-    // TX_CONTROL (0x44) = 0x41: (2u << 5) retry=2 | (0u << 2) SOP | 0x01u SEND_MSG
+    // TX_CONTROL (0x44) = 0x41: (2u << 5) retry=2 | (0u << 2) SOP | 0x01u SEND_MSG.
+    // Always pulse 0x00 -> 0x41 so hardware sees a fresh 0->1 SEND_MSG edge on every TX (incl. 2nd+ plug).
+    ok = ok && self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_TX_CONTROL_REG, 0x00u);
     ok = ok && self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_TX_CONTROL_REG, PMIC_PDPHY_TX_CTRL_SEND_SOP);
     if (!ok)
         return USBPD_ERR_IO;
 
-    // Wait for hardware GoodCRC confirmation (MSG_TX_BIT) at 1 ms cadence within tSenderResponse (26 ms).
+    // Wait for hardware GoodCRC confirmation (MSG_TX_BIT) at 1 ms cadence (50 ms covers retry=2 backoff).
     const uint64_t start_ms = batt_uptime_ms64();
     for (;;) {
         uint8_t sts = 0u;
-        if (!self->spmiReadByte(self->m_pdphyApid, PMIC_PDPHY_INT_LATCHED_STS, &sts))
+        if (!self->spmiReadByte(self->m_pdphyApid, PMIC_PDPHY_INT_LATCHED_STS, &sts)) {
+            (void)self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_TX_CONTROL_REG, 0x00u);
             return USBPD_ERR_IO;
+        }
         if (sts != 0u)
             self->m_pdLastIrqSts = sts;
         if ((sts & PMIC_PDPHY_INT_SIG_RX_BIT) != 0u) {
+            (void)self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_TX_CONTROL_REG, 0x00u);
             (void)self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_INT_LATCHED_CLR, PMIC_PDPHY_INT_SIG_RX_BIT);
             return USBPD_ERR_HARD_RESET;
         }
         if ((sts & PMIC_PDPHY_INT_MSG_TX_BIT) != 0u) {
+            (void)self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_TX_CONTROL_REG, 0x00u);
             (void)self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_INT_LATCHED_CLR, PMIC_PDPHY_INT_MSG_TX_BIT);
             return USBPD_OK;
         }
         if ((sts & (PMIC_PDPHY_INT_MSG_TX_FAIL | PMIC_PDPHY_INT_MSG_TX_DISCARD)) != 0u) {
+            (void)self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_TX_CONTROL_REG, 0x00u);
             (void)self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_INT_LATCHED_CLR,
                                       static_cast<uint8_t>(PMIC_PDPHY_INT_MSG_TX_FAIL |
                                                            PMIC_PDPHY_INT_MSG_TX_DISCARD));
             return USBPD_ERR_IO;
         }
-        if ((batt_uptime_ms64() - start_ms) >= USBPD_T_SENDER_RESPONSE_MS)
+        if ((batt_uptime_ms64() - start_ms) >= 50u) {
+            (void)self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_TX_CONTROL_REG, 0x00u);
             return USBPD_ERR_TIMEOUT;
+        }
         IOSleep(USBPD_PE_POLL_INTERVAL_MS);
     }
 }
