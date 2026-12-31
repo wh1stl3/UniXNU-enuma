@@ -84,12 +84,12 @@
     },
     {
       "path": "package/gpu/EnumaGpuStage1.cpp",
-      "sha256": "3f8b7a422e3b7b643b4a73768f2f215167ae91c7094d9e9635cac80c8da9dfdc",
+      "sha256": "ff91bd6b0b5eb89eba7069c93064370f89ff373e804dd64c10c88f6f239b34c4",
       "bytes": 121303
     },
     {
       "path": "package/usb/EnumaUsbCdc.cpp",
-      "sha256": "0e2ba2685ef75a5db803a2e7587699f0ab14802aff7d31bb2a3947e2e0713930",
+      "sha256": "676cfc1b747c5a6fdea6efd96884811134d9ddbb29ef106e37943b2c3fa3f33d",
       "bytes": 215095
     },
     {
@@ -5301,7 +5301,7 @@
         {
           "path": "package/power/EnumaCpuFreq.cpp",
           "kind": "source",
-          "sha256": "ff9b6cc4c976f6e7229deac2c5413adc43b416a687114ce958c9a574643e254c"
+          "sha256": "524d11cf3b21b9fb73932fbdafb146849ef54f52ce1d0d6b193fce80c7e37438"
         },
         {
           "path": "package/usb/Sm8250Dwc3.h",
@@ -5367,7 +5367,7 @@
         {
           "path": "package/audio/EnumaAudioDriver.cpp",
           "kind": "source",
-          "sha256": "4bd6e50afb7d6638326dba264f0e2d9ed7789f65707e76392c99c508f28ae557"
+          "sha256": "369f4a11fecaddf3027bfed4499bf2946fab5cb2ff0a2eb2e325014405b0e7ba"
         },
         {
           "path": "package/wifi/EnumaWifiDriver.cpp",
@@ -5615,6 +5615,10 @@
           "kind": "source"
         },
         {
+          "path": "package/audio/EnumaAudioLowLat.h",
+          "kind": "source"
+        },
+        {
           "path": "package/audio/EnumaAudioSpin.h",
           "kind": "source"
         },
@@ -5665,12 +5669,12 @@
         {
           "path": "package/baseband/Sdx55QmiLoc.h",
           "kind": "source",
-          "sha256": "dc398c8df1e158c8535e5ba0e2b2c7b80d9ba7a1f4521359318c64bcfb694ff3"
+          "sha256": "32b1fee1ed826c60909c2c57b82229aca3320af8e9a6fdc1072d25af935b9f53"
         },
         {
           "path": "package/baseband/Sdx55QmiLoc.c",
           "kind": "source",
-          "sha256": "ad8700032040eb6382da0f519270848ad2f97d32b017d54d15537dc40560766e"
+          "sha256": "5da61ab9280fccd8ed624f23a100b5d2fe7f2fb89df32bcd101c500e03ec4196"
         },
         {
           "path": "package/baseband/Sdx55Tftp.h",

@@ -1672,11 +1672,15 @@ static void bb_send_service_qmi_probe(const struct sdx55_qrtr_server *srv)
             bb_qrtr_send(SDX55_PROBE_PORT_DMS, srv->node, srv->port, sdu, static_cast<uint32_t>(slen));
     } else if (srv->service == SDX55_QMI_SVC_PDC_ID && (g_qmi_probed_mask & (1u << 16)) == 0u) {
         g_qmi_probed_mask |= (1u << 16);
-        uint8_t pdc_sdu[24];
+        uint8_t pdc_sdu[32];
         size_t pdc_len = 0u;
-        if (sdx55_probe_encode_pdc_list(pdc_sdu, sizeof(pdc_sdu), &pdc_len, 7u, 0u /* HW */) == SDX55_LOC_OK)
+        if (sdx55_probe_encode_pdc_get_selected(pdc_sdu, sizeof(pdc_sdu), &pdc_len, 7u, 0u /* HW */) == SDX55_LOC_OK)
             bb_qrtr_send(SDX55_PROBE_PORT_PDC, srv->node, srv->port, pdc_sdu, static_cast<uint32_t>(pdc_len));
-        if (sdx55_probe_encode_pdc_list(pdc_sdu, sizeof(pdc_sdu), &pdc_len, 8u, 1u /* SW */) == SDX55_LOC_OK)
+        if (sdx55_probe_encode_pdc_get_selected(pdc_sdu, sizeof(pdc_sdu), &pdc_len, 8u, 1u /* SW */) == SDX55_LOC_OK)
+            bb_qrtr_send(SDX55_PROBE_PORT_PDC, srv->node, srv->port, pdc_sdu, static_cast<uint32_t>(pdc_len));
+        if (sdx55_probe_encode_pdc_list(pdc_sdu, sizeof(pdc_sdu), &pdc_len, 9u, 0xFFFFFFFFu /* empty */) == SDX55_LOC_OK)
+            bb_qrtr_send(SDX55_PROBE_PORT_PDC, srv->node, srv->port, pdc_sdu, static_cast<uint32_t>(pdc_len));
+        if (sdx55_probe_encode_pdc_list(pdc_sdu, sizeof(pdc_sdu), &pdc_len, 10u, 1u /* SW TLV 0x12 */) == SDX55_LOC_OK)
             bb_qrtr_send(SDX55_PROBE_PORT_PDC, srv->node, srv->port, pdc_sdu, static_cast<uint32_t>(pdc_len));
     } else if (srv->service == SDX55_QMI_SVC_UIM && (g_qmi_probed_mask & SDX55_SVC_BIT_UIM) == 0u) {
         g_qmi_probed_mask |= SDX55_SVC_BIT_UIM;
@@ -2133,11 +2137,9 @@ static void baseband_worker(void *, wait_result_t)
             bb_loc_exec_action(sdx55_loc_fsm_tick(&g_loc_fsm, now_ms));
         }
         uint32_t op_req = __atomic_exchange_n(&g_bb_online_req, 0u, __ATOMIC_ACQ_REL);
-        if (op_req == 1u) {
-            bb_send_dms_set_op_mode(SDX55_DMS_OP_MODE_ONLINE);
-            did_work = true;
-        } else if (op_req == 2u) {
-            bb_send_dms_set_op_mode(1u /* LOW_POWER */);
+        if (op_req != 0u) {
+            uint8_t target_mode = static_cast<uint8_t>(op_req - 1u);
+            bb_send_dms_set_op_mode(target_mode);
             did_work = true;
         }
         // Re-announce QRTR HELLO + RMTFS + lookups every 5s (up to 6x) until services appear.
@@ -2300,10 +2302,18 @@ static void baseband_worker(void *, wait_result_t)
                         IOLog("enuma bb: %s\n", line);
                     }
                 } else if (pkt.dst_port == SDX55_PROBE_PORT_PDC) {
-                    (void)sdx55_probe_decode_pdc_list(pkt.payload, pkt.payload_len, &g_probe_sum);
-                    IOLog("enuma bb: PDC list valid=%u err=%u count=%u\n",
-                          g_probe_sum.pdc_list_valid, (unsigned)g_probe_sum.pdc_list_err,
-                          g_probe_sum.pdc_config_count);
+                    if (sdx55_probe_decode_pdc_get_selected_resp(pkt.payload, pkt.payload_len, &g_probe_sum) == SDX55_LOC_OK ||
+                        sdx55_probe_decode_pdc_get_selected_ind(pkt.payload, pkt.payload_len, &g_probe_sum) == SDX55_LOC_OK) {
+                        IOLog("enuma bb: PDC sel valid=%u err=%u ind=%u/%u act=%u pend=%u\n",
+                              g_probe_sum.pdc_sel_valid, (unsigned)g_probe_sum.pdc_sel_err,
+                              g_probe_sum.pdc_sel_ind_valid, (unsigned)g_probe_sum.pdc_sel_ind_err,
+                              g_probe_sum.pdc_sel_has_active, g_probe_sum.pdc_sel_has_pending);
+                    } else if (sdx55_probe_decode_pdc_list(pkt.payload, pkt.payload_len, &g_probe_sum) == SDX55_LOC_OK) {
+                        IOLog("enuma bb: PDC list valid=%u err=%u ind=%u/%u count=%u\n",
+                              g_probe_sum.pdc_list_valid, (unsigned)g_probe_sum.pdc_list_err,
+                              g_probe_sum.pdc_list_ind_valid, (unsigned)g_probe_sum.pdc_list_ind_err,
+                              g_probe_sum.pdc_config_count);
+                    }
                 } else if (pkt.dst_port == SDX55_PROBE_PORT_UIM) {
                     (void)sdx55_probe_decode_uim_card_status(pkt.payload, pkt.payload_len, &g_probe_sum);
                     if (g_probe_sum.uim_card_present == 1u && g_probe_sum.dms_op_mode_valid &&
@@ -2432,12 +2442,8 @@ extern "C" int enuma_baseband_request_op_mode(uint8_t mode)
     if (__atomic_load_n(&g_bb_qrtr_active, __ATOMIC_ACQUIRE) == 0u || !g_dms_srv.active) {
         return -1;
     }
-    if (mode == 0u) {
-        __atomic_store_n(&g_bb_online_req, 1u, __ATOMIC_RELEASE);
-        return 0;
-    }
-    if (mode == 1u) {
-        __atomic_store_n(&g_bb_online_req, 2u, __ATOMIC_RELEASE);
+    if (mode == 0u || mode == 1u || mode == 2u || mode == 4u) {
+        __atomic_store_n(&g_bb_online_req, static_cast<uint32_t>(mode) + 1u, __ATOMIC_RELEASE);
         return 0;
     }
     return -1;

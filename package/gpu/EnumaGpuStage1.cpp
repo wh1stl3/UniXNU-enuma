@@ -2085,7 +2085,7 @@ void gpu_stage1_thread(void *, wait_result_t) {
                             if (cur_v_etb != prev_venus_etb || cur_v_ftb != prev_venus_ftb) {
                                 prev_venus_etb = cur_v_etb;
                                 prev_venus_ftb = cur_v_ftb;
-                                venus_active_until_ns = cur_ns + 1000ULL * 1000000ULL;
+                                venus_active_until_ns = cur_ns + 350ULL * 1000000ULL;
                             }
                             const bool gpu_venus_playing = (cur_ns < venus_active_until_ns);
                             unsigned effective_min = dcvs_min;
@@ -2118,8 +2118,11 @@ void gpu_stage1_thread(void *, wait_result_t) {
                                 const bool touch_boost_active =
                                     gpu_thermal_boost_ok && ui_ready && (gpu_boost_ms > 0u) && (last_touch_ns != 0ULL) &&
                                     (cur_ns <= last_touch_ns || (cur_ns - last_touch_ns) <= gpu_boost_ns);
+                                const bool touch_grace_1s =
+                                    gpu_thermal_boost_ok && ui_ready && (last_touch_ns != 0ULL) &&
+                                    (cur_ns <= last_touch_ns || (cur_ns - last_touch_ns) <= 1000ULL * 1000000ULL);
                                 /* #77: Suppress 120 Hz miss/disp_wait/wake/hurry boosts during steady video playback. */
-                                const bool suppress_video_boost = gpu_venus_playing && !touch_boost_active;
+                                const bool suppress_video_boost = gpu_venus_playing && !touch_grace_1s;
                                 const bool miss_boost_active = !suppress_video_boost && (
                                     wi_overrun_active ||
                                     (gpu_thermal_boost_ok && ui_ready && (last_miss_ns != 0ULL) &&

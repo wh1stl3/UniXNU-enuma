@@ -3,6 +3,7 @@
 #include "BoleroTxMacro.h"
 #include "Cs35l41Amp.h"
 #include "EnumaAudioGuard.h"
+#include "EnumaAudioLowLat.h"
 #include "EnumaAudioSpin.h"
 #include "Sm8250LpassAudio.h"
 #include <math.h>
@@ -2953,6 +2954,37 @@ static void test_cs35l41_rollback_and_continue_on_error(void)
     printf("PASS: test_cs35l41_rollback_and_continue_on_error\n");
 }
 
+static void test_audio_lowlat_fsm(void)
+{
+    struct enuma_audio_lowlat_state st;
+    enuma_audio_lowlat_init(&st);
+    assert(st.target_periods == ENUMA_AUDIO_LL_TARGET_NORMAL);
+
+    /* Sustained GPU busy < holdoff stays at 4 periods. */
+    for (uint32_t i = 0u; i < ENUMA_AUDIO_LL_HOLDOFF_PERIODS - 1u; ++i) {
+        assert(enuma_audio_lowlat_step(&st, 300u, 0) == ENUMA_AUDIO_LL_TARGET_NORMAL);
+    }
+    /* Reaching holdoff enters low-latency (2 periods). */
+    assert(enuma_audio_lowlat_step(&st, 300u, 0) == ENUMA_AUDIO_LL_TARGET_LOWLAT);
+
+    /* Two underruns inside jitter window back off to 3 periods. */
+    assert(enuma_audio_lowlat_step(&st, 300u, 1) == ENUMA_AUDIO_LL_TARGET_LOWLAT);
+    assert(enuma_audio_lowlat_step(&st, 300u, 1) == ENUMA_AUDIO_LL_TARGET_BACKOFF);
+
+    /* 15s clean periods recover back to 2 periods. */
+    for (uint32_t i = 0u; i < ENUMA_AUDIO_LL_JITTER_RECOVER; ++i) {
+        (void)enuma_audio_lowlat_step(&st, 300u, 0);
+    }
+    assert(st.target_periods == ENUMA_AUDIO_LL_TARGET_LOWLAT);
+
+    /* Idle GPU for holdoff returns to normal 4 periods. */
+    for (uint32_t i = 0u; i < ENUMA_AUDIO_LL_HOLDOFF_PERIODS; ++i) {
+        (void)enuma_audio_lowlat_step(&st, 0u, 0);
+    }
+    assert(st.target_periods == ENUMA_AUDIO_LL_TARGET_NORMAL);
+    printf("PASS: test_audio_lowlat_fsm\n");
+}
+
 int main(void)
 {
     test_cs35l41_octa_probe_and_config();
@@ -2975,6 +3007,7 @@ int main(void)
     test_wave2a_audio_guard_and_q30_crossover();
     test_audio_spin_octa_rotation();
     test_tx_unmap_ack_and_token();
+    test_audio_lowlat_fsm();
     printf("ALL ENUMA AUDIO HOST TESTS PASSED\n");
     return 0;
 }

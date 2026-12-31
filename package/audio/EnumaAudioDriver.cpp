@@ -35,6 +35,7 @@ extern "C" {
 #include "Cs35l41Halo.h"
 #include "EnumaSpeakerEffects.h"
 #include "EnumaAudioGuard.h"
+#include "EnumaAudioLowLat.h"
 #include "EnumaAudioSpin.h"
 #include "EnumaAudioAbi.h"
 #include "J716fFat16.h"
@@ -92,6 +93,7 @@ volatile uint32_t enuma_audio_halo_diag[4] = {};
 // [12]=s0_s1, [13]=last_op, [14]=last_st, [15]=runs
 volatile uint32_t enuma_audio_mic_diag[16] = {};
 extern volatile uint64_t enuma_last_touch_ns __attribute__((weak_import));
+extern volatile uint32_t native_gpu_dcvs[15] __attribute__((weak_import));
 char enuma_audio_adsp_crash[128] = {};
 vm_offset_t phystokv(uint64_t pa);
 uint64_t pmap_find_pa(void *pmap, uint64_t va);
@@ -1745,6 +1747,9 @@ void EnumaAudioDriver::runPacingLoop()
         __asm__ volatile("dmb ishst" ::: "memory");
     }
     int16_t chunk[ENUMA_AUDIO_PERIOD_FRAMES * ENUMA_AUDIO_OUT_CHANNELS];
+    struct enuma_audio_lowlat_state lowlat_st;
+    enuma_audio_lowlat_init(&lowlat_st);
+    uint32_t prev_out_late = m_ctrl->out_late;
 
     while (!m_pacingStop) {
         const uint64_t take = m_paceNextFrame;
@@ -1762,9 +1767,16 @@ void EnumaAudioDriver::runPacingLoop()
         m_paceNextFrame = take + ENUMA_AUDIO_PERIOD_FRAMES;
         m_ctrl->out_frames = m_paceNextFrame;
 
+        const uint32_t gpu_busy_pm = (&native_gpu_dcvs)
+            ? __atomic_load_n(&native_gpu_dcvs[2], __ATOMIC_RELAXED) : 0u;
+        const uint32_t cur_out_late = m_ctrl->out_late;
+        const int underrun_evt = (cur_out_late != prev_out_late) ? 1 : 0;
+        prev_out_late = cur_out_late;
+        const uint32_t target_in_flight = enuma_audio_lowlat_step(&lowlat_st, gpu_busy_pm, underrun_evt);
+
         // Hardware-clock pacing via Q6ASM WRITE_DONE_V2 (J716f/Pdx203 pattern):
-        // keep 4 periods (~40 ms) in flight inside the 16-slot DMA ring so DSP clock
-        // drives tempo with zero timer-burst fast playback or silent frame drops.
+        // adaptive 2..4 periods (~20..40 ms) in flight inside the 16-slot DMA ring
+        // (#72 M9: zero change to Wave 4h pre-TDM pad or CS35L41 analog gain).
         uint32_t wait_ms = 0u;
         while (!m_pacingStop && wait_ms < 50u) {
             IOLockLock(m_lock);
@@ -1773,7 +1785,7 @@ void EnumaAudioDriver::runPacingLoop()
                 ? (m_lpass.frames_submitted - m_lpass.frames_completed)
                 : 0u;
             IOLockUnlock(m_lock);
-            if (in_flight < 4u) {
+            if (in_flight < target_in_flight) {
                 break;
             }
             IOSleep(1u);

@@ -510,7 +510,7 @@ static void cpufreq_worker(void *, wait_result_t)
         if (cur_venus_etb != prev_venus_etb || cur_venus_ftb != prev_venus_ftb) {
             prev_venus_etb = cur_venus_etb;
             prev_venus_ftb = cur_venus_ftb;
-            venus_active_until_ns = now_ns + 1000ULL * 1000000ULL;
+            venus_active_until_ns = now_ns + 350ULL * 1000000ULL;
         }
         const bool venus_active_now = (now_ns < venus_active_until_ns);
         const bool recent_touch_3s = (last_touch_ns != 0ULL) &&
@@ -533,7 +533,7 @@ static void cpufreq_worker(void *, wait_result_t)
         const bool burst_touch = false;
         const bool touch_only = thermal_boost_ok && ui_ready && (boost_ms > 0u) && (last_touch_ns != 0ULL) &&
                                 (now_ns <= last_touch_ns || (now_ns - last_touch_ns) <= boost_ns);
-        const bool venus_playing = venus_active_now && !burst_touch && !launch_boost;
+        const bool venus_playing = venus_active_now && !touch_only && !launch_boost;
         /* #77: 60 fps video (16.67 ms) must NOT trigger 120 Hz wi_boost/miss_boost -> full_boost! */
         const bool full_boost = boot_boost || launch_boost || (miss_boost && (!venus_playing || touch_only));
         const bool touch_boost = full_boost || touch_only;

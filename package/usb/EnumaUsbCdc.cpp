@@ -3168,8 +3168,9 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
             tx_enqueue_str(c, "AKS unavail\r\n");
         }
         tx_enqueue_str(c, "=== END AKS ===\r\n");
-    } else if (strcmp(cmd, "bb") == 0 || strcmp(cmd, "bb online") == 0 || strcmp(cmd, "bb lpm") == 0) {
-        char line[192];
+    } else if (strcmp(cmd, "bb") == 0 || strcmp(cmd, "bb online") == 0 ||
+               strcmp(cmd, "bb lpm") == 0 || strncmp(cmd, "bb op ", 6) == 0) {
+        char line[256];
         if (strcmp(cmd, "bb online") == 0) {
             if (&enuma_baseband_set_online) {
                 int rc = enuma_baseband_set_online();
@@ -3185,6 +3186,16 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
                 tx_enqueue_str(c, line);
             } else {
                 tx_enqueue_str(c, "BB_CMD lpm unavail\r\n");
+            }
+        } else if (strncmp(cmd, "bb op ", 6) == 0) {
+            const char *arg = cmd + 6;
+            if (*arg >= '0' && *arg <= '9' && arg[1] == '\0' && &enuma_baseband_request_op_mode) {
+                uint8_t mode = static_cast<uint8_t>(*arg - '0');
+                int rc = enuma_baseband_request_op_mode(mode);
+                snprintf(line, sizeof(line), "BB_CMD op=%u rc=%d\r\n", (unsigned)mode, rc);
+                tx_enqueue_str(c, line);
+            } else {
+                tx_enqueue_str(c, "BB_CMD op invalid\r\n");
             }
         }
         if (&enuma_baseband_diag) {

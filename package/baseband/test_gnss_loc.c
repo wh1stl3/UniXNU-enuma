@@ -296,11 +296,17 @@ static void test_loc_wait_reg_timeout_and_dms_set_op(void) {
     assert(sdx55_probe_encode_dms_set_op_mode(req, sizeof(req), &rlen, 11u, SDX55_DMS_OP_MODE_ONLINE) == SDX55_LOC_OK);
     assert(rlen == 11u && req[3] == 0x2Eu && req[4] == 0x00u && req[10] == 0u);
 
-    /* PDC_LIST_CONFIGS (0x0022) with TLV 0x10 config_type (0=HW, 1=SW). */
-    assert(sdx55_probe_encode_pdc_list(req, sizeof(req), &rlen, 7u, 0u) == SDX55_LOC_OK);
-    assert(rlen == 14u && req[3] == 0x22u && req[4] == 0x00u && req[7] == 0x10u && req[8] == 4u && req[10] == 0u);
+    /* PDC_GET_SELECTED_CONFIG (0x0022): mandatory TLV 0x01 config_type (0=HW, 1=SW). */
+    assert(sdx55_probe_encode_pdc_get_selected(req, sizeof(req), &rlen, 5u, 0u) == SDX55_LOC_OK);
+    assert(rlen == 14u && req[3] == 0x22u && req[4] == 0x00u && req[7] == 0x01u && req[8] == 4u && req[10] == 0u);
+    assert(sdx55_probe_encode_pdc_get_selected(req, sizeof(req), &rlen, 6u, 1u) == SDX55_LOC_OK);
+    assert(rlen == 14u && req[3] == 0x22u && req[4] == 0x00u && req[7] == 0x01u && req[8] == 4u && req[10] == 1u);
+
+    /* PDC_LIST_CONFIGS (0x0024): empty payload or optional TLV 0x12 config_type only. */
+    assert(sdx55_probe_encode_pdc_list(req, sizeof(req), &rlen, 7u, 0xFFFFFFFFu) == SDX55_LOC_OK);
+    assert(rlen == 7u && req[3] == 0x24u && req[4] == 0x00u && req[5] == 0u && req[6] == 0u);
     assert(sdx55_probe_encode_pdc_list(req, sizeof(req), &rlen, 8u, 1u) == SDX55_LOC_OK);
-    assert(rlen == 14u && req[3] == 0x22u && req[4] == 0x00u && req[7] == 0x10u && req[8] == 4u && req[10] == 1u);
+    assert(rlen == 14u && req[3] == 0x24u && req[4] == 0x00u && req[7] == 0x12u && req[8] == 4u && req[10] == 1u);
 
     uint8_t resp[32];
     uint8_t res[4] = { 0u, 0u, 0u, 0u };
@@ -321,13 +327,33 @@ static void test_loc_wait_reg_timeout_and_dms_set_op(void) {
     assert(sdx55_probe_decode_dms_cap(resp, total, &sum) == SDX55_LOC_OK);
     assert(sum.dms_cap_valid == 1u && sum.dms_service_cap == 3u && sum.dms_sim_cap == 1u);
 
-    /* PDC_LIST_CONFIGS (0x0022) redacted count decode. */
-    uint8_t pdc_tlv[2] = { 4u, 0u };
+    /* PDC_GET_SELECTED_CONFIG (0x0022) RESP + IND redacted decode (never expose config IDs). */
     off = put_tlv(resp, 7u, 0x02u, res, 4u);
-    off = put_tlv(resp, off, 0x10u, pdc_tlv, 2u);
-    total = finish_sdu(resp, SDX55_QMI_TYPE_RESP, 13u, SDX55_PDC_MSG_LIST_CONFIGS, off);
+    total = finish_sdu(resp, SDX55_QMI_TYPE_RESP, 13u, SDX55_PDC_MSG_GET_SELECTED_CONFIG, off);
+    assert(sdx55_probe_decode_pdc_get_selected_resp(resp, total, &sum) == SDX55_LOC_OK);
+    assert(sum.pdc_sel_valid == 1u && sum.pdc_sel_err == 0u);
+    uint8_t ind_err[2] = { 0u, 0u };
+    uint8_t fake_cfg_id[4] = { 0xDEu, 0xADu, 0xBEu, 0xEFu };
+    off = put_tlv(resp, 7u, 0x01u, ind_err, 2u);
+    off = put_tlv(resp, off, 0x10u, fake_cfg_id, 4u);
+    total = finish_sdu(resp, SDX55_QMI_TYPE_IND, 13u, SDX55_PDC_MSG_GET_SELECTED_CONFIG, off);
+    assert(sdx55_probe_decode_pdc_get_selected_ind(resp, total, &sum) == SDX55_LOC_OK);
+    assert(sum.pdc_sel_ind_valid == 1u && sum.pdc_sel_ind_err == 0u && sum.pdc_sel_has_active == 1u && sum.pdc_sel_has_pending == 0u);
+
+    /* PDC_LIST_CONFIGS (0x0024) RESP + IND redacted count decode. */
+    off = put_tlv(resp, 7u, 0x02u, res, 4u);
+    total = finish_sdu(resp, SDX55_QMI_TYPE_RESP, 14u, SDX55_PDC_MSG_LIST_CONFIGS, off);
     assert(sdx55_probe_decode_pdc_list(resp, total, &sum) == SDX55_LOC_OK);
-    assert(sum.pdc_list_valid == 1u && sum.pdc_list_err == 0u && sum.pdc_config_count == 4u);
+    assert(sum.pdc_list_valid == 1u && sum.pdc_list_err == 0u);
+    uint8_t pdc_list_tlv[2] = { 4u, 0u };
+    off = put_tlv(resp, 7u, 0x01u, ind_err, 2u);
+    off = put_tlv(resp, off, 0x11u, pdc_list_tlv, 2u);
+    total = finish_sdu(resp, SDX55_QMI_TYPE_IND, 14u, SDX55_PDC_MSG_LIST_CONFIGS, off);
+    assert(sdx55_probe_decode_pdc_list(resp, total, &sum) == SDX55_LOC_OK);
+    assert(sum.pdc_list_ind_valid == 1u && sum.pdc_list_ind_err == 0u && sum.pdc_config_count == 4u);
+    assert(sdx55_probe_format_diag(&sum, diag, sizeof(diag)) > 0);
+    assert(strstr(diag, "pdc=1/0/4 pdc_ind=1/0 pdc_sel=1/0/1/1/0") != NULL);
+    assert(strstr(diag, "DEADBEEF") == NULL);
     printf("PASS: test_loc_wait_reg_timeout_and_dms_set_op\n");
 }
 
