@@ -158,8 +158,13 @@ extern "C" void enuma_dfps_get_diag(uint32_t out[8]) __attribute__((weak_import)
 extern "C" void enuma_gpu_get_purge_stats(uint64_t out[5]) __attribute__((weak_import));
 extern "C" void enuma_gpu_bo_reclaim_get_diag(uint64_t out[7]) __attribute__((weak_import));
 extern "C" int enuma_baseband_set_online(void) __attribute__((weak_import));
+extern "C" int enuma_baseband_reboot_modem(void) __attribute__((weak_import));
+extern "C" int enuma_baseband_dun_at(int idx) __attribute__((weak_import));
 extern "C" int enuma_baseband_request_op_mode(uint8_t mode) __attribute__((weak_import));
 extern "C" int enuma_baseband_pdc_activate(uint8_t which) __attribute__((weak_import));
+extern "C" int enuma_baseband_uim_activate(void) __attribute__((weak_import));
+extern "C" int enuma_baseband_refresh_probe(void) __attribute__((weak_import));
+extern "C" int enuma_baseband_run_nettest(void) __attribute__((weak_import));
 extern "C" void enuma_faceid_get_diag(uint32_t out[4]) __attribute__((weak_import));
 extern "C" int enuma_gnss_get_diag_line(char *out, size_t cap) __attribute__((weak_import));
 extern "C" int enuma_gnss_self_test(int acquire) __attribute__((weak_import));
@@ -3195,9 +3200,46 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
     } else if (strcmp(cmd, "bb") == 0 || strcmp(cmd, "bb online") == 0 ||
                strcmp(cmd, "bb lpm") == 0 || strncmp(cmd, "bb op ", 6) == 0 ||
                strcmp(cmd, "bb pdc-act") == 0 || strcmp(cmd, "bb pdc-act hw") == 0 ||
-               strcmp(cmd, "bb pdc-act sw") == 0) {
+               strcmp(cmd, "bb pdc-act sw") == 0 || strcmp(cmd, "bb uim-act") == 0 ||
+               strcmp(cmd, "bb probe") == 0 || strcmp(cmd, "bb reboot-mdm") == 0 ||
+               strcmp(cmd, "bb nettest") == 0 ||
+               strncmp(cmd, "bb at ", 6) == 0) {
         char line[256];
-        if (strcmp(cmd, "bb pdc-act") == 0 || strcmp(cmd, "bb pdc-act hw") == 0 ||
+        if (strncmp(cmd, "bb at ", 6) == 0) {
+            const char *arg = cmd + 6;
+            if (*arg >= '0' && *arg <= '9' && arg[1] == '\0' && &enuma_baseband_dun_at) {
+                int idx = static_cast<int>(*arg - '0');
+                int rc = enuma_baseband_dun_at(idx);
+                snprintf(line, sizeof(line), "BB_CMD at=%d rc=%d\r\n", idx, rc);
+                tx_enqueue_str(c, line);
+            } else {
+                tx_enqueue_str(c, "BB_CMD at invalid\r\n");
+            }
+        } else if (strcmp(cmd, "bb uim-act") == 0) {
+            if (&enuma_baseband_uim_activate) {
+                int rc = enuma_baseband_uim_activate();
+                snprintf(line, sizeof(line), "BB_CMD uim-act rc=%d\r\n", rc);
+                tx_enqueue_str(c, line);
+            } else {
+                tx_enqueue_str(c, "BB_CMD uim-act unavail\r\n");
+            }
+        } else if (strcmp(cmd, "bb probe") == 0) {
+            if (&enuma_baseband_refresh_probe) {
+                int rc = enuma_baseband_refresh_probe();
+                snprintf(line, sizeof(line), "BB_CMD probe rc=%d\r\n", rc);
+                tx_enqueue_str(c, line);
+            } else {
+                tx_enqueue_str(c, "BB_CMD probe unavail\r\n");
+            }
+        } else if (strcmp(cmd, "bb nettest") == 0) {
+            if (&enuma_baseband_run_nettest) {
+                int rc = enuma_baseband_run_nettest();
+                snprintf(line, sizeof(line), "BB_NETTEST started rc=%d\r\n", rc);
+                tx_enqueue_str(c, line);
+            } else {
+                tx_enqueue_str(c, "BB_NETTEST unavail\r\n");
+            }
+        } else if (strcmp(cmd, "bb pdc-act") == 0 || strcmp(cmd, "bb pdc-act hw") == 0 ||
             strcmp(cmd, "bb pdc-act sw") == 0) {
             uint8_t which = (strcmp(cmd, "bb pdc-act hw") == 0) ? 0u :
                             ((strcmp(cmd, "bb pdc-act sw") == 0) ? 1u : 2u);
@@ -3207,6 +3249,14 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
                 tx_enqueue_str(c, line);
             } else {
                 tx_enqueue_str(c, "BB_CMD pdc-act unavail\r\n");
+            }
+        } else if (strcmp(cmd, "bb reboot-mdm") == 0) {
+            if (&enuma_baseband_reboot_modem) {
+                int rc = enuma_baseband_reboot_modem();
+                snprintf(line, sizeof(line), "BB_CMD reboot-mdm rc=%d\r\n", rc);
+                tx_enqueue_str(c, line);
+            } else {
+                tx_enqueue_str(c, "BB_CMD reboot-mdm unavail\r\n");
             }
         } else if (strcmp(cmd, "bb online") == 0) {
             if (&enuma_baseband_set_online) {
@@ -3267,14 +3317,17 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
                 tx_enqueue_str(c, "\r\n");
             }
             if (&enuma_baseband_get_snap_lines) {
-                char snap_buf[1536];
+                char snap_buf[3072];
                 if (enuma_baseband_get_snap_lines(snap_buf, sizeof(snap_buf)) > 0) {
                     tx_enqueue_str(c, snap_buf);
                 }
             }
-            if (&enuma_baseband_get_probe_line && enuma_baseband_get_probe_line(line, sizeof(line)) > 0) {
-                tx_enqueue_str(c, line);
-                tx_enqueue_str(c, "\r\n");
+            if (&enuma_baseband_get_probe_line) {
+                char probe_line[512];
+                if (enuma_baseband_get_probe_line(probe_line, sizeof(probe_line)) > 0) {
+                    tx_enqueue_str(c, probe_line);
+                    tx_enqueue_str(c, "\r\n");
+                }
             }
             if (&enuma_gnss_get_diag_line && enuma_gnss_get_diag_line(line, sizeof(line)) > 0) {
                 tx_enqueue_str(c, line);

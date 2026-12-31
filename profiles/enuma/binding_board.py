@@ -151,7 +151,10 @@ def build_board(output, record, headers):
     shutil.copyfile(baseband_dir / "Sdx55Mhi.h", out / "Sdx55Mhi.h")
     shutil.copyfile(baseband_dir / "Sdx55Rmtfs.h", out / "Sdx55Rmtfs.h")
     shutil.copyfile(baseband_dir / "Sdx55QmiLoc.h", out / "Sdx55QmiLoc.h")
+    shutil.copyfile(baseband_dir / "Sdx55QmiWms.h", out / "Sdx55QmiWms.h")
     shutil.copyfile(baseband_dir / "Sdx55Tftp.h", out / "Sdx55Tftp.h")
+    shutil.copyfile(baseband_dir / "EnumaBbData.h", out / "EnumaBbData.h")
+    shutil.copyfile(baseband_dir / "EnumaBbPdpCore.h", out / "EnumaBbPdpCore.h")
     shutil.copyfile(qcom_bb_dir / "QcomBaseband.h", out / "QcomBaseband.h")
     def call(tag, argv, cwd):
         return run("board-" + tag, argv, cwd, output)
@@ -183,6 +186,7 @@ def build_board(output, record, headers):
     require(len(ath11k_objs) >= 100, f"unexpected ath11k object count: {len(ath11k_objs)}")
     hid["compile_cxx"](record, audio_dir / "EnumaAudioDriver.cpp", out / "EnumaAudioDriver.o", out, call)
     hid["compile_cxx"](record, baseband_dir / "EnumaBasebandDriver.cpp", out / "EnumaBasebandDriver.o", out, call)
+    hid["compile_cxx"](record, baseband_dir / "EnumaBbPdp.cpp", out / "EnumaBbPdp.o", out, call)
     hid["compile_cxx"](record, camera_dir / "EnumaCameraDriver.cpp", out / "EnumaCameraDriver.o", out, call)
     cam_svc_obj = out / "EnumaCameraService.o"
     hid["compile_cxx"](record, camera_dir / "EnumaCameraService.cpp", cam_svc_obj, out, call)
@@ -195,8 +199,8 @@ def build_board(output, record, headers):
     hid["compile_cxx"](record, video_dir / "VtParavirt.cpp", out / "VtParavirt.o", out, call)
     hid["compile_cxx"](record, video_dir / "VtHost.cpp", out / "VtHost.o", out, call)
     hid["compile_cxx"](record, sensors_dir / "EnumaSlpiProbe.cpp", out / "EnumaSlpiProbe.o", out, call)
-    compile_cxx_relaxed(record, qcom_bb_dir / "coachz_baseband.cpp", out / "coachz_baseband.o",
-                        (qcom_bb_dir, qcom_ipa_dir), call)
+    compile_cxx_relaxed(record, baseband_dir / "EnumaCommCenterBridge.cpp", out / "EnumaCommCenterBridge.o",
+                        (baseband_dir, qcom_bb_dir, qcom_ipa_dir), call)
     audio_hal_obj = out / "EnumaAudioHal.o"
     hid["compile_cxx"](record, audio_dir / "EnumaAudioHal.cpp", audio_hal_obj, out, call)
     audio_hal_late = out / "EnumaAudioHal.late.o"
@@ -264,6 +268,7 @@ def build_board(output, record, headers):
     compile_c(record, baseband_dir / "Sdx55Mhi.c", out / "Sdx55Mhi.o", (out,), call)
     compile_c(record, baseband_dir / "Sdx55Rmtfs.c", out / "Sdx55Rmtfs.o", (out,), call)
     compile_c(record, baseband_dir / "Sdx55QmiLoc.c", out / "Sdx55QmiLoc.o", (out,), call)
+    compile_c(record, baseband_dir / "Sdx55QmiWms.c", out / "Sdx55QmiWms.o", (out,), call)
     amss_bin = DEVICE / ".cache/firmware/ath11k/QCA6390/hw2.0/amss20.bin"
     bdf_bin = DEVICE / ".cache/firmware/ath11k/QCA6390/hw2.0/bd_k81.elf"
     m3_bin = DEVICE / ".cache/firmware/ath11k/QCA6390/hw2.0/m3.bin"
@@ -331,9 +336,9 @@ def build_board(output, record, headers):
                           out / "BoleroTxMacro.o",
                           out / "Cs35l41Amp.o", out / "Cs35l41Halo.o", out / "Cs35l41HaloData.o",
                           out / "J716fFat16.o", out / "Sm8250LpassAudio.o",
-                          out / "EnumaBasebandDriver.o", out / "coachz_baseband.o",
+                          out / "EnumaBasebandDriver.o", out / "EnumaBbPdp.o", out / "EnumaCommCenterBridge.o",
                           out / "Sm8250Pcie2Modem.o", out / "Sdx55Mhi.o", out / "Sdx55Rmtfs.o",
-                          out / "Sdx55QmiLoc.o",
+                          out / "Sdx55QmiLoc.o", out / "Sdx55QmiWms.o",
                           out / "EnumaCameraDriver.o", cam_svc_late, out / "Pm8008Regulator.o",
                           out / "Sm8250Camss.o", out / "EnumaCameraSensor.o",
                           out / "EnumaVenus.o", out / "EnumaVenusCore.o",

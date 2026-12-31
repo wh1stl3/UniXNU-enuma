@@ -89,8 +89,8 @@
     },
     {
       "path": "package/usb/EnumaUsbCdc.cpp",
-      "sha256": "d895fd3f1eeb81cceb720c13cb772f2be262f30399a96ad55422e032995bcfdd",
-      "bytes": 215095
+      "sha256": "504a79fdc7dbc4e95feafcaeef51281b0f98193da54f996b8207cb3b11a11ad9",
+      "bytes": 220688
     },
     {
       "path": "package/usb/EnumaLastHangCore.h",
@@ -5334,7 +5334,8 @@
         },
         {
           "path": "package/usb/EnumaUsbCdc.cpp",
-          "kind": "source"
+          "kind": "source",
+          "sha256": "504a79fdc7dbc4e95feafcaeef51281b0f98193da54f996b8207cb3b11a11ad9"
         },
         {
           "path": "package/EnumaBootTiming.h",
@@ -5408,7 +5409,8 @@
         },
         {
           "path": "package/baseband/EnumaBasebandDriver.cpp",
-          "kind": "source"
+          "kind": "source",
+          "sha256": "b31f5a3c32364cb155d14a75e6f101ace0fc32ba5e42b6a4e2d2fdf3a3a77f84"
         },
         {
           "path": "package/baseband/Sm8250Pcie2Modem.h",
@@ -5420,11 +5422,13 @@
         },
         {
           "path": "package/baseband/Sdx55Mhi.h",
-          "kind": "source"
+          "kind": "source",
+          "sha256": "3cc0bb83c63394213be51263bd2b0a801a34c3438b54ea7ba1245de56a5769a8"
         },
         {
           "path": "package/baseband/Sdx55Mhi.c",
-          "kind": "source"
+          "kind": "source",
+          "sha256": "9d4a8fa6cea5a7fcaba56a67df0d9953110f6c7d1d6a97512ea427d5c6cb6697"
         },
         {
           "path": "package/baseband/Sdx55Rmtfs.h",
@@ -5673,17 +5677,52 @@
         {
           "path": "package/baseband/Sdx55QmiLoc.h",
           "kind": "source",
-          "sha256": "a038b03e38cfa54e6b1437619cb67ff9d5eb8fbf342ac3dc055fd01f883cb3dc"
+          "sha256": "3c6b2c2ce9fd1afefce74dd61b68431b96c2acf6e2694d57a24d5470d9320ff0"
         },
         {
           "path": "package/baseband/Sdx55QmiLoc.c",
           "kind": "source",
-          "sha256": "85a23ff64a2a213b2bf9a526fcbf50666d1a33481d8aefa00be1d6f264b2fd05"
+          "sha256": "2ddcc0991c176637c153a3d770e2e57b0360d39f3433bad797a1a7b6478082b6"
         },
         {
           "path": "package/baseband/Sdx55Tftp.h",
           "kind": "source",
           "sha256": "892ab52f2898c15813b29e7e4372b8d7d4faa5077b5d23eefa9b1df96a654d40"
+        },
+        {
+          "path": "package/baseband/EnumaBbPdpCore.h",
+          "kind": "source",
+          "sha256": "f43999b7869fb29e1b3ebb7c9612d667ff5aa171787b4bca4f7f7be14abe5f8f"
+        },
+        {
+          "path": "package/baseband/EnumaBbPdp.cpp",
+          "kind": "source",
+          "sha256": "5cdcdf509d7f6ebcc6658b2924035d0beafdded6f30423fe1f5d00c013e57506"
+        },
+        {
+          "path": "package/baseband/Sdx55QmiWms.h",
+          "kind": "source",
+          "sha256": "09c6e4a3b293b9452d4e3cf72980d5a3f63cdc182b3dd8ac7f1512fb1bd3f72a"
+        },
+        {
+          "path": "package/baseband/Sdx55QmiWms.c",
+          "kind": "source",
+          "sha256": "90fa47746ad4624d7afe23f353af00e3ae847b1c38900cb362527634c7eed2b5"
+        },
+        {
+          "path": "package/baseband/EnumaBbData.h",
+          "kind": "source",
+          "sha256": "253f8b2197b73bcd3bea46a145f2a2fb5b71fe2c2f95f714ba4a43ea74a9c305"
+        },
+        {
+          "path": "package/baseband/EnumaCommCenterPdp.cpp",
+          "kind": "source",
+          "sha256": "336790e718c01e700805e7174dccbf12d8501f656e20f7a136f71a37b8d124b3"
+        },
+        {
+          "path": "package/baseband/EnumaCommCenterBridge.cpp",
+          "kind": "source",
+          "sha256": "640ca545ec563bbc49d948c12c02cc2b62779f69d43ecd18d36d723b6a216962"
         },
         {
           "path": "profiles/enuma/xnu-compile-flags.py",

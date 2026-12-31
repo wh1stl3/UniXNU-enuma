@@ -89,11 +89,17 @@ enum sdx55_mhi_ee {
 };
 
 // MHI channels verified from fdt-live.dts (qcom,mhi@0/mhi_channels).
-// Data-only channels: Sahara (2/3), IPCR/QRTR (20/21), software IP_HW0 (100/101).
+// Data-only channels: Sahara (2/3), EFS (10/11), IPCR/QRTR (20/21), software IP_HW0 (100/101).
 #define SDX55_MHI_CHAN_SAHARA_OUT       2u
 #define SDX55_MHI_CHAN_SAHARA_IN        3u
+#define SDX55_MHI_CHAN_DIAG_OUT         4u
+#define SDX55_MHI_CHAN_DIAG_IN          5u
+#define SDX55_MHI_CHAN_EFS_OUT          10u
+#define SDX55_MHI_CHAN_EFS_IN           11u
 #define SDX55_MHI_CHAN_IPCR_OUT         20u
 #define SDX55_MHI_CHAN_IPCR_IN          21u
+#define SDX55_MHI_CHAN_DUN_OUT          32u
+#define SDX55_MHI_CHAN_DUN_IN           33u
 #define SDX55_MHI_CHAN_IP_HW0_OUT       100u
 #define SDX55_MHI_CHAN_IP_HW0_IN        101u
 #define SDX55_MHI_DEV_WAKE_DB_INDEX     127u
@@ -159,6 +165,7 @@ enum sdx55_mhi_ee {
 #define SDX55_SAHARA_CMD_CMD_EXEC       0x0Du
 #define SDX55_SAHARA_CMD_CMD_EXEC_RESP  0x0Eu
 #define SDX55_SAHARA_CMD_MEMORY_DEBUG64 0x10u
+#define SDX55_SAHARA_CMD_MEMORY_READ64  0x11u
 #define SDX55_SAHARA_CMD_READ_DATA_64   0x12u
 
 // QRTR v1 constants (aligned with Linux include/uapi/linux/qrtr.h).
@@ -412,13 +419,123 @@ int sdx55_sahara_handle_rx(struct sdx55_mhi_modem *dev, const uint8_t *rx_buf, s
                            sdx55_sahara_image_fn get_image, void *image_ctx,
                            uint8_t *tx_out, size_t tx_cap, size_t *tx_len);
 
-// MHI channels (Sahara, IPCR, IP_HW0).
+// RAM-only Sahara MEMORY_DEBUG (mode=2) EFS sync state machine (MHI chan 10/11).
+// HARD SAFETY INVARIANT: drains received bytes in volatile RAM only; ZERO UFS writes.
+#define SDX55_EFS_SYNC_MAX_ENTRIES      16u
+#define SDX55_EFS_SYNC_TBL_BUF_SIZE     1024u
+#define SDX55_EFS_SYNC_MAX_CHUNK        16384u
+#define SDX55_EFS_SYNC_MAX_ENTRY_LEN    (8u * 1024u * 1024u)
+
+enum sdx55_efs_sync_phase {
+    SDX55_EFS_SYNC_IDLE            = 0,
+    SDX55_EFS_SYNC_WAIT_MEM_DBG    = 1,
+    SDX55_EFS_SYNC_READ_TBL        = 2,
+    SDX55_EFS_SYNC_READ_REGION     = 3,
+    SDX55_EFS_SYNC_WAIT_RESET_RESP = 4,
+};
+
+typedef void (*sdx55_efs_sink_fn)(void *ctx, const char *filename, uint64_t offset,
+                                  const uint8_t *data, size_t len);
+
+struct sdx55_efs_sync_state {
+    uint32_t state;
+    uint8_t  is64;
+    uint64_t tbl_addr;
+    uint64_t tbl_len;
+    uint64_t tbl_got;
+    uint32_t entry_count;
+    uint32_t entry_idx;
+    uint64_t entries_addr[SDX55_EFS_SYNC_MAX_ENTRIES];
+    uint64_t entries_len[SDX55_EFS_SYNC_MAX_ENTRIES];
+    uint64_t cur_off;
+    uint64_t cur_req_rem;
+    uint32_t hello_cnt;
+    uint32_t sync_ok_cnt;
+    uint32_t err_cnt;
+    uint32_t total_bytes;
+    char     last_filename[24];
+    sdx55_efs_sink_fn sink_fn;
+    void    *sink_ctx;
+    uint8_t  tbl_buf[SDX55_EFS_SYNC_TBL_BUF_SIZE];
+};
+
+void sdx55_efs_sync_init(struct sdx55_efs_sync_state *st);
+int sdx55_efs_sync_handle_rx(struct sdx55_efs_sync_state *st,
+                             const uint8_t *rx_buf, size_t rx_len,
+                             sdx55_sahara_send_fn send_fn, void *send_ctx);
+
+// Read-only HDLC DIAG_NV_READ_F (0x26), EFS2_STAT (0x4B/0x13/0x000F), and CM_STATE_INFO (0x4B/0x04/0x0000).
+#define SDX55_DIAG_CMD_NV_READ_F        0x26u
+#define SDX55_DIAG_CMD_SUBSYS_F         0x4Bu
+#define SDX55_DIAG_SUBSYS_CM            0x0Fu
+#define SDX55_DIAG_CM_STATE_INFO        0x0000u
+#define SDX55_DIAG_SUBSYS_FS            0x13u
+#define SDX55_DIAG_CMD_EXT_MSG_F        0x79u
+#define SDX55_DIAG_CMD_EXT_MSG_CFG_F    0x7Du
+#define SDX55_DIAG_CMD_EXT_MSG_TERSE_F  0x92u
+#define SDX55_DIAG_CMD_QSR_EXT_MSG_F    0x98u
+#define SDX55_DIAG_CMD_QSR4_EXT_MSG_F   0x99u
+int sdx55_diag_encode_msg_set_all_masks(uint8_t *out, size_t cap, size_t *out_len, uint32_t rt_mask);
+int sdx55_diag_encode_msg_set_rt_mask(uint8_t *out, size_t cap, size_t *out_len,
+                                      uint16_t ssid_first, uint16_t ssid_last, uint32_t rt_mask);
+int sdx55_diag_decode_ext_msg(const uint8_t *frame, size_t len,
+                              uint16_t *out_ssid, uint16_t *out_line,
+                              char *out_text, size_t text_cap);
+int sdx55_diag_decode_qsr_hdr(const uint8_t *frame, size_t len,
+                              uint8_t *out_op, uint16_t *out_ssid,
+                              uint16_t *out_line, uint32_t *out_hash);
+int sdx55_diag_is_ext_msg_terse(const uint8_t *frame, size_t len);
+#define SDX55_DIAG_EFS2_OPEN            0x0002u
+#define SDX55_DIAG_EFS2_READ            0x0003u
+#define SDX55_DIAG_EFS2_CLOSE           0x0004u
+#define SDX55_DIAG_EFS2_OPENDIR         0x000Bu
+#define SDX55_DIAG_EFS2_READDIR         0x000Cu
+#define SDX55_DIAG_EFS2_CLOSEDIR        0x000Du
+#define SDX55_DIAG_EFS2_STAT            0x000Fu
+#define SDX55_DIAG_EFS2_GET             0x0028u
+int sdx55_diag_encode_nv_read(uint8_t *out, size_t cap, size_t *out_len, uint16_t nv_item);
+int sdx55_diag_decode_nv_read(const uint8_t *frame, size_t len,
+                              uint16_t *out_item, uint16_t *out_status, uint64_t *out_u64);
+int sdx55_diag_encode_efs2_stat(uint8_t *out, size_t cap, size_t *out_len, const char *path);
+int sdx55_diag_decode_efs2_stat(const uint8_t *frame, size_t len,
+                              int32_t *out_errno, uint32_t *out_mode, uint32_t *out_size);
+int sdx55_diag_encode_efs2_open_ro(uint8_t *out, size_t cap, size_t *out_len, const char *path);
+int sdx55_diag_decode_efs2_open(const uint8_t *frame, size_t len,
+                              int32_t *out_fd, int32_t *out_errno);
+int sdx55_diag_encode_efs2_read(uint8_t *out, size_t cap, size_t *out_len,
+                              int32_t fd, uint32_t nbytes, uint32_t offset);
+int sdx55_diag_decode_efs2_read(const uint8_t *frame, size_t len,
+                              int32_t *out_fd, uint32_t *out_nbytes, int32_t *out_errno,
+                              uint8_t *out_buf, size_t buf_cap);
+int sdx55_diag_encode_efs2_close(uint8_t *out, size_t cap, size_t *out_len, int32_t fd);
+int sdx55_diag_encode_efs2_opendir(uint8_t *out, size_t cap, size_t *out_len, const char *path);
+int sdx55_diag_decode_efs2_opendir(const uint8_t *frame, size_t len,
+                                 uint32_t *out_dirp, int32_t *out_errno);
+int sdx55_diag_encode_efs2_readdir(uint8_t *out, size_t cap, size_t *out_len,
+                                 uint32_t dirp, uint32_t seqno);
+int sdx55_diag_decode_efs2_readdir(const uint8_t *frame, size_t len,
+                                 uint32_t *out_seqno, int32_t *out_errno,
+                                 uint32_t *out_type, char *out_name, size_t name_cap);
+int sdx55_diag_encode_efs2_closedir(uint8_t *out, size_t cap, size_t *out_len, uint32_t dirp);
+int sdx55_diag_encode_efs2_get(uint8_t *out, size_t cap, size_t *out_len,
+                             uint16_t seq, uint32_t max_bytes, const char *path);
+int sdx55_diag_decode_efs2_get(const uint8_t *frame, size_t len,
+                             uint16_t *out_seq, int32_t *out_errno,
+                             uint32_t *out_nbytes, uint32_t *out_first_u32);
+int sdx55_diag_encode_cm_state(uint8_t *out, size_t cap, size_t *out_len);
+int sdx55_diag_decode_cm_state(const uint8_t *frame, size_t len,
+                             uint32_t *out_oprt_mode, uint32_t *out_sys_mode, uint32_t *out_srv_status);
+
+// MHI channels (Sahara, EFS, IPCR, IP_HW0).
 int sdx55_mhi_setup_channel_pair_ex(struct sdx55_mhi_modem *dev, uint32_t out_chan, uint32_t in_chan,
                                     uint32_t out_er, uint32_t in_er, size_t nelem,
                                     size_t tx_buf_size, size_t rx_buf_size);
 int sdx55_mhi_setup_channel_pair(struct sdx55_mhi_modem *dev, uint32_t out_chan, uint32_t in_chan,
                                  uint32_t out_er, uint32_t in_er, size_t nelem, size_t rx_buf_size);
 int sdx55_mhi_setup_sahara_rings(struct sdx55_mhi_modem *dev);
+int sdx55_mhi_setup_efs_rings(struct sdx55_mhi_modem *dev);
+int sdx55_mhi_setup_dun_rings(struct sdx55_mhi_modem *dev);
+int sdx55_mhi_setup_diag_rings(struct sdx55_mhi_modem *dev);
 int sdx55_mhi_setup_ipcr_rings(struct sdx55_mhi_modem *dev);
 int sdx55_mhi_setup_ip_hw0_rings(struct sdx55_mhi_modem *dev);
 int sdx55_mhi_start_channel(struct sdx55_mhi_modem *dev, uint32_t chan);

@@ -33,6 +33,20 @@ static size_t append_hex16(char *dst, size_t off, size_t cap, uint16_t v)
     return off;
 }
 
+static size_t append_hex32(char *dst, size_t off, size_t cap, uint32_t v)
+{
+    static const char k_hex[] = "0123456789abcdef";
+    char tmp[8];
+    unsigned n = 0u;
+    if (v == 0u) tmp[n++] = '0';
+    while (v > 0u && n < sizeof(tmp)) {
+        tmp[n++] = k_hex[v & 0xFu];
+        v >>= 4;
+    }
+    while (n > 0u && off + 1u < cap) dst[off++] = tmp[--n];
+    return off;
+}
+
 static size_t append_i32(char *dst, size_t off, size_t cap, int32_t v)
 {
     if (v < 0) {
@@ -820,6 +834,8 @@ int sdx55_probe_decode_pdc_get_selected_ind(const uint8_t *sdu, size_t len, stru
         return SDX55_LOC_ERR_PARAM;
     }
     sum->pdc_sel_ind_valid = 1u;
+    sum->pdc_sel_has_active = 0u;
+    sum->pdc_sel_has_pending = 0u;
     size_t off = 7u;
     while (off + 3u <= end) {
         uint8_t t = sdu[off];
@@ -828,14 +844,120 @@ int sdx55_probe_decode_pdc_get_selected_ind(const uint8_t *sdu, size_t len, stru
         if (off + l > end) return SDX55_LOC_ERR_TRUNC;
         if (t == 0x01u && l >= 2u) {
             sum->pdc_sel_ind_err = rd_le16(sdu + off);
-        } else if (t == 0x10u && l >= 1u) {
-            /* Active config ID present (never copy/log raw ID bytes). */
-            sum->pdc_sel_has_active = 1u;
         } else if (t == 0x11u && l >= 1u) {
+            /* Active config ID present (kept internal ONLY for GET_CONFIG_INFO, NEVER formatted/logged). */
+            sum->pdc_sel_has_active = 1u;
+            const uint8_t *idp = sdu + off;
+            size_t idl = (size_t)l;
+            if (l >= 2u && sdu[off] > 0u && (size_t)sdu[off] + 1u == (size_t)l) {
+                idp = sdu + off + 1u;
+                idl = (size_t)sdu[off];
+            }
+            if (idl > 128u) idl = 128u;
+            if (sum->pdc_sel_last_type == 0u) {
+                sum->pdc_hw_tlv_len = l;
+                sum->pdc_hw_tlv_b0 = sdu[off];
+                memcpy(sum->pdc_hw_id, idp, idl);
+                sum->pdc_hw_id_len = (uint8_t)idl;
+            } else if (sum->pdc_sel_last_type == 1u) {
+                memcpy(sum->pdc_sw_id, idp, idl);
+                sum->pdc_sw_id_len = (uint8_t)idl;
+            }
+        } else if (t == 0x12u && l >= 1u) {
             /* Pending config ID present (never copy/log raw ID bytes). */
             sum->pdc_sel_has_pending = 1u;
         }
         off += l;
+    }
+    if (sum->pdc_sel_last_type == 0u) {
+        sum->pdc_hw_act = (uint8_t)sum->pdc_sel_has_active;
+        sum->pdc_hw_pend = (uint8_t)sum->pdc_sel_has_pending;
+    } else if (sum->pdc_sel_last_type == 1u) {
+        sum->pdc_sw_act = (uint8_t)sum->pdc_sel_has_active;
+        sum->pdc_sw_pend = (uint8_t)sum->pdc_sel_has_pending;
+    }
+    return SDX55_LOC_OK;
+}
+
+int sdx55_probe_encode_pdc_get_config_info(uint8_t *out, size_t cap, size_t *out_len,
+                                           uint16_t txn, uint32_t config_type,
+                                           const uint8_t *cfg_id, uint8_t id_len)
+{
+    if (!out || !out_len || !cfg_id || id_len == 0u || id_len > 128u || config_type > 1u) {
+        return SDX55_LOC_ERR_PARAM;
+    }
+    uint8_t val[4u + 1u + 128u];
+    wr_le32(val, config_type);
+    val[4] = id_len;
+    memcpy(val + 5u, cfg_id, id_len);
+    size_t off = append_tlv(out, 7u, cap, 0x01u, val, (uint16_t)(5u + id_len));
+    if (off == 0u) return SDX55_LOC_ERR_TRUNC;
+    return finalize_qmi(out, off, SDX55_QMI_TYPE_REQ, txn,
+                        SDX55_PDC_MSG_GET_CONFIG_INFO, out_len);
+}
+
+int sdx55_probe_decode_pdc_get_config_info_ind(const uint8_t *sdu, size_t len,
+                                               struct sdx55_probe_summary *sum)
+{
+    if (!sum) return SDX55_LOC_ERR_PARAM;
+    uint16_t msg_id = 0u;
+    size_t end = 0u;
+    int rc = parse_qmi_sdu_bounds(sdu, len, &msg_id, &end);
+    if (rc != SDX55_LOC_OK || sdu[0] != SDX55_QMI_TYPE_IND ||
+        msg_id != SDX55_PDC_MSG_GET_CONFIG_INFO) {
+        return SDX55_LOC_ERR_PARAM;
+    }
+    uint32_t ver = 0u;
+    uint16_t ind_err = 0u;
+    uint32_t tlv_mask = 0u;
+    uint32_t cfg_sz = 0u;
+    char desc[32];
+    desc[0] = '\0';
+    size_t off = 7u;
+    while (off + 3u <= end) {
+        uint8_t t = sdu[off];
+        uint16_t l = rd_le16(sdu + off + 1u);
+        off += 3u;
+        if (off + l > end) return SDX55_LOC_ERR_TRUNC;
+        if (t < 32u) tlv_mask |= (1u << t);
+        if (t == 0x01u && l >= 2u) {
+            ind_err = rd_le16(sdu + off);
+        } else if (t == 0x11u && l >= 4u) {
+            cfg_sz = rd_le32(sdu + off);
+        } else if (t == 0x13u && l >= 4u) {
+            ver = rd_le32(sdu + off);
+        } else if (t == 0x12u && l >= 1u) {
+            const uint8_t *sp = sdu + off;
+            size_t slen = (size_t)l;
+            if (l >= 2u && (size_t)sdu[off] + 1u == (size_t)l) {
+                sp = sdu + off + 1u;
+                slen = (size_t)sdu[off];
+            }
+            size_t o = 0u;
+            for (size_t i = 0u; i < slen && o + 1u < sizeof(desc); ++i) {
+                uint8_t c = sp[i];
+                if (c == 0u) break;
+                if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') ||
+                    (c >= 'a' && c <= 'z') || c == '.' || c == '_' || c == '-' || c == ' ') {
+                    desc[o++] = (char)c;
+                }
+            }
+            desc[o] = '\0';
+        }
+        off += l;
+    }
+    if (sum->pdc_info_last_type == 0u) {
+        sum->pdc_hw_ver = ver;
+        sum->pdc_hw_info_err = ind_err;
+        sum->pdc_hw_info_tlvs = tlv_mask;
+        sum->pdc_hw_size = cfg_sz;
+        memcpy(sum->pdc_hw_desc, desc, sizeof(desc));
+    } else {
+        sum->pdc_sw_ver = ver;
+        sum->pdc_sw_info_err = ind_err;
+        sum->pdc_sw_info_tlvs = tlv_mask;
+        sum->pdc_sw_size = cfg_sz;
+        memcpy(sum->pdc_sw_desc, desc, sizeof(desc));
     }
     return SDX55_LOC_OK;
 }
@@ -912,20 +1034,26 @@ int sdx55_probe_decode_dms_op_mode(const uint8_t *sdu, size_t len, struct sdx55_
     uint8_t mode_val = 0u;
     uint16_t off_reason = 0u;
     uint8_t hw_restr = 0u;
+    uint8_t off_present = 0u;
+    uint8_t hw_present = 0u;
+    uint32_t tlv_mask = 0u;
     size_t off = 7u;
     while (off + 3u <= end) {
         uint8_t t = sdu[off];
         uint16_t l = rd_le16(sdu + off + 1u);
         off += 3u;
         if (off + l > end) return SDX55_LOC_ERR_TRUNC;
+        if (t < 32u) tlv_mask |= (1u << t);
         if (t == 0x01u) {
             if (l != 1u) return SDX55_LOC_ERR_PARAM;
             has_mode = 1;
             mode_val = sdu[off];
         } else if (t == 0x10u && l == 2u) {
             off_reason = rd_le16(sdu + off);
+            off_present = 1u;
         } else if (t == 0x11u && l == 1u) {
             hw_restr = sdu[off];
+            hw_present = 1u;
         }
         off += l;
     }
@@ -934,6 +1062,249 @@ int sdx55_probe_decode_dms_op_mode(const uint8_t *sdu, size_t len, struct sdx55_
     sum->dms_op_mode = mode_val;
     sum->dms_offline_reason = off_reason;
     sum->dms_hw_restricted = hw_restr;
+    sum->dms_offline_reason_present = off_present;
+    sum->dms_hw_restricted_present = hw_present;
+    sum->dms_op_tlv_mask = tlv_mask;
+    return SDX55_LOC_OK;
+}
+
+int sdx55_probe_decode_dms_act_state(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum)
+{
+    if (!sum) return SDX55_LOC_ERR_PARAM;
+    uint16_t msg_id = 0u;
+    size_t end = 0u;
+    int rc = parse_qmi_sdu_bounds(sdu, len, &msg_id, &end);
+    if (rc != SDX55_LOC_OK || sdu[0] != SDX55_QMI_TYPE_RESP || msg_id != SDX55_DMS_MSG_GET_ACT_STATE) {
+        return SDX55_LOC_ERR_PARAM;
+    }
+    uint16_t qmi_err = 0xFFFFu;
+    if (sdx55_loc_parse_result_tlv(sdu, len, &qmi_err) != SDX55_LOC_OK || qmi_err != 0u) {
+        return SDX55_LOC_ERR_PARAM;
+    }
+    size_t off = 7u;
+    while (off + 3u <= end) {
+        uint8_t t = sdu[off];
+        uint16_t l = rd_le16(sdu + off + 1u);
+        off += 3u;
+        if (off + l > end) return SDX55_LOC_ERR_TRUNC;
+        if (t == 0x01u && l >= 2u) {
+            sum->dms_act_valid = 1u;
+            sum->dms_act_state = rd_le16(sdu + off);
+        }
+        off += l;
+    }
+    return SDX55_LOC_OK;
+}
+
+int sdx55_probe_decode_dms_band_cap(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum)
+{
+    if (!sum) return SDX55_LOC_ERR_PARAM;
+    uint16_t msg_id = 0u;
+    size_t end = 0u;
+    int rc = parse_qmi_sdu_bounds(sdu, len, &msg_id, &end);
+    if (rc != SDX55_LOC_OK || sdu[0] != SDX55_QMI_TYPE_RESP || msg_id != SDX55_DMS_MSG_GET_BAND_CAP) {
+        return SDX55_LOC_ERR_PARAM;
+    }
+    uint16_t qmi_err = 0xFFFFu;
+    if (sdx55_loc_parse_result_tlv(sdu, len, &qmi_err) != SDX55_LOC_OK || qmi_err != 0u) {
+        return SDX55_LOC_ERR_PARAM;
+    }
+    uint32_t tlv_mask = 0u;
+    size_t off = 7u;
+    while (off + 3u <= end) {
+        uint8_t t = sdu[off];
+        uint16_t l = rd_le16(sdu + off + 1u);
+        off += 3u;
+        if (off + l > end) return SDX55_LOC_ERR_TRUNC;
+        if (t < 32u) tlv_mask |= (1u << t);
+        if (t == 0x01u && l >= 8u) {
+            sum->dms_band_valid = 1u;
+            sum->dms_band_cap = rd_le64(sdu + off);
+        } else if (t == 0x10u && l >= 8u) {
+            sum->dms_lte_band_cap = rd_le64(sdu + off);
+        } else if (t == 0x11u && l >= 8u) {
+            sum->dms_tds_band_cap = rd_le64(sdu + off);
+        }
+        off += l;
+    }
+    sum->dms_band_tlv_mask = tlv_mask;
+    return SDX55_LOC_OK;
+}
+
+int sdx55_probe_decode_dms_device_ids(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum)
+{
+    if (!sum) return SDX55_LOC_ERR_PARAM;
+    uint16_t msg_id = 0u;
+    size_t end = 0u;
+    int rc = parse_qmi_sdu_bounds(sdu, len, &msg_id, &end);
+    if (rc != SDX55_LOC_OK || sdu[0] != SDX55_QMI_TYPE_RESP || msg_id != SDX55_DMS_MSG_GET_DEVICE_IDS) {
+        return SDX55_LOC_ERR_PARAM;
+    }
+    uint16_t qmi_err = 0xFFFFu;
+    if (sdx55_loc_parse_result_tlv(sdu, len, &qmi_err) != SDX55_LOC_OK || qmi_err != 0u) {
+        return SDX55_LOC_ERR_PARAM;
+    }
+    size_t off = 7u;
+    while (off + 3u <= end) {
+        uint8_t t = sdu[off];
+        uint16_t l = rd_le16(sdu + off + 1u);
+        off += 3u;
+        if (off + l > end) return SDX55_LOC_ERR_TRUNC;
+        if (t == 0x11u) {
+            /* Strictly redacted: record presence, length, and nonzero-digit bit ONLY. */
+            sum->dms_imei_valid = 1u;
+            sum->dms_imei_len = (l > 255u) ? 255u : (uint8_t)l;
+            uint8_t nz = 0u;
+            for (uint16_t i = 0u; i < l; ++i) {
+                if (sdu[off + i] >= '1' && sdu[off + i] <= '9') {
+                    nz = 1u;
+                    break;
+                }
+            }
+            sum->dms_imei_nz = nz;
+        }
+        off += l;
+    }
+    return SDX55_LOC_OK;
+}
+
+int sdx55_probe_decode_dms_power_state(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum)
+{
+    if (!sum) return SDX55_LOC_ERR_PARAM;
+    uint16_t msg_id = 0u;
+    size_t end = 0u;
+    int rc = parse_qmi_sdu_bounds(sdu, len, &msg_id, &end);
+    if (rc != SDX55_LOC_OK || sdu[0] != SDX55_QMI_TYPE_RESP || msg_id != SDX55_DMS_MSG_GET_POWER_STATE) {
+        return SDX55_LOC_ERR_PARAM;
+    }
+    uint16_t qmi_err = 0xFFFFu;
+    if (sdx55_loc_parse_result_tlv(sdu, len, &qmi_err) != SDX55_LOC_OK || qmi_err != 0u) {
+        return SDX55_LOC_ERR_PARAM;
+    }
+    size_t off = 7u;
+    while (off + 3u <= end) {
+        uint8_t t = sdu[off];
+        uint16_t l = rd_le16(sdu + off + 1u);
+        off += 3u;
+        if (off + l > end) return SDX55_LOC_ERR_TRUNC;
+        if (t == 0x01u && l >= 2u) {
+            sum->dms_pwr_valid = 1u;
+            sum->dms_pwr_status = sdu[off + 0u];
+            sum->dms_pwr_batt = sdu[off + 1u];
+        }
+        off += l;
+    }
+    return SDX55_LOC_OK;
+}
+
+int sdx55_probe_encode_tmd_get_level(uint8_t *out, size_t cap, size_t *out_len,
+                                     uint16_t txn, const char *dev_name)
+{
+    if (!out || !out_len || !dev_name) return SDX55_LOC_ERR_PARAM;
+    size_t nlen = strlen(dev_name);
+    if (nlen == 0u || nlen > 31u) return SDX55_LOC_ERR_PARAM;
+    uint8_t val[32];
+    val[0] = (uint8_t)nlen;
+    memcpy(val + 1u, dev_name, nlen);
+    size_t off = append_tlv(out, 7u, cap, 0x01u, val, (uint16_t)(1u + nlen));
+    if (off == 0u) return SDX55_LOC_ERR_TRUNC;
+    return finalize_qmi(out, off, SDX55_QMI_TYPE_REQ, txn, SDX55_TMD_MSG_GET_LEVEL, out_len);
+}
+
+int sdx55_probe_decode_tmd_get_level(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum)
+{
+    if (!sum) return SDX55_LOC_ERR_PARAM;
+    uint16_t msg_id = 0u;
+    size_t end = 0u;
+    int rc = parse_qmi_sdu_bounds(sdu, len, &msg_id, &end);
+    if (rc != SDX55_LOC_OK || sdu[0] != SDX55_QMI_TYPE_RESP || msg_id != SDX55_TMD_MSG_GET_LEVEL) {
+        return SDX55_LOC_ERR_PARAM;
+    }
+    uint16_t qmi_err = 0xFFFFu;
+    if (sdx55_loc_parse_result_tlv(sdu, len, &qmi_err) != SDX55_LOC_OK) return SDX55_LOC_ERR_TRUNC;
+    sum->tmd_valid = 1u;
+    sum->tmd_err = qmi_err;
+    size_t off = 7u;
+    while (off + 3u <= end) {
+        uint8_t t = sdu[off];
+        uint16_t l = rd_le16(sdu + off + 1u);
+        off += 3u;
+        if (off + l > end) return SDX55_LOC_ERR_TRUNC;
+        if (t == 0x10u && l >= 1u) {
+            sum->tmd_cur_lvl = sdu[off];
+        } else if (t == 0x11u && l >= 1u) {
+            sum->tmd_req_lvl = sdu[off];
+        }
+        off += l;
+    }
+    return SDX55_LOC_OK;
+}
+
+int sdx55_probe_decode_sar_rf_state(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum)
+{
+    if (!sum) return SDX55_LOC_ERR_PARAM;
+    uint16_t msg_id = 0u;
+    size_t end = 0u;
+    int rc = parse_qmi_sdu_bounds(sdu, len, &msg_id, &end);
+    if (rc != SDX55_LOC_OK || sdu[0] != SDX55_QMI_TYPE_RESP || msg_id != SDX55_SAR_MSG_RF_GET_STATE) {
+        return SDX55_LOC_ERR_PARAM;
+    }
+    uint16_t qmi_err = 0xFFFFu;
+    if (sdx55_loc_parse_result_tlv(sdu, len, &qmi_err) != SDX55_LOC_OK) return SDX55_LOC_ERR_TRUNC;
+    sum->sar_valid = 1u;
+    sum->sar_err = qmi_err;
+    size_t off = 7u;
+    while (off + 3u <= end) {
+        uint8_t t = sdu[off];
+        uint16_t l = rd_le16(sdu + off + 1u);
+        off += 3u;
+        if (off + l > end) return SDX55_LOC_ERR_TRUNC;
+        if (t == 0x10u && l >= 4u) {
+            sum->sar_state = rd_le32(sdu + off);
+        }
+        off += l;
+    }
+    return SDX55_LOC_OK;
+}
+
+int sdx55_probe_encode_sr_reg_listener(uint8_t *out, size_t cap, size_t *out_len,
+                                       uint16_t txn, const char *service_name)
+{
+    if (!out || !out_len || !service_name) return SDX55_LOC_ERR_PARAM;
+    size_t nlen = strlen(service_name);
+    if (nlen == 0u || nlen > 63u) return SDX55_LOC_ERR_PARAM;
+    uint8_t en = 1u;
+    size_t off = append_tlv(out, 7u, cap, 0x01u, &en, 1u);
+    if (off == 0u) return SDX55_LOC_ERR_TRUNC;
+    off = append_tlv(out, off, cap, 0x02u, service_name, (uint16_t)(nlen + 1u));
+    if (off == 0u) return SDX55_LOC_ERR_TRUNC;
+    return finalize_qmi(out, off, SDX55_QMI_TYPE_REQ, txn, SDX55_SR_MSG_REG_LISTENER, out_len);
+}
+
+int sdx55_probe_decode_sr_reg_listener(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum)
+{
+    if (!sum) return SDX55_LOC_ERR_PARAM;
+    uint16_t msg_id = 0u;
+    size_t end = 0u;
+    int rc = parse_qmi_sdu_bounds(sdu, len, &msg_id, &end);
+    if (rc != SDX55_LOC_OK || sdu[0] != SDX55_QMI_TYPE_RESP || msg_id != SDX55_SR_MSG_REG_LISTENER) {
+        return SDX55_LOC_ERR_PARAM;
+    }
+    uint16_t qmi_err = 0xFFFFu;
+    if (sdx55_loc_parse_result_tlv(sdu, len, &qmi_err) != SDX55_LOC_OK) return SDX55_LOC_ERR_TRUNC;
+    sum->sr_valid = 1u;
+    sum->sr_err = qmi_err;
+    size_t off = 7u;
+    while (off + 3u <= end) {
+        uint8_t t = sdu[off];
+        uint16_t l = rd_le16(sdu + off + 1u);
+        off += 3u;
+        if (off + l > end) return SDX55_LOC_ERR_TRUNC;
+        if (t == 0x10u && l >= 4u) {
+            sum->sr_state = rd_le32(sdu + off);
+        }
+        off += l;
+    }
     return SDX55_LOC_OK;
 }
 
@@ -955,13 +1326,20 @@ int sdx55_probe_decode_uim_card_status(const uint8_t *sdu, size_t len, struct sd
         // Each app entry: type(1) state(1) pers_state(1) pers_feat(1) pers_r(1) pers_u(1) aid_len(1) aid[aid_len]
         //                 upin_replaces_pin1(1) pin1_state(1) pin1_r(1) pin1_u(1) pin2_state(1) pin2_r(1) pin2_u(1) (14 + aid_len).
         if (t == 0x10u && l >= 10u) {
+            uint16_t gw_pri = rd_le16(sdu + off + 0u);
             uint8_t n = sdu[off + 8u];
             uint8_t card_state = sdu[off + 9u]; // 1 = PRESENT
             sum->uim_status_valid = 1u;
+            sum->uim_index_gw_pri = gw_pri;
             sum->uim_num_cards = n;
             sum->uim_card_present = (n > 0u && card_state == 1u) ? 1u : 0u;
+            sum->uim_card_error = 0u;
+            sum->uim_num_apps = 0u;
             if (n > 0u && l >= 15u) {
+                uint8_t card_err = sdu[off + 13u];
                 uint8_t num_app = sdu[off + 14u];
+                sum->uim_card_error = card_err;
+                sum->uim_num_apps = num_app;
                 size_t a = off + 15u;
                 int picked = 0;
                 for (uint8_t ai = 0u; ai < num_app && a + 14u <= off + l; ++ai) {
@@ -974,6 +1352,10 @@ int sdx55_probe_decode_uim_card_status(const uint8_t *sdu, size_t len, struct sd
                         sum->uim_app_type = atype;
                         sum->uim_app_state = astate;
                         sum->uim_pin1_state = pin1;
+                        if (atype == 2u && aid_len > 0u && aid_len <= 16u) {
+                            memcpy(sum->uim_aid, sdu + a + 7u, aid_len);
+                            sum->uim_aid_len = aid_len;
+                        }
                         picked = 1;
                     }
                     a += 14u + aid_len;
@@ -982,6 +1364,50 @@ int sdx55_probe_decode_uim_card_status(const uint8_t *sdu, size_t len, struct sd
         }
         off += l;
     }
+    return SDX55_LOC_OK;
+}
+
+int sdx55_probe_encode_uim_change_session(uint8_t *out, size_t out_cap, size_t *out_len,
+                                          uint16_t txn_id, uint8_t session_type,
+                                          uint8_t activate, uint8_t slot,
+                                          const uint8_t *aid, uint8_t aid_len)
+{
+    if (!out || !out_len || !aid || aid_len == 0u || aid_len > 16u || slot == 0u) {
+        return SDX55_LOC_ERR_PARAM;
+    }
+    const size_t tlv1_bytes = 3u + 2u;
+    const size_t tlv10_bytes = 3u + 2u + (size_t)aid_len;
+    if (out_cap < 7u + tlv1_bytes + tlv10_bytes) {
+        return SDX55_LOC_ERR_TRUNC;
+    }
+    uint8_t s_val[2] = { session_type, activate };
+    size_t off = append_tlv(out, 7u, out_cap, 0x01u, s_val, 2u);
+    if (off == 0u) return SDX55_LOC_ERR_TRUNC;
+    uint8_t a_val[18];
+    a_val[0] = slot;
+    a_val[1] = aid_len;
+    memcpy(a_val + 2u, aid, aid_len);
+    off = append_tlv(out, off, out_cap, 0x10u, a_val, (uint16_t)(2u + aid_len));
+    if (off == 0u) return SDX55_LOC_ERR_TRUNC;
+    return finalize_qmi(out, off, SDX55_QMI_TYPE_REQ, txn_id,
+                        SDX55_UIM_MSG_CHANGE_PROVISIONING_SESSION, out_len);
+}
+
+int sdx55_probe_decode_uim_change_session_resp(const uint8_t *sdu, size_t len,
+                                               struct sdx55_probe_summary *sum)
+{
+    if (!sum) return SDX55_LOC_ERR_PARAM;
+    uint16_t msg_id = 0u;
+    size_t end = 0u;
+    int rc = parse_qmi_sdu_bounds(sdu, len, &msg_id, &end);
+    if (rc != SDX55_LOC_OK || sdu[0] != SDX55_QMI_TYPE_RESP ||
+        msg_id != SDX55_UIM_MSG_CHANGE_PROVISIONING_SESSION) {
+        return SDX55_LOC_ERR_PARAM;
+    }
+    uint16_t err = 0u;
+    if (sdx55_loc_parse_result_tlv(sdu, len, &err) != SDX55_LOC_OK) return SDX55_LOC_ERR_TRUNC;
+    sum->uim_act_resp = 1u;
+    sum->uim_act_err = err;
     return SDX55_LOC_OK;
 }
 
@@ -1031,6 +1457,72 @@ int sdx55_probe_decode_nas_signal(const uint8_t *sdu, size_t len, struct sdx55_p
     return SDX55_LOC_OK;
 }
 
+int sdx55_probe_decode_nas_sys_sel_pref(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum)
+{
+    if (!sum) return SDX55_LOC_ERR_PARAM;
+    uint16_t msg_id = 0u;
+    size_t end = 0u;
+    int rc = parse_qmi_sdu_bounds(sdu, len, &msg_id, &end);
+    if (rc != SDX55_LOC_OK || sdu[0] != SDX55_QMI_TYPE_RESP || msg_id != SDX55_NAS_MSG_GET_SYS_SEL_PREF) {
+        return SDX55_LOC_ERR_PARAM;
+    }
+    uint16_t qmi_err = 0xFFFFu;
+    if (sdx55_loc_parse_result_tlv(sdu, len, &qmi_err) != SDX55_LOC_OK || qmi_err != 0u) {
+        return SDX55_LOC_ERR_PARAM;
+    }
+    size_t off = 7u;
+    while (off + 3u <= end) {
+        uint8_t t = sdu[off];
+        uint16_t l = rd_le16(sdu + off + 1u);
+        off += 3u;
+        if (off + l > end) return SDX55_LOC_ERR_TRUNC;
+        if (t == 0x10u && l >= 1u) {
+            sum->nas_emerg_mode = sdu[off];
+        } else if (t == 0x11u && l >= 2u) {
+            sum->nas_mode_pref = rd_le16(sdu + off);
+        } else if (t == 0x17u && l >= 4u) {
+            sum->nas_srv_domain_pref = rd_le32(sdu + off);
+        }
+        off += l;
+    }
+    sum->nas_pref_valid = 1u;
+    return SDX55_LOC_OK;
+}
+
+int sdx55_probe_decode_nas_sys_info(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum)
+{
+    if (!sum) return SDX55_LOC_ERR_PARAM;
+    uint16_t msg_id = 0u;
+    size_t end = 0u;
+    int rc = parse_qmi_sdu_bounds(sdu, len, &msg_id, &end);
+    if (rc != SDX55_LOC_OK || sdu[0] != SDX55_QMI_TYPE_RESP || msg_id != SDX55_NAS_MSG_GET_SYS_INFO) {
+        return SDX55_LOC_ERR_PARAM;
+    }
+    uint16_t qmi_err = 0xFFFFu;
+    if (sdx55_loc_parse_result_tlv(sdu, len, &qmi_err) != SDX55_LOC_OK || qmi_err != 0u) {
+        return SDX55_LOC_ERR_PARAM;
+    }
+    size_t off = 7u;
+    while (off + 3u <= end) {
+        uint8_t t = sdu[off];
+        uint16_t l = rd_le16(sdu + off + 1u);
+        off += 3u;
+        if (off + l > end) return SDX55_LOC_ERR_TRUNC;
+        /* Parse ONLY srv_status (byte 0) of WCDMA(0x13), LTE(0x14), NR5G(0x4A).
+         * NEVER parse Cell-ID/PLMN/TAC TLVs (0x17..0x19 etc.). */
+        if (t == 0x13u && l >= 1u) {
+            sum->nas_wcdma_srv_status = sdu[off];
+        } else if (t == 0x14u && l >= 1u) {
+            sum->nas_lte_srv_status = sdu[off];
+        } else if (t == 0x4Au && l >= 1u) {
+            sum->nas_nr5g_srv_status = sdu[off];
+        }
+        off += l;
+    }
+    sum->nas_sys_valid = 1u;
+    return SDX55_LOC_OK;
+}
+
 int sdx55_probe_format_diag(const struct sdx55_probe_summary *sum, char *out, size_t cap)
 {
     if (!sum || !out || cap == 0u) return SDX55_LOC_ERR_PARAM;
@@ -1041,6 +1533,8 @@ int sdx55_probe_format_diag(const struct sdx55_probe_summary *sum, char *out, si
     off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, (uint32_t)sum->dms_op_mode);
     off = append_cstr(out, off, cap, " off=0x"); off = append_hex16(out, off, cap, sum->dms_offline_reason);
     off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, (uint32_t)sum->dms_hw_restricted);
+    off = append_cstr(out, off, cap, " offp="); off = append_u32(out, off, cap, (uint32_t)sum->dms_offline_reason_present);
+    off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, (uint32_t)sum->dms_hw_restricted_present);
     off = append_cstr(out, off, cap, " set_op="); off = append_u32(out, off, cap, sum->dms_set_op_resp);
     off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, (uint32_t)sum->dms_set_op_err);
     off = append_cstr(out, off, cap, " cap="); off = append_u32(out, off, cap, sum->dms_cap_valid);
@@ -1056,6 +1550,10 @@ int sdx55_probe_format_diag(const struct sdx55_probe_summary *sum, char *out, si
     off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, sum->pdc_sel_ind_valid);
     off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, sum->pdc_sel_has_active);
     off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, sum->pdc_sel_has_pending);
+    off = append_cstr(out, off, cap, " pdc_hw="); off = append_u32(out, off, cap, (uint32_t)sum->pdc_hw_act);
+    off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, (uint32_t)sum->pdc_hw_pend);
+    off = append_cstr(out, off, cap, " pdc_sw="); off = append_u32(out, off, cap, (uint32_t)sum->pdc_sw_act);
+    off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, (uint32_t)sum->pdc_sw_pend);
     off = append_cstr(out, off, cap, " pdc_act="); off = append_u32(out, off, cap, sum->pdc_act_valid);
     off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, (uint32_t)sum->pdc_act_err);
     off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, sum->pdc_act_ind_valid);
@@ -1067,11 +1565,294 @@ int sdx55_probe_format_diag(const struct sdx55_probe_summary *sum, char *out, si
     off = append_cstr(out, off, cap, " app="); off = append_u32(out, off, cap, (uint32_t)sum->uim_app_type);
     off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, (uint32_t)sum->uim_app_state);
     off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, (uint32_t)sum->uim_pin1_state);
+    off = append_cstr(out, off, cap, " gw_pri=0x"); off = append_hex16(out, off, cap, sum->uim_index_gw_pri);
+    off = append_cstr(out, off, cap, " cerr="); off = append_u32(out, off, cap, (uint32_t)sum->uim_card_error);
+    off = append_cstr(out, off, cap, " uact="); off = append_u32(out, off, cap, (uint32_t)sum->uim_act_sent);
+    off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, (uint32_t)sum->uim_act_resp);
+    off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, (uint32_t)sum->uim_act_err);
     off = append_cstr(out, off, cap, " nas_reg="); off = append_u32(out, off, cap, sum->nas_reg_valid);
     off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, (uint32_t)sum->nas_reg_state);
     off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, (uint32_t)sum->nas_rat);
     off = append_cstr(out, off, cap, " rssi="); off = append_u32(out, off, cap, sum->nas_rssi_valid);
     off = append_cstr(out, off, cap, "/"); off = append_i32(out, off, cap, (int32_t)sum->nas_rssi_dbm);
+    off = append_cstr(out, off, cap, " op_tlvs=0x"); off = append_hex32(out, off, cap, sum->dms_op_tlv_mask);
+    off = append_cstr(out, off, cap, " nas_pref="); off = append_u32(out, off, cap, (uint32_t)sum->nas_pref_valid);
+    off = append_cstr(out, off, cap, "/0x"); off = append_hex16(out, off, cap, sum->nas_mode_pref);
+    off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, sum->nas_srv_domain_pref);
+    off = append_cstr(out, off, cap, " nas_sys="); off = append_u32(out, off, cap, (uint32_t)sum->nas_sys_valid);
+    off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, (uint32_t)sum->nas_lte_srv_status);
+    off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, (uint32_t)sum->nas_nr5g_srv_status);
+    off = append_cstr(out, off, cap, " act="); off = append_u32(out, off, cap, (uint32_t)sum->dms_act_valid);
+    off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, (uint32_t)sum->dms_act_state);
+    off = append_cstr(out, off, cap, " band="); off = append_u32(out, off, cap, (uint32_t)sum->dms_band_valid);
+    off = append_cstr(out, off, cap, "/0x"); off = append_hex32(out, off, cap, (uint32_t)(sum->dms_band_cap >> 32));
+    off = append_cstr(out, off, cap, ":"); off = append_hex32(out, off, cap, (uint32_t)(sum->dms_band_cap & 0xFFFFFFFFULL));
+    off = append_cstr(out, off, cap, "/0x"); off = append_hex32(out, off, cap, (uint32_t)(sum->dms_lte_band_cap >> 32));
+    off = append_cstr(out, off, cap, ":"); off = append_hex32(out, off, cap, (uint32_t)(sum->dms_lte_band_cap & 0xFFFFFFFFULL));
+    off = append_cstr(out, off, cap, "/m=0x"); off = append_hex32(out, off, cap, sum->dms_band_tlv_mask);
+    off = append_cstr(out, off, cap, " imei="); off = append_u32(out, off, cap, (uint32_t)sum->dms_imei_valid);
+    off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, (uint32_t)sum->dms_imei_len);
+    off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, (uint32_t)sum->dms_imei_nz);
+    off = append_cstr(out, off, cap, " tds=0x"); off = append_hex32(out, off, cap, (uint32_t)(sum->dms_tds_band_cap >> 32));
+    off = append_cstr(out, off, cap, ":"); off = append_hex32(out, off, cap, (uint32_t)(sum->dms_tds_band_cap & 0xFFFFFFFFULL));
+    off = append_cstr(out, off, cap, " pwr="); off = append_u32(out, off, cap, (uint32_t)sum->dms_pwr_valid);
+    off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, (uint32_t)sum->dms_pwr_status);
+    off = append_cstr(out, off, cap, ":"); off = append_u32(out, off, cap, (uint32_t)sum->dms_pwr_batt);
+    off = append_cstr(out, off, cap, " tmd="); off = append_u32(out, off, cap, (uint32_t)sum->tmd_valid);
+    off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, (uint32_t)sum->tmd_err);
+    off = append_cstr(out, off, cap, ":"); off = append_u32(out, off, cap, (uint32_t)sum->tmd_cur_lvl);
+    off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, (uint32_t)sum->tmd_req_lvl);
+    off = append_cstr(out, off, cap, " sar="); off = append_u32(out, off, cap, (uint32_t)sum->sar_valid);
+    off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, (uint32_t)sum->sar_err);
+    off = append_cstr(out, off, cap, ":"); off = append_u32(out, off, cap, sum->sar_state);
+    off = append_cstr(out, off, cap, " srst="); off = append_u32(out, off, cap, (uint32_t)sum->sr_valid);
+    off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, (uint32_t)sum->sr_err);
+    off = append_cstr(out, off, cap, ":0x"); off = append_hex32(out, off, cap, sum->sr_state);
     out[off] = '\0';
     return (off + 1u < cap) ? (int)off : SDX55_LOC_ERR_TRUNC;
+}
+
+/* --- Stage 2A: QMI WDA (0x1A) / WDS (0x01) data plane + IPv4/UDP DNS probe --- */
+
+int sdx55_data_encode_wda_set_format(uint8_t *out, size_t cap, size_t *out_len,
+                                     uint16_t txn, uint32_t ep_type, uint32_t iface_id,
+                                     uint32_t dap, uint32_t dl_max_dgrams, uint32_t dl_max_sz)
+{
+    if (!out || !out_len || cap < 64u) return SDX55_LOC_ERR_PARAM;
+    uint8_t b4[4];
+    uint8_t ep[8];
+    size_t off = 7u;
+    wr_le32(b4, 2u /* RAW_IP */);
+    off = append_tlv(out, off, cap, 0x11u, b4, 4u);
+    if (off == 0u) return SDX55_LOC_ERR_TRUNC;
+    wr_le32(b4, dap);
+    off = append_tlv(out, off, cap, 0x12u, b4, 4u);
+    if (off == 0u) return SDX55_LOC_ERR_TRUNC;
+    off = append_tlv(out, off, cap, 0x13u, b4, 4u);
+    if (off == 0u) return SDX55_LOC_ERR_TRUNC;
+    wr_le32(b4, dl_max_dgrams);
+    off = append_tlv(out, off, cap, 0x15u, b4, 4u);
+    if (off == 0u) return SDX55_LOC_ERR_TRUNC;
+    wr_le32(b4, dl_max_sz);
+    off = append_tlv(out, off, cap, 0x16u, b4, 4u);
+    if (off == 0u) return SDX55_LOC_ERR_TRUNC;
+    wr_le32(ep, ep_type);
+    wr_le32(ep + 4u, iface_id);
+    off = append_tlv(out, off, cap, 0x17u, ep, 8u);
+    if (off == 0u) return SDX55_LOC_ERR_TRUNC;
+    return finalize_qmi(out, off, SDX55_QMI_TYPE_REQ, txn,
+                        SDX55_WDA_MSG_SET_DATA_FORMAT, out_len);
+}
+
+int sdx55_data_decode_wda_set_format(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum)
+{
+    if (!sum) return SDX55_LOC_ERR_PARAM;
+    uint16_t msg_id = 0u;
+    size_t end = 0u;
+    int rc = parse_qmi_sdu_bounds(sdu, len, &msg_id, &end);
+    if (rc != SDX55_LOC_OK || sdu[0] != SDX55_QMI_TYPE_RESP ||
+        msg_id != SDX55_WDA_MSG_SET_DATA_FORMAT) {
+        return SDX55_LOC_ERR_PARAM;
+    }
+    uint16_t err = 0u;
+    if (sdx55_loc_parse_result_tlv(sdu, len, &err) != SDX55_LOC_OK) return SDX55_LOC_ERR_TRUNC;
+    sum->wda_ok = 1u;
+    sum->wda_err = err;
+    size_t off = 7u;
+    while (off + 3u <= end) {
+        uint8_t t = sdu[off];
+        uint16_t l = rd_le16(sdu + off + 1u);
+        off += 3u;
+        if (off + l > end) return SDX55_LOC_ERR_TRUNC;
+        if (t == 0x11u && l >= 4u) sum->wda_llp = rd_le32(sdu + off);
+        else if (t == 0x12u && l >= 4u) sum->wda_ul_dap = rd_le32(sdu + off);
+        else if (t == 0x13u && l >= 4u) sum->wda_dl_dap = rd_le32(sdu + off);
+        off += l;
+    }
+    return SDX55_LOC_OK;
+}
+
+int sdx55_data_encode_wds_bind_mux(uint8_t *out, size_t cap, size_t *out_len,
+                                   uint16_t txn, uint32_t ep_type, uint32_t iface_id,
+                                   uint8_t mux_id)
+{
+    if (!out || !out_len || cap < 24u) return SDX55_LOC_ERR_PARAM;
+    uint8_t ep[8];
+    wr_le32(ep, ep_type);
+    wr_le32(ep + 4u, iface_id);
+    size_t off = append_tlv(out, 7u, cap, 0x10u, ep, 8u);
+    if (off == 0u) return SDX55_LOC_ERR_TRUNC;
+    off = append_tlv(out, off, cap, 0x11u, &mux_id, 1u);
+    if (off == 0u) return SDX55_LOC_ERR_TRUNC;
+    return finalize_qmi(out, off, SDX55_QMI_TYPE_REQ, txn,
+                        SDX55_WDS_MSG_BIND_MUX_PORT, out_len);
+}
+
+int sdx55_data_decode_wds_bind_mux(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum)
+{
+    if (!sum) return SDX55_LOC_ERR_PARAM;
+    uint16_t msg_id = 0u;
+    size_t end = 0u;
+    int rc = parse_qmi_sdu_bounds(sdu, len, &msg_id, &end);
+    if (rc != SDX55_LOC_OK || sdu[0] != SDX55_QMI_TYPE_RESP ||
+        msg_id != SDX55_WDS_MSG_BIND_MUX_PORT) {
+        return SDX55_LOC_ERR_PARAM;
+    }
+    uint16_t err = 0u;
+    if (sdx55_loc_parse_result_tlv(sdu, len, &err) != SDX55_LOC_OK) return SDX55_LOC_ERR_TRUNC;
+    sum->wds_bind_ok = 1u;
+    sum->wds_bind_err = err;
+    return SDX55_LOC_OK;
+}
+
+int sdx55_data_encode_wds_set_ip_family(uint8_t *out, size_t cap, size_t *out_len,
+                                        uint16_t txn, uint8_t family)
+{
+    if (!out || !out_len || cap < 16u) return SDX55_LOC_ERR_PARAM;
+    size_t off = append_tlv(out, 7u, cap, 0x01u, &family, 1u);
+    if (off == 0u) return SDX55_LOC_ERR_TRUNC;
+    return finalize_qmi(out, off, SDX55_QMI_TYPE_REQ, txn,
+                        SDX55_WDS_MSG_SET_IP_FAMILY, out_len);
+}
+
+int sdx55_data_encode_wds_start_net(uint8_t *out, size_t cap, size_t *out_len, uint16_t txn)
+{
+    return sdx55_probe_encode_empty_req(out, cap, out_len, txn, SDX55_WDS_MSG_START_NET_IF);
+}
+
+int sdx55_data_decode_wds_start_net(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum)
+{
+    if (!sum) return SDX55_LOC_ERR_PARAM;
+    uint16_t msg_id = 0u;
+    size_t end = 0u;
+    int rc = parse_qmi_sdu_bounds(sdu, len, &msg_id, &end);
+    if (rc != SDX55_LOC_OK || sdu[0] != SDX55_QMI_TYPE_RESP ||
+        msg_id != SDX55_WDS_MSG_START_NET_IF) {
+        return SDX55_LOC_ERR_PARAM;
+    }
+    uint16_t err = 0u;
+    if (sdx55_loc_parse_result_tlv(sdu, len, &err) != SDX55_LOC_OK) return SDX55_LOC_ERR_TRUNC;
+    sum->wds_start_ok = 1u;
+    sum->wds_start_err = err;
+    size_t off = 7u;
+    while (off + 3u <= end) {
+        uint8_t t = sdu[off];
+        uint16_t l = rd_le16(sdu + off + 1u);
+        off += 3u;
+        if (off + l > end) return SDX55_LOC_ERR_TRUNC;
+        if (t == 0x01u && l >= 4u) sum->wds_pkt_handle = rd_le32(sdu + off);
+        off += l;
+    }
+    return SDX55_LOC_OK;
+}
+
+int sdx55_data_encode_wds_get_settings(uint8_t *out, size_t cap, size_t *out_len, uint16_t txn)
+{
+    if (!out || !out_len || cap < 16u) return SDX55_LOC_ERR_PARAM;
+    uint8_t mask[4];
+    wr_le32(mask, 0x00001FFFu);
+    size_t off = append_tlv(out, 7u, cap, 0x10u, mask, 4u);
+    if (off == 0u) return SDX55_LOC_ERR_TRUNC;
+    return finalize_qmi(out, off, SDX55_QMI_TYPE_REQ, txn,
+                        SDX55_WDS_MSG_GET_CURR_SETTINGS, out_len);
+}
+
+int sdx55_data_decode_wds_get_settings(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum)
+{
+    if (!sum) return SDX55_LOC_ERR_PARAM;
+    uint16_t msg_id = 0u;
+    size_t end = 0u;
+    int rc = parse_qmi_sdu_bounds(sdu, len, &msg_id, &end);
+    if (rc != SDX55_LOC_OK || sdu[0] != SDX55_QMI_TYPE_RESP ||
+        msg_id != SDX55_WDS_MSG_GET_CURR_SETTINGS) {
+        return SDX55_LOC_ERR_PARAM;
+    }
+    uint16_t err = 0u;
+    if (sdx55_loc_parse_result_tlv(sdu, len, &err) != SDX55_LOC_OK) return SDX55_LOC_ERR_TRUNC;
+    sum->wds_cfg_ok = 1u;
+    sum->wds_cfg_err = err;
+    size_t off = 7u;
+    while (off + 3u <= end) {
+        uint8_t t = sdu[off];
+        uint16_t l = rd_le16(sdu + off + 1u);
+        off += 3u;
+        if (off + l > end) return SDX55_LOC_ERR_TRUNC;
+        if (t == 0x1Eu && l >= 4u) sum->wds_ipv4 = rd_le32(sdu + off);
+        else if (t == 0x20u && l >= 4u) sum->wds_gw4 = rd_le32(sdu + off);
+        else if (t == 0x21u && l >= 4u) sum->wds_mask4 = rd_le32(sdu + off);
+        else if (t == 0x15u && l >= 4u) sum->wds_dns1 = rd_le32(sdu + off);
+        else if (t == 0x16u && l >= 4u) sum->wds_dns2 = rd_le32(sdu + off);
+        else if (t == 0x29u && l >= 4u) sum->wds_mtu = rd_le32(sdu + off);
+        off += l;
+    }
+    return SDX55_LOC_OK;
+}
+
+static uint16_t ip4_hdr_checksum(const uint8_t *hdr20)
+{
+    uint32_t sum = 0u;
+    for (size_t i = 0u; i < 20u; i += 2u) {
+        sum += ((uint32_t)hdr20[i] << 8) | (uint32_t)hdr20[i + 1u];
+    }
+    while (sum >> 16) sum = (sum & 0xFFFFu) + (sum >> 16);
+    return (uint16_t)(~sum & 0xFFFFu);
+}
+
+int sdx55_data_build_dns_probe_ipv4(uint8_t *out, size_t cap, size_t *out_len,
+                                    uint32_t src_ip_host, uint32_t dst_ip_host, uint16_t txid)
+{
+    /* DNS query for "captive.apple.com" IN A */
+    static const uint8_t k_qname[] = {
+        7u, 'c', 'a', 'p', 't', 'i', 'v', 'e',
+        5u, 'a', 'p', 'p', 'l', 'e',
+        3u, 'c', 'o', 'm',
+        0u,
+    };
+    const size_t dns_len = 12u + sizeof(k_qname) + 4u;
+    const size_t udp_len = 8u + dns_len;
+    const size_t ip_len = 20u + udp_len;
+    if (!out || !out_len || cap < ip_len) return SDX55_LOC_ERR_PARAM;
+
+    memset(out, 0, ip_len);
+    /* IPv4 header (big-endian on wire). */
+    out[0] = 0x45u;
+    out[2] = (uint8_t)(ip_len >> 8);
+    out[3] = (uint8_t)(ip_len & 0xFFu);
+    out[4] = (uint8_t)(txid >> 8);
+    out[5] = (uint8_t)(txid & 0xFFu);
+    out[8] = 64u; /* TTL */
+    out[9] = 17u; /* UDP */
+    out[12] = (uint8_t)(src_ip_host >> 24);
+    out[13] = (uint8_t)(src_ip_host >> 16);
+    out[14] = (uint8_t)(src_ip_host >> 8);
+    out[15] = (uint8_t)(src_ip_host & 0xFFu);
+    out[16] = (uint8_t)(dst_ip_host >> 24);
+    out[17] = (uint8_t)(dst_ip_host >> 16);
+    out[18] = (uint8_t)(dst_ip_host >> 8);
+    out[19] = (uint8_t)(dst_ip_host & 0xFFu);
+    uint16_t csum = ip4_hdr_checksum(out);
+    out[10] = (uint8_t)(csum >> 8);
+    out[11] = (uint8_t)(csum & 0xFFu);
+
+    /* UDP header: src=53053, dst=53, csum=0 (valid for IPv4). */
+    uint8_t *udp = out + 20u;
+    udp[0] = (uint8_t)(53053u >> 8);
+    udp[1] = (uint8_t)(53053u & 0xFFu);
+    udp[2] = 0u;
+    udp[3] = 53u;
+    udp[4] = (uint8_t)(udp_len >> 8);
+    udp[5] = (uint8_t)(udp_len & 0xFFu);
+
+    /* DNS header + question. */
+    uint8_t *dns = udp + 8u;
+    dns[0] = (uint8_t)(txid >> 8);
+    dns[1] = (uint8_t)(txid & 0xFFu);
+    dns[2] = 0x01u; /* RD=1 */
+    dns[5] = 0x01u; /* QDCOUNT=1 */
+    memcpy(dns + 12u, k_qname, sizeof(k_qname));
+    dns[12u + sizeof(k_qname) + 1u] = 1u; /* QTYPE=A */
+    dns[12u + sizeof(k_qname) + 3u] = 1u; /* QCLASS=IN */
+
+    *out_len = ip_len;
+    return SDX55_LOC_OK;
 }

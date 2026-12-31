@@ -37,7 +37,7 @@ run_test() {
 run_test test_boot_timing package/test_boot_timing.c -Ipackage
 run_test test_audio package/audio/test_audio.c package/audio/BoleroTxMacro.c package/audio/Cs35l41Amp.c package/audio/Sm8250LpassAudio.c -Ipackage/audio -lm
 run_test test_baseband package/baseband/test_baseband.c package/baseband/Sm8250Pcie2Modem.c package/baseband/Sdx55Mhi.c package/baseband/Sdx55Rmtfs.c -Ipackage/baseband
-run_test test_gnss_loc package/baseband/test_gnss_loc.c package/baseband/Sdx55QmiLoc.c -Ipackage/baseband
+run_test test_gnss_loc package/baseband/test_gnss_loc.c package/baseband/Sdx55QmiLoc.c package/baseband/Sdx55QmiWms.c -Ipackage/baseband
 run_test test_bt package/bluetooth/test_bt.c -Ipackage/bluetooth
 run_test test_camera package/camera/test_camera.c package/camera/EnumaCameraSensor.c package/camera/Pm8008Regulator.c package/camera/Sm8250Camss.c -Ipackage/camera
 run_test test_ubwc_slots package/display/test_ubwc_slots.c -Ipackage/display

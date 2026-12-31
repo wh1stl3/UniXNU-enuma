@@ -966,6 +966,27 @@ int sdx55_mhi_setup_sahara_rings(struct sdx55_mhi_modem *dev) {
                                            SDX55_SAHARA_MAX_BUF, 4096u);
 }
 
+int sdx55_mhi_setup_efs_rings(struct sdx55_mhi_modem *dev) {
+    /* Separate ERs (OUT=ER5, IN=ER6), 16 elements x 32 KiB = 1 MiB total DMA. */
+    return sdx55_mhi_setup_channel_pair_ex(dev, SDX55_MHI_CHAN_EFS_OUT, SDX55_MHI_CHAN_EFS_IN,
+                                           5u, 6u, 16u,
+                                           SDX55_SAHARA_MAX_BUF, SDX55_SAHARA_MAX_BUF);
+}
+
+int sdx55_mhi_setup_dun_rings(struct sdx55_mhi_modem *dev) {
+    /* Reuse ER3 (OUT) / ER1 (IN) — idle in AMSS after Sahara finishes; 32 KiB DMA. */
+    return sdx55_mhi_setup_channel_pair_ex(dev, SDX55_MHI_CHAN_DUN_OUT, SDX55_MHI_CHAN_DUN_IN,
+                                           3u, 1u, 16u,
+                                           1024u, 1024u);
+}
+
+int sdx55_mhi_setup_diag_rings(struct sdx55_mhi_modem *dev) {
+    /* Reuse ER3 (OUT) / ER1 (IN) — idle in AMSS after Sahara finishes; 32 KiB DMA. */
+    return sdx55_mhi_setup_channel_pair_ex(dev, SDX55_MHI_CHAN_DIAG_OUT, SDX55_MHI_CHAN_DIAG_IN,
+                                           3u, 1u, 16u,
+                                           1024u, 1024u);
+}
+
 int sdx55_mhi_setup_ipcr_rings(struct sdx55_mhi_modem *dev) {
     /* Separate ERs (OUT=ER4, IN=ER2) so outbound TX_COMP reclaim can never eat inbound QRTR packets. */
     return sdx55_mhi_setup_channel_pair_ex(dev, SDX55_MHI_CHAN_IPCR_OUT, SDX55_MHI_CHAN_IPCR_IN,
@@ -1137,13 +1158,22 @@ static void reclaim_outbound_tx(struct sdx55_mhi_modem *dev, uint32_t chan) {
         if (type == SDX55_MHI_TRE_TYPE_TX_COMP && ev_chan < SDX55_MHI_MAX_CHANNELS) {
             struct sdx55_mhi_ring *t_ring = (ev_chan == chan) ? ring : &dev->chan_rings[ev_chan];
             if (t_ring->configured && t_ring->nelem > 0u) {
-                uint64_t rbase = t_ring->ring_buf.iova;
-                uint64_t rlen = t_ring->nelem * sizeof(struct sdx55_mhi_tre);
-                if (ptr >= rbase && ptr < rbase + rlen && ((ptr - rbase) % sizeof(struct sdx55_mhi_tre)) == 0u) {
-                    size_t done_idx = (size_t)((ptr - rbase) / sizeof(struct sdx55_mhi_tre));
-                    t_ring->rp_idx = (done_idx + 1u) % t_ring->nelem;
-                } else {
-                    t_ring->rp_idx = (t_ring->rp_idx + 1u) % t_ring->nelem;
+                size_t inflight = (t_ring->wp_idx + t_ring->nelem - t_ring->rp_idx) % t_ring->nelem;
+                if (inflight > 0u) {
+                    uint64_t rbase = t_ring->ring_buf.iova;
+                    uint64_t rlen = t_ring->nelem * sizeof(struct sdx55_mhi_tre);
+                    if (ptr >= rbase && ptr < rbase + rlen && ((ptr - rbase) % sizeof(struct sdx55_mhi_tre)) == 0u) {
+                        size_t done_idx = (size_t)((ptr - rbase) / sizeof(struct sdx55_mhi_tre));
+                        size_t dist = (done_idx + t_ring->nelem - t_ring->rp_idx) % t_ring->nelem;
+                        if (dist < inflight) {
+                            t_ring->rp_idx = (done_idx + 1u) % t_ring->nelem;
+                        } else if (done_idx == t_ring->wp_idx) {
+                            /* Hardware channels (e.g. IP_HW0) may report next-RP == wp_idx directly. */
+                            t_ring->rp_idx = t_ring->wp_idx;
+                        }
+                    } else {
+                        t_ring->rp_idx = (t_ring->rp_idx + 1u) % t_ring->nelem;
+                    }
                 }
             }
         }
@@ -1623,4 +1653,694 @@ int sdx55_sahara_retry_on_fail(struct sdx55_sahara_retry_state *st, int rc) {
     if (st->retries >= SDX55_SAHARA_MAX_RETRIES) return 0;
     st->retries++;
     return 1;
+}
+
+static void efs_wr_le64(uint8_t *p, uint64_t v) {
+    wr_le32(p + 0u, (uint32_t)(v & 0xFFFFFFFFULL));
+    wr_le32(p + 4u, (uint32_t)(v >> 32));
+}
+
+static int efs_send_mem_read(uint8_t is64, uint64_t addr, uint64_t len,
+                             sdx55_sahara_send_fn send_fn, void *send_ctx) {
+    if (!send_fn) return SDX55_ERR_PARAM;
+    if (is64) {
+        uint8_t pkt[24];
+        wr_le32(pkt + 0u, SDX55_SAHARA_CMD_MEMORY_READ64);
+        wr_le32(pkt + 4u, 24u);
+        efs_wr_le64(pkt + 8u, addr);
+        efs_wr_le64(pkt + 16u, len);
+        return send_fn(send_ctx, pkt, sizeof(pkt));
+    } else {
+        uint8_t pkt[16];
+        wr_le32(pkt + 0u, SDX55_SAHARA_CMD_MEMORY_READ);
+        wr_le32(pkt + 4u, 16u);
+        wr_le32(pkt + 8u, (uint32_t)(addr & 0xFFFFFFFFULL));
+        wr_le32(pkt + 12u, (uint32_t)(len & 0xFFFFFFFFULL));
+        return send_fn(send_ctx, pkt, sizeof(pkt));
+    }
+}
+
+static int efs_send_reset(sdx55_sahara_send_fn send_fn, void *send_ctx) {
+    if (!send_fn) return SDX55_ERR_PARAM;
+    uint8_t pkt[8];
+    wr_le32(pkt + 0u, SDX55_SAHARA_CMD_RESET);
+    wr_le32(pkt + 4u, 8u);
+    return send_fn(send_ctx, pkt, sizeof(pkt));
+}
+
+static int efs_request_next_chunk(struct sdx55_efs_sync_state *st,
+                                  sdx55_sahara_send_fn send_fn, void *send_ctx) {
+    while (st->entry_idx < st->entry_count &&
+           (st->entries_len[st->entry_idx] == 0u ||
+            st->cur_off >= st->entries_len[st->entry_idx])) {
+        st->entry_idx++;
+        st->cur_off = 0u;
+    }
+    if (st->entry_idx >= st->entry_count) {
+        st->state = SDX55_EFS_SYNC_WAIT_RESET_RESP;
+        return efs_send_reset(send_fn, send_ctx);
+    }
+    uint64_t rem = st->entries_len[st->entry_idx] - st->cur_off;
+    uint64_t chunk = (rem > SDX55_EFS_SYNC_MAX_CHUNK) ? SDX55_EFS_SYNC_MAX_CHUNK : rem;
+    st->cur_req_rem = chunk;
+    st->state = SDX55_EFS_SYNC_READ_REGION;
+    return efs_send_mem_read(st->is64, st->entries_addr[st->entry_idx] + st->cur_off,
+                             chunk, send_fn, send_ctx);
+}
+
+void sdx55_efs_sync_init(struct sdx55_efs_sync_state *st) {
+    if (!st) return;
+    memset(st, 0, sizeof(*st));
+}
+
+int sdx55_efs_sync_handle_rx(struct sdx55_efs_sync_state *st,
+                             const uint8_t *rx_buf, size_t rx_len,
+                             sdx55_sahara_send_fn send_fn, void *send_ctx) {
+    if (!st || !rx_buf || rx_len == 0u || !send_fn) return SDX55_ERR_PARAM;
+
+    if (st->state == SDX55_EFS_SYNC_READ_TBL) {
+        size_t tbl_cap = (st->tbl_len < sizeof(st->tbl_buf)) ? (size_t)st->tbl_len : sizeof(st->tbl_buf);
+        if (st->tbl_got < tbl_cap) {
+            size_t room = tbl_cap - (size_t)st->tbl_got;
+            size_t take = (rx_len < room) ? rx_len : room;
+            memcpy(st->tbl_buf + st->tbl_got, rx_buf, take);
+        }
+        st->tbl_got += (uint64_t)rx_len;
+        st->total_bytes += (uint32_t)rx_len;
+        if (st->tbl_got < st->tbl_len) {
+            return SDX55_OK;
+        }
+        const size_t entry_sz = st->is64 ? 64u : 52u;
+        const size_t avail = (st->tbl_len < sizeof(st->tbl_buf)) ? (size_t)st->tbl_len : sizeof(st->tbl_buf);
+        st->entry_count = 0u;
+        st->last_filename[0] = '\0';
+        for (size_t off = 0u; off + entry_sz <= avail && st->entry_count < SDX55_EFS_SYNC_MAX_ENTRIES; off += entry_sz) {
+            const uint8_t *e = st->tbl_buf + off;
+            uint64_t addr = st->is64 ? rd_le64(e + 8u) : (uint64_t)rd_le32(e + 4u);
+            uint64_t elen = st->is64 ? rd_le64(e + 16u) : (uint64_t)rd_le32(e + 8u);
+            if (elen > SDX55_EFS_SYNC_MAX_ENTRY_LEN) elen = SDX55_EFS_SYNC_MAX_ENTRY_LEN;
+            if (st->entry_count == 0u) {
+                const size_t fn_off = st->is64 ? 44u : 32u;
+                size_t fn_len = 0u;
+                for (size_t k = 0u; k < 20u && (fn_off + k) < entry_sz; ++k) {
+                    char ch = (char)e[fn_off + k];
+                    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                        (ch >= '0' && ch <= '9') || ch == '.' || ch == '_' || ch == '-') {
+                        st->last_filename[fn_len++] = ch;
+                    } else {
+                        break;
+                    }
+                }
+                st->last_filename[fn_len] = '\0';
+            }
+            st->entries_addr[st->entry_count] = addr;
+            st->entries_len[st->entry_count] = elen;
+            st->entry_count++;
+        }
+        st->entry_idx = 0u;
+        st->cur_off = 0u;
+        return efs_request_next_chunk(st, send_fn, send_ctx);
+    }
+
+    if (st->state == SDX55_EFS_SYNC_READ_REGION) {
+        /* Optional volatile RAM sink; ZERO UFS writes ever. */
+        if (st->sink_fn) {
+            st->sink_fn(st->sink_ctx, st->last_filename, st->cur_off, rx_buf, rx_len);
+        }
+        st->total_bytes += (uint32_t)rx_len;
+        st->cur_off += (uint64_t)rx_len;
+        if ((uint64_t)rx_len >= st->cur_req_rem) {
+            st->cur_req_rem = 0u;
+            return efs_request_next_chunk(st, send_fn, send_ctx);
+        }
+        st->cur_req_rem -= (uint64_t)rx_len;
+        return SDX55_OK;
+    }
+
+    if (rx_len < 8u) {
+        st->err_cnt++;
+        st->state = SDX55_EFS_SYNC_IDLE;
+        return SDX55_ERR_PROTO;
+    }
+    uint32_t cmd = rd_le32(rx_buf + 0u);
+    uint32_t pkt_len = rd_le32(rx_buf + 4u);
+    if (pkt_len < 8u || pkt_len > rx_len) {
+        st->err_cnt++;
+        st->state = SDX55_EFS_SYNC_IDLE;
+        return SDX55_ERR_PROTO;
+    }
+
+    switch (cmd) {
+    case SDX55_SAHARA_CMD_HELLO: {
+        if (pkt_len < 48u) {
+            st->err_cnt++;
+            st->state = SDX55_EFS_SYNC_IDLE;
+            return SDX55_ERR_PROTO;
+        }
+        uint32_t mode = rd_le32(rx_buf + 20u);
+        st->is64 = 0u;
+        st->tbl_addr = 0u;
+        st->tbl_len = 0u;
+        st->tbl_got = 0u;
+        st->entry_count = 0u;
+        st->entry_idx = 0u;
+        st->cur_off = 0u;
+        st->cur_req_rem = 0u;
+        st->hello_cnt++;
+
+        uint8_t resp[48];
+        memset(resp, 0, sizeof(resp));
+        wr_le32(resp + 0u, SDX55_SAHARA_CMD_HELLO_RESP);
+        wr_le32(resp + 4u, 48u);
+        wr_le32(resp + 8u, SDX55_SAHARA_VERSION);
+        wr_le32(resp + 12u, SDX55_SAHARA_VERSION_COMPAT);
+        wr_le32(resp + 16u, SDX55_SAHARA_STATUS_SUCCESS);
+        wr_le32(resp + 20u, mode);
+        st->state = (mode == SDX55_SAHARA_MODE_MEMORY_DEBUG)
+                        ? SDX55_EFS_SYNC_WAIT_MEM_DBG
+                        : SDX55_EFS_SYNC_IDLE;
+        return send_fn(send_ctx, resp, sizeof(resp));
+    }
+    case SDX55_SAHARA_CMD_MEMORY_DEBUG: {
+        if (pkt_len < 16u) {
+            st->err_cnt++;
+            st->state = SDX55_EFS_SYNC_IDLE;
+            return SDX55_ERR_PROTO;
+        }
+        st->is64 = 0u;
+        st->tbl_addr = (uint64_t)rd_le32(rx_buf + 8u);
+        st->tbl_len = (uint64_t)rd_le32(rx_buf + 12u);
+        st->tbl_got = 0u;
+        st->entry_count = 0u;
+        if (st->tbl_len == 0u) {
+            st->state = SDX55_EFS_SYNC_WAIT_RESET_RESP;
+            return efs_send_reset(send_fn, send_ctx);
+        }
+        uint64_t req = (st->tbl_len < sizeof(st->tbl_buf)) ? st->tbl_len : (uint64_t)sizeof(st->tbl_buf);
+        st->tbl_len = req;
+        st->state = SDX55_EFS_SYNC_READ_TBL;
+        return efs_send_mem_read(0u, st->tbl_addr, req, send_fn, send_ctx);
+    }
+    case SDX55_SAHARA_CMD_MEMORY_DEBUG64: {
+        if (pkt_len < 24u) {
+            st->err_cnt++;
+            st->state = SDX55_EFS_SYNC_IDLE;
+            return SDX55_ERR_PROTO;
+        }
+        st->is64 = 1u;
+        st->tbl_addr = rd_le64(rx_buf + 8u);
+        st->tbl_len = rd_le64(rx_buf + 16u);
+        st->tbl_got = 0u;
+        st->entry_count = 0u;
+        if (st->tbl_len == 0u) {
+            st->state = SDX55_EFS_SYNC_WAIT_RESET_RESP;
+            return efs_send_reset(send_fn, send_ctx);
+        }
+        uint64_t req = (st->tbl_len < sizeof(st->tbl_buf)) ? st->tbl_len : (uint64_t)sizeof(st->tbl_buf);
+        st->tbl_len = req;
+        st->state = SDX55_EFS_SYNC_READ_TBL;
+        return efs_send_mem_read(1u, st->tbl_addr, req, send_fn, send_ctx);
+    }
+    case SDX55_SAHARA_CMD_RESET_RESP:
+        st->sync_ok_cnt++;
+        st->state = SDX55_EFS_SYNC_IDLE;
+        return SDX55_OK;
+    default:
+        st->err_cnt++;
+        st->state = SDX55_EFS_SYNC_IDLE;
+        return SDX55_ERR_PROTO;
+    }
+}
+
+/* HDLC CRC-16-CCITT (reflected poly 0x8408, init 0xFFFF, xorout 0xFFFF) for DIAG_NV_READ_F (0x26). */
+static uint16_t diag_crc16(const uint8_t *buf, size_t len) {
+    uint16_t crc = 0xFFFFu;
+    for (size_t i = 0u; i < len; ++i) {
+        crc ^= (uint16_t)buf[i];
+        for (int b = 0; b < 8; ++b) {
+            if (crc & 1u) crc = (uint16_t)((crc >> 1) ^ 0x8408u);
+            else crc = (uint16_t)(crc >> 1);
+        }
+    }
+    return (uint16_t)(crc ^ 0xFFFFu);
+}
+
+static int diag_hdlc_frame(const uint8_t *raw, size_t raw_len, uint8_t *out, size_t cap, size_t *out_len) {
+    if (!raw || raw_len == 0u || !out || !out_len || cap < raw_len + 3u) return SDX55_ERR_PARAM;
+    uint16_t crc = diag_crc16(raw, raw_len);
+    size_t o = 0u;
+    for (size_t i = 0u; i < raw_len + 2u; ++i) {
+        uint8_t b = (i < raw_len) ? raw[i] :
+                    (uint8_t)((i == raw_len) ? (crc & 0xFFu) : ((crc >> 8) & 0xFFu));
+        if (b == 0x7Eu || b == 0x7Du) {
+            if (o + 2u >= cap) return SDX55_ERR_NOMEM;
+            out[o++] = 0x7Du;
+            out[o++] = (uint8_t)(b ^ 0x20u);
+        } else {
+            if (o + 1u >= cap) return SDX55_ERR_NOMEM;
+            out[o++] = b;
+        }
+    }
+    if (o + 1u > cap) return SDX55_ERR_NOMEM;
+    out[o++] = 0x7Eu;
+    *out_len = o;
+    return SDX55_OK;
+}
+
+static int diag_unframe(const uint8_t *frame, size_t len, uint8_t *raw_buf, size_t raw_cap,
+                        const uint8_t **out_payload, size_t *out_plen) {
+    if (!frame || len < 6u || !raw_buf || !out_payload || !out_plen) return SDX55_ERR_PARAM;
+    /* Qualcomm non-HDLC framing: 0x7E <ver=1> <len_le16> <payload> 0x7E */
+    if (frame[0] == 0x7Eu && frame[1] == 0x01u) {
+        uint16_t nlen = rd_le16(frame + 2u);
+        if (nlen >= 4u && (size_t)nlen + 5u <= len && frame[4u + (size_t)nlen] == 0x7Eu) {
+            *out_payload = frame + 4u;
+            *out_plen = (size_t)nlen;
+            return SDX55_OK;
+        }
+    }
+    /* Standard HDLC framing: ... <crc16_le> 0x7E */
+    size_t rlen = 0u;
+    int esc = 0;
+    for (size_t i = 0u; i < len; ++i) {
+        uint8_t b = frame[i];
+        if (b == 0x7Eu) {
+            if (rlen > 0u) break;
+            continue;
+        }
+        if (b == 0x7Du) {
+            esc = 1;
+            continue;
+        }
+        if (esc) {
+            b ^= 0x20u;
+            esc = 0;
+        }
+        if (rlen >= raw_cap) return SDX55_ERR_PROTO;
+        raw_buf[rlen++] = b;
+    }
+    if (rlen < 4u || esc) return SDX55_ERR_PROTO;
+    size_t plen = rlen - 2u;
+    uint16_t got_crc = rd_le16(raw_buf + plen);
+    uint16_t exp_crc = diag_crc16(raw_buf, plen);
+    if (got_crc != exp_crc) return SDX55_ERR_PROTO;
+    *out_payload = raw_buf;
+    *out_plen = plen;
+    return SDX55_OK;
+}
+
+int sdx55_diag_encode_nv_read(uint8_t *out, size_t cap, size_t *out_len, uint16_t nv_item) {
+    if (!out || !out_len || cap < 16u) return SDX55_ERR_PARAM;
+    uint8_t raw[133];
+    memset(raw, 0, sizeof(raw));
+    raw[0] = SDX55_DIAG_CMD_NV_READ_F;
+    wr_le16(raw + 1u, nv_item);
+    return diag_hdlc_frame(raw, sizeof(raw), out, cap, out_len);
+}
+
+int sdx55_diag_decode_nv_read(const uint8_t *frame, size_t len,
+                              uint16_t *out_item, uint16_t *out_status, uint64_t *out_u64) {
+    if (!frame || len < 7u || !out_item || !out_status || !out_u64) return SDX55_ERR_PARAM;
+    const uint8_t *payload = NULL;
+    size_t plen = 0u;
+    uint8_t raw[256];
+    int rc = diag_unframe(frame, len, raw, sizeof(raw), &payload, &plen);
+    if (rc != SDX55_OK) return rc;
+    if (payload[0] != SDX55_DIAG_CMD_NV_READ_F || plen < 5u) return SDX55_ERR_PROTO;
+    *out_item = rd_le16(payload + 1u);
+    if (plen >= 133u) {
+        *out_status = rd_le16(payload + 131u);
+        *out_u64 = rd_le64(payload + 3u);
+    } else {
+        *out_status = rd_le16(payload + plen - 2u);
+        *out_u64 = (plen >= 11u) ? rd_le64(payload + 3u) : 0ULL;
+    }
+    return SDX55_OK;
+}
+
+int sdx55_diag_encode_efs2_stat(uint8_t *out, size_t cap, size_t *out_len, const char *path) {
+    if (!out || !out_len || !path) return SDX55_ERR_PARAM;
+    size_t nlen = strlen(path);
+    if (nlen == 0u || nlen > 120u) return SDX55_ERR_PARAM;
+    uint8_t raw[128];
+    raw[0] = SDX55_DIAG_CMD_SUBSYS_F;
+    raw[1] = SDX55_DIAG_SUBSYS_FS;
+    wr_le16(raw + 2u, SDX55_DIAG_EFS2_STAT);
+    memcpy(raw + 4u, path, nlen + 1u);
+    return diag_hdlc_frame(raw, 4u + nlen + 1u, out, cap, out_len);
+}
+
+int sdx55_diag_decode_efs2_stat(const uint8_t *frame, size_t len,
+                              int32_t *out_errno, uint32_t *out_mode, uint32_t *out_size) {
+    if (!frame || !out_errno || !out_mode || !out_size) return SDX55_ERR_PARAM;
+    const uint8_t *payload = NULL;
+    size_t plen = 0u;
+    uint8_t raw[256];
+    int rc = diag_unframe(frame, len, raw, sizeof(raw), &payload, &plen);
+    if (rc != SDX55_OK) return rc;
+    if (plen < 16u || payload[0] != SDX55_DIAG_CMD_SUBSYS_F ||
+        payload[1] != SDX55_DIAG_SUBSYS_FS || rd_le16(payload + 2u) != SDX55_DIAG_EFS2_STAT) {
+        return SDX55_ERR_PROTO;
+    }
+    *out_errno = (int32_t)rd_le32(payload + 4u);
+    *out_mode = rd_le32(payload + 8u);
+    *out_size = rd_le32(payload + 12u);
+    return SDX55_OK;
+}
+
+/* Strictly read-only: oflag=0 (O_RDONLY) hardcoded, mode=0. */
+int sdx55_diag_encode_efs2_open_ro(uint8_t *out, size_t cap, size_t *out_len, const char *path) {
+    if (!out || !out_len || !path) return SDX55_ERR_PARAM;
+    size_t nlen = strlen(path);
+    if (nlen == 0u || nlen > 110u) return SDX55_ERR_PARAM;
+    uint8_t raw[128];
+    raw[0] = SDX55_DIAG_CMD_SUBSYS_F;
+    raw[1] = SDX55_DIAG_SUBSYS_FS;
+    wr_le16(raw + 2u, SDX55_DIAG_EFS2_OPEN);
+    wr_le32(raw + 4u, 0u); /* O_RDONLY hardcoded */
+    wr_le32(raw + 8u, 0u); /* mode=0 */
+    memcpy(raw + 12u, path, nlen + 1u);
+    return diag_hdlc_frame(raw, 12u + nlen + 1u, out, cap, out_len);
+}
+
+int sdx55_diag_decode_efs2_open(const uint8_t *frame, size_t len,
+                              int32_t *out_fd, int32_t *out_errno) {
+    if (!frame || !out_fd || !out_errno) return SDX55_ERR_PARAM;
+    const uint8_t *payload = NULL;
+    size_t plen = 0u;
+    uint8_t raw[256];
+    int rc = diag_unframe(frame, len, raw, sizeof(raw), &payload, &plen);
+    if (rc != SDX55_OK) return rc;
+    if (plen < 12u || payload[0] != SDX55_DIAG_CMD_SUBSYS_F ||
+        payload[1] != SDX55_DIAG_SUBSYS_FS || rd_le16(payload + 2u) != SDX55_DIAG_EFS2_OPEN) {
+        return SDX55_ERR_PROTO;
+    }
+    *out_fd = (int32_t)rd_le32(payload + 4u);
+    *out_errno = (int32_t)rd_le32(payload + 8u);
+    return SDX55_OK;
+}
+
+int sdx55_diag_encode_efs2_read(uint8_t *out, size_t cap, size_t *out_len,
+                              int32_t fd, uint32_t nbytes, uint32_t offset) {
+    if (!out || !out_len || fd < 0) return SDX55_ERR_PARAM;
+    uint8_t raw[16];
+    raw[0] = SDX55_DIAG_CMD_SUBSYS_F;
+    raw[1] = SDX55_DIAG_SUBSYS_FS;
+    wr_le16(raw + 2u, SDX55_DIAG_EFS2_READ);
+    wr_le32(raw + 4u, (uint32_t)fd);
+    wr_le32(raw + 8u, nbytes);
+    wr_le32(raw + 12u, offset);
+    return diag_hdlc_frame(raw, sizeof(raw), out, cap, out_len);
+}
+
+int sdx55_diag_decode_efs2_read(const uint8_t *frame, size_t len,
+                              int32_t *out_fd, uint32_t *out_nbytes, int32_t *out_errno,
+                              uint8_t *out_buf, size_t buf_cap) {
+    if (!frame || !out_fd || !out_nbytes || !out_errno) return SDX55_ERR_PARAM;
+    const uint8_t *payload = NULL;
+    size_t plen = 0u;
+    uint8_t raw[256];
+    int rc = diag_unframe(frame, len, raw, sizeof(raw), &payload, &plen);
+    if (rc != SDX55_OK) return rc;
+    if (plen < 20u || payload[0] != SDX55_DIAG_CMD_SUBSYS_F ||
+        payload[1] != SDX55_DIAG_SUBSYS_FS || rd_le16(payload + 2u) != SDX55_DIAG_EFS2_READ) {
+        return SDX55_ERR_PROTO;
+    }
+    *out_fd = (int32_t)rd_le32(payload + 4u);
+    uint32_t nb = rd_le32(payload + 12u);
+    *out_errno = (int32_t)rd_le32(payload + 16u);
+    size_t avail = plen - 20u;
+    if (nb > avail) nb = (uint32_t)avail;
+    *out_nbytes = nb;
+    if (out_buf && buf_cap > 0u && nb > 0u) {
+        size_t copy_n = (nb < buf_cap) ? (size_t)nb : buf_cap;
+        memcpy(out_buf, payload + 20u, copy_n);
+    }
+    return SDX55_OK;
+}
+
+int sdx55_diag_encode_efs2_close(uint8_t *out, size_t cap, size_t *out_len, int32_t fd) {
+    if (!out || !out_len || fd < 0) return SDX55_ERR_PARAM;
+    uint8_t raw[8];
+    raw[0] = SDX55_DIAG_CMD_SUBSYS_F;
+    raw[1] = SDX55_DIAG_SUBSYS_FS;
+    wr_le16(raw + 2u, SDX55_DIAG_EFS2_CLOSE);
+    wr_le32(raw + 4u, (uint32_t)fd);
+    return diag_hdlc_frame(raw, sizeof(raw), out, cap, out_len);
+}
+
+int sdx55_diag_encode_efs2_opendir(uint8_t *out, size_t cap, size_t *out_len, const char *path) {
+    if (!out || !out_len || !path) return SDX55_ERR_PARAM;
+    size_t nlen = strlen(path);
+    if (nlen == 0u || nlen > 120u) return SDX55_ERR_PARAM;
+    uint8_t raw[128];
+    raw[0] = SDX55_DIAG_CMD_SUBSYS_F;
+    raw[1] = SDX55_DIAG_SUBSYS_FS;
+    wr_le16(raw + 2u, SDX55_DIAG_EFS2_OPENDIR);
+    memcpy(raw + 4u, path, nlen + 1u);
+    return diag_hdlc_frame(raw, 4u + nlen + 1u, out, cap, out_len);
+}
+
+int sdx55_diag_decode_efs2_opendir(const uint8_t *frame, size_t len,
+                                 uint32_t *out_dirp, int32_t *out_errno) {
+    if (!frame || !out_dirp || !out_errno) return SDX55_ERR_PARAM;
+    const uint8_t *payload = NULL;
+    size_t plen = 0u;
+    uint8_t raw[256];
+    int rc = diag_unframe(frame, len, raw, sizeof(raw), &payload, &plen);
+    if (rc != SDX55_OK) return rc;
+    if (plen < 12u || payload[0] != SDX55_DIAG_CMD_SUBSYS_F ||
+        payload[1] != SDX55_DIAG_SUBSYS_FS || rd_le16(payload + 2u) != SDX55_DIAG_EFS2_OPENDIR) {
+        return SDX55_ERR_PROTO;
+    }
+    *out_dirp = rd_le32(payload + 4u);
+    *out_errno = (int32_t)rd_le32(payload + 8u);
+    return SDX55_OK;
+}
+
+int sdx55_diag_encode_efs2_readdir(uint8_t *out, size_t cap, size_t *out_len,
+                                 uint32_t dirp, uint32_t seqno) {
+    if (!out || !out_len) return SDX55_ERR_PARAM;
+    uint8_t raw[12];
+    raw[0] = SDX55_DIAG_CMD_SUBSYS_F;
+    raw[1] = SDX55_DIAG_SUBSYS_FS;
+    wr_le16(raw + 2u, SDX55_DIAG_EFS2_READDIR);
+    wr_le32(raw + 4u, dirp);
+    wr_le32(raw + 8u, seqno);
+    return diag_hdlc_frame(raw, sizeof(raw), out, cap, out_len);
+}
+
+int sdx55_diag_decode_efs2_readdir(const uint8_t *frame, size_t len,
+                                 uint32_t *out_seqno, int32_t *out_errno,
+                                 uint32_t *out_type, char *out_name, size_t name_cap) {
+    if (!frame || !out_seqno || !out_errno || !out_type || !out_name || name_cap == 0u) return SDX55_ERR_PARAM;
+    const uint8_t *payload = NULL;
+    size_t plen = 0u;
+    uint8_t raw[256];
+    int rc = diag_unframe(frame, len, raw, sizeof(raw), &payload, &plen);
+    if (rc != SDX55_OK) return rc;
+    if (plen < 40u || payload[0] != SDX55_DIAG_CMD_SUBSYS_F ||
+        payload[1] != SDX55_DIAG_SUBSYS_FS || rd_le16(payload + 2u) != SDX55_DIAG_EFS2_READDIR) {
+        return SDX55_ERR_PROTO;
+    }
+    *out_seqno = rd_le32(payload + 8u);
+    *out_errno = (int32_t)rd_le32(payload + 12u);
+    *out_type = rd_le32(payload + 16u);
+    size_t o = 0u;
+    for (size_t i = 40u; i < plen && o + 1u < name_cap; ++i) {
+        uint8_t c = payload[i];
+        if (c == 0u) break;
+        if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') ||
+            (c >= 'a' && c <= 'z') || c == '.' || c == '_' || c == '-') {
+            out_name[o++] = (char)c;
+        }
+    }
+    out_name[o] = '\0';
+    return SDX55_OK;
+}
+
+int sdx55_diag_encode_efs2_closedir(uint8_t *out, size_t cap, size_t *out_len, uint32_t dirp) {
+    if (!out || !out_len) return SDX55_ERR_PARAM;
+    uint8_t raw[8];
+    raw[0] = SDX55_DIAG_CMD_SUBSYS_F;
+    raw[1] = SDX55_DIAG_SUBSYS_FS;
+    wr_le16(raw + 2u, SDX55_DIAG_EFS2_CLOSEDIR);
+    wr_le32(raw + 4u, dirp);
+    return diag_hdlc_frame(raw, sizeof(raw), out, cap, out_len);
+}
+
+int sdx55_diag_encode_msg_set_all_masks(uint8_t *out, size_t cap, size_t *out_len, uint32_t rt_mask) {
+    if (!out || !out_len) return SDX55_ERR_PARAM;
+    uint8_t raw[8];
+    raw[0] = SDX55_DIAG_CMD_EXT_MSG_CFG_F;
+    raw[1] = 0x05u; /* MSG_EXT_SUBCMD_SET_ALL_RT_MASKS */
+    raw[2] = 0x00u;
+    raw[3] = 0x00u;
+    wr_le32(raw + 4u, rt_mask);
+    return diag_hdlc_frame(raw, sizeof(raw), out, cap, out_len);
+}
+
+static void diag_redact_copy(const uint8_t *src, size_t src_len, char *dst, size_t dst_cap) {
+    if (!dst || dst_cap == 0u) return;
+    size_t o = 0u;
+    size_t i = 0u;
+    while (i < src_len && o + 1u < dst_cap) {
+        uint8_t c = src[i];
+        if (c == 0u) {
+            if (i + 1u < src_len && src[i + 1u] != 0u && o + 1u < dst_cap) {
+                dst[o++] = '|';
+                ++i;
+                continue;
+            }
+            break;
+        }
+        if (c >= '0' && c <= '9') {
+            size_t run = 0u;
+            while (i + run < src_len && src[i + run] >= '0' && src[i + run] <= '9') ++run;
+            if (run >= 8u) {
+                dst[o++] = '#';
+                i += run;
+                continue;
+            }
+            for (size_t k = 0u; k < run && o + 1u < dst_cap; ++k) dst[o++] = (char)src[i + k];
+            i += run;
+            continue;
+        }
+        if (c >= 0x20u && c <= 0x7Eu) {
+            dst[o++] = (char)c;
+        }
+        ++i;
+    }
+    dst[o] = '\0';
+}
+
+int sdx55_diag_decode_ext_msg(const uint8_t *frame, size_t len,
+                              uint16_t *out_ssid, uint16_t *out_line,
+                              char *out_text, size_t text_cap) {
+    if (!frame || !out_ssid || !out_line || !out_text || text_cap == 0u) return SDX55_ERR_PARAM;
+    const uint8_t *payload = NULL;
+    size_t plen = 0u;
+    uint8_t raw[256];
+    int rc = diag_unframe(frame, len, raw, sizeof(raw), &payload, &plen);
+    if (rc != SDX55_OK) return rc;
+    if (plen < 22u || payload[0] != SDX55_DIAG_CMD_EXT_MSG_F) return SDX55_ERR_PROTO;
+    uint8_t num_args = payload[2];
+    if (num_args > 9u) return SDX55_ERR_PROTO;
+    size_t str_off = 20u + (size_t)num_args * 4u;
+    if (str_off >= plen) return SDX55_ERR_PROTO;
+    *out_line = rd_le16(payload + 12u);
+    *out_ssid = rd_le16(payload + 14u);
+    diag_redact_copy(payload + str_off, plen - str_off, out_text, text_cap);
+    return SDX55_OK;
+}
+
+int sdx55_diag_is_ext_msg_terse(const uint8_t *frame, size_t len) {
+    if (!frame) return 0;
+    const uint8_t *payload = NULL;
+    size_t plen = 0u;
+    uint8_t raw[256];
+    if (diag_unframe(frame, len, raw, sizeof(raw), &payload, &plen) != SDX55_OK) return 0;
+    return (plen >= 1u && payload[0] == SDX55_DIAG_CMD_EXT_MSG_TERSE_F) ? 1 : 0;
+}
+
+int sdx55_diag_encode_msg_set_rt_mask(uint8_t *out, size_t cap, size_t *out_len,
+                                      uint16_t ssid_first, uint16_t ssid_last, uint32_t rt_mask) {
+    if (!out || !out_len || ssid_last < ssid_first) return SDX55_ERR_PARAM;
+    uint32_t count = (uint32_t)(ssid_last - ssid_first) + 1u;
+    if (count > 16u) return SDX55_ERR_PARAM;
+    uint8_t raw[8u + 16u * 4u];
+    raw[0] = SDX55_DIAG_CMD_EXT_MSG_CFG_F;
+    raw[1] = 0x04u; /* MSG_EXT_SUBCMD_SET_RT_MASK */
+    wr_le16(raw + 2u, ssid_first);
+    wr_le16(raw + 4u, ssid_last);
+    raw[6] = 0u;
+    raw[7] = 0u;
+    for (uint32_t i = 0u; i < count; ++i) {
+        wr_le32(raw + 8u + i * 4u, rt_mask);
+    }
+    return diag_hdlc_frame(raw, 8u + (size_t)count * 4u, out, cap, out_len);
+}
+
+int sdx55_diag_decode_qsr_hdr(const uint8_t *frame, size_t len,
+                              uint8_t *out_op, uint16_t *out_ssid,
+                              uint16_t *out_line, uint32_t *out_hash) {
+    if (!frame || !out_op || !out_ssid || !out_line || !out_hash) return SDX55_ERR_PARAM;
+    const uint8_t *payload = NULL;
+    size_t plen = 0u;
+    uint8_t raw[256];
+    int rc = diag_unframe(frame, len, raw, sizeof(raw), &payload, &plen);
+    if (rc != SDX55_OK) return rc;
+    uint8_t op = (plen >= 1u) ? payload[0] : 0u;
+    if (op != SDX55_DIAG_CMD_QSR_EXT_MSG_F && op != SDX55_DIAG_CMD_QSR4_EXT_MSG_F) {
+        return SDX55_ERR_PROTO;
+    }
+    if (plen < 24u) return SDX55_ERR_PROTO;
+    *out_op = op;
+    *out_line = rd_le16(payload + 12u);
+    *out_ssid = rd_le16(payload + 14u);
+    *out_hash = rd_le32(payload + 20u);
+    return SDX55_OK;
+}
+
+int sdx55_diag_encode_efs2_get(uint8_t *out, size_t cap, size_t *out_len,
+                             uint16_t seq, uint32_t max_bytes, const char *path) {
+    if (!out || !out_len || !path) return SDX55_ERR_PARAM;
+    size_t nlen = strlen(path);
+    if (nlen == 0u || nlen > 110u) return SDX55_ERR_PARAM;
+    uint8_t raw[128];
+    raw[0] = SDX55_DIAG_CMD_SUBSYS_F;
+    raw[1] = SDX55_DIAG_SUBSYS_FS;
+    wr_le16(raw + 2u, SDX55_DIAG_EFS2_GET);
+    wr_le32(raw + 4u, max_bytes);
+    wr_le32(raw + 8u, (uint32_t)(nlen + 1u));
+    wr_le16(raw + 12u, seq);
+    memcpy(raw + 14u, path, nlen + 1u);
+    return diag_hdlc_frame(raw, 14u + nlen + 1u, out, cap, out_len);
+}
+
+int sdx55_diag_decode_efs2_get(const uint8_t *frame, size_t len,
+                             uint16_t *out_seq, int32_t *out_errno,
+                             uint32_t *out_nbytes, uint32_t *out_first_u32) {
+    if (!frame || !out_seq || !out_errno || !out_nbytes || !out_first_u32) return SDX55_ERR_PARAM;
+    const uint8_t *payload = NULL;
+    size_t plen = 0u;
+    uint8_t raw[256];
+    int rc = diag_unframe(frame, len, raw, sizeof(raw), &payload, &plen);
+    if (rc != SDX55_OK) return rc;
+    if (plen < 14u || payload[0] != SDX55_DIAG_CMD_SUBSYS_F ||
+        payload[1] != SDX55_DIAG_SUBSYS_FS || rd_le16(payload + 2u) != SDX55_DIAG_EFS2_GET) {
+        return SDX55_ERR_PROTO;
+    }
+    *out_nbytes = rd_le32(payload + 4u);
+    *out_errno = (int32_t)rd_le32(payload + 8u);
+    *out_seq = rd_le16(payload + 12u);
+    *out_first_u32 = (plen >= 18u) ? rd_le32(payload + 14u) : 0u;
+    return SDX55_OK;
+}
+
+int sdx55_diag_encode_cm_state(uint8_t *out, size_t cap, size_t *out_len) {
+    if (!out || !out_len) return SDX55_ERR_PARAM;
+    uint8_t raw[4];
+    raw[0] = SDX55_DIAG_CMD_SUBSYS_F;
+    raw[1] = SDX55_DIAG_SUBSYS_CM;
+    wr_le16(raw + 2u, SDX55_DIAG_CM_STATE_INFO);
+    return diag_hdlc_frame(raw, sizeof(raw), out, cap, out_len);
+}
+
+int sdx55_diag_decode_cm_state(const uint8_t *frame, size_t len,
+                             uint32_t *out_oprt_mode, uint32_t *out_sys_mode, uint32_t *out_srv_status) {
+    if (!frame || !out_oprt_mode || !out_sys_mode || !out_srv_status) return SDX55_ERR_PARAM;
+    const uint8_t *payload = NULL;
+    size_t plen = 0u;
+    uint8_t raw[256];
+    int rc = diag_unframe(frame, len, raw, sizeof(raw), &payload, &plen);
+    if (rc != SDX55_OK) return rc;
+    if (plen < 48u || payload[0] != SDX55_DIAG_CMD_SUBSYS_F ||
+        payload[1] != SDX55_DIAG_SUBSYS_CM || rd_le16(payload + 2u) != SDX55_DIAG_CM_STATE_INFO) {
+        return SDX55_ERR_PROTO;
+    }
+    *out_oprt_mode = rd_le32(payload + 8u);
+    *out_sys_mode = rd_le32(payload + 12u);
+    *out_srv_status = rd_le32(payload + 44u);
+    return SDX55_OK;
 }

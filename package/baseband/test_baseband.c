@@ -709,6 +709,20 @@ static void test_mhi_sahara_qrtr_and_qmap(void) {
     assert(sdx55_mhi_start_channel(&dev, SDX55_MHI_CHAN_IP_HW0_OUT) == SDX55_OK);
     assert(sdx55_mhi_start_channel(&dev, SDX55_MHI_CHAN_IP_HW0_IN) == SDX55_OK);
 
+    // EFS chan 10/11 (OUT=ER5, IN=ER6).
+    assert(sdx55_mhi_setup_efs_rings(&dev) == SDX55_OK);
+    assert(dev.chan_rings[SDX55_MHI_CHAN_EFS_OUT].configured == 1);
+    assert(dev.chan_rings[SDX55_MHI_CHAN_EFS_OUT].er_index == 5u);
+    assert(dev.chan_rings[SDX55_MHI_CHAN_EFS_IN].configured == 1);
+    assert(dev.chan_rings[SDX55_MHI_CHAN_EFS_IN].er_index == 6u);
+
+    // DUN chan 32/33 (OUT=ER3, IN=ER1).
+    assert(sdx55_mhi_setup_dun_rings(&dev) == SDX55_OK);
+    assert(dev.chan_rings[SDX55_MHI_CHAN_DUN_OUT].configured == 1);
+    assert(dev.chan_rings[SDX55_MHI_CHAN_DUN_OUT].er_index == 3u);
+    assert(dev.chan_rings[SDX55_MHI_CHAN_DUN_IN].configured == 1);
+    assert(dev.chan_rings[SDX55_MHI_CHAN_DUN_IN].er_index == 1u);
+
     // Test outbound ring-full + TX completion reclaim on IP_HW0_OUT.
     uint8_t ipv4_pkt[21];
     memset(ipv4_pkt, 0, sizeof(ipv4_pkt));
@@ -1491,6 +1505,340 @@ static void test_qmap_and_ip_hw0_backpressure(void) {
     free(hw);
 }
 
+struct efs_tx_rec {
+    uint32_t count;
+    uint8_t pkts[8][64];
+    size_t lens[8];
+};
+
+static int efs_mock_send(void *ctx, const void *buf, size_t len) {
+    struct efs_tx_rec *r = (struct efs_tx_rec *)ctx;
+    assert(r->count < 8u && len <= 64u);
+    memcpy(r->pkts[r->count], buf, len);
+    r->lens[r->count] = len;
+    r->count++;
+    return SDX55_OK;
+}
+
+struct efs_sink_rec {
+    uint32_t calls;
+    uint32_t bytes;
+    uint64_t last_off;
+    char last_fn[24];
+};
+
+static void efs_mock_sink(void *ctx, const char *fn, uint64_t off, const uint8_t *data, size_t len) {
+    struct efs_sink_rec *s = (struct efs_sink_rec *)ctx;
+    (void)data;
+    s->calls++;
+    s->bytes += (uint32_t)len;
+    s->last_off = off;
+    if (fn) {
+        size_t n = strlen(fn);
+        if (n >= sizeof(s->last_fn)) n = sizeof(s->last_fn) - 1u;
+        memcpy(s->last_fn, fn, n);
+        s->last_fn[n] = '\0';
+    }
+}
+
+static void test_efs_sync_ram_only_32_and_64(void) {
+    struct sdx55_efs_sync_state st;
+    struct efs_tx_rec rec;
+    struct efs_sink_rec srec;
+    sdx55_efs_sync_init(&st);
+    memset(&rec, 0, sizeof(rec));
+    memset(&srec, 0, sizeof(srec));
+    st.sink_fn = efs_mock_sink;
+    st.sink_ctx = &srec;
+
+    /* 32-bit flow: HELLO(mode=2) -> MEMORY_DEBUG(52B table) -> table -> region(100B) -> RESET -> RESET_RESP */
+    uint8_t hello[48];
+    memset(hello, 0, sizeof(hello));
+    wr_le32_test(hello + 0u, SDX55_SAHARA_CMD_HELLO);
+    wr_le32_test(hello + 4u, 48u);
+    wr_le32_test(hello + 20u, SDX55_SAHARA_MODE_MEMORY_DEBUG);
+    assert(sdx55_efs_sync_handle_rx(&st, hello, 48u, efs_mock_send, &rec) == SDX55_OK);
+    assert(rec.count == 1u && rec.lens[0] == 48u && st.state == SDX55_EFS_SYNC_WAIT_MEM_DBG);
+    assert(rec.pkts[0][0] == SDX55_SAHARA_CMD_HELLO_RESP && rec.pkts[0][20] == SDX55_SAHARA_MODE_MEMORY_DEBUG);
+
+    uint8_t mdbg32[16];
+    wr_le32_test(mdbg32 + 0u, SDX55_SAHARA_CMD_MEMORY_DEBUG);
+    wr_le32_test(mdbg32 + 4u, 16u);
+    wr_le32_test(mdbg32 + 8u, 0x1000u);
+    wr_le32_test(mdbg32 + 12u, 52u);
+    assert(sdx55_efs_sync_handle_rx(&st, mdbg32, 16u, efs_mock_send, &rec) == SDX55_OK);
+    assert(rec.count == 2u && rec.lens[1] == 16u && rec.pkts[1][0] == SDX55_SAHARA_CMD_MEMORY_READ);
+
+    uint8_t tbl32[52];
+    memset(tbl32, 0, sizeof(tbl32));
+    wr_le32_test(tbl32 + 4u, 0x2000u);
+    wr_le32_test(tbl32 + 8u, 100u);
+    memcpy(tbl32 + 32u, "m9kefs1.bin", 11u);
+    assert(sdx55_efs_sync_handle_rx(&st, tbl32, 52u, efs_mock_send, &rec) == SDX55_OK);
+    assert(strcmp(st.last_filename, "m9kefs1.bin") == 0);
+    assert(rec.count == 3u && st.entry_count == 1u && st.state == SDX55_EFS_SYNC_READ_REGION);
+
+    uint8_t reg[100];
+    memset(reg, 0x5Au, sizeof(reg));
+    assert(sdx55_efs_sync_handle_rx(&st, reg, 100u, efs_mock_send, &rec) == SDX55_OK);
+    assert(rec.count == 4u && rec.lens[3] == 8u && rec.pkts[3][0] == SDX55_SAHARA_CMD_RESET);
+    assert(st.state == SDX55_EFS_SYNC_WAIT_RESET_RESP);
+
+    uint8_t rresp[8];
+    wr_le32_test(rresp + 0u, SDX55_SAHARA_CMD_RESET_RESP);
+    wr_le32_test(rresp + 4u, 8u);
+    assert(sdx55_efs_sync_handle_rx(&st, rresp, 8u, efs_mock_send, &rec) == SDX55_OK);
+    assert(st.sync_ok_cnt == 1u && st.state == SDX55_EFS_SYNC_IDLE);
+
+    /* 64-bit flow: HELLO(mode=2) -> MEMORY_DEBUG64(64B table) -> table -> region(64B) -> RESET -> RESET_RESP */
+    assert(sdx55_efs_sync_handle_rx(&st, hello, 48u, efs_mock_send, &rec) == SDX55_OK);
+    uint8_t mdbg64[24];
+    wr_le32_test(mdbg64 + 0u, SDX55_SAHARA_CMD_MEMORY_DEBUG64);
+    wr_le32_test(mdbg64 + 4u, 24u);
+    wr_le64_test(mdbg64 + 8u, 0x80000000ULL);
+    wr_le64_test(mdbg64 + 16u, 64u);
+    assert(sdx55_efs_sync_handle_rx(&st, mdbg64, 24u, efs_mock_send, &rec) == SDX55_OK);
+    assert(rec.count == 6u && rec.lens[5] == 24u && rec.pkts[5][0] == SDX55_SAHARA_CMD_MEMORY_READ64);
+
+    uint8_t tbl64[64];
+    memset(tbl64, 0, sizeof(tbl64));
+    wr_le64_test(tbl64 + 8u, 0x90000000ULL);
+    wr_le64_test(tbl64 + 16u, 64u);
+    memcpy(tbl64 + 44u, "m9kefs2.bin", 11u);
+    assert(sdx55_efs_sync_handle_rx(&st, tbl64, 64u, efs_mock_send, &rec) == SDX55_OK);
+    assert(strcmp(st.last_filename, "m9kefs2.bin") == 0);
+    assert(st.entry_count == 1u && st.is64 == 1u && st.state == SDX55_EFS_SYNC_READ_REGION);
+    assert(sdx55_efs_sync_handle_rx(&st, reg, 64u, efs_mock_send, &rec) == SDX55_OK);
+    assert(st.state == SDX55_EFS_SYNC_WAIT_RESET_RESP);
+    assert(sdx55_efs_sync_handle_rx(&st, rresp, 8u, efs_mock_send, &rec) == SDX55_OK);
+    assert(st.sync_ok_cnt == 2u && st.err_cnt == 0u && st.total_bytes == (52u + 100u + 64u + 64u));
+    assert(srec.calls == 2u && srec.bytes == 164u && srec.last_off == 0u);
+    assert(strcmp(srec.last_fn, "m9kefs2.bin") == 0);
+
+    /* HDLC DIAG_NV_READ_F (0x26) round-trip + CRC check */
+    uint8_t df[320];
+    size_t dlen = 0u;
+    assert(sdx55_diag_encode_nv_read(df, sizeof(df), &dlen, 0x0756u /* 1878 */) == SDX55_OK);
+    assert(dlen > 10u && df[dlen - 1u] == 0x7Eu);
+    uint16_t ditem = 0u, dstatus = 0xFFFFu;
+    uint64_t dval = 0x1234ULL;
+    assert(sdx55_diag_decode_nv_read(df, dlen, &ditem, &dstatus, &dval) == SDX55_OK);
+    assert(ditem == 1878u && dstatus == 0u && dval == 0ULL);
+    /* Corrupt CRC must fail */
+    df[0] ^= 0x01u;
+    assert(sdx55_diag_decode_nv_read(df, dlen, &ditem, &dstatus, &dval) == SDX55_ERR_PROTO);
+
+    /* Non-HDLC Qualcomm framing: 0x7E <ver=1> <len_le16> <payload> 0x7E */
+    uint8_t nh[138];
+    memset(nh, 0, sizeof(nh));
+    nh[0] = 0x7Eu;
+    nh[1] = 0x01u;
+    nh[2] = 133u; nh[3] = 0u;
+    nh[4] = 0x26u;
+    nh[5] = 0xC5u; nh[6] = 0x01u; /* item 453 */
+    nh[7] = 0x01u;               /* FTM=1 */
+    nh[4u + 131u] = 0x00u;       /* status=0 */
+    nh[4u + 133u] = 0x7Eu;
+    ditem = 0u; dstatus = 0xFFFFu; dval = 0ULL;
+    assert(sdx55_diag_decode_nv_read(nh, sizeof(nh), &ditem, &dstatus, &dval) == SDX55_OK);
+    assert(ditem == 453u && dstatus == 0u && dval == 1ULL);
+
+    /* Short non-HDLC error response (plen=5) */
+    uint8_t nhs[10] = { 0x7Eu, 0x01u, 5u, 0u, 0x26u, 0xC5u, 0x01u, 0x05u, 0x00u, 0x7Eu };
+    ditem = 0u; dstatus = 0xFFFFu; dval = 0x1234ULL;
+    assert(sdx55_diag_decode_nv_read(nhs, sizeof(nhs), &ditem, &dstatus, &dval) == SDX55_OK);
+    assert(ditem == 453u && dstatus == 5u && dval == 0ULL);
+
+    /* DIAG EFS2_STAT (0x4B/0x13/0x000F) encode + non-HDLC decode */
+    assert(sdx55_diag_encode_efs2_stat(df, sizeof(df), &dlen, "/nv/item_files/rfnv") == SDX55_OK);
+    assert(dlen > 20u && df[dlen - 1u] == 0x7Eu);
+    uint8_t efs_nh[21] = { 0x7Eu, 0x01u, 16u, 0u, 0x4Bu, 0x13u, 0x0Fu, 0x00u,
+                           0x00u, 0x00u, 0x00u, 0x00u, /* errno=0 */
+                           0xEDu, 0x41u, 0x00u, 0x00u, /* mode=040755 */
+                           0x00u, 0x10u, 0x00u, 0x00u, /* size=4096 */
+                           0x7Eu };
+    int32_t eerr = -1; uint32_t emode = 0u, esz = 0u;
+    assert(sdx55_diag_decode_efs2_stat(efs_nh, sizeof(efs_nh), &eerr, &emode, &esz) == SDX55_OK);
+    assert(eerr == 0 && emode == 0x41EDu && esz == 4096u);
+    efs_nh[4] = 0x99u; /* bad cmd */
+    assert(sdx55_diag_decode_efs2_stat(efs_nh, sizeof(efs_nh), &eerr, &emode, &esz) == SDX55_ERR_PROTO);
+
+    /* DIAG CM_STATE_INFO (0x4B/0x0F/0x0000) encode + non-HDLC decode */
+    assert(sdx55_diag_encode_cm_state(df, sizeof(df), &dlen) == SDX55_OK);
+    assert(dlen >= 7u && df[dlen - 1u] == 0x7Eu);
+    uint8_t cm_nh[53];
+    memset(cm_nh, 0, sizeof(cm_nh));
+    cm_nh[0] = 0x7Eu; cm_nh[1] = 0x01u; cm_nh[2] = 48u; cm_nh[3] = 0u;
+    cm_nh[4] = 0x4Bu; cm_nh[5] = 0x0Fu; cm_nh[6] = 0x00u; cm_nh[7] = 0x00u;
+    cm_nh[4u + 8u] = 3u;  /* oprt_mode=3 (OFFLINE) */
+    cm_nh[4u + 12u] = 9u; /* sys_mode=9 (LTE) */
+    cm_nh[4u + 44u] = 2u; /* srv_status=2 */
+    cm_nh[52] = 0x7Eu;
+    uint32_t coprt = 0u, csys = 0u, csrv = 0u;
+    assert(sdx55_diag_decode_cm_state(cm_nh, sizeof(cm_nh), &coprt, &csys, &csrv) == SDX55_OK);
+    assert(coprt == 3u && csys == 9u && csrv == 2u);
+
+    /* DIAG EFS2_GET (0x4B/0x13/0x0028) encode + non-HDLC decode */
+    assert(sdx55_diag_encode_efs2_get(df, sizeof(df), &dlen, 2u, 64u, "/nv/item_files/rfnv/00028874") == SDX55_OK);
+    assert(dlen > 30u && df[dlen - 1u] == 0x7Eu);
+    uint8_t get_nh[23] = { 0x7Eu, 0x01u, 18u, 0u,
+                           0x4Bu, 0x13u, 0x28u, 0x00u,
+                           0x04u, 0x00u, 0x00u, 0x00u, /* nbytes=4 */
+                           0x00u, 0x00u, 0x00u, 0x00u, /* errno=0 */
+                           0x02u, 0x00u,               /* seq=2 */
+                           0xEFu, 0xBEu, 0xADu, 0xDEu, /* first_u32=0xDEADBEEF */
+                           0x7Eu };
+    uint16_t gseq = 0u; int32_t gerr = -1; uint32_t gnb = 0u, gu32 = 0u;
+    assert(sdx55_diag_decode_efs2_get(get_nh, sizeof(get_nh), &gseq, &gerr, &gnb, &gu32) == SDX55_OK);
+    assert(gseq == 2u && gerr == 0 && gnb == 4u && gu32 == 0xDEADBEEFu);
+
+    /* DIAG EFS2_OPENDIR / READDIR / CLOSEDIR round-trip */
+    assert(sdx55_diag_encode_efs2_opendir(df, sizeof(df), &dlen, "/nv/item_files/rfnv") == SDX55_OK);
+    assert(sdx55_diag_encode_efs2_readdir(df, sizeof(df), &dlen, 0x1234u, 1u) == SDX55_OK);
+    assert(sdx55_diag_encode_efs2_closedir(df, sizeof(df), &dlen, 0x1234u) == SDX55_OK);
+    uint8_t od_nh[17] = { 0x7Eu, 0x01u, 12u, 0u,
+                          0x4Bu, 0x13u, 0x0Bu, 0x00u,
+                          0x34u, 0x12u, 0x00u, 0x00u, /* dirp=0x1234 */
+                          0x00u, 0x00u, 0x00u, 0x00u, /* errno=0 */
+                          0x7Eu };
+    uint32_t dirp = 0u; int32_t oerr = -1;
+    assert(sdx55_diag_decode_efs2_opendir(od_nh, sizeof(od_nh), &dirp, &oerr) == SDX55_OK);
+    assert(dirp == 0x1234u && oerr == 0);
+    uint8_t rd_nh[54];
+    memset(rd_nh, 0, sizeof(rd_nh));
+    rd_nh[0] = 0x7Eu; rd_nh[1] = 0x01u; rd_nh[2] = 49u; rd_nh[3] = 0u;
+    rd_nh[4] = 0x4Bu; rd_nh[5] = 0x13u; rd_nh[6] = 0x0Cu; rd_nh[7] = 0x00u;
+    rd_nh[4u + 8u] = 1u;  /* seqno=1 */
+    rd_nh[4u + 12u] = 0u; /* errno=0 */
+    rd_nh[4u + 16u] = 0u; /* entry_type=0 (file) */
+    memcpy(rd_nh + 4u + 40u, "00028874", 8u);
+    rd_nh[53] = 0x7Eu;
+    uint32_t rseq = 0u, rtype = 9u; int32_t rerr = -1; char rname[32];
+    assert(sdx55_diag_decode_efs2_readdir(rd_nh, sizeof(rd_nh), &rseq, &rerr, &rtype, rname, sizeof(rname)) == SDX55_OK);
+    assert(rseq == 1u && rerr == 0 && rtype == 0u && strcmp(rname, "00028874") == 0);
+
+    /* DIAG EFS2_OPEN_RO / READ / CLOSE round-trip */
+    assert(sdx55_diag_encode_efs2_open_ro(df, sizeof(df), &dlen, "/rfc/rffe_scan/rffe_scan.dat") == SDX55_OK);
+    assert(sdx55_diag_encode_efs2_read(df, sizeof(df), &dlen, 7, 64u, 0u) == SDX55_OK);
+    assert(sdx55_diag_encode_efs2_close(df, sizeof(df), &dlen, 7) == SDX55_OK);
+    uint8_t op_nh[17] = { 0x7Eu, 0x01u, 12u, 0u,
+                          0x4Bu, 0x13u, 0x02u, 0x00u,
+                          0x07u, 0x00u, 0x00u, 0x00u, /* fd=7 */
+                          0x00u, 0x00u, 0x00u, 0x00u, /* errno=0 */
+                          0x7Eu };
+    int32_t fd = -1, ferr = -1;
+    assert(sdx55_diag_decode_efs2_open(op_nh, sizeof(op_nh), &fd, &ferr) == SDX55_OK);
+    assert(fd == 7 && ferr == 0);
+    uint8_t rdr_nh[29] = { 0x7Eu, 0x01u, 24u, 0u,
+                           0x4Bu, 0x13u, 0x03u, 0x00u,
+                           0x07u, 0x00u, 0x00u, 0x00u, /* fd=7 */
+                           0x00u, 0x00u, 0x00u, 0x00u, /* offset=0 */
+                           0x04u, 0x00u, 0x00u, 0x00u, /* bytes_read=4 */
+                           0x00u, 0x00u, 0x00u, 0x00u, /* errno=0 */
+                           0x11u, 0x22u, 0x33u, 0x44u,
+                           0x7Eu };
+    uint32_t nb = 0u; uint8_t rbuf[8] = {0};
+    fd = -1; ferr = -1;
+    assert(sdx55_diag_decode_efs2_read(rdr_nh, sizeof(rdr_nh), &fd, &nb, &ferr, rbuf, sizeof(rbuf)) == SDX55_OK);
+    assert(fd == 7 && nb == 4u && ferr == 0 && rbuf[0] == 0x11u && rbuf[3] == 0x44u);
+
+    /* DIAG F3 EXT_MSG_CFG_F (0x7D) + EXT_MSG_F (0x79) + digit redaction */
+    assert(sdx55_diag_encode_msg_set_all_masks(df, sizeof(df), &dlen, 0x18u) == SDX55_OK);
+    assert(dlen >= 11u && df[dlen - 1u] == 0x7Eu);
+    uint8_t f3_nh[56];
+    memset(f3_nh, 0, sizeof(f3_nh));
+    const char f3_body[] = "err 1234567890 ok\0rf.c";
+    size_t blen = sizeof(f3_body);
+    f3_nh[0] = 0x7Eu; f3_nh[1] = 0x01u;
+    f3_nh[2] = (uint8_t)(20u + blen); f3_nh[3] = 0u;
+    f3_nh[4] = 0x79u; f3_nh[6] = 0u; /* num_args=0 */
+    f3_nh[4u + 12u] = 42u; f3_nh[4u + 14u] = 7u; /* line=42, ssid=7 */
+    memcpy(f3_nh + 4u + 20u, f3_body, blen);
+    f3_nh[4u + 20u + blen] = 0x7Eu;
+    uint16_t f3_ssid = 0u, f3_line = 0u;
+    char f3_txt[64];
+    assert(sdx55_diag_decode_ext_msg(f3_nh, 5u + 20u + blen, &f3_ssid, &f3_line, f3_txt, sizeof(f3_txt)) == SDX55_OK);
+    assert(f3_ssid == 7u && f3_line == 42u);
+    assert(strcmp(f3_txt, "err # ok|rf.c") == 0);
+
+    /* DIAG SET_RT_MASK (0x7D subcmd 4) + QSR/QSR4 header decode (0x98/0x99) */
+    assert(sdx55_diag_encode_msg_set_rt_mask(df, sizeof(df), &dlen, 29u, 29u, 0x0000001Fu) == SDX55_OK);
+    assert(dlen >= 12u && df[0] == 0x7Du && df[1] == 0x5Du && df[2] == 0x04u && df[dlen - 1u] == 0x7Eu);
+    uint8_t qsr_nh[5u + 24u];
+    memset(qsr_nh, 0, sizeof(qsr_nh));
+    qsr_nh[0] = 0x7Eu; qsr_nh[1] = 0x01u; qsr_nh[2] = 24u; qsr_nh[3] = 0u;
+    qsr_nh[4] = 0x98u;
+    qsr_nh[4u + 12u] = 0x34u; qsr_nh[4u + 13u] = 0x12u; /* line=0x1234 */
+    qsr_nh[4u + 14u] = 29u;   qsr_nh[4u + 15u] = 0u;    /* ssid=29 */
+    qsr_nh[4u + 20u] = 0x78u; qsr_nh[4u + 21u] = 0x56u; qsr_nh[4u + 22u] = 0x34u; qsr_nh[4u + 23u] = 0x12u;
+    qsr_nh[28] = 0x7Eu;
+    uint8_t qop = 0u; uint16_t qssid = 0u, qline = 0u; uint32_t qhash = 0u;
+    assert(sdx55_diag_decode_qsr_hdr(qsr_nh, sizeof(qsr_nh), &qop, &qssid, &qline, &qhash) == SDX55_OK);
+    assert(qop == 0x98u && qssid == 29u && qline == 0x1234u && qhash == 0x12345678u);
+}
+
+static void test_tx_comp_no_overshoot_wp(void) {
+    uint8_t ip4[20];
+    memset(ip4, 0, sizeof(ip4));
+    ip4[0] = 0x45u;
+    uint8_t qbuf[64];
+    size_t qlen = 0u;
+    assert(sdx55_qmap_encode(qbuf, sizeof(qbuf), &qlen, 1u, ip4, sizeof(ip4)) == SDX55_OK);
+
+    struct mock_bhi_phase2b_hw *hw = (struct mock_bhi_phase2b_hw *)calloc(1, sizeof(*hw));
+    assert(hw != NULL);
+    hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_VER_OFF) / 4u] = 0x01000000u;
+    hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_BHI_OFFSET_REG) / 4u] = 0x0200u;
+    hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_CHDBOFF_OFF) / 4u] = 0x0300u;
+    hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_ERDBOFF_OFF) / 4u] = 0x0700u;
+    hw->bar0[(SDX55_DEFAULT_MHI_BASE + SDX55_MHI_STATUS_OFF) / 4u] =
+        (SDX55_MHI_STATE_READY << SDX55_MHI_STATUS_STATE_SHIFT) | SDX55_MHI_STATUS_READY_MASK;
+    hw->bar0[(0x0200u + SDX55_BHI_EXECENV_OFF) / 4u] = SDX55_MHI_EE_AMSS;
+
+    struct sdx55_mhi_modem dev;
+    hw->dev = &dev;
+    struct sdx55_bus_ops ops = {
+        hw, p2b_bar0_rd32, p2b_bar0_wr32, mock_dma_alloc, mock_dma_free, mock_delay_ms, p2b_dma_sync,
+    };
+    assert(sdx55_mhi_init(&dev, &ops, SDX55_DEFAULT_MHI_BASE) == SDX55_OK);
+    assert(sdx55_mhi_power_up(&dev) == SDX55_OK);
+    assert(sdx55_mhi_setup_ip_hw0_rings(&dev) == SDX55_OK);
+    struct sdx55_mhi_ring *tx = &dev.chan_rings[SDX55_MHI_CHAN_IP_HW0_OUT];
+    struct sdx55_mhi_ring *er7 = &dev.ev_rings[7];
+    struct sdx55_mhi_tre *ev = (struct sdx55_mhi_tre *)er7->ring_buf.cpu;
+    tx->started = 1;
+
+    /* Send 1 packet (wp becomes 1, rp is 0). */
+    assert(sdx55_mhi_send_chan(&dev, SDX55_MHI_CHAN_IP_HW0_OUT, qbuf, qlen) == SDX55_OK);
+    assert(tx->rp_idx == 0u && tx->wp_idx == 1u);
+
+    /* Simulate HW channel reporting next-RP directly (ptr == rbase + wp_idx * 16). */
+    size_t s0 = er7->rp_idx;
+    ev[s0].ptr = tx->ring_buf.iova + tx->wp_idx * sizeof(struct sdx55_mhi_tre);
+    ev[s0].dword0 = (SDX55_MHI_EV_CC_SUCCESS << 24);
+    ev[s0].dword1 = ((uint32_t)SDX55_MHI_CHAN_IP_HW0_OUT << 24) |
+                    (SDX55_MHI_TRE_TYPE_TX_COMP << SDX55_MHI_TRE_TYPE_SHIFT);
+
+    /* Also enqueue a redundant TX_COMP on an empty ring; rp_idx must never overshoot wp_idx. */
+    size_t s1 = (s0 + 1u) % er7->nelem;
+    ev[s1].ptr = tx->ring_buf.iova + tx->wp_idx * sizeof(struct sdx55_mhi_tre);
+    ev[s1].dword0 = (SDX55_MHI_EV_CC_SUCCESS << 24);
+    ev[s1].dword1 = ((uint32_t)SDX55_MHI_CHAN_IP_HW0_OUT << 24) |
+                    (SDX55_MHI_TRE_TYPE_TX_COMP << SDX55_MHI_TRE_TYPE_SHIFT);
+
+    /* Next 10 sends must all succeed with rp_idx clamped to wp_idx (1) prior to enqueue. */
+    for (int i = 0; i < 10; ++i) {
+        assert(sdx55_mhi_send_chan(&dev, SDX55_MHI_CHAN_IP_HW0_OUT, qbuf, qlen) == SDX55_OK);
+        if (i == 0) {
+            assert(tx->rp_idx == 1u && tx->wp_idx == 2u);
+        }
+    }
+    assert(tx->rp_idx == 1u && tx->wp_idx == 11u);
+
+    sdx55_mhi_deinit(&dev);
+    free(hw);
+}
+
 int main(void) {
     test_smmu_and_pcie2_bringup();
     test_smmu_uefi_cb7_reuse();
@@ -1505,6 +1853,8 @@ int main(void) {
     test_mhi_pbl_deadbeef_sanitization();
     test_sahara_retry_fsm();
     test_qmap_and_ip_hw0_backpressure();
-    printf("test_baseband: all 13 test suites passed\n");
+    test_efs_sync_ram_only_32_and_64();
+    test_tx_comp_no_overshoot_wp();
+    printf("test_baseband: all 15 test suites passed\n");
     return 0;
 }
