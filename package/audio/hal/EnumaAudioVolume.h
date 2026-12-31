@@ -16,7 +16,7 @@
 #define ENUMA_VOLUME_MIN_DB (-72.0f)
 #define ENUMA_VOLUME_MAX_DB (0.0f)
 
-#define ENUMA_LIMITER_CEILING_S16 17395   /* -5.5 dBFS peak ceiling in s16 scale (zero timestamp distortion) */
+#define ENUMA_LIMITER_CEILING_S16 29204   /* -1.0 dBFS peak ceiling in s16 scale (passes mastered audio 1:1) */
 #define ENUMA_LIMITER_Q16_UNITY   65536u
 
 /* #54/#4: Linear 17-point [-72.0, 0.0] dB curve exposed to CoreAudio (4.5 dB/step)
@@ -27,10 +27,10 @@ static const float enuma_volume_db_steps[17] = {
 };
 
 /* Softened 17-point hardware dB curve written to CS35L41 (decoupled from CoreAudio):
- * 25% -> -9.0 dB, 50% -> -4.0 dB, 75% -> -1.6 dB, 100% -> 0.0 dB. */
+ * 25% -> -11.0 dB, 50% -> -5.0 dB, 75% -> -2.0 dB, 100% -> 0.0 dB. */
 static const float enuma_volume_hw_db_steps[17] = {
-    -72.0f, -18.0f, -14.5f, -11.5f, -9.0f, -7.2f, -5.8f, -4.8f, -4.0f,
-    -3.3f, -2.7f, -2.1f, -1.6f, -1.1f, -0.7f, -0.35f, 0.0f
+    -72.0f, -20.0f, -16.5f, -13.5f, -11.0f, -9.0f, -7.4f, -6.1f, -5.0f,
+    -4.1f, -3.3f, -2.6f, -2.0f, -1.4f, -0.9f, -0.45f, 0.0f
 };
 
 /* Precomputed 10^(enuma_volume_db_steps[i] / 20) matching enuma_volume_db_steps exactly (no libm). */

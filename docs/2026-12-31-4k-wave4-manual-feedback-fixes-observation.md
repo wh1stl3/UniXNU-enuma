@@ -143,6 +143,14 @@
 1. **`#4` 音量与破音收敛**：`Cs35l41Amp.c` `AMP_GAIN_CTRL` 从 `0x0F (15.5 dB)` 回调至 **`0x0A (10.5 dB)`**；`EnumaAudioVolume.h` 硬件曲线回调为 `25% → -9.0 dB`、`50% → -4.0 dB`、`75% → -1.6 dB`、`100% → 0.0 dB`（`EnumaAudio.driver` CDHash `9cc2e8be5e27e57ade566535b088af7d936a223b`）。
 2. **`#22` `1.45×` 色度饱和度增强并重编 4K 签名 `enuma-camerad`**：`EnumaCameraDemosaic.h` 对 `Cb`/`Cr` 施加 `371/256 (1.45×)` 色度增强（中性灰保持 `128`）；经 `mac-mini` 重编 `enuma-camerad`（含 `1/30` 标称帧率与裁剪 WC 行拷贝），保留 entitlements 与 DER 4K 重签（CDHash `f767111b57cb0c8783dc7133f9f53ffb3e12191b`）并合入 `gpuaddon-nativemetal.bin`（`28,811,256 B`）。
 
+## 10. Wave 4f 修复 `#22` 相机黑屏（原生 4K `codesign`）与 `#4` 音频 `-1.0 dBFS` 削顶根因 + 降音量（2026-12-31 20:20–20:24）
+
+用户反馈 Wave 4e 后**亮度已定型（不再改动 `EnumaBacklight.cpp`）**，但**前后摄不出画面**且**音量仍偏大、特定播放时间点仍有破音**：
+1. **`#22` 根治 `enuma-camerad` AMFI 杀进程**：Wave 4e 自定义 Python 4K 重签遗漏 `CS_EXECSEG_MAIN_BINARY (0x1)` 与 special slots，导致 AMFI `dyld signature cannot be verified` 终止 `enuma-camerad`。改用 `mac-mini` 原生 `codesign --force --sign - --pagesize 4096 --digest-algorithm sha256 -i org.unixnu.enuma-camerad --entitlements ~/enuma-cam-build/camerad.ent.plist` 重签（`ver=0x20400 flags=0x2 nSpec=7 nCode=25 pageSz=4096 execFlags=0x1`，`101,024 B`，保留 `1.45×` 饱和度增强）。实机 `COM4 cam` 验证 `enuma-camerad` 零 AMFI 击杀且已注册：`CAM_C5 svc=1 ops=0x01020003 st=0 seq=0 r0..3=0x1f,0x0,0x0,0x0 r4..7=0x87b,0x0,0x0,0x0`、`CAM_CAP st=7 pkts=1234`、`CAM_REAR_CAP st=7 pkts=4106`、`fsr=0x0`。
+2. **`#4` 根治特定时间点破音并进一步降音量**：`EnumaAudioVolume.h` 与 `EnumaAudioGuard.h` 原先在硬件衰减前以零前瞻 `-5.5 dBFS (17395)` 硬限幅截顶所有正常母带峰值；本次将 `ENUMA_LIMITER_CEILING_S16` 与 `ENUMA_GUARD_LIM_CEIL_Q12` 均抬升至 **`-1.0 dBFS (29204)`**，`ENUMA_GUARD_DRC_THRESH_Q12` 调整为 **`-5.0 dBFS (18426)`**（平滑 `5 ms` attack 2:1 DRC）；同时将 `Cs35l41Amp.c` `AMP_GAIN_CTRL` 从 `0x0A (10.5 dB)` 降至 **`0x06 (6.5 dB)`**，`enuma_volume_hw_db_steps` 下调至 `25% → -11.0 dB`、`50% → -5.0 dB`、`75% → -2.0 dB`、`100% → 0.0 dB`（`EnumaAudio.driver` `88,298 B`，CDHash `2ad33229c5c58d460bb2bd2cbaad4c79c419ba1a`），并同步更新 `test_audio.c` 断言。
+3. **构建与全量门禁**：`gpuaddon-nativemetal.bin` `28,811,344 B`（SHA-256 `7b0ee74931fd...` 已同步 `profiles/enuma/profile.json`），`macho=31/31 sig=1/1 extra=17/17 OK`；`bootimg-0.bin` **`182,534,144 B` (`174.08 MiB <= 176 MiB`)**；`bk check inputs --deny-history` `532` 文件 `0` 失败、`porting-record.py check` `14` 区全绿、Python 单测 `108/108`（skip=2）、主机 C 单测 **`PASS=38 FAIL=0`**。实机静置 `COM4`：`m_soc=77%`、`m_ma=-91 mA`（`<= 100 mA`）、`GPU lvl=1 busy=0`、`T=69/52/33 th=0`、`AUDIO st=5 amps=8/8 lpass=5`、`BATT_PD disc_rc=0`。
+
+
 
 
 
