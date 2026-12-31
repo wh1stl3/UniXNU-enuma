@@ -137,6 +137,7 @@ const size_t enuma_a650_hwcg_count =
 #define CP_PROTECT_ACCESS_FAULT_ON_VIOL_EN   0x00000002u
 #define CP_PROTECT_LAST_SPAN_INF_RANGE       0x00000008u
 #define PERF_CP_ALWAYS_COUNT                 0u
+#define PERF_CP_BUSY_CYCLES                  1u
 
 typedef struct {
     const EnumaA650RegIo *io;
@@ -350,8 +351,9 @@ int enuma_a650_hw_init_regs(const EnumaA650RegIo *io,
     wr(&c, /* REG_A6XX_CP_AHB_CNTL */ 0x098d, 0x1);
     /* Turn on performance counters */
     wr(&c, /* REG_A6XX_RBBM_PERFCTR_CNTL */ 0x0500, 0x1);
-    /* Select CP0 to always count cycles */
+    /* Select CP0 to always count cycles and CP1 to count true CP busy cycles (#77). */
     wr(&c, /* REG_A6XX_CP_PERFCTR_CP_SEL */ 0x08d0 + 0u, PERF_CP_ALWAYS_COUNT);
+    wr(&c, /* REG_A6XX_CP_PERFCTR_CP_SEL */ 0x08d0 + 1u, PERF_CP_BUSY_CYCLES);
     done(&c, ENUMA_A650_STAGE_CP);
 
     /* a6xx_set_ubwc_config() */

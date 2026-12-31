@@ -519,9 +519,20 @@ static void cpufreq_worker(void *, wait_result_t)
                                        (now_ns - last_touch_down_ns) <= static_cast<uint64_t>(ENUMA_CPU_TOUCH_DOWN_START_MS) * 1000000ULL);
         /* #75: Pure touch (DOWN/MOVE) does NOT enter full_boost or wake Prime. */
         const bool burst_touch = false;
-        const bool full_boost = boot_boost || miss_boost || launch_boost;
         const bool touch_only = thermal_boost_ok && ui_ready && (boost_ms > 0u) && (last_touch_ns != 0ULL) &&
                                 (now_ns <= last_touch_ns || (now_ns - last_touch_ns) <= boost_ns);
+        const uint32_t cur_venus_etb = (&enuma_venus_media_diag)
+            ? __atomic_load_n(&enuma_venus_media_diag[10], __ATOMIC_RELAXED) : 0u;
+        const uint32_t cur_venus_ftb = (&enuma_venus_media_diag)
+            ? __atomic_load_n(&enuma_venus_media_diag[11], __ATOMIC_RELAXED) : 0u;
+        if (cur_venus_etb != prev_venus_etb || cur_venus_ftb != prev_venus_ftb) {
+            prev_venus_etb = cur_venus_etb;
+            prev_venus_ftb = cur_venus_ftb;
+            venus_active_until_ns = now_ns + 1000ULL * 1000000ULL;
+        }
+        const bool venus_playing = (now_ns < venus_active_until_ns) && !burst_touch && !launch_boost;
+        /* #77: 60 fps video (16.67 ms) must NOT trigger 120 Hz wi_boost/miss_boost -> full_boost! */
+        const bool full_boost = boot_boost || launch_boost || (miss_boost && (!venus_playing || touch_only));
         const bool touch_boost = full_boost || touch_only;
 
         const uint32_t cur_gpu_calls = __atomic_load_n(&native_adreno_metal_diag.calls, __ATOMIC_RELAXED);
@@ -533,16 +544,6 @@ static void cpufreq_worker(void *, wait_result_t)
         if (frame_activity) {
             last_frame_ns = now_ns;
         }
-        const uint32_t cur_venus_etb = (&enuma_venus_media_diag)
-            ? __atomic_load_n(&enuma_venus_media_diag[10], __ATOMIC_RELAXED) : 0u;
-        const uint32_t cur_venus_ftb = (&enuma_venus_media_diag)
-            ? __atomic_load_n(&enuma_venus_media_diag[11], __ATOMIC_RELAXED) : 0u;
-        if (cur_venus_etb != prev_venus_etb || cur_venus_ftb != prev_venus_ftb) {
-            prev_venus_etb = cur_venus_etb;
-            prev_venus_ftb = cur_venus_ftb;
-            venus_active_until_ns = now_ns + 1000ULL * 1000000ULL;
-        }
-        const bool venus_playing = (now_ns < venus_active_until_ns) && !burst_touch && !launch_boost;
         /* #75/#77: 120 Hz half-frame (4.17 ms) deadline Rush only during interactive/non-video work. */
         static struct enuma_half_frame_rush_state s_rush = {};
         if (flip_completed || (venus_playing && !touch_only)) {

@@ -116,8 +116,8 @@ static void test_default_sequence(void)
      * + 4 (UBWC) + 7 (fault + TPL1 bicubic) + 40 (CP_PROTECT_CNTL + 39 slots)
      * = 140 writes.
      */
-    assert(f.nwrites == 140u);
-    assert(res.writes == 140u);
+    assert(f.nwrites == 141u);
+    assert(res.writes == 141u);
     assert(res.reads == 1u);
     assert(f.nreads == 1u);
     assert(f.nbarriers == 1u);
@@ -162,7 +162,7 @@ static void test_default_sequence(void)
     assert(idx_hang < idx_bicubic);
     assert(idx_bicubic < idx_prot_cntl);
     assert(idx_prot_cntl < idx_prot_last);
-    assert(idx_prot_last == 139);
+    assert(idx_prot_last == 140);
 
     /* Check 64-bit UCHE defaults (low dword first, high dword second) */
     assert(find_write_val(&f, 0x0e05u) == 0xffffffc0u);
@@ -201,7 +201,7 @@ static void test_hwcg_skip_and_opts(void)
     f.rbbm_clock_cntl_read_val = 0x8aa8aa82u;
     assert(enuma_a650_hw_init_regs(&io, NULL, &res) == 0);
     assert(res.hwcg_skipped == 1);
-    assert(res.writes == 90u);
+    assert(res.writes == 91u);
     assert(res.reads == 1u);
 
     /* 2. enable_hwcg=0, program_cp_protect=0, apriv=1 */
@@ -211,7 +211,7 @@ static void test_hwcg_skip_and_opts(void)
     opts.program_cp_protect = 0;
     opts.apriv = 1;
     assert(enuma_a650_hw_init_regs(&io, &opts, &res) == 0);
-    assert(res.writes == 51u); /* 140 - 50 - 40 + 1 */
+    assert(res.writes == 52u); /* 140 - 50 - 40 + 1 */
     assert(res.reads == 0u);
     assert(res.apriv_needs_priv_mapping == 1);
     assert((res.stages_done & ENUMA_A650_STAGE_APRIV) != 0);
@@ -261,11 +261,11 @@ static void test_failure_paths(void)
     assert(res.fail_off == 0x00aeu);
     assert(res.stages_done == (ENUMA_A650_STAGE_GBIF_HALT | ENUMA_A650_STAGE_SECVID_ADDR));
 
-    /* Fail on final write (CP_PROTECT(47) = 0x087f, write #140) */
+    /* Fail on final write (CP_PROTECT(47) = 0x087f, write #141) */
     init_fake(&f, &io);
-    f.fail_write_at = 140;
+    f.fail_write_at = 141;
     assert(enuma_a650_hw_init_regs(&io, NULL, &res) == -42);
-    assert(res.writes == 139u);
+    assert(res.writes == 140u);
     assert(res.fail_off == 0x087fu);
     assert((res.stages_done & ENUMA_A650_STAGE_CP_PROTECT) == 0);
 
@@ -273,7 +273,7 @@ static void test_failure_paths(void)
     init_fake(&f, &io);
     io.barrier = NULL;
     assert(enuma_a650_hw_init_regs(&io, NULL, NULL) == 0);
-    assert(f.nwrites == 140u);
+    assert(f.nwrites == 141u);
 }
 
 static uint32_t g_fake_cntl1_val = 0u;

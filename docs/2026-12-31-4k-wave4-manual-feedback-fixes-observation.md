@@ -5,7 +5,7 @@
 - **目标机型与基线**：Xiaomi Pad 5 Pro 5G（`enuma` / SM8250-AC / iPadOS 17.7.11 `21H461`，`arm64`，4 KiB 页）
 - **交付镜像**：`out/current/bootimg-0.bin` = **`182,534,144 B`（`174.08 MiB <= 176 MiB`）**，`fastboot boot` 引导（未刷写 `boot_a`）
 - **默认开关守卫**：`enuma-baseband=0`、`M1=NO`、`ls_opt=0`、`enuma-gpu-ifpc=0`、`enuma-cs35-halo=0`、`enuma-audio-hpf=200`、`gpu-bo-contig=0`
-- **4K 签名覆盖件**：`EnumaAudio.driver` CDHash `9efa9d1a4e1b235255953c6149a3fb535a49c14b`，`gpuaddon-nativemetal.bin` `28,811,152 B`（51 entries），`owner-trust-nativemetal.bundle` `62,560 B`（macho=31/31 sig=1/1 extra=17/17 OK）
+- **4K 签名覆盖件**：`EnumaAudio.driver` CDHash `da36d974d609f7e75002d71889c07a14f90e16ea`，`gpuaddon-nativemetal.bin` `28,811,152 B`（51 entries），`owner-trust-nativemetal.bundle` `62,560 B`（macho=31/31 sig=1/1 extra=17/17 OK）
 - **主机 C 单测**：**`PASS=38 FAIL=0`**（含 `test_audio` 20/20、`test_camera` 8/8、`test_fastchg` 30/30、`test_freq_opt`、`test_venus_lifecycle`）
 - **实机验证状态**（`COM4`）：已完成首启全项遥测与空载/音频/背光渐变/相机自检/PD 初始态实测（**部分需实体操作/实体快充头的项目已列明待人工复插/复测**）
 
@@ -93,3 +93,20 @@
 - 基线：`BATT_PD apid=37 chnl=1 disc_rc=-104 tx=24 rx=0 irq=0x00`。
 - Wave 4（PC USB）：`BATT_PD apid=37 chnl=1 disc_rc=0 tx=0 rx=0 irq=0x00`、`m_soc=83%`、`m_ma=-58 mA`（零回归）。
 - 待人工复测：复插实体 PD/PPS 与小米私有快充头确认稳定握手。
+
+---
+
+## 6. Wave 4b 实机反馈迭代（2026-12-31 19:33–19:39）
+
+用户实测确认 **`#54` 音量拉 0 残留已彻底修复**、**流畅度提升**（视频实测 `VMEDIA err=0x0`、`VT_DIRECT hit=100%`、`GPU_SMMU fsr=0x0`、`FPS avg=60.0 p99=18.06 ms jank33=0`），并反馈 4 项细节需进一步收敛：
+1. **`#77` 视频播放 `GPU lvl=7` / `CPU=1612/2150/2649`**：
+   - `package/gpu/EnumaA650HwInit.c` 新增 `CP_PERFCTR_CP_SEL[1] = PERF_CP_BUSY_CYCLES (1)`（`test_a650_hw_init.c` 同步 `141` 次写）；
+   - `package/gpu/EnumaGpuStage1.cpp` 改读硬件 `RBBM_PERFCTR_CP_1 / CP_0` 真实忙碌比，并在 `gpu_venus_playing && !touch_boost_active` 时抑制 `disp_wait_boost` / `miss_boost` / `hurry_boost` / `wake_boost`；
+   - `package/power/EnumaCpuFreq.cpp` 将 `venus_playing` 判定前移至 `full_boost` 之前，消除 60 fps 视频误触 120 Hz `wi_boost`。
+2. **`#55` 前段亮度偏暗**：
+   - 实测 `BL_HIST` 走 `k=3`（原始 `brightness` `0..2047`）而非 `k=2`（`brightness-nits`）。在 `package/power/EnumaBacklight.cpp` `hwSetBrightness()` 硬件写边界加入 17 点凹型抬升表 `kLogicalToHwLevel[17]`（逻辑值与 `IODisplayParameters`/`BL_HIST` 保持不变，确保零回弹的同时抬升 10%–40% 实际亮度）。
+3. **`#22` 前/后摄褪色偏色**：
+   - `EnumaCameraDemosaic.h` 对线性 RAW 施加 `sqrt()`（gamma 1/2.0），原 AE 目标 `[80, 130]` + `15x` 增益导致高光过曝通道削顶。将 `EnumaCameraSensor.h` `enuma_cam_ae_step()` 线性 RAW 死区回调至 `[46, 72]`，后摄 OV50C40 初始增益 `0x0280`、上限 `0x0600`（6x），前摄 OV8856 上限 `0x0380`（7x）。
+4. **`#4` 残余破音与音量偏小**：
+   - 共享环混音从 `26028.0f (-2 dBFS)` 回退至 `20675.0f (-4.0 dBFS)` 消除混音削顶；`EnumaAudioGuard.h` 改为 `-6.0 dBFS DRC / -3.0 dBFS 软限幅`；`Cs35l41Amp.c` `AMP_GAIN_CTRL` 从 `0x09 (9.5 dB)` 提至 **`0x0E (14.5 dB)`** 提升无削波有效响度；重编 4K 签名 `EnumaAudio.driver`（CDHash `da36d974d609f7e75002d71889c07a14f90e16ea`）。
+

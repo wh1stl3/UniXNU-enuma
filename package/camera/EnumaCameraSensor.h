@@ -184,8 +184,8 @@ int enuma_cam_h6isp_dequeue_frame(struct enuma_camera_dev *cam,
 int enuma_cam_h6isp_requeue_frame(struct enuma_camera_dev *cam, uint8_t slot_index);
 
 // #22: Coupled exposure + analog gain AE step (pure C11, host-testable).
-// Target mean [80, 130]; raises exposure up to exp_max (below VTS) first,
-// then ramps analog gain up to gain_max; when bright (>130), lowers gain first.
+// Linear RAW target mean [46, 72] (~56-62, avoiding sqrt-gamma highlight blowout/desaturation);
+// raises exposure up to exp_max (below VTS) first, then ramps analog gain up to gain_max.
 static inline bool enuma_cam_ae_step(uint32_t mean,
                                      uint32_t exp_min,
                                      uint32_t exp_max,
@@ -203,7 +203,7 @@ static inline bool enuma_cam_ae_step(uint32_t mean,
     if (gain > gain_max) gain = gain_max;
 
     bool changed = false;
-    if (mean < 80u) {
+    if (mean < 46u) {
         if (exp < exp_max) {
             uint32_t next = (exp * 5u + 3u) / 4u;
             if (next <= exp) next = exp + 1u;
@@ -217,7 +217,7 @@ static inline bool enuma_cam_ae_step(uint32_t mean,
             gain = next;
             changed = true;
         }
-    } else if (mean > 130u) {
+    } else if (mean > 72u) {
         if (gain > gain_min) {
             uint32_t next = (gain * 4u) / 5u;
             if (next >= gain) next = gain - 1u;

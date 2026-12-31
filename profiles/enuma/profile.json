@@ -84,7 +84,7 @@
     },
     {
       "path": "package/gpu/EnumaGpuStage1.cpp",
-      "sha256": "a8b1c06de0b5686e201fc59a3a29c6a3121343374eb25a699dd3e389b0d5d541",
+      "sha256": "709287d229b3424ace6a57f696f0e8aaaa236dbe3548fa081c0998e5e8b24f8b",
       "bytes": 121303
     },
     {
@@ -5301,7 +5301,7 @@
         {
           "path": "package/power/EnumaCpuFreq.cpp",
           "kind": "source",
-          "sha256": "07f62d9f7510c5e0ddce8946cbeef5832cab1b97fe67416ac24d6ce9b842b333"
+          "sha256": "835452029896749d59389c2e578083614c3d43b6f95e479e20601b06253d957b"
         },
         {
           "path": "package/usb/Sm8250Dwc3.h",
@@ -5457,7 +5457,7 @@
         {
           "path": "package/camera/EnumaCameraDriver.cpp",
           "kind": "source",
-          "sha256": "956a84411f88a62dd797f507ab1672df1f07c11151a66b0ce70414ec13bb9ace"
+          "sha256": "835d34bcc2a34c02d2a3ee6599f009004d4741e1f6e69f4c8cd2d31f1161d21e"
         },
         {
           "path": "package/video/EnumaVenusCore.h",
@@ -6328,7 +6328,7 @@
         },
         {
           "path": ".cache/firmware/adreno/gpuaddon-nativemetal.bin",
-          "sha256": "a76442d7316a496b2042af5ea1b394ce3a98aa5dbcbea6c5453677d6228b06bc",
+          "sha256": "f4f529c676feeb9046d6cdc20bc812e12352a28cff613632db71278e0b8fcb75",
           "kind": "external"
         }
       ],

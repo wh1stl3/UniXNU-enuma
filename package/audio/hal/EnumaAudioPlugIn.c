@@ -2387,9 +2387,9 @@ static OSStatus Enuma_DoIOOperation(AudioServerPlugInDriverRef inDriver,
         uint64_t t = (uint64_t)inIOCycleInfo->mOutputTime.mSampleTime;
         for (UInt32 i = 0u; i < inIOBufferFrameSize; ++i, ++t) {
             int16_t *dst = ring + 2u * (t & (ENUMA_AUDIO_RING_FRAMES - 1u));
-            /* #4: -2.0 dBFS linear mix + hard clamp (raised from -6 dBFS to restore speaker loudness). */
-            int32_t sl = (int32_t)dst[0] + (int32_t)(src[2u * i + 0u] * 26028.0f);
-            int32_t sr = (int32_t)dst[1] + (int32_t)(src[2u * i + 1u] * 26028.0f);
+            /* #4: -4.0 dBFS linear mix + hard clamp (prevents ring clipping; analog loudness raised to 14.5 dB). */
+            int32_t sl = (int32_t)dst[0] + (int32_t)(src[2u * i + 0u] * 20675.0f);
+            int32_t sr = (int32_t)dst[1] + (int32_t)(src[2u * i + 1u] * 20675.0f);
             if (sl > 32767) sl = 32767; else if (sl < -32768) sl = -32768;
             if (sr > 32767) sr = 32767; else if (sr < -32768) sr = -32768;
             dst[0] = (int16_t)sl;

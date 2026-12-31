@@ -320,6 +320,51 @@ bool EnumaBacklight::hwSetBlEnable(bool enable)
     return true;
 }
 
+// #55: Concave hardware lift curve for KTZ8866 linear PWM (cfg1=0x33) applied ONLY at the
+// register write boundary in hwSetBrightness(). Logical brightness (0..2047) stays untouched
+// across m_hwLevel, m_userTargetLevel, IODisplayParameters, and BL_HIST so Control Center
+// keeps zero rebound while 10%-40% physical brightness is lifted ~1.6x-2.2x.
+static const uint32_t kLogicalToHwLevel[17] = {
+    0u, 340u, 580u, 780u, 960u, 1115u, 1255u, 1380u, 1490u,
+    1590u, 1680u, 1760u, 1835u, 1900u, 1955u, 2005u, 2047u,
+};
+
+static uint32_t hwLevelForLogical(uint32_t logical)
+{
+    if (logical == 0u) return 0u;
+    if (logical >= ENUMA_BL_MAX_LEVEL) return ENUMA_BL_MAX_LEVEL;
+    const uint32_t scaled = logical * 16u;
+    uint32_t idx = scaled / ENUMA_BL_MAX_LEVEL;
+    if (idx >= 16u) return ENUMA_BL_MAX_LEVEL;
+    const uint32_t rem = scaled - idx * ENUMA_BL_MAX_LEVEL;
+    const uint32_t lo = kLogicalToHwLevel[idx];
+    const uint32_t hi = kLogicalToHwLevel[idx + 1u];
+    uint32_t hw = lo + ((hi - lo) * rem + (ENUMA_BL_MAX_LEVEL / 2u)) / ENUMA_BL_MAX_LEVEL;
+    if (hw < ENUMA_BL_MIN_LEVEL) hw = ENUMA_BL_MIN_LEVEL;
+    if (hw > ENUMA_BL_MAX_LEVEL) hw = ENUMA_BL_MAX_LEVEL;
+    return hw;
+}
+
+static uint32_t logicalForHwLevel(uint32_t hw)
+{
+    if (hw == 0u) return 0u;
+    if (hw >= ENUMA_BL_MAX_LEVEL) return ENUMA_BL_MAX_LEVEL;
+    for (uint32_t i = 0u; i < 16u; ++i) {
+        const uint32_t lo = kLogicalToHwLevel[i];
+        const uint32_t hi = kLogicalToHwLevel[i + 1u];
+        if (hw <= hi) {
+            const uint32_t span = hi - lo;
+            const uint32_t num = (i * ENUMA_BL_MAX_LEVEL) +
+                                 (span ? ((hw - lo) * ENUMA_BL_MAX_LEVEL + span / 2u) / span : 0u);
+            uint32_t logical = (num + 8u) / 16u;
+            if (logical < ENUMA_BL_MIN_LEVEL) logical = ENUMA_BL_MIN_LEVEL;
+            if (logical > ENUMA_BL_MAX_LEVEL) logical = ENUMA_BL_MAX_LEVEL;
+            return logical;
+        }
+    }
+    return ENUMA_BL_MAX_LEVEL;
+}
+
 bool EnumaBacklight::hwSetBrightness(uint32_t level)
 {
     if (!m_i2cReady) return false;
@@ -337,8 +382,9 @@ bool EnumaBacklight::hwSetBrightness(uint32_t level)
         if (level < ENUMA_BL_MIN_LEVEL)
             level = ENUMA_BL_MIN_LEVEL;
         // NEVER modify m_userTargetLevel here; fades pass intermediate dim values.
-        uint8_t lsb = static_cast<uint8_t>(level & 0x07u);
-        uint8_t msb = static_cast<uint8_t>((level >> 3) & 0xFFu);
+        const uint32_t hwLevel = hwLevelForLogical(level);
+        uint8_t lsb = static_cast<uint8_t>(hwLevel & 0x07u);
+        uint8_t msb = static_cast<uint8_t>((hwLevel >> 3) & 0xFFu);
         int rc0 = enuma_geni_i2c_reg_write8(&m_i2c, KTZ8866_I2C_ADDR, KTZ8866_REG_BL_LSB, lsb);
         int rc1 = enuma_geni_i2c_reg_write8(&m_i2c, KTZ8866_I2C_ADDR, KTZ8866_REG_BL_MSB, msb);
         if (rc0 != 0 || rc1 != 0)
@@ -395,7 +441,8 @@ bool EnumaBacklight::initHardware()
     uint8_t lsb = 0u, msb = 0u, bl_en = 0u;
     if (enuma_geni_i2c_reg_read(&m_i2c, KTZ8866_I2C_ADDR, KTZ8866_REG_BL_LSB, &lsb, 1u) == 0 &&
         enuma_geni_i2c_reg_read(&m_i2c, KTZ8866_I2C_ADDR, KTZ8866_REG_BL_MSB, &msb, 1u) == 0) {
-        uint32_t cur = (static_cast<uint32_t>(msb) << 3) | (lsb & 0x07u);
+        uint32_t cur_hw = (static_cast<uint32_t>(msb) << 3) | (lsb & 0x07u);
+        uint32_t cur = (cur_hw > 0u && cur_hw <= ENUMA_BL_MAX_LEVEL) ? logicalForHwLevel(cur_hw) : cur_hw;
         bl_hist_record(1u, cur, (cur > 0u && cur <= ENUMA_BL_MAX_LEVEL) ? cur : m_hwLevel);
         if (cur > 0u && cur <= ENUMA_BL_MAX_LEVEL) {
             m_hwLevel = cur;

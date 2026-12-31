@@ -16,7 +16,7 @@
 #define ENUMA_VOLUME_MIN_DB (-72.0f)
 #define ENUMA_VOLUME_MAX_DB (0.0f)
 
-#define ENUMA_LIMITER_CEILING_S16 27571   /* -1.5 dBFS peak ceiling in s16 scale (lifted loudness, zero clip) */
+#define ENUMA_LIMITER_CEILING_S16 23198   /* -3.0 dBFS peak ceiling in s16 scale (zero clip; analog +5 dB) */
 #define ENUMA_LIMITER_Q16_UNITY   65536u
 
 /* #54: Full-range [-72.0, 0.0] dB curve matching CS35L41 mute floor & kernel_sync_volume_locked.

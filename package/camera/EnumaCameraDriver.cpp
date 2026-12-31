@@ -1722,7 +1722,7 @@ static void cam_stream_worker_rear_ov50c40(EnumaCameraControl *ctl)
             }
             if (rc == CAMSS_OK) {
                 uint32_t cur_exp = 0x0C50u;   /* #22: full frame-time exposure below VTS (0x0C66) */
-                uint32_t cur_gain = 0x0400u;  /* #22: 4.0x indoor initial analog gain (was stuck at 1.0x) */
+                uint32_t cur_gain = 0x0280u;  /* #22: 2.5x indoor initial analog gain (prevents blowout) */
                 cam_ov50c40_apply_exposure(&cci0, cur_exp, cur_gain);
                 ctl->exposure = cur_exp;
                 ctl->gain = cur_gain;
@@ -1798,7 +1798,7 @@ static void cam_stream_worker_rear_ov50c40(EnumaCameraControl *ctl)
                             cam_ov50c40_apply_exposure(&cci0, m_exp ? m_exp : cur_exp, m_gain ? m_gain : cur_gain);
                             ctl->exposure = m_exp ? m_exp : cur_exp;
                             ctl->gain = m_gain ? m_gain : cur_gain;
-                        } else if (enuma_cam_ae_step(mean, 0x0040u, 0x0C50u, 0x0100u, 0x0F00u, &cur_exp, &cur_gain)) {
+                        } else if (enuma_cam_ae_step(mean, 0x0040u, 0x0C50u, 0x0100u, 0x0600u, &cur_exp, &cur_gain)) {
                             cam_ov50c40_apply_exposure(&cci0, cur_exp, cur_gain);
                             ctl->exposure = cur_exp;
                             ctl->gain = cur_gain;
@@ -2121,7 +2121,7 @@ static void cam_stream_worker(void *, wait_result_t)
                             cam_ov8856_apply_exposure(&cci1, m_exp ? m_exp : cur_exp, m_gain ? m_gain : cur_gain);
                             ctl->exposure = m_exp ? m_exp : cur_exp;
                             ctl->gain = m_gain ? m_gain : cur_gain;
-                        } else if (enuma_cam_ae_step(mean, 0x0040u, 0x05E0u, 0x0080u, 0x07C0u, &cur_exp, &cur_gain)) {
+                        } else if (enuma_cam_ae_step(mean, 0x0040u, 0x05E0u, 0x0080u, 0x0380u, &cur_exp, &cur_gain)) {
                             cam_ov8856_apply_exposure(&cci1, cur_exp, cur_gain);
                             ctl->exposure = cur_exp;
                             ctl->gain = cur_gain;

@@ -70,6 +70,7 @@ extern "C" volatile uint32_t native_adreno_owned_coherent __attribute__((weak_im
 extern "C" volatile uint32_t *enuma_adreno_ring0_fence_ptr __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_adreno_ring0_submitted __attribute__((weak_import));
 extern "C" volatile uint64_t enuma_active_frame_ns __attribute__((weak_import));
+extern "C" volatile uint32_t enuma_venus_media_diag[14] __attribute__((weak_import));
 extern "C" void native_adreno_gpu_interrupt(uint32_t status) __attribute__((weak_import));
 // Weak fallbacks for optional upstream sheng-* hooks referenced by Adreno740@5c79c4f / GopFramebuffer@85d0873
 // under static kernel link (strong board implementations override automatically if present).
@@ -1976,6 +1977,7 @@ void gpu_stage1_thread(void *, wait_result_t) {
                             }
                             return (static_cast<uint64_t>(hi2) << 32) | static_cast<uint64_t>(lo);
                         };
+                        (void)read_busy_xoclk;
                         unsigned gpu_boost_ms = ENUMA_GPU_DCVS_BOOST_MS_DEFAULT;
                         PE_parse_boot_argn("enuma-gpu-dcvs-boost-ms", &gpu_boost_ms, sizeof(gpu_boost_ms));
                         unsigned gpu_idle_drop_ms = ENUMA_GPU_DCVS_DEEP_IDLE_MS_DEFAULT;
@@ -2012,7 +2014,20 @@ void gpu_stage1_thread(void *, wait_result_t) {
                         native_gpu_dcvs[2] = 0u;
                         native_gpu_dcvs[3] = 0u;
                         native_gpu_dcvs[4] = 0u;
-                        (void)read_busy_xoclk();
+                        auto read_cp_perfctr = [&](uint32_t lo_reg) -> uint64_t {
+                            uint32_t hi1 = 0u, lo = 0u, hi2 = 0u;
+                            for (unsigned attempt = 0u; attempt < 4u; ++attempt) {
+                                (void)g_gpu_win.read32((lo_reg + 1u) * 4u, &hi1);
+                                (void)g_gpu_win.read32(lo_reg * 4u, &lo);
+                                (void)g_gpu_win.read32((lo_reg + 1u) * 4u, &hi2);
+                                if (hi1 == hi2) break;
+                            }
+                            return (static_cast<uint64_t>(hi2) << 32) | static_cast<uint64_t>(lo);
+                        };
+                        uint64_t prev_cp0 = (!g_gpu_ifpc_enabled && g_gpu_win.base != nullptr) ? read_cp_perfctr(0x0400u) : 0ULL;
+                        uint64_t prev_cp1 = (!g_gpu_ifpc_enabled && g_gpu_win.base != nullptr) ? read_cp_perfctr(0x0402u) : 0ULL;
+                        uint32_t prev_venus_etb = 0u, prev_venus_ftb = 0u;
+                        uint64_t venus_active_until_ns = 0ULL;
                         uint64_t prev_ticks = 0ULL, prev_ns = 0ULL;
                         clock_get_uptime(&prev_ticks);
                         absolutetime_to_nanoseconds(prev_ticks, &prev_ns);
@@ -2049,8 +2064,30 @@ void gpu_stage1_thread(void *, wait_result_t) {
                                 ? __atomic_load_n(&enuma_adreno_ring0_submitted, __ATOMIC_ACQUIRE) : 0u;
                             const bool ring_inflight = (fp != nullptr) &&
                                 (ring_sub != __atomic_load_n(fp + 1, __ATOMIC_ACQUIRE));
-                            const uint32_t busy_permille =
-                                enuma_gpu_busy_sample_permille(cur_ns, delta_ns, ring_inflight);
+                            uint32_t busy_permille = enuma_gpu_busy_sample_permille(cur_ns, delta_ns, ring_inflight);
+                            if (!g_gpu_ifpc_enabled && g_gpu_win.base != nullptr) {
+                                const uint64_t cur_cp0 = read_cp_perfctr(0x0400u);
+                                const uint64_t cur_cp1 = read_cp_perfctr(0x0402u);
+                                const uint64_t d0 = (cur_cp0 >= prev_cp0) ? (cur_cp0 - prev_cp0) : 0ULL;
+                                const uint64_t d1 = (cur_cp1 >= prev_cp1) ? (cur_cp1 - prev_cp1) : 0ULL;
+                                prev_cp0 = cur_cp0;
+                                prev_cp1 = cur_cp1;
+                                if (d0 > 0ULL) {
+                                    uint64_t pm = (d1 * 1000ULL) / d0;
+                                    if (pm > 1000ULL) pm = 1000ULL;
+                                    busy_permille = static_cast<uint32_t>(pm);
+                                }
+                            }
+                            const uint32_t cur_v_etb = (&enuma_venus_media_diag)
+                                ? __atomic_load_n(&enuma_venus_media_diag[10], __ATOMIC_RELAXED) : 0u;
+                            const uint32_t cur_v_ftb = (&enuma_venus_media_diag)
+                                ? __atomic_load_n(&enuma_venus_media_diag[11], __ATOMIC_RELAXED) : 0u;
+                            if (cur_v_etb != prev_venus_etb || cur_v_ftb != prev_venus_ftb) {
+                                prev_venus_etb = cur_v_etb;
+                                prev_venus_ftb = cur_v_ftb;
+                                venus_active_until_ns = cur_ns + 1000ULL * 1000000ULL;
+                            }
+                            const bool gpu_venus_playing = (cur_ns < venus_active_until_ns);
                             unsigned effective_min = dcvs_min;
                             uint32_t inflight = 0u;
 
@@ -2078,14 +2115,16 @@ void gpu_stage1_thread(void *, wait_result_t) {
                                 inflight =
                                     __atomic_load_n(&native_adreno_metal_diag.inflight, __ATOMIC_RELAXED) |
                                     (ring_inflight ? 1u : 0u);
-                                const bool miss_boost_active =
-                                    wi_overrun_active ||
-                                    (gpu_thermal_boost_ok && ui_ready && (last_miss_ns != 0ULL) &&
-                                    (busy_permille >= 100u || inflight > 0u) &&
-                                    (cur_ns <= last_miss_ns || (cur_ns - last_miss_ns) <= gpu_miss_boost_ns));
                                 const bool touch_boost_active =
                                     gpu_thermal_boost_ok && ui_ready && (gpu_boost_ms > 0u) && (last_touch_ns != 0ULL) &&
                                     (cur_ns <= last_touch_ns || (cur_ns - last_touch_ns) <= gpu_boost_ns);
+                                /* #77: Suppress 120 Hz miss/disp_wait/wake/hurry boosts during steady video playback. */
+                                const bool suppress_video_boost = gpu_venus_playing && !touch_boost_active;
+                                const bool miss_boost_active = !suppress_video_boost && (
+                                    wi_overrun_active ||
+                                    (gpu_thermal_boost_ok && ui_ready && (last_miss_ns != 0ULL) &&
+                                    (busy_permille >= 100u || inflight > 0u) &&
+                                    (cur_ns <= last_miss_ns || (cur_ns - last_miss_ns) <= gpu_miss_boost_ns)));
                                 const uint64_t act_frame_ns = (&enuma_active_frame_ns)
                                     ? __atomic_load_n(&enuma_active_frame_ns, __ATOMIC_ACQUIRE) : 0ULL;
                                 const bool flip_active = ui_ready && (act_frame_ns != 0ULL) &&
@@ -2093,7 +2132,7 @@ void gpu_stage1_thread(void *, wait_result_t) {
 
                                 const uint64_t disp_wait_until_ns =
                                     __atomic_load_n(&enuma_gpu_disp_wait_ns, __ATOMIC_ACQUIRE);
-                                const bool disp_wait_boost =
+                                const bool disp_wait_boost = !suppress_video_boost &&
                                     gpu_thermal_boost_ok && (disp_wait_until_ns != 0ULL) && (cur_ns < disp_wait_until_ns);
                                 if (boot_boost_active || touch_boost_active || miss_boost_active ||
                                     disp_wait_boost) {
@@ -2106,17 +2145,18 @@ void gpu_stage1_thread(void *, wait_result_t) {
                                     ? dcvs_active_min : dcvs_min;
 
                                 // Idle -> active immediate wake boost (180ms @ lvl 7) to avoid cold-start ramp.
-                                if (was_idle && busy_permille >= 120u && gpu_thermal_boost_ok) {
+                                if (was_idle && !suppress_video_boost && busy_permille >= 120u && gpu_thermal_boost_ok) {
                                     wake_boost_until_ns = cur_ns + 180ULL * 1000000ULL;
                                 }
                                 was_idle = (busy_permille < 20u && inflight == 0u);
-                                const bool wake_boost_active = gpu_thermal_boost_ok && (cur_ns < wake_boost_until_ns);
+                                const bool wake_boost_active = !suppress_video_boost && gpu_thermal_boost_ok && (cur_ns < wake_boost_until_ns);
 
                                 if (last_miss_ns != 0ULL && last_miss_ns != last_seen_miss_ns) {
                                     last_seen_miss_ns = last_miss_ns;
-                                    (void)enuma_gpu_hurry_note_frame(&hurry_st, cur_ns, 0ULL, true);
+                                    if (!suppress_video_boost)
+                                        (void)enuma_gpu_hurry_note_frame(&hurry_st, cur_ns, 0ULL, true);
                                 }
-                                const bool hurry_boost_active =
+                                const bool hurry_boost_active = !suppress_video_boost &&
                                     enuma_gpu_hurry_active(&hurry_st, cur_ns, gpu_thermal_boost_ok);
 
                                 const uint64_t gpu_idle_drop_ns = static_cast<uint64_t>(gpu_idle_drop_ms) * 1000000ULL;
