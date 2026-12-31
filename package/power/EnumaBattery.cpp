@@ -170,6 +170,8 @@ struct enuma_batt_full_diag {
     uint32_t pd_rdo_fail_streak;
     uint32_t pd_9v_fail_streak;
     uint32_t pd_active_rdo;
+    uint32_t pd_tx_err_sts;
+    uint32_t pd_en_ctrl_rb;
 };
 
 static struct enuma_batt_full_diag g_enuma_batt_full_diag = {};
@@ -476,6 +478,8 @@ private:
     uint32_t m_pdRdoFailStreak = 0u;
     uint32_t m_pd9vFailStreak = 0u;
     uint32_t m_pdLastIrqSts = 0u;
+    uint32_t m_pdTxErrSts = 0u;
+    uint32_t m_pdEnCtrlRb = 0u;
     uint8_t m_pdTxSpecRev = 2u;
     const OSSymbol *m_symAdapterDetails = nullptr;
     const OSSymbol *m_symFullyCharged = nullptr;
@@ -715,7 +719,6 @@ bool AppleSmartBattery::enablePdphyHw()
     // #20: Soft-reset PDPHY (disable, clear filter/FIFO/IRQs) before re-enabling so 2nd+ plug
     // starts from the exact same clean hardware state as cold boot 1st plug.
     bool ok = spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_EN_CONTROL_REG, 0x00u);
-    ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_TX_CONTROL_REG, 0x00u);
     ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_FRAME_FILTER_REG, 0x00u);
     ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_RX_ACKNOWLEDGE_REG, 0x00u);
     ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_INT_EN_CLR, 0xFFu);
@@ -753,13 +756,14 @@ void AppleSmartBattery::syncPdDiag()
     g_enuma_batt_full_diag.pd_rdo_fail_streak = m_pdRdoFailStreak;
     g_enuma_batt_full_diag.pd_9v_fail_streak = m_pd9vFailStreak;
     g_enuma_batt_full_diag.pd_active_rdo = m_pdPe.active_rdo ? m_pdPe.active_rdo : m_pdLastAttemptRdo;
+    g_enuma_batt_full_diag.pd_tx_err_sts = m_pdTxErrSts;
+    g_enuma_batt_full_diag.pd_en_ctrl_rb = m_pdEnCtrlRb;
 }
 
 void AppleSmartBattery::disablePdphyHw()
 {
     if (m_pdphyChnl.va) {
         (void)spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_FRAME_FILTER_REG, 0x00u);
-        (void)spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_TX_CONTROL_REG, 0x00u);
         (void)spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_EN_CONTROL_REG, 0x00u);
         (void)spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_RX_ACKNOWLEDGE_REG, 0x00u);
         (void)spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_INT_EN_CLR, 0xFFu);
@@ -834,42 +838,61 @@ int AppleSmartBattery::pdphyTxMsgCb(void *ctx, uint8_t msg_type, const uint32_t 
                                    static_cast<uint8_t>(PMIC_PDPHY_INT_MSG_TX_BIT |
                                                         PMIC_PDPHY_INT_MSG_TX_DISCARD |
                                                         PMIC_PDPHY_INT_MSG_TX_FAIL));
-    // TX_CONTROL (0x44) = 0x41: (2u << 5) retry=2 | (0u << 2) SOP | 0x01u SEND_MSG.
-    // Always pulse 0x00 -> 0x41 so hardware sees a fresh 0->1 SEND_MSG edge on every TX (incl. 2nd+ plug).
-    ok = ok && self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_TX_CONTROL_REG, 0x00u);
+    // TX_CONTROL (0x44) = 0x41: (2u << 5) retry=2 | (0u << 2) SOP | 0x01u SEND_MSG
+    self->m_pdTxErrSts = 0u;
     ok = ok && self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_TX_CONTROL_REG, PMIC_PDPHY_TX_CTRL_SEND_SOP);
-    if (!ok)
+    if (!ok) {
+        uint8_t en_rb = 0u;
+        (void)self->spmiReadByte(self->m_pdphyApid, PMIC_PDPHY_EN_CONTROL_REG, &en_rb);
+        self->m_pdEnCtrlRb = en_rb;
         return USBPD_ERR_IO;
+    }
 
-    // Wait for hardware GoodCRC confirmation (MSG_TX_BIT) at 1 ms cadence (50 ms covers retry=2 backoff).
+    // Wait for hardware GoodCRC confirmation (MSG_TX_BIT) at 1 ms cadence within tSenderResponse (26 ms).
     const uint64_t start_ms = batt_uptime_ms64();
+    uint8_t last_sts = 0u;
     for (;;) {
         uint8_t sts = 0u;
         if (!self->spmiReadByte(self->m_pdphyApid, PMIC_PDPHY_INT_LATCHED_STS, &sts)) {
-            (void)self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_TX_CONTROL_REG, 0x00u);
+            uint8_t en_rb = 0u;
+            (void)self->spmiReadByte(self->m_pdphyApid, PMIC_PDPHY_EN_CONTROL_REG, &en_rb);
+            self->m_pdTxErrSts = last_sts;
+            self->m_pdEnCtrlRb = en_rb;
             return USBPD_ERR_IO;
         }
-        if (sts != 0u)
+        if (sts != 0u) {
             self->m_pdLastIrqSts = sts;
+            last_sts = sts;
+        }
         if ((sts & PMIC_PDPHY_INT_SIG_RX_BIT) != 0u) {
-            (void)self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_TX_CONTROL_REG, 0x00u);
+            uint8_t en_rb = 0u;
+            (void)self->spmiReadByte(self->m_pdphyApid, PMIC_PDPHY_EN_CONTROL_REG, &en_rb);
+            self->m_pdTxErrSts = sts;
+            self->m_pdEnCtrlRb = en_rb;
             (void)self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_INT_LATCHED_CLR, PMIC_PDPHY_INT_SIG_RX_BIT);
             return USBPD_ERR_HARD_RESET;
         }
         if ((sts & PMIC_PDPHY_INT_MSG_TX_BIT) != 0u) {
-            (void)self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_TX_CONTROL_REG, 0x00u);
+            self->m_pdTxErrSts = sts;
+            self->m_pdEnCtrlRb = 1u;
             (void)self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_INT_LATCHED_CLR, PMIC_PDPHY_INT_MSG_TX_BIT);
             return USBPD_OK;
         }
         if ((sts & (PMIC_PDPHY_INT_MSG_TX_FAIL | PMIC_PDPHY_INT_MSG_TX_DISCARD)) != 0u) {
-            (void)self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_TX_CONTROL_REG, 0x00u);
+            uint8_t en_rb = 0u;
+            (void)self->spmiReadByte(self->m_pdphyApid, PMIC_PDPHY_EN_CONTROL_REG, &en_rb);
+            self->m_pdTxErrSts = sts;
+            self->m_pdEnCtrlRb = en_rb;
             (void)self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_INT_LATCHED_CLR,
                                       static_cast<uint8_t>(PMIC_PDPHY_INT_MSG_TX_FAIL |
                                                            PMIC_PDPHY_INT_MSG_TX_DISCARD));
             return USBPD_ERR_IO;
         }
-        if ((batt_uptime_ms64() - start_ms) >= 50u) {
-            (void)self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_TX_CONTROL_REG, 0x00u);
+        if ((batt_uptime_ms64() - start_ms) >= USBPD_T_SENDER_RESPONSE_MS) {
+            uint8_t en_rb = 0u;
+            (void)self->spmiReadByte(self->m_pdphyApid, PMIC_PDPHY_EN_CONTROL_REG, &en_rb);
+            self->m_pdTxErrSts = last_sts;
+            self->m_pdEnCtrlRb = en_rb;
             return USBPD_ERR_TIMEOUT;
         }
         IOSleep(USBPD_PE_POLL_INTERVAL_MS);
@@ -2400,6 +2423,8 @@ void AppleSmartBattery::updateFastCharging(bool ext, const struct usbin_spmi_sam
         g_enuma_batt_full_diag.pd_rdo_fail_streak = m_pdRdoFailStreak;
         g_enuma_batt_full_diag.pd_9v_fail_streak = m_pd9vFailStreak;
         g_enuma_batt_full_diag.pd_active_rdo = m_pdPe.active_rdo ? m_pdPe.active_rdo : m_pdLastAttemptRdo;
+        g_enuma_batt_full_diag.pd_tx_err_sts = m_pdTxErrSts;
+        g_enuma_batt_full_diag.pd_en_ctrl_rb = m_pdEnCtrlRb;
     }
     if (out_icl_ma) *out_icl_ma = adapter_icl_ma;
     if (out_volt_mv) *out_volt_mv = adapter_volt_mv;
