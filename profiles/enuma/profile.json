@@ -5661,12 +5661,12 @@
         {
           "path": "package/baseband/Sdx55QmiLoc.h",
           "kind": "source",
-          "sha256": "f92f10a6e49249fbe4c16239e73f20d5ba50eda41450a8a4b696be8023439dfd"
+          "sha256": "d44ebeaf322a7eaa6d175b67613b8e9cd738bf02f29cd2c32c4abc150372aa98"
         },
         {
           "path": "package/baseband/Sdx55QmiLoc.c",
           "kind": "source",
-          "sha256": "fe6a30192c95034a3499a6a5446b0076242dbaca9c9dbad370325759f55a881a"
+          "sha256": "c0c419cc9df929aceccf89c3d63fdb2929f83656ce994a0e5ece0ff837dd2b88"
         },
         {
           "path": "package/baseband/Sdx55Tftp.h",

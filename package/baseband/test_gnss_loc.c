@@ -306,6 +306,22 @@ static void test_loc_wait_reg_timeout_and_dms_set_op(void) {
     assert(sum.dms_set_op_resp == 1u && sum.dms_set_op_err == 0u);
     assert(sdx55_probe_format_diag(&sum, diag, sizeof(diag)) > 0);
     assert(strstr(diag, "set_op=1/0") != NULL);
+
+    /* DMS_GET_CAP (0x0020) redacted decode. */
+    uint8_t cap_tlv[12] = { 0,0,0,0, 0,0,0,0, 3u, 1u, 0u, 0u };
+    off = put_tlv(resp, 7u, 0x02u, res, 4u);
+    off = put_tlv(resp, off, 0x01u, cap_tlv, 11u);
+    total = finish_sdu(resp, SDX55_QMI_TYPE_RESP, 12u, SDX55_DMS_MSG_GET_CAP, off);
+    assert(sdx55_probe_decode_dms_cap(resp, total, &sum) == SDX55_LOC_OK);
+    assert(sum.dms_cap_valid == 1u && sum.dms_service_cap == 3u && sum.dms_sim_cap == 1u);
+
+    /* PDC_LIST_CONFIGS (0x0022) redacted count decode. */
+    uint8_t pdc_tlv[2] = { 4u, 0u };
+    off = put_tlv(resp, 7u, 0x02u, res, 4u);
+    off = put_tlv(resp, off, 0x10u, pdc_tlv, 2u);
+    total = finish_sdu(resp, SDX55_QMI_TYPE_RESP, 13u, SDX55_PDC_MSG_LIST_CONFIGS, off);
+    assert(sdx55_probe_decode_pdc_list(resp, total, &sum) == SDX55_LOC_OK);
+    assert(sum.pdc_list_valid == 1u && sum.pdc_list_err == 0u && sum.pdc_config_count == 4u);
     printf("PASS: test_loc_wait_reg_timeout_and_dms_set_op\n");
 }
 

@@ -1668,6 +1668,12 @@ static void bb_send_service_qmi_probe(const struct sdx55_qrtr_server *srv)
             bb_qrtr_send(SDX55_PROBE_PORT_DMS, srv->node, srv->port, sdu, static_cast<uint32_t>(slen));
         if (sdx55_probe_encode_empty_req(sdu, sizeof(sdu), &slen, 2u, SDX55_DMS_MSG_GET_OP_MODE) == SDX55_LOC_OK)
             bb_qrtr_send(SDX55_PROBE_PORT_DMS, srv->node, srv->port, sdu, static_cast<uint32_t>(slen));
+        if (sdx55_probe_encode_empty_req(sdu, sizeof(sdu), &slen, 6u, SDX55_DMS_MSG_GET_CAP) == SDX55_LOC_OK)
+            bb_qrtr_send(SDX55_PROBE_PORT_DMS, srv->node, srv->port, sdu, static_cast<uint32_t>(slen));
+    } else if (srv->service == SDX55_QMI_SVC_PDC_ID && (g_qmi_probed_mask & (1u << 16)) == 0u) {
+        g_qmi_probed_mask |= (1u << 16);
+        if (sdx55_probe_encode_empty_req(sdu, sizeof(sdu), &slen, 7u, SDX55_PDC_MSG_LIST_CONFIGS) == SDX55_LOC_OK)
+            bb_qrtr_send(SDX55_PROBE_PORT_PDC, srv->node, srv->port, sdu, static_cast<uint32_t>(slen));
     } else if (srv->service == SDX55_QMI_SVC_UIM && (g_qmi_probed_mask & SDX55_SVC_BIT_UIM) == 0u) {
         g_qmi_probed_mask |= SDX55_SVC_BIT_UIM;
         if (sdx55_probe_encode_empty_req(sdu, sizeof(sdu), &slen, 3u, SDX55_UIM_MSG_GET_CARD_STATUS) == SDX55_LOC_OK)
@@ -2266,6 +2272,7 @@ static void baseband_worker(void *, wait_result_t)
                     }
                 } else if (pkt.dst_port == SDX55_PROBE_PORT_DMS) {
                     (void)sdx55_probe_decode_dms_rev(pkt.payload, pkt.payload_len, &g_probe_sum);
+                    (void)sdx55_probe_decode_dms_cap(pkt.payload, pkt.payload_len, &g_probe_sum);
                     if (sdx55_probe_decode_dms_op_mode(pkt.payload, pkt.payload_len, &g_probe_sum) == SDX55_LOC_OK) {
                         if (__atomic_load_n(&g_dms_op_rx_ms, __ATOMIC_RELAXED) == 0ULL) {
                             __atomic_store_n(&g_dms_op_rx_ms, now_ms, __ATOMIC_RELEASE);
@@ -2284,10 +2291,15 @@ static void baseband_worker(void *, wait_result_t)
                         IOLog("enuma bb: DMS_SET_OP_MODE resp err=%u\n", (unsigned)g_probe_sum.dms_set_op_err);
                         bb_refresh_dms_nas_probe();
                     }
-                    char line[192];
+                    char line[256];
                     if (sdx55_probe_format_diag(&g_probe_sum, line, sizeof(line)) > 0) {
                         IOLog("enuma bb: %s\n", line);
                     }
+                } else if (pkt.dst_port == SDX55_PROBE_PORT_PDC) {
+                    (void)sdx55_probe_decode_pdc_list(pkt.payload, pkt.payload_len, &g_probe_sum);
+                    IOLog("enuma bb: PDC list valid=%u err=%u count=%u\n",
+                          g_probe_sum.pdc_list_valid, (unsigned)g_probe_sum.pdc_list_err,
+                          g_probe_sum.pdc_config_count);
                 } else if (pkt.dst_port == SDX55_PROBE_PORT_UIM) {
                     (void)sdx55_probe_decode_uim_card_status(pkt.payload, pkt.payload_len, &g_probe_sum);
                     if (g_probe_sum.uim_card_present == 1u && g_probe_sum.dms_op_mode_valid &&
@@ -2295,14 +2307,14 @@ static void baseband_worker(void *, wait_result_t)
                         __atomic_exchange_n(&g_bb_auto_online_done, 1u, __ATOMIC_ACQ_REL) == 0u) {
                         bb_send_dms_set_online();
                     }
-                    char line[192];
+                    char line[256];
                     if (sdx55_probe_format_diag(&g_probe_sum, line, sizeof(line)) > 0) {
                         IOLog("enuma bb: %s\n", line);
                     }
                 } else if (pkt.dst_port == SDX55_PROBE_PORT_NAS) {
                     (void)sdx55_probe_decode_nas_serving_sys(pkt.payload, pkt.payload_len, &g_probe_sum);
                     (void)sdx55_probe_decode_nas_signal(pkt.payload, pkt.payload_len, &g_probe_sum);
-                    char line[192];
+                    char line[256];
                     if (sdx55_probe_format_diag(&g_probe_sum, line, sizeof(line)) > 0) {
                         IOLog("enuma bb: %s\n", line);
                     }

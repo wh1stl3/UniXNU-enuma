@@ -38,7 +38,8 @@ extern "C" {
 #define SDX55_QMI_TYPE_RESP               0x02u
 #define SDX55_QMI_TYPE_IND                0x04u
 
-// QMI read-only DMS / UIM / NAS probe message IDs.
+// QMI read-only DMS / UIM / NAS / PDC probe message IDs.
+#define SDX55_DMS_MSG_GET_CAP             0x0020u
 #define SDX55_DMS_MSG_GET_REV_ID          0x0023u
 #define SDX55_DMS_MSG_GET_OP_MODE         0x002Du
 #define SDX55_DMS_MSG_SET_OP_MODE         0x002Eu
@@ -46,6 +47,10 @@ extern "C" {
 #define SDX55_UIM_MSG_GET_CARD_STATUS     0x002Fu
 #define SDX55_NAS_MSG_GET_SIGNAL_STRENGTH 0x0020u
 #define SDX55_NAS_MSG_GET_SERVING_SYSTEM  0x0024u
+#define SDX55_QMI_SVC_PDC_ID              0x24u
+#define SDX55_PDC_MSG_LIST_CONFIGS        0x0022u
+#define SDX55_PDC_MSG_GET_SELECTED_CONFIG 0x0023u
+#define SDX55_PROBE_PORT_PDC              0x4023u
 
 // GNSS lease TTL (ms) before automatic stop when client stops heartbeating.
 #define SDX55_LOC_LEASE_TTL_MS            30000u
@@ -138,6 +143,12 @@ struct sdx55_loc_fsm {
 struct sdx55_probe_summary {
     uint32_t dms_rev_ok;
     uint32_t dms_rev_len;       // length only, never raw strings if sensitive
+    uint32_t dms_cap_valid;
+    uint8_t  dms_service_cap;   // TLV 0x01: 0=no srv, 1=CS, 2=PS, 3=CS+PS
+    uint8_t  dms_sim_cap;       // TLV 0x01: 0=not supported, 1=supported
+    uint32_t pdc_list_valid;
+    uint16_t pdc_list_err;
+    uint32_t pdc_config_count;  // count only, never config IDs/bytes
     uint32_t dms_op_mode_valid;
     uint8_t  dms_op_mode;       // 0=online, 1=LPM, 3=offline, 5=shutting_down, etc.
     uint16_t dms_offline_reason;
@@ -200,6 +211,8 @@ int sdx55_probe_encode_empty_req(uint8_t *out, size_t cap, size_t *out_len,
 int sdx55_probe_encode_dms_set_op_mode(uint8_t *out, size_t cap, size_t *out_len,
                                        uint16_t txn, uint8_t mode);
 int sdx55_probe_decode_dms_rev(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum);
+int sdx55_probe_decode_dms_cap(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum);
+int sdx55_probe_decode_pdc_list(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum);
 int sdx55_probe_decode_dms_op_mode(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum);
 int sdx55_probe_decode_dms_set_op_mode(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum);
 int sdx55_probe_decode_uim_card_status(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum);

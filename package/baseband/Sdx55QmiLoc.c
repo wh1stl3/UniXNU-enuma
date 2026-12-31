@@ -679,6 +679,55 @@ int sdx55_probe_decode_dms_rev(const uint8_t *sdu, size_t len, struct sdx55_prob
     return SDX55_LOC_OK;
 }
 
+int sdx55_probe_decode_dms_cap(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum)
+{
+    if (!sum) return SDX55_LOC_ERR_PARAM;
+    uint16_t msg_id = 0u;
+    size_t end = 0u;
+    int rc = parse_qmi_sdu_bounds(sdu, len, &msg_id, &end);
+    if (rc != SDX55_LOC_OK || msg_id != SDX55_DMS_MSG_GET_CAP) return SDX55_LOC_ERR_PARAM;
+    size_t off = 7u;
+    while (off + 3u <= end) {
+        uint8_t t = sdu[off];
+        uint16_t l = rd_le16(sdu + off + 1u);
+        off += 3u;
+        if (off + l > end) return SDX55_LOC_ERR_TRUNC;
+        /* TLV 0x01: max_tx_rate(4) + max_rx_rate(4) + data_service_cap(1) + sim_cap(1) + radio_if_len(1) */
+        if (t == 0x01u && l >= 10u) {
+            sum->dms_cap_valid = 1u;
+            sum->dms_service_cap = sdu[off + 8u];
+            sum->dms_sim_cap = sdu[off + 9u];
+        }
+        off += l;
+    }
+    return SDX55_LOC_OK;
+}
+
+int sdx55_probe_decode_pdc_list(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum)
+{
+    if (!sum) return SDX55_LOC_ERR_PARAM;
+    uint16_t msg_id = 0u;
+    size_t end = 0u;
+    int rc = parse_qmi_sdu_bounds(sdu, len, &msg_id, &end);
+    if (rc != SDX55_LOC_OK || msg_id != SDX55_PDC_MSG_LIST_CONFIGS) return SDX55_LOC_ERR_PARAM;
+    uint16_t err = 0u;
+    if (sdx55_loc_parse_result_tlv(sdu, len, &err) != SDX55_LOC_OK) return SDX55_LOC_ERR_TRUNC;
+    sum->pdc_list_valid = 1u;
+    sum->pdc_list_err = err;
+    size_t off = 7u;
+    while (off + 3u <= end) {
+        uint8_t t = sdu[off];
+        uint16_t l = rd_le16(sdu + off + 1u);
+        off += 3u;
+        if (off + l > end) return SDX55_LOC_ERR_TRUNC;
+        if (t == 0x10u && l >= 1u) {
+            sum->pdc_config_count = sdu[off];
+        }
+        off += l;
+    }
+    return SDX55_LOC_OK;
+}
+
 int sdx55_probe_decode_dms_op_mode(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum)
 {
     if (!sum) return SDX55_LOC_ERR_PARAM;
@@ -827,6 +876,12 @@ int sdx55_probe_format_diag(const struct sdx55_probe_summary *sum, char *out, si
     off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, (uint32_t)sum->dms_hw_restricted);
     off = append_cstr(out, off, cap, " set_op="); off = append_u32(out, off, cap, sum->dms_set_op_resp);
     off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, (uint32_t)sum->dms_set_op_err);
+    off = append_cstr(out, off, cap, " cap="); off = append_u32(out, off, cap, sum->dms_cap_valid);
+    off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, (uint32_t)sum->dms_service_cap);
+    off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, (uint32_t)sum->dms_sim_cap);
+    off = append_cstr(out, off, cap, " pdc="); off = append_u32(out, off, cap, sum->pdc_list_valid);
+    off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, (uint32_t)sum->pdc_list_err);
+    off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, sum->pdc_config_count);
     off = append_cstr(out, off, cap, " sim="); off = append_u32(out, off, cap, sum->uim_status_valid);
     off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, (uint32_t)sum->uim_card_present);
     off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, (uint32_t)sum->uim_num_cards);
