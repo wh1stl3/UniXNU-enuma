@@ -30,8 +30,8 @@ extern "C" {
 #define ENUMA_GUARD_Q12_HALF       (1LL << (ENUMA_GUARD_Q12_SHIFT - 1))
 #define ENUMA_GUARD_STATE_CLAMP    (65536LL << ENUMA_GUARD_Q12_SHIFT)
 
-#define ENUMA_GUARD_DRC_THRESH_Q12 (14636LL << ENUMA_GUARD_Q12_SHIFT) /* -7.0 dBFS (#4 clean transient headroom) */
-#define ENUMA_GUARD_LIM_CEIL_Q12   (19518LL << ENUMA_GUARD_Q12_SHIFT) /* -4.5 dBFS (#4 zero distortion) */
+#define ENUMA_GUARD_DRC_THRESH_Q12 (12288LL << ENUMA_GUARD_Q12_SHIFT) /* -8.5 dBFS (#4 soften peak distortion) */
+#define ENUMA_GUARD_LIM_CEIL_Q12   (17395LL << ENUMA_GUARD_Q12_SHIFT) /* -5.5 dBFS (#4 zero timestamp distortion) */
 #define ENUMA_GUARD_GAIN_ONE_Q16   65536u
 #define ENUMA_GUARD_DRC_VOL_GATE   (-6 * 256) /* -6.0 dB in Q8 */
 

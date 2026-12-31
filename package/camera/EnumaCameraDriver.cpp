@@ -1722,7 +1722,7 @@ static void cam_stream_worker_rear_ov50c40(EnumaCameraControl *ctl)
             }
             if (rc == CAMSS_OK) {
                 uint32_t cur_exp = 0x0C50u;   /* #22: full frame-time exposure below VTS (0x0C66) */
-                uint32_t cur_gain = 0x0380u;  /* #22: 3.5x balanced indoor gain */
+                uint32_t cur_gain = 0x0480u;  /* #22: 4.5x indoor gain for rear OV50C40 */
                 cam_ov50c40_apply_exposure(&cci0, cur_exp, cur_gain);
                 ctl->exposure = cur_exp;
                 ctl->gain = cur_gain;
@@ -1798,7 +1798,7 @@ static void cam_stream_worker_rear_ov50c40(EnumaCameraControl *ctl)
                             cam_ov50c40_apply_exposure(&cci0, m_exp ? m_exp : cur_exp, m_gain ? m_gain : cur_gain);
                             ctl->exposure = m_exp ? m_exp : cur_exp;
                             ctl->gain = m_gain ? m_gain : cur_gain;
-                        } else if (enuma_cam_ae_step(mean, 0x0040u, 0x0C50u, 0x0100u, 0x0900u, &cur_exp, &cur_gain)) {
+                        } else if (enuma_cam_ae_step(mean, 0x0040u, 0x0C50u, 0x0100u, 0x0C00u, &cur_exp, &cur_gain)) {
                             cam_ov50c40_apply_exposure(&cci0, cur_exp, cur_gain);
                             ctl->exposure = cur_exp;
                             ctl->gain = cur_gain;
@@ -1897,7 +1897,7 @@ static void cam_stream_worker(void *, wait_result_t)
     for (uint32_t i = 0u; i < ENUMA_CAMERA_MAX_BUFFERS; ++i) {
         ctl->buffer_offset[i] = i * ENUMA_CAMERA_SLOT_BYTES;
     }
-    ctl->bayer_order = ENUMA_CAM_BAYER_GBRG; /* #22: verified by CAM_C5 site_means_packed=0x47372f46 */
+    ctl->bayer_order = ENUMA_CAM_BAYER_GRBG; /* #22: verified by front skin/blue swap + 0x422e3242 */
 
     ctl->state = EnumaCameraStarting;
     enuma_cam_c5_diag[2] = EnumaCameraStarting;
@@ -2121,7 +2121,7 @@ static void cam_stream_worker(void *, wait_result_t)
                             cam_ov8856_apply_exposure(&cci1, m_exp ? m_exp : cur_exp, m_gain ? m_gain : cur_gain);
                             ctl->exposure = m_exp ? m_exp : cur_exp;
                             ctl->gain = m_gain ? m_gain : cur_gain;
-                        } else if (enuma_cam_ae_step(mean, 0x0040u, 0x05E0u, 0x0080u, 0x0480u, &cur_exp, &cur_gain)) {
+                        } else if (enuma_cam_ae_step(mean, 0x0040u, 0x05E0u, 0x0080u, 0x0600u, &cur_exp, &cur_gain)) {
                             cam_ov8856_apply_exposure(&cci1, cur_exp, cur_gain);
                             ctl->exposure = cur_exp;
                             ctl->gain = cur_gain;
@@ -2212,7 +2212,7 @@ static void enuma_camera_c5_init_and_publish(void)
     g_c5_ctl->width = ENUMA_CAMERA_FRONT_WIDTH;
     g_c5_ctl->height = ENUMA_CAMERA_FRONT_HEIGHT;
     g_c5_ctl->stride = sm8250_raw10_stride_bytes(OV8856_MODE_WIDTH); // 2064 B = align16(2050)
-    g_c5_ctl->bayer_order = ENUMA_CAM_BAYER_GBRG; /* #22: verified by CAM_C5 site_means_packed=0x47372f46 */
+    g_c5_ctl->bayer_order = ENUMA_CAM_BAYER_GRBG; /* #22: verified by front skin/blue swap + 0x422e3242 */
     g_c5_ctl->data_type = ENUMA_CAMERA_DT_RAW10;
     g_c5_ctl->buffers = ENUMA_CAMERA_MAX_BUFFERS;
     for (uint32_t i = 0u; i < ENUMA_CAMERA_MAX_BUFFERS; ++i) {

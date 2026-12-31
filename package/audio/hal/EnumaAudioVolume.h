@@ -16,13 +16,21 @@
 #define ENUMA_VOLUME_MIN_DB (-72.0f)
 #define ENUMA_VOLUME_MAX_DB (0.0f)
 
-#define ENUMA_LIMITER_CEILING_S16 19518   /* -4.5 dBFS peak ceiling in s16 scale (zero transient clip; analog 15.5 dB) */
+#define ENUMA_LIMITER_CEILING_S16 17395   /* -5.5 dBFS peak ceiling in s16 scale (zero timestamp distortion) */
 #define ENUMA_LIMITER_Q16_UNITY   65536u
 
-/* #54/#4: Full-range [-72.0, 0.0] dB curve with lifted 0-50% midrange (-3.0 dB at 50%). */
+/* #54/#4: Linear 17-point [-72.0, 0.0] dB curve exposed to CoreAudio (4.5 dB/step)
+ * so DecibelValue <-> ScalarValue is 1:1 (-36 dB == 0.50, -72 dB == 0.0 zero rebound). */
 static const float enuma_volume_db_steps[17] = {
-    -72.0f, -18.0f, -14.0f, -10.5f, -8.0f, -6.2f, -4.8f, -3.8f, -3.0f,
-    -2.4f, -1.9f, -1.5f, -1.1f, -0.8f, -0.5f, -0.2f, 0.0f
+    -72.0f, -67.5f, -63.0f, -58.5f, -54.0f, -49.5f, -45.0f, -40.5f, -36.0f,
+    -31.5f, -27.0f, -22.5f, -18.0f, -13.5f, -9.0f, -4.5f, 0.0f
+};
+
+/* Steeply lifted 17-point hardware dB curve written to CS35L41 (decoupled from CoreAudio):
+ * 25% -> -6.2 dB, 50% -> -2.0 dB (was -22.5 dB), 100% -> 0.0 dB (max volume unchanged). */
+static const float enuma_volume_hw_db_steps[17] = {
+    -72.0f, -14.0f, -10.5f, -8.0f, -6.2f, -4.8f, -3.7f, -2.8f, -2.0f,
+    -1.5f, -1.1f, -0.8f, -0.55f, -0.35f, -0.2f, -0.1f, 0.0f
 };
 
 /* Precomputed 10^(enuma_volume_db_steps[i] / 20) matching enuma_volume_db_steps exactly (no libm). */
@@ -105,6 +113,24 @@ static inline float enuma_volume_to_db(float s)
     }
     const float lo = enuma_volume_db_steps[lower];
     const float hi = enuma_volume_db_steps[lower + 1u];
+    return lo + (hi - lo) * (step - (float)lower);
+}
+
+static inline float enuma_volume_to_hw_db(float s)
+{
+    if (!enuma_f32_isfinite(s) || s <= 0.0f) {
+        return ENUMA_VOLUME_MIN_DB;
+    }
+    if (s >= 1.0f) {
+        return ENUMA_VOLUME_MAX_DB;
+    }
+    const float step = s * 16.0f;
+    unsigned lower = (unsigned)step;
+    if (lower >= 16u) {
+        return ENUMA_VOLUME_MAX_DB;
+    }
+    const float lo = enuma_volume_hw_db_steps[lower];
+    const float hi = enuma_volume_hw_db_steps[lower + 1u];
     return lo + (hi - lo) * (step - (float)lower);
 }
 

@@ -661,7 +661,7 @@ static void kernel_sync_volume_locked(Float32 scalar)
     if (svc == 0) {
         return;
     }
-    Float32 db = (scalar <= 0.0f) ? -72.0f : enuma_volume_to_db(scalar);
+    Float32 db = (scalar <= 0.0f) ? -72.0f : enuma_volume_to_hw_db(scalar);
     SInt32 db_q8 = (SInt32)(db * 256.0f);
     CFMutableDictionaryRef dict = CFDictionaryCreateMutable(
         kCFAllocatorDefault, 1,

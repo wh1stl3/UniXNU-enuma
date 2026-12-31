@@ -2323,11 +2323,14 @@ static void test_stage_a_volume_limiter_and_cs35l41_headroom(void)
 {
     // 1. Perceptual 17-point volume curve: endpoints, monotonicity, round-trip, NaN/clamp safety
     assert(enuma_volume_to_db(0.0f) == -72.0f);
-    assert(enuma_volume_to_db(0.5f) == -3.0f);
+    assert(enuma_volume_to_db(0.5f) == -36.0f);
     assert(enuma_volume_to_db(1.0f) == 0.0f);
     assert(enuma_volume_to_scalar(-72.0f) == 0.0f);
-    assert(enuma_volume_to_scalar(-3.0f) == 0.5f);
+    assert(enuma_volume_to_scalar(-36.0f) == 0.5f);
     assert(enuma_volume_to_scalar(0.0f) == 1.0f);
+    assert(enuma_volume_to_hw_db(0.0f) == -72.0f);
+    assert(enuma_volume_to_hw_db(0.5f) == -2.0f);
+    assert(enuma_volume_to_hw_db(1.0f) == 0.0f);
 
     const float nan_f = test_bits_to_f32(0x7FC00000u);
     const float pinf_f = test_bits_to_f32(0x7F800000u);
@@ -2408,7 +2411,7 @@ static void test_stage_a_volume_limiter_and_cs35l41_headroom(void)
         int32_t al = (l < 0) ? -(int32_t)l : (int32_t)l;
         int32_t ar = (r < 0) ? -(int32_t)r : (int32_t)r;
         assert(al <= ENUMA_LIMITER_CEILING_S16 && ar <= ENUMA_LIMITER_CEILING_S16);
-        assert(al > 18500 && ar > 4600 && ar < 5100); // stereo-linked 4:1 ratio preserved at -4.5 dBFS ceiling
+        assert(al > 16500 && ar > 4100 && ar < 4600); // stereo-linked 4:1 ratio preserved at -5.5 dBFS ceiling
         if (i & 1u) {
             assert(l < 0 && r < 0);
         } else {
@@ -2603,7 +2606,7 @@ static void test_wave2a_audio_guard_and_q30_crossover(void)
         enuma_audio_guard_step_q12(&glim, 32767, 8192, 0, &gl, &gr);
         int32_t sl = enuma_guard_q12_to_s16(gl);
         int32_t sr = enuma_guard_q12_to_s16(gr);
-        assert(abs(sl) <= 19518 && abs(sr) <= 19518);
+        assert(abs(sl) <= 17395 && abs(sr) <= 17395);
         assert(fabs(((double)sl / (double)(sr ? sr : 1)) - 4.0) <= 0.05);
     }
     uint32_t prev_g = glim.lim_gain_q16;

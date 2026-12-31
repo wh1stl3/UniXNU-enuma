@@ -5,7 +5,7 @@
 - **目标机型与基线**：Xiaomi Pad 5 Pro 5G（`enuma` / SM8250-AC / iPadOS 17.7.11 `21H461`，`arm64`，4 KiB 页）
 - **交付镜像**：`out/current/bootimg-0.bin` = **`182,534,144 B`（`174.08 MiB <= 176 MiB`）**，`fastboot boot` 引导（未刷写 `boot_a`）
 - **默认开关守卫**：`enuma-baseband=0`、`M1=NO`、`ls_opt=0`、`enuma-gpu-ifpc=0`、`enuma-cs35-halo=0`、`enuma-audio-hpf=200`、`gpu-bo-contig=0`
-- **4K 签名覆盖件**：`EnumaAudio.driver` CDHash `933064e7b327538a4bb67ab2b9c429622a67a513`，`gpuaddon-nativemetal.bin` `28,811,184 B`（51 entries），`owner-trust-nativemetal.bundle` `62,560 B`（macho=31/31 sig=1/1 extra=17/17 OK）
+- **4K 签名覆盖件**：`EnumaAudio.driver` CDHash `54fd3f6b92979abe97436c4ac9d70f7487bce56e`，`gpuaddon-nativemetal.bin` `28,811,184 B`（51 entries），`owner-trust-nativemetal.bundle` `62,560 B`（macho=31/31 sig=1/1 extra=17/17 OK）
 - **主机 C 单测**：**`PASS=38 FAIL=0`**（含 `test_audio` 20/20、`test_camera` 8/8、`test_fastchg` 30/30、`test_freq_opt`、`test_venus_lifecycle`）
 - **实机验证状态**（`COM4`）：已完成首启全项遥测与空载/音频/背光渐变/相机自检/PD 初始态实测（**部分需实体操作/实体快充头的项目已列明待人工复插/复测**）
 
@@ -118,5 +118,22 @@
 2. **`#77` 视频播放 `launch_boost` 冲频根治**：`EnumaCpuFreq.cpp` 在无触控视频期间禁止流缓存 I/O 触发/续期 `launch_boost`，`L3` 上限 `50%`；`EnumaGpuStage1.cpp` 在 `suppress_video_boost` 时将稳态视频 GPU 上限封在 `L4 (490 MHz)`。
 3. **`#55` 0–40% 亮度前段再抬升**：`EnumaBacklight.cpp` 硬件写边界凹型表抬升为 `{0, 560, 820, 1010, 1170, 1300, ...}`，保持逻辑滑块零回弹。
 4. **`#4` 0–50% 响度抬升与消除最后轻微破音**：`EnumaAudioVolume.h` 中低段抬升（50% `-5.0 → -3.0 dB`，0% 仍为 `-72.0 dB` + `mute=1`）；混音 `-5.0 dBFS`、DRC `-7.0 dBFS`、限幅 `-4.5 dBFS`、功放 **`15.5 dB`（`0x0F << 5`）**；重编 4K 签名 `EnumaAudio.driver`（CDHash `933064e7b327538a4bb67ab2b9c429622a67a513`）。
+
+---
+
+## 8. Wave 4d `#77` 视频功耗闭环实证与相机/音量/背光精调（2026-12-31 19:59–20:03）
+
+- **`#77` Wave 4c 视频播放 `COM4` 实证（对比 Wave 4 基线）**：
+  - `CPU`：`1612/2150/2649` → **`1075/1286/1190`**
+  - `L3`：`1612` → **`921`**
+  - `GPU`：`lvl=7 busy=999–1000` → **`lvl=1 busy=7..28%`**
+  - `T`：`78/67/34°C th=1` → **`68/61/35°C th=0`**
+  - `m_ma`：`-681 mA` → **`-433 mA`**（降 `248 mA`）
+  - 视频：`VMEDIA err=0x0`、`VT_DIRECT hit=100%`、`FPS avg=59.8 fps p99=21.98 ms jank33=0`、`DPU_IDLE hz=120`。
+- **Wave 4d 精调**：
+  1. **`#4` 解耦 CoreAudio 线性 dB 与 CS35L41 硬件 dB**：`EnumaAudioVolume.h` 对 CoreAudio 保持线性 `[-72, 0] dB`（`4.5 dB/step`，`-36 dB == 0.50`），`kernel_sync_volume_locked()` 改调 `enuma_volume_to_hw_db()`（`25% → -6.2 dB`、`50% → -2.0 dB`、`100% → 0.0 dB` 总音量不变）；DRC `-8.5 dBFS`、限幅 `-5.5 dBFS (17395)`；重编 4K 签名 `EnumaAudio.driver`（CDHash `54fd3f6b92979abe97436c4ac9d70f7487bce56e`）。
+  2. **`#22` 前摄蓝偏修正（`GBRG → GRBG`）与前后摄提亮**：新实拍人手/皮肤发蓝证实红蓝互换，前摄 OV8856 修正为 **`ENUMA_CAM_BAYER_GRBG`**（后摄 OV50C40 保持 **`GBRG`**）；线性 RAW AE 死区提至 **`[76, 112]`**（后摄初始 `0x0480`/上限 `0x0C00`，前摄上限 `0x0600`）。
+  3. **`#55` 0–40% 亮度微抬**：`EnumaBacklight.cpp` `kLogicalToHwLevel[17]` 更新为 `{0, 720, 980, 1160, 1300, 1415, ...}`。
+
 
 
