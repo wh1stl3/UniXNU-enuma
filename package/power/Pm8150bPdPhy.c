@@ -369,6 +369,77 @@ uint32_t usbpd_pe_select_initial_rdo(const struct usbpd_pps_cap *cap, int allow_
     return usbpd_build_fixed_rdo(1u, ENUMA_PPS_SAFE_IBUS_MA, ENUMA_PPS_SAFE_IBUS_MA);
 }
 
+uint32_t usbpd_pe_select_initial_rdo_checked(const struct usbpd_pps_cap *cap,
+                                             int allow_9v_buck,
+                                             int adapter_allow_5v_9v_ok)
+{
+    if (!allow_9v_buck || !adapter_allow_5v_9v_ok) {
+        return usbpd_build_fixed_rdo(1u, ENUMA_PPS_SAFE_IBUS_MA, ENUMA_PPS_SAFE_IBUS_MA);
+    }
+    return usbpd_pe_select_initial_rdo(cap, 1);
+}
+
+int enuma_smb5_should_config_adapter_allow(uint8_t ext_connected)
+{
+    return (ext_connected != 0u) ? 1 : 0;
+}
+
+int enuma_smb5_should_enable_hvdcp(uint8_t pc_usb_host,
+                                   uint8_t pdphy_enabled,
+                                   uint8_t pd_contract_active)
+{
+    return (!pc_usb_host && !pdphy_enabled && !pd_contract_active) ? 1 : 0;
+}
+
+void enuma_pd_replug_init(struct enuma_pd_replug_fsm *fsm)
+{
+    if (!fsm) return;
+    fsm->initialized = 0u;
+    fsm->attached = 0u;
+    fsm->unplug_streak = 0u;
+}
+
+enum enuma_replug_action enuma_pd_replug_step(struct enuma_pd_replug_fsm *fsm,
+                                              uint8_t raw_usbin,
+                                              uint8_t cc_attached,
+                                              uint8_t pc_usb_host,
+                                              uint8_t spmi_both_ok)
+{
+    if (!fsm) return ENUMA_REPLUG_ACT_NONE;
+    const uint8_t physically_attached = (raw_usbin != 0u || cc_attached != 0u) ? 1u : 0u;
+    if (!fsm->initialized) {
+        fsm->initialized = 1u;
+        fsm->attached = physically_attached;
+        fsm->unplug_streak = 0u;
+        return physically_attached ? ENUMA_REPLUG_ACT_PLUG : ENUMA_REPLUG_ACT_UNPLUG;
+    }
+    if (physically_attached) {
+        fsm->unplug_streak = 0u;
+        if (!fsm->attached) {
+            fsm->attached = 1u;
+            return ENUMA_REPLUG_ACT_PLUG;
+        }
+        return ENUMA_REPLUG_ACT_NONE;
+    }
+    if (!fsm->attached) {
+        fsm->unplug_streak = 0u;
+        return ENUMA_REPLUG_ACT_NONE;
+    }
+    if (!spmi_both_ok) {
+        fsm->unplug_streak = 0u;
+        return ENUMA_REPLUG_ACT_NONE;
+    }
+    /* Wall adapters (non-PC USB) reset on 1 clean detached tick (~250ms) so <3s fast
+     * replug always clears discover_done & HVDCP; PC USB keeps 2-tick debounce for COM4 safety. */
+    const uint8_t required_ticks = (pc_usb_host != 0u) ? 2u : 1u;
+    if (++fsm->unplug_streak >= required_ticks) {
+        fsm->unplug_streak = 0u;
+        fsm->attached = 0u;
+        return ENUMA_REPLUG_ACT_UNPLUG;
+    }
+    return ENUMA_REPLUG_ACT_NONE;
+}
+
 enum enuma_qc_class enuma_qc3_classify_slope(int32_t delta_mv_8pulses)
 {
     int32_t mag = (delta_mv_8pulses < 0) ? -delta_mv_8pulses : delta_mv_8pulses;

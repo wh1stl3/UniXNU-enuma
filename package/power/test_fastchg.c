@@ -1586,6 +1586,65 @@ static void test_pm8150b_irq_bits_and_passive_discovery(void)
     printf("PASS: test_pm8150b_irq_bits_and_passive_discovery\n");
 }
 
+static void test_pd_9v_requires_adapter_allow_else_5v_fallback(void)
+{
+    struct usbpd_pps_cap cap;
+    memset(&cap, 0, sizeof(cap));
+    cap.fixed_9v_obj_pos = 2u;
+    cap.fixed_9v_ma = 2000u;
+
+    /* When SMB5 USBIN_ADAPTER_ALLOW=5V_TO_9V write+readback succeeded, 9V Fixed RDO is allowed. */
+    uint32_t rdo_9v = usbpd_pe_select_initial_rdo_checked(&cap, 1, 1);
+    assert(((rdo_9v >> USBPD_RDO_OBJ_POS_SHIFT) & USBPD_RDO_OBJ_POS_MASK) == 2u);
+
+    /* When SMB5 USBIN_ADAPTER_ALLOW failed readback, MUST safely fall back to 5V PDO1 Fixed RDO. */
+    uint32_t rdo_fb = usbpd_pe_select_initial_rdo_checked(&cap, 1, 0);
+    assert(((rdo_fb >> USBPD_RDO_OBJ_POS_SHIFT) & USBPD_RDO_OBJ_POS_MASK) == 1u);
+
+    /* When 9V is disallowed by SOC/latch policy, MUST select 5V PDO1 even if HW allow succeeded. */
+    uint32_t rdo_5v = usbpd_pe_select_initial_rdo_checked(&cap, 0, 1);
+    assert(((rdo_5v >> USBPD_RDO_OBJ_POS_SHIFT) & USBPD_RDO_OBJ_POS_MASK) == 1u);
+    printf("PASS: test_pd_9v_requires_adapter_allow_else_5v_fallback\n");
+}
+
+static void test_smb5_adapter_allow_decoupled_from_hvdcp_auto(void)
+{
+    /* Adapter allow is ALWAYS configured on external attach, never gated by PD discovery. */
+    assert(enuma_smb5_should_config_adapter_allow(0u) == 0);
+    assert(enuma_smb5_should_config_adapter_allow(1u) == 1);
+
+    /* HVDCP_AUTO is strictly deferred/disabled during PC USB, PD discovery, and PD contract. */
+    assert(enuma_smb5_should_enable_hvdcp(1u, 0u, 0u) == 0);
+    assert(enuma_smb5_should_enable_hvdcp(0u, 1u, 0u) == 0);
+    assert(enuma_smb5_should_enable_hvdcp(0u, 1u, 1u) == 0);
+    assert(enuma_smb5_should_enable_hvdcp(0u, 0u, 1u) == 0);
+    assert(enuma_smb5_should_enable_hvdcp(0u, 0u, 0u) == 1);
+    printf("PASS: test_smb5_adapter_allow_decoupled_from_hvdcp_auto\n");
+}
+
+static void test_fast_replug_resets_pd_and_protects_pc_usb(void)
+{
+    struct enuma_pd_replug_fsm fsm;
+    enuma_pd_replug_init(&fsm);
+
+    /* Initial attach on wall charger. */
+    assert(enuma_pd_replug_step(&fsm, 1u, 1u, 0u, 1u) == ENUMA_REPLUG_ACT_PLUG);
+    assert(enuma_pd_replug_step(&fsm, 1u, 1u, 0u, 1u) == ENUMA_REPLUG_ACT_NONE);
+
+    /* Wall charger <3s quick unplug: 1 clean detached tick immediately emits UNPLUG. */
+    assert(enuma_pd_replug_step(&fsm, 0u, 0u, 0u, 1u) == ENUMA_REPLUG_ACT_UNPLUG);
+    /* Immediate replug emits PLUG so discover_done & HVDCP reset cleanly. */
+    assert(enuma_pd_replug_step(&fsm, 1u, 1u, 0u, 1u) == ENUMA_REPLUG_ACT_PLUG);
+
+    /* SPMI read glitch must NOT trigger false unplug. */
+    assert(enuma_pd_replug_step(&fsm, 0u, 0u, 0u, 0u) == ENUMA_REPLUG_ACT_NONE);
+
+    /* PC USB keeps 2-tick debounce to protect COM4 from single-tick brownouts. */
+    assert(enuma_pd_replug_step(&fsm, 0u, 0u, 1u, 1u) == ENUMA_REPLUG_ACT_NONE);
+    assert(enuma_pd_replug_step(&fsm, 0u, 0u, 1u, 1u) == ENUMA_REPLUG_ACT_UNPLUG);
+    printf("PASS: test_fast_replug_resets_pd_and_protects_pc_usb\n");
+}
+
 int main(void)
 {
     test_bq25970_init_adc_and_faults();
@@ -1618,6 +1677,9 @@ int main(void)
     test_dual_pump_imbalance_and_light_load();
     test_pps_disable_pumps_checked_retry();
     test_pm8150b_irq_bits_and_passive_discovery();
-    printf("ALL 30 FASTCHG TIER3 UNIT TESTS PASSED\n");
+    test_pd_9v_requires_adapter_allow_else_5v_fallback();
+    test_smb5_adapter_allow_decoupled_from_hvdcp_auto();
+    test_fast_replug_resets_pd_and_protects_pc_usb();
+    printf("ALL 33 FASTCHG TIER3 UNIT TESTS PASSED\n");
     return 0;
 }

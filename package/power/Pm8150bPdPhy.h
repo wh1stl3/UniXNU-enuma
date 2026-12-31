@@ -294,6 +294,39 @@ int usbpd_pe_service_rx(struct usbpd_pe *pe);
 // Select initial safe 5V PDO1 Explicit Contract RDO (with 9V Fixed Buck fallback helper).
 uint32_t usbpd_pe_select_initial_rdo(const struct usbpd_pps_cap *cap, int allow_9v_buck);
 
+// Select initial RDO only permitting 9V Fixed when SMB5 USBIN_ADAPTER_ALLOW=5V_TO_9V write+readback succeeded.
+// If adapter_allow_5v_9v_ok == 0 or allow_9v_buck == 0, safely falls back to 5V PDO1 Fixed RDO (never 12V).
+uint32_t usbpd_pe_select_initial_rdo_checked(const struct usbpd_pps_cap *cap,
+                                             int allow_9v_buck,
+                                             int adapter_allow_5v_9v_ok);
+
+// #20: Decouple SMB5 USBIN_ADAPTER_ALLOW=5V_TO_9V from HVDCP_AUTO so PD negotiation never triggers 5V OVP.
+int enuma_smb5_should_config_adapter_allow(uint8_t ext_connected);
+int enuma_smb5_should_enable_hvdcp(uint8_t pc_usb_host,
+                                   uint8_t pdphy_enabled,
+                                   uint8_t pd_contract_active);
+
+// #20: Fast replug FSM (<3s wall adapter unplug/replug resets PD & HVDCP immediately;
+// PC USB keeps 2-tick debounce to protect COM4 from transient VBUS brownouts).
+enum enuma_replug_action {
+    ENUMA_REPLUG_ACT_NONE   = 0,
+    ENUMA_REPLUG_ACT_PLUG   = 1,
+    ENUMA_REPLUG_ACT_UNPLUG = 2,
+};
+
+struct enuma_pd_replug_fsm {
+    uint8_t initialized;
+    uint8_t attached;
+    uint8_t unplug_streak;
+};
+
+void enuma_pd_replug_init(struct enuma_pd_replug_fsm *fsm);
+enum enuma_replug_action enuma_pd_replug_step(struct enuma_pd_replug_fsm *fsm,
+                                              uint8_t raw_usbin,
+                                              uint8_t cc_attached,
+                                              uint8_t pc_usb_host,
+                                              uint8_t spmi_both_ok);
+
 // Classify QC3.0 (200mV/pulse) vs QC3+ (20mV/pulse) from 8 HVDCP_2 pulse VBUS delta (mV).
 enum enuma_qc_class enuma_qc3_classify_slope(int32_t delta_mv_8pulses);
 
