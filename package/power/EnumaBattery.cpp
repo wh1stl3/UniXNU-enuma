@@ -471,6 +471,8 @@ private:
     bool m_ppsActive = false;
     int32_t m_pdLastDiscRc = 0;
     int32_t m_pdLastRdoRc = 0;
+    uint32_t m_pdLastFailStage = 0u;
+    uint32_t m_pdLastAttemptRdo = 0u;
     uint32_t m_pdRdoFailStreak = 0u;
     uint32_t m_pd9vFailStreak = 0u;
     uint32_t m_pdLastIrqSts = 0u;
@@ -745,11 +747,11 @@ void AppleSmartBattery::syncPdDiag()
     g_enuma_batt_full_diag.pd_rx_cnt = m_pdPe.rx_count;
     g_enuma_batt_full_diag.pd_irq_sts = m_pdLastIrqSts;
     g_enuma_batt_full_diag.pd_last_rdo_rc = m_pdLastRdoRc;
-    g_enuma_batt_full_diag.pd_last_fail_stage = m_pdPe.last_fail_stage;
+    g_enuma_batt_full_diag.pd_last_fail_stage = m_pdLastFailStage;
     g_enuma_batt_full_diag.pd_pe_state = static_cast<uint32_t>(m_pdPe.state);
     g_enuma_batt_full_diag.pd_rdo_fail_streak = m_pdRdoFailStreak;
     g_enuma_batt_full_diag.pd_9v_fail_streak = m_pd9vFailStreak;
-    g_enuma_batt_full_diag.pd_active_rdo = m_pdPe.active_rdo;
+    g_enuma_batt_full_diag.pd_active_rdo = m_pdPe.active_rdo ? m_pdPe.active_rdo : m_pdLastAttemptRdo;
 }
 
 void AppleSmartBattery::disablePdphyHw()
@@ -1282,6 +1284,8 @@ void AppleSmartBattery::fastchgThreadLoop()
                                 last_9v_req_ms = batt_uptime_ms64();
                             rdo_rc = usbpd_pe_request_rdo(&m_pdPe, init_rdo);
                             m_pdLastRdoRc = rdo_rc;
+                            m_pdLastFailStage = m_pdPe.last_fail_stage;
+                            m_pdLastAttemptRdo = init_rdo;
                             if (rdo_rc == USBPD_OK) {
                                 pd_rdo_fail_streak = 0u;
                                 m_pdRdoFailStreak = 0u;
@@ -1981,12 +1985,19 @@ void AppleSmartBattery::updateFastCharging(bool ext, const struct usbin_spmi_sam
                                spmiReadByte(m_usbinApid, PMIC_USBIN_APSD_STATUS, &pre_apsd_sts) &&
                                ((pre_apsd_sts & PMIC_APSD_DONE_BIT) != 0u);
     const bool pre_rp_3p0a = spmi.snk_ok && ((spmi.snk & PMIC_TYPEC_SNK_RP_3P0A_BIT) != 0u);
+    const bool pre_pd_disc_pending = (m_ppsEnabled != 0u) &&
+                                     (__atomic_load_n(&m_pdDiscoveryFinished, __ATOMIC_ACQUIRE) == 0u);
     if (__atomic_exchange_n(&m_needApsdRerun, 0u, __ATOMIC_ACQ_REL) != 0u) {
         m_hvdcpConfigured = false;
         m_adapterAllowConfigured = false;
         m_hasAppliedFastchg = false;
         m_appliedApsdRes = 0u;
-        if (m_usbinChnl.va && usb_st_pre < 4u && !pre_apsd_done && !pre_rp_3p0a) {
+        if (m_usbinChnl.va &&
+            enuma_smb5_should_rerun_apsd(usb_st_pre,
+                                         pre_apsd_done ? 1u : 0u,
+                                         pre_rp_3p0a ? 1u : 0u,
+                                         m_pdphyEnabled ? 1u : 0u,
+                                         pre_pd_disc_pending ? 1u : 0u)) {
             (void)spmiRmwByte(m_usbinApid, m_usbinChnl.va, PMIC_USBIN_CMD_ICL_OVERRIDE,
                               PMIC_USBIN_ICL_OVERRIDE_BIT, 0u);
             (void)spmiRmwByte(m_usbinApid, m_usbinChnl.va, PMIC_USBIN_CMD_APSD, 0x01u, 0x01u);
@@ -2373,11 +2384,11 @@ void AppleSmartBattery::updateFastCharging(bool ext, const struct usbin_spmi_sam
         g_enuma_batt_full_diag.usbin_opt1 = opt1_rb;
         g_enuma_batt_full_diag.icl_settled_ma = static_cast<uint32_t>(icl_settled_rb) * 50u;
         g_enuma_batt_full_diag.pd_last_rdo_rc = m_pdLastRdoRc;
-        g_enuma_batt_full_diag.pd_last_fail_stage = m_pdPe.last_fail_stage;
+        g_enuma_batt_full_diag.pd_last_fail_stage = m_pdLastFailStage;
         g_enuma_batt_full_diag.pd_pe_state = static_cast<uint32_t>(m_pdPe.state);
         g_enuma_batt_full_diag.pd_rdo_fail_streak = m_pdRdoFailStreak;
         g_enuma_batt_full_diag.pd_9v_fail_streak = m_pd9vFailStreak;
-        g_enuma_batt_full_diag.pd_active_rdo = m_pdPe.active_rdo;
+        g_enuma_batt_full_diag.pd_active_rdo = m_pdPe.active_rdo ? m_pdPe.active_rdo : m_pdLastAttemptRdo;
     }
     if (out_icl_ma) *out_icl_ma = adapter_icl_ma;
     if (out_volt_mv) *out_volt_mv = adapter_volt_mv;

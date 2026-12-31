@@ -412,6 +412,15 @@ int enuma_smb5_should_enable_hvdcp(uint8_t pc_usb_host,
     return (!pc_usb_host && !pdphy_enabled && !pd_contract_active && !pd_discovery_pending) ? 1 : 0;
 }
 
+int enuma_smb5_should_rerun_apsd(uint32_t usb_st,
+                                 uint8_t apsd_done,
+                                 uint8_t rp_3p0a,
+                                 uint8_t pdphy_enabled,
+                                 uint8_t pd_discovery_pending)
+{
+    return (usb_st < 4u && !apsd_done && !rp_3p0a && !pdphy_enabled && !pd_discovery_pending) ? 1 : 0;
+}
+
 uint32_t enuma_pd_9v_safe_icl_ma(uint32_t fixed_9v_ma)
 {
     if (fixed_9v_ma == 0u) {

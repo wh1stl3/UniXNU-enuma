@@ -312,6 +312,13 @@ int enuma_smb5_should_enable_hvdcp(uint8_t pc_usb_host,
                                    uint8_t pd_contract_active,
                                    uint8_t pd_discovery_pending);
 
+// #20: Never rerun D+/D- APSD while PDPHY is enabled or PD discovery is pending.
+int enuma_smb5_should_rerun_apsd(uint32_t usb_st,
+                                 uint8_t apsd_done,
+                                 uint8_t rp_3p0a,
+                                 uint8_t pdphy_enabled,
+                                 uint8_t pd_discovery_pending);
+
 // #20: Compute safe SMB5 ICL cap for a PD 9V Fixed contract (100 mA margin, 50 mA step, [1000, 2000] mA)
 // so 9V boost never trips the adapter's OCP (e.g. 2800 mA on a 2000 mA 9V adapter).
 uint32_t enuma_pd_9v_safe_icl_ma(uint32_t fixed_9v_ma);
