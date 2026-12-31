@@ -20,6 +20,7 @@
 #include <string.h>
 
 #include "EnumaFrameTrace.h"
+#include "EnumaDfpsCore.h"
 
 extern "C" volatile uint32_t native_ufs_dpu_state = 0u;
 extern "C" volatile uint32_t enuma_dpu_smmu_diag[6] = {0u, 0u, 0u, 0u, 0u, 0u};
@@ -495,6 +496,7 @@ struct DpuVblankState {
 
 DpuVblankState g_vb;
 volatile uint64_t g_vb_last_abs = 0ULL;
+volatile uint32_t enuma_dfps_diag[8] = {120u, 0u, 0u, 0u, 0u, 0u, 0u, 0u}; /* [0]=hz [1]=vblank_us [2]=to60 [3]=to120 [4]=vt120 [5]=vt60 [6]=rb [7]=en */
 
 inline uint32_t vbRd32(uint32_t off) {
     return *reinterpret_cast<volatile uint32_t *>(g_vb.mmio + off);
@@ -510,6 +512,12 @@ void dpu_vblank_isr(void *) {
     const uint32_t en = vbRd32(kMdpIntrEnOff);
     if (st & kIntf1VsyncBit) {
         const uint64_t ts = mach_absolute_time();
+        const uint64_t prev_ts = __atomic_load_n(&g_vb_last_abs, __ATOMIC_RELAXED);
+        if (prev_ts != 0ULL && ts > prev_ts) {
+            uint64_t dt_ns = 0ULL;
+            absolutetime_to_nanoseconds(ts - prev_ts, &dt_ns);
+            __atomic_store_n(&enuma_dfps_diag[1], static_cast<uint32_t>(dt_ns / 1000ULL), __ATOMIC_RELAXED);
+        }
         vbWr32(kMdpIntrClearOff, kIntf1VsyncBit);
         __asm__ volatile("dsb sy" ::: "memory");
         __atomic_store_n(&g_vb_last_abs, ts, __ATOMIC_RELEASE);
@@ -835,4 +843,126 @@ extern "C" void sheng_display_standby_notify(bool standby) {
         }
     }
     if (lock) IOLockUnlock(lock);
+}
+
+// -----------------------------------------------------------------------------
+// SM8250-AC LCD VFP Dynamic Refresh Rate (120 Hz <-> 60 Hz, no PLL reload)
+// -----------------------------------------------------------------------------
+namespace {
+constexpr uint64_t kIntf1Phys = 0x0AE6B800ULL;
+constexpr uint64_t kIntf2Phys = 0x0AE6C000ULL;
+constexpr size_t   kIntfSize  = 0x00000100u;
+constexpr uint32_t kIntfHsyncCtl = 0x0004u;
+constexpr uint32_t kIntfVsyncPer = 0x0008u;
+constexpr uint32_t kDsiVidTotal  = 0x002Cu;
+
+struct DfpsHw {
+    IOMemoryDescriptor *i1d = nullptr, *i2d = nullptr;
+    IOMemoryMap *i1m = nullptr, *i2m = nullptr;
+    volatile uint8_t *i1 = nullptr, *i2 = nullptr;
+    struct enuma_dfps_timing t1 = {}, t2 = {};
+    struct enuma_dfps_state st = {};
+    IOLock *lock = nullptr;
+    bool inited = false;
+    bool hw_ok = false;
+
+    static uint32_t rd(volatile uint8_t *b, uint32_t off) {
+        return *reinterpret_cast<volatile uint32_t *>(b + off);
+    }
+    static void wr(volatile uint8_t *b, uint32_t off, uint32_t v) {
+        *reinterpret_cast<volatile uint32_t *>(b + off) = v;
+        __asm__ volatile("dsb sy" ::: "memory");
+    }
+    void ensure_init() {
+        if (inited) return;
+        inited = true;
+        lock = IOLockAlloc();
+        uint32_t en = 1u;
+        PE_parse_boot_argn("enuma-dfps", &en, sizeof(en));
+        uint64_t now_ns = 0ULL;
+        absolutetime_to_nanoseconds(mach_absolute_time(), &now_ns);
+        enuma_dfps_init(&st, en != 0u, now_ns);
+        enuma_dfps_diag[7] = st.enabled ? 1u : 0u;
+        ensure_dsi_init();
+        i1d = IOMemoryDescriptor::withPhysicalAddress(kIntf1Phys, kIntfSize, kIODirectionInOut);
+        i2d = IOMemoryDescriptor::withPhysicalAddress(kIntf2Phys, kIntfSize, kIODirectionInOut);
+        i1m = i1d ? i1d->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+        i2m = i2d ? i2d->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+        if (!i1m || !i2m || !g_dsi0.base || !g_dsi1.base) {
+            hw_ok = false;
+            return;
+        }
+        i1 = reinterpret_cast<volatile uint8_t *>(i1m->getVirtualAddress());
+        i2 = reinterpret_cast<volatile uint8_t *>(i2m->getVirtualAddress());
+        const uint32_t raw_p1 = rd(i1, kIntfVsyncPer);
+        const uint32_t raw_h1 = rd(i1, kIntfHsyncCtl);
+        const uint32_t raw_d1 = g_dsi0.rd(kDsiVidTotal);
+        const bool ok1 = enuma_dfps_compute_60hz(raw_p1, raw_h1, raw_d1, &t1);
+        const bool ok2 = enuma_dfps_compute_60hz(rd(i2, kIntfVsyncPer), rd(i2, kIntfHsyncCtl),
+                                                 g_dsi1.rd(kDsiVidTotal), &t2);
+        hw_ok = ok1 && ok2;
+        if (hw_ok) {
+            enuma_dfps_diag[4] = t1.vtotal_120;
+            enuma_dfps_diag[5] = t1.vtotal_60;
+        } else {
+            enuma_dfps_diag[4] = raw_p1;
+            enuma_dfps_diag[5] = raw_h1;
+            enuma_dfps_diag[6] = raw_d1;
+        }
+    }
+};
+
+DfpsHw g_dfps;
+} // namespace
+
+extern "C" int enuma_dfps_apply_hz(uint32_t target_hz) {
+    g_dfps.ensure_init();
+    if (!g_dfps.lock) return -12;
+    if (target_hz != ENUMA_DFPS_HZ_LOW && target_hz != ENUMA_DFPS_HZ_HIGH) return -22;
+    IOLockLock(g_dfps.lock);
+    if (!g_dfps.hw_ok) {
+        IOLockUnlock(g_dfps.lock);
+        return -19;
+    }
+    if (g_dfps.st.cur_hz == target_hz) {
+        IOLockUnlock(g_dfps.lock);
+        return 0;
+    }
+    const uint32_t p1 = (target_hz == ENUMA_DFPS_HZ_LOW) ? g_dfps.t1.intf_vsync_period_60 : g_dfps.t1.intf_vsync_period_120;
+    const uint32_t p2 = (target_hz == ENUMA_DFPS_HZ_LOW) ? g_dfps.t2.intf_vsync_period_60 : g_dfps.t2.intf_vsync_period_120;
+    const uint32_t d1 = (target_hz == ENUMA_DFPS_HZ_LOW) ? g_dfps.t1.dsi_vid_total_60 : g_dfps.t1.dsi_vid_total_120;
+    const uint32_t d2 = (target_hz == ENUMA_DFPS_HZ_LOW) ? g_dfps.t2.dsi_vid_total_60 : g_dfps.t2.dsi_vid_total_120;
+
+    /* Dual-DSI VFP porch update (no PLL reload): write INTF + DSI video total atomically. */
+    DfpsHw::wr(g_dfps.i1, kIntfVsyncPer, p1);
+    DfpsHw::wr(g_dfps.i2, kIntfVsyncPer, p2);
+    g_dsi0.wr(kDsiVidTotal, d1);
+    g_dsi1.wr(kDsiVidTotal, d2);
+
+    const bool ok = (DfpsHw::rd(g_dfps.i1, kIntfVsyncPer) == p1) &&
+                    (DfpsHw::rd(g_dfps.i2, kIntfVsyncPer) == p2) &&
+                    (g_dsi0.rd(kDsiVidTotal) == d1) &&
+                    (g_dsi1.rd(kDsiVidTotal) == d2);
+    if (!ok) {
+        /* Fail-closed rollback to 120 Hz. */
+        DfpsHw::wr(g_dfps.i1, kIntfVsyncPer, g_dfps.t1.intf_vsync_period_120);
+        DfpsHw::wr(g_dfps.i2, kIntfVsyncPer, g_dfps.t2.intf_vsync_period_120);
+        g_dsi0.wr(kDsiVidTotal, g_dfps.t1.dsi_vid_total_120);
+        g_dsi1.wr(kDsiVidTotal, g_dfps.t2.dsi_vid_total_120);
+    }
+    enuma_dfps_note_switch(&g_dfps.st, target_hz, ok);
+    enuma_dfps_diag[0] = g_dfps.st.cur_hz;
+    enuma_dfps_diag[2] = static_cast<uint32_t>(g_dfps.st.switches_to_60);
+    enuma_dfps_diag[3] = static_cast<uint32_t>(g_dfps.st.switches_to_120);
+    enuma_dfps_diag[6] = static_cast<uint32_t>(g_dfps.st.rollbacks);
+    IOLockUnlock(g_dfps.lock);
+    return ok ? 0 : -5;
+}
+
+extern "C" void enuma_dfps_get_diag(uint32_t out[8]) {
+    if (!out) return;
+    g_dfps.ensure_init();
+    for (int i = 0; i < 8; ++i) {
+        out[i] = __atomic_load_n(&enuma_dfps_diag[i], __ATOMIC_RELAXED);
+    }
 }

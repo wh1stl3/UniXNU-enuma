@@ -41,6 +41,7 @@ run_test test_gnss_loc package/baseband/test_gnss_loc.c package/baseband/Sdx55Qm
 run_test test_bt package/bluetooth/test_bt.c -Ipackage/bluetooth
 run_test test_camera package/camera/test_camera.c package/camera/EnumaCameraSensor.c package/camera/Pm8008Regulator.c package/camera/Sm8250Camss.c -Ipackage/camera
 run_test test_ubwc_slots package/display/test_ubwc_slots.c -Ipackage/display
+run_test test_dfps package/display/test_dfps.c -Ipackage/display
 run_test test_wechat_tramp4k package/compat/test_wechat_tramp4k.c -Ipackage/compat
 run_test test_cs4k_cache package/compat/test_cs4k_cache.c -Ipackage/compat
 run_test test_fairplay_aes package/fairplay/test_fairplay_aes.c -Ipackage/fairplay

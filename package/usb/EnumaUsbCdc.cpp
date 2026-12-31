@@ -152,6 +152,8 @@ extern "C" int enuma_baseband_get_data_line(char *out, size_t cap) __attribute__
 extern "C" int enuma_baseband_get_snap_lines(char *out, size_t cap) __attribute__((weak_import));
 #include "../video/EnumaVtDirectCore.h"
 extern "C" volatile uint64_t enuma_vt_direct_diag[ENUMA_VT_DIR_COUNT] __attribute__((weak_import));
+extern "C" int enuma_dfps_apply_hz(uint32_t target_hz) __attribute__((weak_import));
+extern "C" void enuma_dfps_get_diag(uint32_t out[8]) __attribute__((weak_import));
 extern "C" void enuma_gpu_get_purge_stats(uint64_t out[5]) __attribute__((weak_import));
 extern "C" void enuma_gpu_bo_reclaim_get_diag(uint64_t out[7]) __attribute__((weak_import));
 extern "C" int enuma_baseband_set_online(void) __attribute__((weak_import));
@@ -2800,6 +2802,27 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
         if (&enuma_frame_dt_idx) g_fps_reset_idx = __atomic_load_n(&enuma_frame_dt_idx, __ATOMIC_ACQUIRE);
         if (&enuma_frame_dt_idle_gaps) g_fps_reset_idle = __atomic_load_n(&enuma_frame_dt_idle_gaps, __ATOMIC_RELAXED);
         tx_enqueue_str(c, "OK fps-reset\r\n");
+    } else if (strncmp(cmd, "dfps", 4) == 0) {
+        char line[192];
+        int rc = 0;
+        if (strcmp(cmd, "dfps 60") == 0 && &enuma_dfps_apply_hz) {
+            rc = enuma_dfps_apply_hz(60u);
+        } else if (strcmp(cmd, "dfps 120") == 0 && &enuma_dfps_apply_hz) {
+            rc = enuma_dfps_apply_hz(120u);
+        } else if (strcmp(cmd, "dfps stress") == 0 && &enuma_dfps_apply_hz) {
+            for (unsigned i = 0u; i < 50u; ++i) {
+                rc = enuma_dfps_apply_hz((i & 1u) ? 120u : 60u);
+                if (rc != 0) break;
+                IOSleep(16u);
+            }
+            if (rc == 0) (void)enuma_dfps_apply_hz(120u);
+        }
+        uint32_t dd[8] = {};
+        if (&enuma_dfps_get_diag) enuma_dfps_get_diag(dd);
+        snprintf(line, sizeof(line),
+                 "DFPS rc=%d hz=%u vb_us=%u to60=%u to120=%u vt=%u/%u rb=%u en=%u\r\n",
+                 rc, dd[0], dd[1], dd[2], dd[3], dd[4], dd[5], dd[6], dd[7]);
+        tx_enqueue_str(c, line);
     } else if (strcmp(cmd, "audio") == 0) {
         char line[192];
         if (&enuma_audio_diag) {
