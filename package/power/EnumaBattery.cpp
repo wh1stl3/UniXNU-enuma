@@ -469,6 +469,7 @@ private:
     bool m_pumpMasterReady = false;
     bool m_pumpSlaveReady = false;
     bool m_ppsPmReady = false;
+    bool m_pdphyHwPowered = false;
     bool m_pdphyEnabled = false;
     bool m_ppsActive = false;
     int32_t m_pdLastDiscRc = 0;
@@ -716,23 +717,33 @@ bool AppleSmartBattery::enablePdphyHw()
     // 4) Clear latched interrupts, then EN_CONTROL (0x46) = 0x01
     // #20: Release any stale RX FIFO token BEFORE enabling EN_CONTROL, and write exact
     // SPEC_REV [1:0] without masking against 0x02 (which corrupted PD 2.0 to PD 1.0).
-    // #20: Soft-reset PDPHY (disable, clear filter/FIFO/IRQs) before re-enabling so 2nd+ plug
-    // starts from the exact same clean hardware state as cold boot 1st plug.
-    bool ok = spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_EN_CONTROL_REG, 0x00u);
-    ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_FRAME_FILTER_REG, 0x00u);
-    ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_RX_ACKNOWLEDGE_REG, 0x00u);
-    ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_INT_EN_CLR, 0xFFu);
-    ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_INT_LATCHED_CLR, 0xFFu);
-    ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_MSG_CONFIG_REG,
-                            pm8150b_pdphy_msg_config(m_pdTxSpecRev));
-    ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_FRAME_FILTER_REG, PMIC_PDPHY_FRAME_FILTER_SOP_HR);
-    ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_RX_ACKNOWLEDGE_REG, 0x00u);
-    ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_INT_SET_TYPE, PMIC_PDPHY_INT_MASK_ALL);
-    ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_INT_POLARITY_HIGH, PMIC_PDPHY_INT_MASK_ALL);
-    ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_INT_POLARITY_LOW, 0x00u);
-    ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_INT_LATCHED_CLR, 0xFFu);
-    ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_INT_EN_SET, PMIC_PDPHY_INT_MASK_ALL);
-    ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_EN_CONTROL_REG, 0x01u);
+    bool ok = true;
+    if (!m_pdphyHwPowered) {
+        // First cold-boot start (aligned to qcom_pmic_typec_pdphy.c start()):
+        // configure MSG_CONFIG, FRAME_FILTER, RX_ACK, IRQ mask, then power EN_CONTROL=0x01 once.
+        ok = spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_MSG_CONFIG_REG,
+                           pm8150b_pdphy_msg_config(m_pdTxSpecRev));
+        ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_FRAME_FILTER_REG, PMIC_PDPHY_FRAME_FILTER_SOP_HR);
+        ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_RX_ACKNOWLEDGE_REG, 0x00u);
+        ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_INT_SET_TYPE, PMIC_PDPHY_INT_MASK_ALL);
+        ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_INT_POLARITY_HIGH, PMIC_PDPHY_INT_MASK_ALL);
+        ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_INT_POLARITY_LOW, 0x00u);
+        ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_INT_LATCHED_CLR, 0xFFu);
+        ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_INT_EN_SET, PMIC_PDPHY_INT_MASK_ALL);
+        ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_EN_CONTROL_REG, 0x01u);
+        if (ok)
+            m_pdphyHwPowered = true;
+    } else {
+        // Subsequent replugs (aligned to qcom_pmic_typec_pdphy.c set_pd_rx(true)):
+        // NEVER toggle EN_CONTROL (0x46) 0->1 across replugs; gate RX & auto-GoodCRC via FRAME_FILTER (0x4C).
+        ok = spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_FRAME_FILTER_REG, 0x00u);
+        ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_RX_ACKNOWLEDGE_REG, 0x00u);
+        ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_INT_LATCHED_CLR, 0xFFu);
+        ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_MSG_CONFIG_REG,
+                                pm8150b_pdphy_msg_config(m_pdTxSpecRev));
+        ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_INT_EN_SET, PMIC_PDPHY_INT_MASK_ALL);
+        ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_FRAME_FILTER_REG, PMIC_PDPHY_FRAME_FILTER_SOP_HR);
+    }
     if (ok) {
         m_pdPe.tx_msg_id = 0u;
         m_pdphyEnabled = true;
@@ -763,8 +774,9 @@ void AppleSmartBattery::syncPdDiag()
 void AppleSmartBattery::disablePdphyHw()
 {
     if (m_pdphyChnl.va) {
+        // #20: Aligned to qcom_pmic_typec_pdphy.c set_pd_rx(false): clear FRAME_FILTER (0x4C)
+        // to stop RX/auto-GoodCRC without toggling EN_CONTROL (0x46) off (which broke 2nd+ TX).
         (void)spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_FRAME_FILTER_REG, 0x00u);
-        (void)spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_EN_CONTROL_REG, 0x00u);
         (void)spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_RX_ACKNOWLEDGE_REG, 0x00u);
         (void)spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_INT_EN_CLR, 0xFFu);
         (void)spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_INT_LATCHED_CLR, 0xFFu);
