@@ -88,10 +88,12 @@ static struct sdx55_probe_summary g_probe_sum = {};
 static struct sdx55_qrtr_server g_loc_srv = {};
 static struct sdx55_qrtr_server g_dms_srv = {};
 static struct sdx55_qrtr_server g_nas_srv = {};
+static struct sdx55_qrtr_server g_pdc_srv = {};
 static uint16_t g_loc_txn = 1u;
 static uint16_t g_probe_txn = 10u;
 static volatile uint32_t g_bb_qrtr_active = 0u;
 static volatile uint32_t g_bb_online_req = 0u;
+static volatile uint32_t g_bb_pdc_act_req = 0u; /* 1=HW, 2=SW, 3=HW+SW */
 static volatile uint32_t g_bb_auto_online_done = 0u;
 static volatile uint32_t g_loc_pending_req_mask = 0u; /* bit0=acquire, bit1=release */
 static volatile int g_loc_pending_disp = -1; /* 0=off, 1=on, -1=none */
@@ -1615,6 +1617,30 @@ static void bb_send_dms_set_online(void)
     bb_send_dms_set_op_mode(SDX55_DMS_OP_MODE_ONLINE);
 }
 
+static void bb_send_pdc_activate(uint32_t config_type)
+{
+    if (!g_pdc_srv.active || config_type > 1u) return;
+    uint8_t sdu[16];
+    size_t slen = 0u;
+    uint16_t txn = g_probe_txn++;
+    if (g_probe_txn == 0u) g_probe_txn = 10u;
+    if (sdx55_probe_encode_pdc_activate(sdu, sizeof(sdu), &slen, txn, config_type) == SDX55_LOC_OK) {
+        bb_qrtr_send(SDX55_PROBE_PORT_PDC, g_pdc_srv.node, g_pdc_srv.port,
+                     sdu, static_cast<uint32_t>(slen));
+    }
+}
+
+static void bb_refresh_pdc_selected(void)
+{
+    if (!g_pdc_srv.active) return;
+    uint8_t sdu[16];
+    size_t slen = 0u;
+    if (sdx55_probe_encode_pdc_get_selected(sdu, sizeof(sdu), &slen, g_probe_txn++, 0u) == SDX55_LOC_OK)
+        bb_qrtr_send(SDX55_PROBE_PORT_PDC, g_pdc_srv.node, g_pdc_srv.port, sdu, static_cast<uint32_t>(slen));
+    if (sdx55_probe_encode_pdc_get_selected(sdu, sizeof(sdu), &slen, g_probe_txn++, 1u) == SDX55_LOC_OK)
+        bb_qrtr_send(SDX55_PROBE_PORT_PDC, g_pdc_srv.node, g_pdc_srv.port, sdu, static_cast<uint32_t>(slen));
+}
+
 static void bb_refresh_dms_nas_probe(void)
 {
     uint8_t sdu[16];
@@ -2142,6 +2168,12 @@ static void baseband_worker(void *, wait_result_t)
             bb_send_dms_set_op_mode(target_mode);
             did_work = true;
         }
+        uint32_t pdc_req = __atomic_exchange_n(&g_bb_pdc_act_req, 0u, __ATOMIC_ACQ_REL);
+        if (pdc_req != 0u) {
+            if (pdc_req & 1u) bb_send_pdc_activate(0u /* HW */);
+            if (pdc_req & 2u) bb_send_pdc_activate(1u /* SW */);
+            did_work = true;
+        }
         // Re-announce QRTR HELLO + RMTFS + lookups every 5s (up to 6x) until services appear.
         if (g_mhi.discovered_svc_mask == 0u && rehello_cnt < 6u && (now_ms - last_rehello_ms) >= 5000u) {
             last_rehello_ms = now_ms;
@@ -2229,6 +2261,13 @@ static void baseband_worker(void *, wait_result_t)
                                 g_nas_srv = srv;
                                 g_nas_srv.active = 1u;
                             }
+                        } else if (srv.service == SDX55_QMI_SVC_PDC_ID) {
+                            if (!g_pdc_srv.active) {
+                                g_pdc_srv = srv;
+                                g_pdc_srv.active = 1u;
+                            }
+                        } else if (srv.service == 0x42u) {
+                            g_probe_sum.servreg_seen = 1u;
                         }
                         bb_send_service_qmi_probe(&srv);
                         coachz_baseband_new_server(srv.service, srv.version_instance, srv.node, srv.port);
@@ -2240,6 +2279,8 @@ static void baseband_worker(void *, wait_result_t)
                             g_dms_srv.active = 0u;
                         } else if (srv.service == SDX55_QMI_SVC_NAS) {
                             g_nas_srv.active = 0u;
+                        } else if (srv.service == SDX55_QMI_SVC_PDC_ID) {
+                            g_pdc_srv.active = 0u;
                         }
                         coachz_baseband_del_server(srv.service, srv.node, srv.port);
                     }
@@ -2313,6 +2354,15 @@ static void baseband_worker(void *, wait_result_t)
                               g_probe_sum.pdc_list_valid, (unsigned)g_probe_sum.pdc_list_err,
                               g_probe_sum.pdc_list_ind_valid, (unsigned)g_probe_sum.pdc_list_ind_err,
                               g_probe_sum.pdc_config_count);
+                    } else if (sdx55_probe_decode_pdc_activate_resp(pkt.payload, pkt.payload_len, &g_probe_sum) == SDX55_LOC_OK ||
+                               sdx55_probe_decode_pdc_activate_ind(pkt.payload, pkt.payload_len, &g_probe_sum) == SDX55_LOC_OK) {
+                        IOLog("enuma bb: PDC act valid=%u err=%u ind=%u/%u\n",
+                              g_probe_sum.pdc_act_valid, (unsigned)g_probe_sum.pdc_act_err,
+                              g_probe_sum.pdc_act_ind_valid, (unsigned)g_probe_sum.pdc_act_ind_err);
+                        if (g_probe_sum.pdc_act_ind_valid && g_probe_sum.pdc_act_ind_err == 0u) {
+                            bb_refresh_pdc_selected();
+                            bb_refresh_dms_nas_probe();
+                        }
                     }
                 } else if (pkt.dst_port == SDX55_PROBE_PORT_UIM) {
                     (void)sdx55_probe_decode_uim_card_status(pkt.payload, pkt.payload_len, &g_probe_sum);
@@ -2452,6 +2502,26 @@ extern "C" int enuma_baseband_request_op_mode(uint8_t mode)
 extern "C" int enuma_baseband_set_online(void)
 {
     return enuma_baseband_request_op_mode(SDX55_DMS_OP_MODE_ONLINE);
+}
+
+extern "C" int enuma_baseband_pdc_activate(uint8_t which)
+{
+    if (__atomic_load_n(&g_bb_qrtr_active, __ATOMIC_ACQUIRE) == 0u || !g_pdc_srv.active) {
+        return -1;
+    }
+    if (which == 0u) {
+        __atomic_store_n(&g_bb_pdc_act_req, 1u, __ATOMIC_RELEASE);
+        return 0;
+    }
+    if (which == 1u) {
+        __atomic_store_n(&g_bb_pdc_act_req, 2u, __ATOMIC_RELEASE);
+        return 0;
+    }
+    if (which == 2u) {
+        __atomic_store_n(&g_bb_pdc_act_req, 3u, __ATOMIC_RELEASE);
+        return 0;
+    }
+    return -1;
 }
 
 extern "C" int enuma_baseband_get_data_line(char *out, size_t cap)

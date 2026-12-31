@@ -159,6 +159,11 @@ struct sdx55_probe_summary {
     uint16_t pdc_sel_ind_err;
     uint32_t pdc_sel_has_active;
     uint32_t pdc_sel_has_pending;
+    uint32_t pdc_act_valid;
+    uint16_t pdc_act_err;
+    uint32_t pdc_act_ind_valid;
+    uint16_t pdc_act_ind_err;
+    uint32_t servreg_seen;      // 1 if QRTR service 0x42 (SERVREG_NOTIF) observed
     uint32_t dms_op_mode_valid;
     uint8_t  dms_op_mode;       // 0=online, 1=LPM, 3=offline, 5=shutting_down, etc.
     uint16_t dms_offline_reason;
@@ -224,12 +229,16 @@ int sdx55_probe_encode_pdc_get_selected(uint8_t *out, size_t cap, size_t *out_le
                                         uint16_t txn, uint32_t config_type);
 int sdx55_probe_encode_pdc_list(uint8_t *out, size_t cap, size_t *out_len,
                                 uint16_t txn, uint32_t config_type);
+int sdx55_probe_encode_pdc_activate(uint8_t *out, size_t cap, size_t *out_len,
+                                    uint16_t txn, uint32_t config_type);
 int sdx55_probe_decode_dms_rev(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum);
 int sdx55_probe_decode_dms_cap(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum);
 int sdx55_probe_decode_pdc_get_selected_resp(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum);
 int sdx55_probe_decode_pdc_get_selected_ind(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum);
 int sdx55_probe_decode_pdc_list(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum);
 int sdx55_probe_decode_pdc_list_ind(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum);
+int sdx55_probe_decode_pdc_activate_resp(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum);
+int sdx55_probe_decode_pdc_activate_ind(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum);
 int sdx55_probe_decode_dms_op_mode(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum);
 int sdx55_probe_decode_dms_set_op_mode(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum);
 int sdx55_probe_decode_uim_card_status(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum);

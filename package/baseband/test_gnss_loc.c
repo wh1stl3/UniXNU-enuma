@@ -255,7 +255,7 @@ static void test_probe_redaction(void) {
     assert(sdx55_probe_decode_nas_signal(sdu, total, &sum) == SDX55_LOC_OK);
     assert(sum.nas_rssi_valid == 1u && sum.nas_rssi_dbm == -85);
 
-    char diag[160];
+    char diag[256];
     assert(sdx55_probe_format_diag(&sum, diag, sizeof(diag)) > 0);
     assert(strstr(diag, "off=0x0002/1") != NULL);
     assert(strstr(diag, "SECRET") == NULL);
@@ -353,6 +353,31 @@ static void test_loc_wait_reg_timeout_and_dms_set_op(void) {
     assert(sum.pdc_list_ind_valid == 1u && sum.pdc_list_ind_err == 0u && sum.pdc_config_count == 4u);
     assert(sdx55_probe_format_diag(&sum, diag, sizeof(diag)) > 0);
     assert(strstr(diag, "pdc=1/0/4 pdc_ind=1/0 pdc_sel=1/0/1/1/0") != NULL);
+    assert(strstr(diag, "DEADBEEF") == NULL);
+
+    /* PDC_ACTIVATE_CONFIG (0x0027): encode HW=0/SW=1, reject invalid/short, decode RESP+IND without leaking token. */
+    assert(sdx55_probe_encode_pdc_activate(req, sizeof(req), &rlen, 15u, 0u) == SDX55_LOC_OK);
+    assert(rlen == 14u && req[3] == 0x27u && req[4] == 0x00u && req[7] == 0x01u && req[8] == 4u && req[10] == 0u);
+    assert(sdx55_probe_encode_pdc_activate(req, sizeof(req), &rlen, 16u, 1u) == SDX55_LOC_OK);
+    assert(rlen == 14u && req[3] == 0x27u && req[4] == 0x00u && req[7] == 0x01u && req[8] == 4u && req[10] == 1u);
+    assert(sdx55_probe_encode_pdc_activate(req, sizeof(req), &rlen, 17u, 2u) == SDX55_LOC_ERR_PARAM);
+    assert(sdx55_probe_encode_pdc_activate(req, 10u, &rlen, 17u, 1u) == SDX55_LOC_ERR_PARAM);
+
+    off = put_tlv(resp, 7u, 0x02u, res, 4u);
+    total = finish_sdu(resp, SDX55_QMI_TYPE_RESP, 16u, SDX55_PDC_MSG_ACTIVATE_CONFIG, off);
+    assert(sdx55_probe_decode_pdc_activate_resp(resp, total, &sum) == SDX55_LOC_OK);
+    assert(sum.pdc_act_valid == 1u && sum.pdc_act_err == 0u);
+    assert(sdx55_probe_decode_pdc_activate_ind(resp, total, &sum) == SDX55_LOC_ERR_PARAM);
+
+    off = put_tlv(resp, 7u, 0x01u, ind_err, 2u);
+    off = put_tlv(resp, off, 0x10u, fake_cfg_id, 4u);
+    total = finish_sdu(resp, SDX55_QMI_TYPE_IND, 16u, SDX55_PDC_MSG_ACTIVATE_CONFIG, off);
+    assert(sdx55_probe_decode_pdc_activate_ind(resp, total, &sum) == SDX55_LOC_OK);
+    assert(sum.pdc_act_ind_valid == 1u && sum.pdc_act_ind_err == 0u);
+    assert(sdx55_probe_decode_pdc_activate_resp(resp, total, &sum) == SDX55_LOC_ERR_PARAM);
+    sum.servreg_seen = 1u;
+    assert(sdx55_probe_format_diag(&sum, diag, sizeof(diag)) > 0);
+    assert(strstr(diag, "pdc_act=1/0/1/0 sr42=1") != NULL);
     assert(strstr(diag, "DEADBEEF") == NULL);
     printf("PASS: test_loc_wait_reg_timeout_and_dms_set_op\n");
 }

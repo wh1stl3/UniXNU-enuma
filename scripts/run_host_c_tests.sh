@@ -53,6 +53,7 @@ run_test test_gpu_hurry package/gpu/test_gpu_hurry.c -Ipackage/gpu
 run_test test_fastchg package/power/test_fastchg.c package/power/Bq25970Pump.c package/power/Pm8150bPdPhy.c -Ipackage/power
 run_test test_geni_i2c package/power/test_geni_i2c.c package/power/EnumaGeniI2c.c -Ipackage/power
 run_test test_passcode_aks package/keystore/test_passcode_aks.c package/keystore/EnumaPasscodeCore.c -Ipackage/keystore
+run_test test_faceid_core package/keystore/test_faceid_core.c -Ipackage/keystore
 run_test test_rtc package/power/test_rtc.c package/power/EnumaRtcCore.c -Ipackage/power
 run_test test_thermal package/power/test_thermal.c package/power/EnumaThermalCore.c -Ipackage/power
 run_test test_sched_policy package/power/test_sched_policy.c -Ipackage/power

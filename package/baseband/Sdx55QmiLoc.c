@@ -678,6 +678,62 @@ int sdx55_probe_encode_pdc_list(uint8_t *out, size_t cap, size_t *out_len,
     return finalize_qmi(out, off, SDX55_QMI_TYPE_REQ, txn, SDX55_PDC_MSG_LIST_CONFIGS, out_len);
 }
 
+int sdx55_probe_encode_pdc_activate(uint8_t *out, size_t cap, size_t *out_len,
+                                    uint16_t txn, uint32_t config_type)
+{
+    if (!out || cap < 14u || config_type > 1u) return SDX55_LOC_ERR_PARAM;
+    uint8_t val[4];
+    val[0] = (uint8_t)(config_type & 0xFFu);
+    val[1] = (uint8_t)((config_type >> 8) & 0xFFu);
+    val[2] = (uint8_t)((config_type >> 16) & 0xFFu);
+    val[3] = (uint8_t)((config_type >> 24) & 0xFFu);
+    /* QMI_PDC_ACTIVATE_CONFIG (0x0027): mandatory TLV 0x01 uint32 config_type (0=HW, 1=SW). */
+    size_t off = append_tlv(out, 7u, cap, 0x01u, val, 4u);
+    if (off == 0u) return SDX55_LOC_ERR_TRUNC;
+    return finalize_qmi(out, off, SDX55_QMI_TYPE_REQ, txn, SDX55_PDC_MSG_ACTIVATE_CONFIG, out_len);
+}
+
+int sdx55_probe_decode_pdc_activate_resp(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum)
+{
+    if (!sum) return SDX55_LOC_ERR_PARAM;
+    uint16_t msg_id = 0u;
+    size_t end = 0u;
+    int rc = parse_qmi_sdu_bounds(sdu, len, &msg_id, &end);
+    if (rc != SDX55_LOC_OK || sdu[0] != SDX55_QMI_TYPE_RESP || msg_id != SDX55_PDC_MSG_ACTIVATE_CONFIG) {
+        return SDX55_LOC_ERR_PARAM;
+    }
+    uint16_t err = 0u;
+    if (sdx55_loc_parse_result_tlv(sdu, len, &err) != SDX55_LOC_OK) return SDX55_LOC_ERR_TRUNC;
+    sum->pdc_act_valid = 1u;
+    sum->pdc_act_err = err;
+    return SDX55_LOC_OK;
+}
+
+int sdx55_probe_decode_pdc_activate_ind(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum)
+{
+    if (!sum) return SDX55_LOC_ERR_PARAM;
+    uint16_t msg_id = 0u;
+    size_t end = 0u;
+    int rc = parse_qmi_sdu_bounds(sdu, len, &msg_id, &end);
+    if (rc != SDX55_LOC_OK || sdu[0] != SDX55_QMI_TYPE_IND || msg_id != SDX55_PDC_MSG_ACTIVATE_CONFIG) {
+        return SDX55_LOC_ERR_PARAM;
+    }
+    sum->pdc_act_ind_valid = 1u;
+    size_t off = 7u;
+    while (off + 3u <= end) {
+        uint8_t t = sdu[off];
+        uint16_t l = rd_le16(sdu + off + 1u);
+        off += 3u;
+        if (off + l > end) return SDX55_LOC_ERR_TRUNC;
+        if (t == 0x01u && l >= 2u) {
+            sum->pdc_act_ind_err = rd_le16(sdu + off);
+        }
+        /* Optional TLV 0x10 (ind_token) intentionally ignored and never logged. */
+        off += l;
+    }
+    return SDX55_LOC_OK;
+}
+
 int sdx55_probe_decode_dms_set_op_mode(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum)
 {
     if (!sum) return SDX55_LOC_ERR_PARAM;
@@ -1000,6 +1056,11 @@ int sdx55_probe_format_diag(const struct sdx55_probe_summary *sum, char *out, si
     off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, sum->pdc_sel_ind_valid);
     off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, sum->pdc_sel_has_active);
     off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, sum->pdc_sel_has_pending);
+    off = append_cstr(out, off, cap, " pdc_act="); off = append_u32(out, off, cap, sum->pdc_act_valid);
+    off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, (uint32_t)sum->pdc_act_err);
+    off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, sum->pdc_act_ind_valid);
+    off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, (uint32_t)sum->pdc_act_ind_err);
+    off = append_cstr(out, off, cap, " sr42="); off = append_u32(out, off, cap, sum->servreg_seen);
     off = append_cstr(out, off, cap, " sim="); off = append_u32(out, off, cap, sum->uim_status_valid);
     off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, (uint32_t)sum->uim_card_present);
     off = append_cstr(out, off, cap, "/"); off = append_u32(out, off, cap, (uint32_t)sum->uim_num_cards);

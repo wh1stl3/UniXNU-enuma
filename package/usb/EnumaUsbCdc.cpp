@@ -159,6 +159,8 @@ extern "C" void enuma_gpu_get_purge_stats(uint64_t out[5]) __attribute__((weak_i
 extern "C" void enuma_gpu_bo_reclaim_get_diag(uint64_t out[7]) __attribute__((weak_import));
 extern "C" int enuma_baseband_set_online(void) __attribute__((weak_import));
 extern "C" int enuma_baseband_request_op_mode(uint8_t mode) __attribute__((weak_import));
+extern "C" int enuma_baseband_pdc_activate(uint8_t which) __attribute__((weak_import));
+extern "C" void enuma_faceid_get_diag(uint32_t out[4]) __attribute__((weak_import));
 extern "C" int enuma_gnss_get_diag_line(char *out, size_t cap) __attribute__((weak_import));
 extern "C" int enuma_gnss_self_test(int acquire) __attribute__((weak_import));
 extern "C" void enuma_aks_get_diag(uint32_t out[6]) __attribute__((weak_import));
@@ -3167,11 +3169,32 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
         } else {
             tx_enqueue_str(c, "AKS unavail\r\n");
         }
+        if (&enuma_faceid_get_diag) {
+            uint32_t fd[4] = {};
+            enuma_faceid_get_diag(fd);
+            char fline[96];
+            snprintf(fline, sizeof(fline), "FACEID en=%u state=%u tpl=%u fail=%u\r\n",
+                     fd[0], fd[1], fd[2], fd[3]);
+            tx_enqueue_str(c, fline);
+        }
         tx_enqueue_str(c, "=== END AKS ===\r\n");
     } else if (strcmp(cmd, "bb") == 0 || strcmp(cmd, "bb online") == 0 ||
-               strcmp(cmd, "bb lpm") == 0 || strncmp(cmd, "bb op ", 6) == 0) {
+               strcmp(cmd, "bb lpm") == 0 || strncmp(cmd, "bb op ", 6) == 0 ||
+               strcmp(cmd, "bb pdc-act") == 0 || strcmp(cmd, "bb pdc-act hw") == 0 ||
+               strcmp(cmd, "bb pdc-act sw") == 0) {
         char line[256];
-        if (strcmp(cmd, "bb online") == 0) {
+        if (strcmp(cmd, "bb pdc-act") == 0 || strcmp(cmd, "bb pdc-act hw") == 0 ||
+            strcmp(cmd, "bb pdc-act sw") == 0) {
+            uint8_t which = (strcmp(cmd, "bb pdc-act hw") == 0) ? 0u :
+                            ((strcmp(cmd, "bb pdc-act sw") == 0) ? 1u : 2u);
+            if (&enuma_baseband_pdc_activate) {
+                int rc = enuma_baseband_pdc_activate(which);
+                snprintf(line, sizeof(line), "BB_CMD pdc-act which=%u rc=%d\r\n", (unsigned)which, rc);
+                tx_enqueue_str(c, line);
+            } else {
+                tx_enqueue_str(c, "BB_CMD pdc-act unavail\r\n");
+            }
+        } else if (strcmp(cmd, "bb online") == 0) {
             if (&enuma_baseband_set_online) {
                 int rc = enuma_baseband_set_online();
                 snprintf(line, sizeof(line), "BB_CMD online rc=%d\r\n", rc);

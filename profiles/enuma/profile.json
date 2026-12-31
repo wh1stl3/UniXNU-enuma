@@ -89,7 +89,7 @@
     },
     {
       "path": "package/usb/EnumaUsbCdc.cpp",
-      "sha256": "676cfc1b747c5a6fdea6efd96884811134d9ddbb29ef106e37943b2c3fa3f33d",
+      "sha256": "cf8bb7e70bd75b0b8d3264356c015c3969192799e1a848f91f0aa59d017473ef",
       "bytes": 215095
     },
     {
@@ -989,12 +989,16 @@
         },
         {
           "path": "package/keystore/NativeKeyStoreEvents.cpp",
-          "sha256": "e8b2691d98f66c2e97c1800009420e088d08427d37055d5e30542e3da346d8cb",
+          "sha256": "da4051c8c395df48dc946370a849f24f564e654fb865ea8dbfcb85430659736a",
           "kind": "source"
         },
         {
           "path": "package/keystore/EnumaPasscodeCore.h",
           "sha256": "97fc276bfdd34092e62dc4308d2ecb83a836a431f4827b44a15fa45454357472",
+          "kind": "source"
+        },
+        {
+          "path": "package/keystore/EnumaFaceIdCore.h",
           "kind": "source"
         },
         {
@@ -5669,12 +5673,12 @@
         {
           "path": "package/baseband/Sdx55QmiLoc.h",
           "kind": "source",
-          "sha256": "32b1fee1ed826c60909c2c57b82229aca3320af8e9a6fdc1072d25af935b9f53"
+          "sha256": "a038b03e38cfa54e6b1437619cb67ff9d5eb8fbf342ac3dc055fd01f883cb3dc"
         },
         {
           "path": "package/baseband/Sdx55QmiLoc.c",
           "kind": "source",
-          "sha256": "5da61ab9280fccd8ed624f23a100b5d2fe7f2fb89df32bcd101c500e03ec4196"
+          "sha256": "85a23ff64a2a213b2bf9a526fcbf50666d1a33481d8aefa00be1d6f264b2fd05"
         },
         {
           "path": "package/baseband/Sdx55Tftp.h",

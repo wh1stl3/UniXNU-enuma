@@ -15,6 +15,7 @@
 #include <sys/systm.h>
 #include "EnumaPasscodeCore.h"
 #include "EnumaMiniAcmCore.h"
+#include "EnumaFaceIdCore.h"
 
 extern "C" void native_keyevents_open_refused(void);
 extern "C" bool native_aks_state_enabled(void);
@@ -1231,4 +1232,14 @@ public:
     }
 };
 OSDefineMetaClassAndStructors(AppleKeyStore, IOService)
+static struct enuma_faceid_state g_faceid_core = {};
+
+extern "C" void enuma_faceid_get_diag(uint32_t out[4]) {
+    if (!out) return;
+    out[0] = g_faceid_core.enabled;
+    out[1] = enuma_faceid_lockout_state(&g_faceid_core);
+    out[2] = g_faceid_core.has_template;
+    out[3] = g_faceid_core.fail_count;
+}
+
 extern "C" IOService *native_keyevents_allocate(void) { return new AppleKeyStore; }
