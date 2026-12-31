@@ -227,6 +227,10 @@ int usbpd_pe_discover_caps(struct usbpd_pe *pe)
     memset(&msg, 0, sizeof(msg));
     int passive_rc = usbpd_pe_wait_rx(pe, 250u, &msg, match_src_caps);
     if (passive_rc == USBPD_OK) {
+        uint8_t src_rev = (uint8_t)((msg.header >> 6) & 0x03u);
+        if (src_rev == 1u || src_rev == 2u) {
+            pe->spec_rev = src_rev;
+        }
         pe->has_src_caps = 1u;
         int parse_rc = usbpd_parse_source_caps(msg.objs, msg.num_objs, &pe->pps_cap);
         pe->state = (parse_rc == USBPD_OK || parse_rc == USBPD_ERR_NO_PPS) ? PD_PE_READY : PD_PE_DISABLED;
@@ -255,6 +259,10 @@ int usbpd_pe_discover_caps(struct usbpd_pe *pe)
             memset(&msg, 0, sizeof(msg));
             int rx_rc = pe->ops.rx_poll(pe->ops.ctx, &msg);
             if (rx_rc > 0 && !msg.hard_reset && match_src_caps(&msg)) {
+                uint8_t src_rev = (uint8_t)((msg.header >> 6) & 0x03u);
+                if (src_rev == 1u || src_rev == 2u) {
+                    pe->spec_rev = src_rev;
+                }
                 pe->rx_count++;
                 pe->has_src_caps = 1u;
                 int parse_rc = usbpd_parse_source_caps(msg.objs, msg.num_objs, &pe->pps_cap);
@@ -268,6 +276,10 @@ int usbpd_pe_discover_caps(struct usbpd_pe *pe)
         memset(&msg, 0, sizeof(msg));
         int rx_rc = usbpd_pe_wait_rx(pe, USBPD_T_SENDER_RESPONSE_MS, &msg, match_src_caps);
         if (rx_rc == USBPD_OK) {
+            uint8_t src_rev = (uint8_t)((msg.header >> 6) & 0x03u);
+            if (src_rev == 1u || src_rev == 2u) {
+                pe->spec_rev = src_rev;
+            }
             pe->has_src_caps = 1u;
             int parse_rc = usbpd_parse_source_caps(msg.objs, msg.num_objs, &pe->pps_cap);
             pe->state = (parse_rc == USBPD_OK || parse_rc == USBPD_ERR_NO_PPS) ? PD_PE_READY : PD_PE_DISABLED;

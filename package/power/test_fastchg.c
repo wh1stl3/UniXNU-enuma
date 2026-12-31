@@ -1565,6 +1565,7 @@ static void test_pm8150b_irq_bits_and_passive_discovery(void)
     assert(s_pd20_tx_calls == 0);
     assert(pe.has_src_caps == 1u);
     assert(pe.state == PD_PE_READY);
+    assert(pe.spec_rev == 1u); /* Synced from PD 2.0 Source_Capabilities header */
 
     /* TX-discarded (collision) recovers by polling incoming Source_Capabilities in RX FIFO. */
     s_pd20_now_ms = 0u;
