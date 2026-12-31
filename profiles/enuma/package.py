@@ -90,6 +90,8 @@ FIG_FLASHLIGHT_TEXT_FIXUPS = (
     "dyld_shared_cache_arm64.13,21ce54,e8d920b000cd46f9a1561594821a40f9,200080521f2003d51f2003d51f2003d5",
     "dyld_shared_cache_arm64.13,21ce64,af941494,1f2003d5",
 )
+# CommCenter (21H461) postponement-ticket bypass: b 0x100fa5aa0 when Apple ticket is absent.
+COMMCENTER_POSTPONEMENT_TEXT_FIXUP = "CommCenter,fa5a78,a0000036,0a000014"
 # AVFCapture _AVGestaltGetDeviceFeatures (dyld_shared_cache_arm64.11, VA 0x1a3383524, off 0x369f524):
 # hw.model="xiaomi,enuma" misses the 43-entry table and bails out leaving AVGQ empty
 # (isBackCameraSupported=NO -> Camera.app asks for Front -> nil). Patch b 0x1a338464c ->
@@ -149,7 +151,40 @@ def context(out, step, source):
     if (ctx.profile_roots["os"] != BASE / "profiles/os/ipados-17.7.11-21H461"
             or ctx.profile_roots["arch"] != BASE / "profiles/arch/arm64"):
         raise ValueError("packaging requires iPadOS 17.7.11 on arm64")
+    if step == "payload" and "enuma-bb-cc=1" in KERNEL_ARGS:
+        adt_cfg = ctx.board.setdefault("adt", {})
+        root_str = adt_cfg.setdefault("root", {}).setdefault("string", {})
+        root_str["target-type"] = "J121"
+        root_str["target-sub-type"] = "J121AP"
+        root_str["model"] = "iPad7,2"
+        prod_cfg = adt_cfg.setdefault("product", {})
+        prod_cfg.setdefault("string", {})["baseband-chipset"] = "mav16"
+        prod_cfg["string"]["compatible-device-fallback"] = "iPad6,8"
+        prod_cfg.setdefault("u32", {})["personal-hotspot"] = 1
+        prod_cfg["u32"]["gps-capable"] = 1
+        prod_cfg.setdefault("bytes", {})["product-id"] = "61792bce3a5be8617c44a83566e6f637ab611a67"
+        adt_cfg.setdefault("chosen", {}).setdefault("u32", {})["coachz-baseband"] = 1
     return ctx
+
+
+def _inject_baseband_adt_node(adt_bytes: bytes) -> bytes:
+    import struct as _st
+    n_props, n_children = _st.unpack_from("<II", adt_bytes, 0)
+    props = [
+        ("name", b"baseband\0"),
+        ("device_type", b"baseband\0"),
+        ("compatible", b"baseband,n41\0"),
+        ("class", _st.pack("<I", 3)),
+        ("euicc-chip-id", _st.pack("<I", 2)),
+        ("imeisv", b"<\0"),
+    ]
+    def _enc(k: str, v: bytes) -> bytes:
+        return _st.pack("<32sI", k.encode("ascii"), len(v)) + v + (b"\0" * (-len(v) % 4))
+    bb_node = _st.pack("<II", len(props), 0) + b"".join(_enc(k, v) for k, v in props)
+    out = bytearray(adt_bytes)
+    _st.pack_into("<II", out, 0, n_props, n_children + 1)
+    out.extend(bb_node)
+    return bytes(out)
 
 
 def build_seeded_payload(ctx, kernel, seed):
@@ -282,6 +317,8 @@ def _write_dynamic_payload_files(ctx, kernel, seed, stage, line):
                 dtb, ctx.board, unique_chip_id=chip_seed,
                 data=data_present, trust=trust_present, addon=addon_present, root_policies=False,
             )
+            if "enuma-bb-cc=1" in KERNEL_ARGS:
+                adt_bytes = _inject_baseband_adt_node(adt_bytes)
             adt_out.write_bytes(adt_bytes)
         else:
             command = [
@@ -430,6 +467,7 @@ def payload_step(out, kernel, audit, random_file, random_sha256, diag_level=2, b
                   PUI_LOCATION_AVAIL_TEXT_FIXUP,
                   SB_BYPASS_CLASSIC_MODE_TEXT_FIXUP,
                   AVGQ_J120_FALLBACK_TEXT_FIXUP,
+                  COMMCENTER_POSTPONEMENT_TEXT_FIXUP,
                   *FIG_FLASHLIGHT_TEXT_FIXUPS):
         if fixup not in text_fixups:
             text_fixups.append(fixup)

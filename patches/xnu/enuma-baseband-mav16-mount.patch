@@ -1,0 +1,63 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -7667,5 +7667,59 @@
+ 	    "7570.iPadOS_17_Flat_Background-1024w-1366h@2x~ipad.ca/J120.png", &native_gpu_addon3_stage, &native_gpu_addon3_status);
+ 	native_cryptex_os_view(p, scratch);
+ 	native_gestalt_cache_drop(p, scratch);
+ 	native_ls_store_drop(p, scratch);
++	{
++		uint32_t bb_cc_on = 0;
++		if (PE_parse_boot_argn("enuma-bb-cc", &bb_cc_on, sizeof(bb_cc_on)) && bb_cc_on != 0) {
++			static volatile int bb_preboot_stage, bb_preboot_status = -1;
++			static volatile int bb_preboot_folder_stage, bb_preboot_folder_status = -1;
++			static volatile int bb_standalone_stage, bb_standalone_status = -1;
++			static volatile int bb_standalone_folder_stage, bb_standalone_folder_status = -1;
++			static const char bb_folder[] = "/private/var/ngpu/baseband/Mav16";
++			static const char bb_preboot_src[] = "/private/var/ngpu/baseband/preboot";
++			static const char bb_preboot_pt[] = "/private/preboot";
++			static const char bb_standalone_src[] = "/private/var/ngpu/baseband/standalone";
++			static const char bb_standalone_pt[] = "/usr/standalone/firmware";
++			static const char bb_standalone_folder[] = "/usr/standalone/firmware/Baseband/Mav16";
++			char bb_hash[97] = "", bb_entry[192], bb_pt[192], bb_own[224];
++			DTEntry bb_chosen = NULL;
++			const void *bb_val = NULL;
++			unsigned int bb_vsz = 0;
++			if (SecureDTLookupEntry(NULL, "/chosen", &bb_chosen) == kSuccess &&
++			    SecureDTGetProperty(bb_chosen, "boot-manifest-hash", &bb_val, &bb_vsz) == kSuccess &&
++			    bb_vsz > 0 && bb_vsz <= 48) {
++				for (unsigned int bi = 0; bi < bb_vsz; bi++) {
++					snprintf(bb_hash + 2 * bi, 3, "%02X", ((const uint8_t *)bb_val)[bi]);
++				}
++			}
++			if (bb_hash[0] != '\0') {
++				snprintf(bb_entry, sizeof(bb_entry), "%s/%s/usr/local/standalone/firmware/Baseband/Mav16/",
++				    bb_preboot_src, bb_hash);
++				if (native_gpu_addon_parents(p, scratch, bb_entry) == 0) {
++					snprintf(bb_pt, sizeof(bb_pt), "%s/%s/usr/local/standalone/firmware/Baseband/Mav16",
++					    bb_preboot_pt, bb_hash);
++					snprintf(bb_own, sizeof(bb_own), "%s/Info.plist", bb_pt);
++					native_gpu_addon_mount(p, scratch, 0xA00, bb_preboot_src, sizeof(bb_preboot_src),
++					    bb_preboot_pt, sizeof(bb_preboot_pt), bb_preboot_pt, bb_pt,
++					    &bb_preboot_stage, &bb_preboot_status);
++					native_gpu_addon_mount(p, scratch, 0xA00, bb_folder, sizeof(bb_folder),
++					    bb_pt, strlen(bb_pt) + 1, bb_pt, bb_own,
++					    &bb_preboot_folder_stage, &bb_preboot_folder_status);
++				}
++			}
++			if (native_gpu_addon_parents(p, scratch, "/private/var/ngpu/baseband/standalone/Baseband/Mav16/") == 0) {
++				native_gpu_addon_mount(p, scratch, 0xA00, bb_standalone_src, sizeof(bb_standalone_src),
++				    bb_standalone_pt, sizeof(bb_standalone_pt),
++				    "/usr/standalone/firmware/SmartIOFirmwareT7000.bin", bb_standalone_folder,
++				    &bb_standalone_stage, &bb_standalone_status);
++				native_gpu_addon_mount(p, scratch, 0xA00, bb_folder, sizeof(bb_folder),
++				    bb_standalone_folder, sizeof(bb_standalone_folder), bb_standalone_folder,
++				    "/usr/standalone/firmware/Baseband/Mav16/Info.plist",
++				    &bb_standalone_folder_stage, &bb_standalone_folder_status);
++			}
++			printf("ENUMA baseband: mav16 preboot=%d/%d folder=%d/%d standalone=%d/%d folder=%d/%d\n",
++			    bb_preboot_stage, bb_preboot_status, bb_preboot_folder_stage, bb_preboot_folder_status,
++			    bb_standalone_stage, bb_standalone_status, bb_standalone_folder_stage, bb_standalone_folder_status);
++		}
++	}
+ }

@@ -69,6 +69,15 @@ static int wms_parse_result(const uint8_t *sdu, size_t end, uint16_t *out_err)
     return SDX55_WMS_ERR_TRUNC;
 }
 
+int sdx55_wms_encode_bind_subscription(uint8_t *out, size_t cap, size_t *out_len,
+                                         uint16_t txn, uint8_t sub_type)
+{
+    if (!out || cap < 11u || !out_len) return SDX55_WMS_ERR_PARAM;
+    size_t off = wms_append_tlv(out, 7u, cap, 0x01u, &sub_type, 1u);
+    if (off == 0u) return SDX55_WMS_ERR_TRUNC;
+    return wms_finalize_sdu(out, off, 0x00u, txn, SDX55_WMS_MSG_BIND_SUBSCRIPTION, out_len);
+}
+
 int sdx55_wms_encode_set_event_report(uint8_t *out, size_t cap, size_t *out_len,
                                       uint16_t txn, int enable_mt)
 {
@@ -161,6 +170,11 @@ int sdx55_wms_handle_rx(struct sdx55_wms_state *st, const uint8_t *sdu, size_t l
     uint16_t err = 0xFFFFu;
     if (wms_parse_result(sdu, end, &err) != SDX55_WMS_OK) return SDX55_WMS_ERR_TRUNC;
 
+    if (msg_id == SDX55_WMS_MSG_BIND_SUBSCRIPTION) {
+        st->bind_ok = (err == 0u) ? 1u : 0u;
+        st->bind_err = err;
+        return SDX55_WMS_OK;
+    }
     if (msg_id == SDX55_WMS_MSG_SET_EVENT_REPORT) {
         st->ev_ok = (err == 0u) ? 1u : 0u;
         st->ev_err = err;
@@ -244,6 +258,8 @@ int sdx55_wms_format_diag(const struct sdx55_wms_state *st, char *out, size_t ca
     if (!st || !out || cap == 0u) return -1;
     size_t o = 0u;
     o = wms_put_str(out, o, cap, "BB_WMS srv="); o = wms_put_u32(out, o, cap, st->srv_active);
+    o = wms_put_str(out, o, cap, " bind=");      o = wms_put_u32(out, o, cap, st->bind_ok);
+    o = wms_put_str(out, o, cap, "/");           o = wms_put_u32(out, o, cap, st->bind_err);
     o = wms_put_str(out, o, cap, " ev=");        o = wms_put_u32(out, o, cap, st->ev_ok);
     o = wms_put_str(out, o, cap, "/");           o = wms_put_u32(out, o, cap, st->ev_err);
     o = wms_put_str(out, o, cap, " uim=");       o = wms_put_u32(out, o, cap, st->list_uim_ok);

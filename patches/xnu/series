@@ -25,3 +25,4 @@ enuma-corpse-min-mb.patch
 enuma-builtin-boot-args.patch
 arm64-el1-ssbs-default.patch
 enuma-memorystatus-idle-warn.patch
+enuma-baseband-mav16-mount.patch

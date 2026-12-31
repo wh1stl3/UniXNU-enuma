@@ -750,6 +750,9 @@ static void test_wms_pdu_and_qmi(void) {
 
     uint8_t req[320];
     size_t rlen = 0u;
+    assert(sdx55_wms_encode_bind_subscription(req, sizeof(req), &rlen, 10u, 0u) == SDX55_WMS_OK);
+    assert(rlen == 11u && req[3] == 0x4Cu && req[7] == 0x01u && req[10] == 0u);
+
     assert(sdx55_wms_encode_set_event_report(req, sizeof(req), &rlen, 1u, 1) == SDX55_WMS_OK);
     assert(rlen == 11u && req[3] == 0x01u && req[10] == 1u);
 
@@ -770,7 +773,12 @@ static void test_wms_pdu_and_qmi(void) {
     uint8_t resp[64];
     uint8_t res_ok[4] = { 0u, 0u, 0u, 0u };
     size_t off = put_tlv(resp, 7u, 0x02u, res_ok, 4u);
-    size_t total = finish_sdu(resp, SDX55_QMI_TYPE_RESP, 1u, SDX55_WMS_MSG_SET_EVENT_REPORT, off);
+    size_t total = finish_sdu(resp, SDX55_QMI_TYPE_RESP, 10u, SDX55_WMS_MSG_BIND_SUBSCRIPTION, off);
+    assert(sdx55_wms_handle_rx(&st, resp, total) == SDX55_WMS_OK);
+    assert(st.bind_ok == 1u && st.bind_err == 0u);
+
+    off = put_tlv(resp, 7u, 0x02u, res_ok, 4u);
+    total = finish_sdu(resp, SDX55_QMI_TYPE_RESP, 1u, SDX55_WMS_MSG_SET_EVENT_REPORT, off);
     assert(sdx55_wms_handle_rx(&st, resp, total) == SDX55_WMS_OK);
     assert(st.ev_ok == 1u && st.ev_err == 0u);
 

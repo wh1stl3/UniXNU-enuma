@@ -2129,6 +2129,7 @@ static void bb_probe_efs_partitions(void)
     }
 }
 
+extern "C" void enuma_cc_set_mav16_rcs(int r0, int r1, int r2, int r3);
 static void baseband_worker(void *, wait_result_t)
 {
     // Early async bringup: start once UFS firmware path is readable without blocking lockscreen.
@@ -2613,42 +2614,57 @@ modem_boot_loop:
             }
             did_work = true;
         }
-        /* Stage 4A QMI WMS (0x05) event registration + UIM/NV message count query once ONLINE. */
+        /* Stage 4B QMI WMS (0x05): BIND_SUBSCRIPTION(PRIMARY) -> SET_EVENT_REPORT -> LIST_MESSAGES. */
         if (g_wms_srv.active && g_probe_sum.dms_op_mode_valid &&
-            g_probe_sum.dms_op_mode == SDX55_DMS_OP_MODE_ONLINE && !g_wms.ev_sent) {
-            uint8_t sdu[32];
-            size_t slen = 0u;
-            uint16_t txn = g_probe_txn++;
-            if (g_probe_txn == 0u) g_probe_txn = 10u;
-            if (sdx55_wms_encode_set_event_report(sdu, sizeof(sdu), &slen, txn, 1) == SDX55_WMS_OK) {
-                bb_qrtr_send(SDX55_PROBE_PORT_WMS, g_wms_srv.node, g_wms_srv.port,
-                             sdu, static_cast<uint32_t>(slen));
-                g_wms.ev_sent = 1u;
+            g_probe_sum.dms_op_mode == SDX55_DMS_OP_MODE_ONLINE) {
+            if (!g_wms.bind_sent) {
+                uint8_t sdu[24];
+                size_t slen = 0u;
+                uint16_t txn = g_probe_txn++;
+                if (g_probe_txn == 0u) g_probe_txn = 10u;
+                if (sdx55_wms_encode_bind_subscription(sdu, sizeof(sdu), &slen, txn, 0u /* PRIMARY */) == SDX55_WMS_OK) {
+                    bb_qrtr_send(SDX55_PROBE_PORT_WMS, g_wms_srv.node, g_wms_srv.port,
+                                 sdu, static_cast<uint32_t>(slen));
+                    g_wms.bind_sent = 1u;
+                    did_work = true;
+                }
+            } else if ((g_wms.bind_ok || g_wms.bind_err != 0u) && !g_wms.ev_sent) {
+                uint8_t sdu[32];
+                size_t slen = 0u;
+                uint16_t txn = g_probe_txn++;
+                if (g_probe_txn == 0u) g_probe_txn = 10u;
+                if (sdx55_wms_encode_set_event_report(sdu, sizeof(sdu), &slen, txn, 1) == SDX55_WMS_OK) {
+                    bb_qrtr_send(SDX55_PROBE_PORT_WMS, g_wms_srv.node, g_wms_srv.port,
+                                 sdu, static_cast<uint32_t>(slen));
+                    g_wms.ev_sent = 1u;
+                }
+                txn = g_probe_txn++;
+                if (g_probe_txn == 0u) g_probe_txn = 10u;
+                if (sdx55_wms_encode_list_messages(sdu, sizeof(sdu), &slen, txn,
+                                                   SDX55_WMS_STORAGE_UIM, SDX55_WMS_MODE_GW) == SDX55_WMS_OK) {
+                    g_wms.list_uim_txn = txn;
+                    g_wms.list_uim_sent = 1u;
+                    g_wms.last_list_storage = SDX55_WMS_STORAGE_UIM;
+                    bb_qrtr_send(SDX55_PROBE_PORT_WMS, g_wms_srv.node, g_wms_srv.port,
+                                 sdu, static_cast<uint32_t>(slen));
+                }
+                txn = g_probe_txn++;
+                if (g_probe_txn == 0u) g_probe_txn = 10u;
+                if (sdx55_wms_encode_list_messages(sdu, sizeof(sdu), &slen, txn,
+                                                   SDX55_WMS_STORAGE_NV, SDX55_WMS_MODE_GW) == SDX55_WMS_OK) {
+                    g_wms.list_nv_txn = txn;
+                    g_wms.list_nv_sent = 1u;
+                    g_wms.last_list_storage = SDX55_WMS_STORAGE_NV;
+                    bb_qrtr_send(SDX55_PROBE_PORT_WMS, g_wms_srv.node, g_wms_srv.port,
+                                 sdu, static_cast<uint32_t>(slen));
+                }
+                did_work = true;
             }
-            txn = g_probe_txn++;
-            if (g_probe_txn == 0u) g_probe_txn = 10u;
-            if (sdx55_wms_encode_list_messages(sdu, sizeof(sdu), &slen, txn,
-                                               SDX55_WMS_STORAGE_UIM, SDX55_WMS_MODE_GW) == SDX55_WMS_OK) {
-                g_wms.list_uim_txn = txn;
-                g_wms.list_uim_sent = 1u;
-                g_wms.last_list_storage = SDX55_WMS_STORAGE_UIM;
-                bb_qrtr_send(SDX55_PROBE_PORT_WMS, g_wms_srv.node, g_wms_srv.port,
-                             sdu, static_cast<uint32_t>(slen));
-            }
-            txn = g_probe_txn++;
-            if (g_probe_txn == 0u) g_probe_txn = 10u;
-            if (sdx55_wms_encode_list_messages(sdu, sizeof(sdu), &slen, txn,
-                                               SDX55_WMS_STORAGE_NV, SDX55_WMS_MODE_GW) == SDX55_WMS_OK) {
-                g_wms.list_nv_txn = txn;
-                g_wms.list_nv_sent = 1u;
-                g_wms.last_list_storage = SDX55_WMS_STORAGE_NV;
-                bb_qrtr_send(SDX55_PROBE_PORT_WMS, g_wms_srv.node, g_wms_srv.port,
-                             sdu, static_cast<uint32_t>(slen));
-            }
-            did_work = true;
         }
-        /* Stage 2A automatic QMI WDA/WDS bring-up + single DNS probe once ONLINE & REGISTERED. */
-        if (__atomic_load_n(&g_ip_hw0_ready, __ATOMIC_ACQUIRE) != 0u &&
+        /* Stage 2A automatic QMI WDA/WDS bring-up + single DNS probe once ONLINE & REGISTERED.
+         * Yield ownership to Apple CommCenter when enuma-bb-cc=1. */
+        if (!coachz_baseband_enabled() &&
+            __atomic_load_n(&g_ip_hw0_ready, __ATOMIC_ACQUIRE) != 0u &&
             g_wda_srv.active && g_wds_srv.active &&
             g_probe_sum.dms_op_mode_valid && g_probe_sum.dms_op_mode == SDX55_DMS_OP_MODE_ONLINE &&
             g_probe_sum.nas_reg_valid && g_probe_sum.nas_reg_state == 1u) {
@@ -3587,6 +3603,31 @@ modem_boot_loop:
         }
 
         coachz_baseband_poll();
+        {
+            static bool mav_probed = false;
+            if (!mav_probed && coachz_baseband_enabled()) {
+                uint64_t up_ticks = 0, up_ns = 0;
+                clock_get_uptime(&up_ticks);
+                absolutetime_to_nanoseconds(up_ticks, &up_ns);
+                if (up_ns >= 25000000000ULL) {
+                    mav_probed = true;
+                    vfs_context_t vfs = vfs_context_current();
+                    static const char *const kPaths[4] = {
+                        "/private/var/ngpu/baseband/Mav16/Info.plist",
+                        "/private/preboot/656E756D6100000000000000000000000000000000000000000000000000000000000000000000000000000000000000/usr/local/standalone/firmware/Baseband/Mav16/Info.plist",
+                        "/usr/standalone/firmware/Baseband/Mav16",
+                        "/usr/standalone/firmware/Baseband/Mav16/Info.plist",
+                    };
+                    int rcs[4] = { -1, -1, -1, -1 };
+                    for (int pi = 0; pi < 4; ++pi) {
+                        vnode_t vp = NULLVP;
+                        rcs[pi] = vfs ? vnode_lookup(kPaths[pi], 0, &vp, vfs) : -1;
+                        if (vp != NULLVP) (void)vnode_put(vp);
+                    }
+                    enuma_cc_set_mav16_rcs(rcs[0], rcs[1], rcs[2], rcs[3]);
+                }
+            }
+        }
         enuma_pdp_poll();
         enuma_baseband_diag[5] = static_cast<uint32_t>(g_mhi.exec_env);
         enuma_baseband_diag[6] = static_cast<uint32_t>(g_mhi.mhi_state);
@@ -4037,6 +4078,8 @@ extern "C" int enuma_gnss_get_diag_line(char *out, size_t cap)
     return sdx55_loc_format_diag(&g_loc_fsm, out, cap);
 }
 
+extern "C" void enuma_bb_publish_dt_node(void);
+
 extern "C" void enuma_baseband_start(void)
 {
     static bool started = false;
@@ -4048,6 +4091,8 @@ extern "C" void enuma_baseband_start(void)
     if (mode < 1u)
         return;
     started = true;
+    enuma_bb_publish_dt_node();
+    coachz_baseband_configure(bb_qrtr_send, bb_qrtr_del_client);
     thread_t thread = nullptr;
     if (kernel_thread_start(baseband_worker, nullptr, &thread) == KERN_SUCCESS && thread) {
         thread_deallocate(thread);

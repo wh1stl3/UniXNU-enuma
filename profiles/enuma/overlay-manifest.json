@@ -411,6 +411,66 @@
           "expect_macho": true
         }
       ]
+    },
+    "baseband-mav16": {
+      "enabled": true,
+      "entries": [
+        {
+          "path": "baseband/Mav16/Info.plist",
+          "mode": "0644",
+          "required": true
+        },
+        {
+          "path": "baseband/Mav16/Options.plist",
+          "mode": "0644",
+          "required": true
+        },
+        {
+          "path": "baseband/Mav16/sbl1.mbn",
+          "mode": "0644",
+          "required": true
+        },
+        {
+          "path": "baseband/Mav16/acdb.mbn",
+          "mode": "0644",
+          "required": true
+        },
+        {
+          "path": "baseband/Mav16/mba.mbn",
+          "mode": "0644",
+          "required": true
+        },
+        {
+          "path": "baseband/Mav16/rpm.mbn",
+          "mode": "0644",
+          "required": true
+        },
+        {
+          "path": "baseband/Mav16/tz.mbn",
+          "mode": "0644",
+          "required": true
+        },
+        {
+          "path": "baseband/Mav16/restoresbl1.mbn",
+          "mode": "0644",
+          "required": true
+        },
+        {
+          "path": "baseband/Mav16/apps.mbn",
+          "mode": "0644",
+          "required": true
+        },
+        {
+          "path": "baseband/Mav16/qdsp6sw.mbn",
+          "mode": "0644",
+          "required": true
+        },
+        {
+          "path": "baseband/Mav16/bbcfg.mbn",
+          "mode": "0644",
+          "required": true
+        }
+      ]
     }
   }
 }

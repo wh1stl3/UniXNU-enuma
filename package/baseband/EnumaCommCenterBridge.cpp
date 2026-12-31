@@ -1002,11 +1002,26 @@ static IOReturn bb_open(IOService *service, task_t task, void *security, UInt32 
   return kIOReturnSuccess;
 }
 
+extern "C" int proc_selfpid(void);
+static volatile uint32_t g_bb_ctl_opens = 0, g_bb_ab_opens = 0, g_bb_app_opens = 0;
+static volatile int g_bb_ab_pid = 0;
+static volatile int g_bb_mav16_rc[4] = { -1, -1, -1, -1 };
+static char g_bb_hwm[25] = "?";
+
+extern "C" void enuma_cc_set_mav16_rcs(int r0, int r1, int r2, int r3)
+{
+  __atomic_store_n(&g_bb_mav16_rc[0], r0, __ATOMIC_RELEASE);
+  __atomic_store_n(&g_bb_mav16_rc[1], r1, __ATOMIC_RELEASE);
+  __atomic_store_n(&g_bb_mav16_rc[2], r2, __ATOMIC_RELEASE);
+  __atomic_store_n(&g_bb_mav16_rc[3], r3, __ATOMIC_RELEASE);
+}
+
 class AppleBasebandPCIControl : public IOService {
   OSDeclareDefaultStructors(AppleBasebandPCIControl)
 public:
   IOReturn newUserClient(task_t t, void *s, UInt32 type, OSDictionary *p, IOUserClient **out) override
   {
+    __atomic_fetch_add(&g_bb_ctl_opens, 1u, __ATOMIC_RELAXED);
     static uint32_t seen;
     if (!__atomic_exchange_n(&seen, 1, __ATOMIC_RELAXED)) printf("COACHZ baseband: first user client on AppleBasebandPCIControl\n");
     return bb_open<AppleBasebandPCIControlUserClient>(this, t, s, type, p, out);
@@ -1050,6 +1065,8 @@ class AppleBaseband : public IOService {
 public:
   IOReturn newUserClient(task_t t, void *s, UInt32 type, OSDictionary *p, IOUserClient **out) override
   {
+    __atomic_fetch_add(&g_bb_ab_opens, 1u, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_bb_ab_pid, proc_selfpid(), __ATOMIC_RELEASE);
     return bb_open<AppleBasebandUserClient>(this, t, s, type, p, out);
   }
   IOReturn newUserClient(task_t t, void *s, UInt32 type, IOUserClient **out) override { return newUserClient(t, s, type, nullptr, out); }
@@ -1103,6 +1120,7 @@ class AppleIPAppender : public IOService {
 public:
   IOReturn newUserClient(task_t t, void *s, UInt32 type, OSDictionary *p, IOUserClient **out) override
   {
+    __atomic_fetch_add(&g_bb_app_opens, 1u, __ATOMIC_RELAXED);
     return bb_open<AppleIPAppenderUserClient>(this, t, s, type, p, out);
   }
   IOReturn newUserClient(task_t t, void *s, UInt32 type, IOUserClient **out) override { return newUserClient(t, s, type, nullptr, out); }
@@ -1265,21 +1283,114 @@ extern "C" void coachz_baseband_report(unsigned second)
   IOLockUnlock(bb_lock);
 }
 
+static volatile uint32_t g_bb_dt_published = 0;
+
+extern "C" void enuma_bb_publish_dt_node(void)
+{
+  if (!coachz_baseband_enabled()) return;
+  uint32_t expected = 0;
+  if (!__atomic_compare_exchange_n(&g_bb_dt_published, &expected, 2u, false,
+                                  __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+    return;
+  }
+  IORegistryEntry *dt_root = IORegistryEntry::fromPath("/", gIODTPlane);
+  IORegistryEntry *root = dt_root ? dt_root : IORegistryEntry::getRegistryRoot();
+  if (!root) {
+    __atomic_store_n(&g_bb_dt_published, 0u, __ATOMIC_RELEASE);
+    return;
+  }
+  static const char kRootCompat[] = "J121AP\0xiaomi,enuma\0qcom,sm8250";
+  root->setProperty("compatible", OSData::withBytes(kRootCompat, sizeof(kRootCompat)));
+  if (OSData *cd = OSDynamicCast(OSData, root->getProperty("compatible"))) {
+    const unsigned int clen = cd->getLength();
+    const char *cb = static_cast<const char *>(cd->getBytesNoCopy());
+    if (cb && clen > 0u) {
+      unsigned int n = 0u;
+      while (n < clen && n < (sizeof(g_bb_hwm) - 1u) && cb[n] != '\0') {
+        g_bb_hwm[n] = cb[n];
+        n++;
+      }
+      g_bb_hwm[n] = '\0';
+    }
+  }
+  IORegistryEntry *existing = IORegistryEntry::fromPath("/baseband", gIODTPlane);
+  bool attached = false;
+  if (existing) {
+    existing->release();
+    attached = true;
+  } else {
+    IOService *bb = OSTypeAlloc(IOService);
+    if (bb && bb->init()) {
+      bb->setName("baseband");
+      static const char kName[] = "baseband";
+      static const char kCompat[] = "baseband,n41";
+      const uint32_t kClass = 3u;
+      const uint32_t kImeisv = 10u;
+      bb->setProperty("name", OSData::withBytes(kName, sizeof(kName)));
+      bb->setProperty("device_type", OSData::withBytes(kName, sizeof(kName)));
+      bb->setProperty("compatible", OSData::withBytes(kCompat, sizeof(kCompat)));
+      bb->setProperty("class", OSData::withBytes(&kClass, sizeof(kClass)));
+      bb->setProperty("imeisv", OSData::withBytes(&kImeisv, sizeof(kImeisv)));
+      attached = bb->attachToParent(root, gIODTPlane);
+      bb->release();
+    }
+  }
+  if (dt_root) dt_root->release();
+  if (!attached) {
+    __atomic_store_n(&g_bb_dt_published, 0u, __ATOMIC_RELEASE);
+    printf("ENUMA baseband: failed to attach IODeviceTree:/baseband\n");
+    return;
+  }
+  __atomic_store_n(&g_bb_dt_published, 1u, __ATOMIC_RELEASE);
+  IORegistryEntry *product = IORegistryEntry::fromPath("/product", gIODTPlane);
+  if (product) {
+    static const char kChipset[] = "mav16";
+    product->setProperty("baseband-chipset", OSData::withBytes(kChipset, sizeof(kChipset)));
+    product->release();
+  }
+  IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane);
+  if (chosen) {
+    if (!chosen->getProperty("boot-manifest-hash")) {
+      static const uint8_t kManifestHash[48] = { 'e', 'n', 'u', 'm', 'a' };
+      chosen->setProperty("boot-manifest-hash", OSData::withBytes(kManifestHash, sizeof(kManifestHash)));
+    }
+    chosen->release();
+  }
+  printf("ENUMA baseband: published IODeviceTree:/baseband (Mav16)\n");
+}
+
 extern "C" int enuma_cc_get_diag_line(char *out, size_t cap)
 {
   if (!out || cap == 0u) return -1;
   uint32_t servers = 0, clients = 0;
+  uint32_t op_pbl = 0, op_sah = 0, op_qmux1 = 0;
   if (bb_lock) {
     IOLockLock(bb_lock);
     for (uint32_t i = 0; i < CBQ_MAX_CLIENTS; i++) clients += bb_qmux.client[i].used;
     for (uint32_t i = 0; i < CBQ_MAX_SERVERS; i++) servers += bb_qmux.server[i].present;
+    op_pbl = bb_ch[CBH_PBL].opens;
+    op_sah = bb_ch[CBH_SAHARA].opens;
+    op_qmux1 = bb_ch[CBH_QMUX1].opens;
     IOLockUnlock(bb_lock);
   }
   return snprintf(out, cap,
-                  "BB_CC en=%d pub=%d srv=%u cli=%u sah=%u data=%u epfix=%u act=%u pdp0=%u/%llu/%llu",
-                  coachz_baseband_enabled(), bb_published, servers, clients,
+                  "BB_CC en=%d pub=%d dt=%u srv=%u cli=%u sah=%u data=%u epfix=%u act=%u op=%u/%u/%u ctl=%u/%u/%u abp=%d bcal=%u mav=%d/%d/%d/%d hwm=%s pdp0=%u/%llu/%llu",
+                  coachz_baseband_enabled(), bb_published,
+                  __atomic_load_n(&g_bb_dt_published, __ATOMIC_RELAXED),
+                  servers, clients,
                   (unsigned)bb_sahara.state, (unsigned)bb_data.step,
                   bb_endpoint_fixes, bb_activations,
+                  op_pbl, op_sah, op_qmux1,
+                  __atomic_load_n(&g_bb_ctl_opens, __ATOMIC_RELAXED),
+                  __atomic_load_n(&g_bb_ab_opens, __ATOMIC_RELAXED),
+                  __atomic_load_n(&g_bb_app_opens, __ATOMIC_RELAXED),
+                  __atomic_load_n(&g_bb_ab_pid, __ATOMIC_ACQUIRE),
+                  bb_control.calls,
+                  __atomic_load_n(&g_bb_mav16_rc[0], __ATOMIC_ACQUIRE),
+                  __atomic_load_n(&g_bb_mav16_rc[1], __ATOMIC_ACQUIRE),
+                  __atomic_load_n(&g_bb_mav16_rc[2], __ATOMIC_ACQUIRE),
+                  __atomic_load_n(&g_bb_mav16_rc[3], __ATOMIC_ACQUIRE),
+                  g_bb_hwm,
                   bb_pdp_ifaces[0].families,
                   (unsigned long long)bb_pdp_ifaces[0].tx,
                   (unsigned long long)bb_pdp_ifaces[0].rx);

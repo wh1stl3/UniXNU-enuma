@@ -19,6 +19,7 @@ extern "C" {
 #define SDX55_WMS_MSG_RAW_READ           0x0022u
 #define SDX55_WMS_MSG_DELETE             0x0024u
 #define SDX55_WMS_MSG_LIST_MESSAGES      0x0031u
+#define SDX55_WMS_MSG_BIND_SUBSCRIPTION  0x004Cu
 
 #define SDX55_WMS_STORAGE_UIM            0u
 #define SDX55_WMS_STORAGE_NV             1u
@@ -33,6 +34,9 @@ extern "C" {
 /* Strictly redacted WMS runtime state: counters and QMI error codes only. */
 struct sdx55_wms_state {
     uint8_t  srv_active;
+    uint8_t  bind_sent;
+    uint8_t  bind_ok;
+    uint16_t bind_err;
     uint8_t  ev_sent;
     uint8_t  ev_ok;
     uint16_t ev_err;
@@ -57,6 +61,8 @@ struct sdx55_wms_state {
     uint16_t last_msg_id;
 };
 
+int sdx55_wms_encode_bind_subscription(uint8_t *out, size_t cap, size_t *out_len,
+                                         uint16_t txn, uint8_t sub_type);
 int sdx55_wms_encode_set_event_report(uint8_t *out, size_t cap, size_t *out_len,
                                       uint16_t txn, int enable_mt);
 int sdx55_wms_encode_list_messages(uint8_t *out, size_t cap, size_t *out_len,

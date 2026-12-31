@@ -13,8 +13,8 @@
 | --- | --- | --- |
 | **Stage 1：突破 OFFLINE / 5G NR 驻网** | **已实机闭环** | `BB_TFTP req=201..202 r=12 w=3 blk=170 err=0`；`DMS 5->0 ONLINE (~560ms)`；`nas_reg=1/1/12`（5G NR）；46 项 QMI 服务在线；`GNSS` 零回归 |
 | **Stage 2：MHI `IP_HW0` / QMAP / `pdp_ip0` 真实 5G 联网** | **已实机闭环** | `BB_DATA tx=112/0 rx=93/0 bar0_bad=0 dtx_rc=0`（跨越 64 槽 ring 回绕）；`BB_PDP up=1 ifx=2 mtu=1420 cfg_rc=0 rt_rc=0 \| dns=0/6..11 http=0/200/316..406 tls=0/1/512 burst=5/5` |
-| **Stage 3：`CommCenter` 桥接 + 个人热点** | **内核桥接已落地（UI/热点待前置项）** | `EnumaCommCenterBridge.cpp` / `EnumaBbData.h` / `EnumaCommCenterPdp.cpp` 已通过主机单测与默认静默实机验证（`BB_CC en=0 pub=0`）；待补外部 `Mav16.Release.bbfw` 固件包与 `ath11k` `ap1` SoftAP |
-| **Stage 4：`QMI WMS (0x05)` 与 3GPP PDU** | **协议栈已落地（实机事件注册通过）** | `Sdx55QmiWms.{h,c}` 含 `SET_EVENT_REPORT`/`EVENT_REPORT_IND`/`LIST_MESSAGES`/`RAW_READ`/`RAW_SEND`/`DELETE` + GSM-7/UCS-2 PDU 与防 PII 单测；实机 `BB_WMS srv=1 ev=1/0`（`LIST_MESSAGES` 待补 `BIND_SUBSCRIPTION 0x004C`） |
+| **Stage 3：`CommCenter` 桥接 + 个人热点** | **内核桥接与 Mav16 前置链已实机验证（ABM 触发与热点待后续）** | 实机 `enuma-bb-cc=1` 下 `BB_CC en=1 pub=1 dt=1 srv=46 cli=1 sah=0 data=0 epfix=0 act=0 op=0/0/0 ctl=0/1/0 abp=63 bcal=0 mav=0/0/0/0 hwm=J121AP pdp0=0/0/0`；默认 `enuma-baseband=0` 下零干扰静默 |
+| **Stage 4：`QMI WMS (0x05)` 与 3GPP PDU** | **协议栈已落地（`BIND_SUBSCRIPTION` + 事件注册通过）** | `Sdx55QmiWms.{h,c}` 含 `BIND_SUBSCRIPTION (0x004C)`/`SET_EVENT_REPORT`/`EVENT_REPORT_IND`/`LIST_MESSAGES`/`RAW_READ`/`RAW_SEND`/`DELETE` + GSM-7/UCS-2 PDU 与防 PII 单测；实机 `BB_WMS srv=1 bind=1/0 ev=1/0 uim=0/47:0 nv=0/47:0`（`LIST_MESSAGES` 待与 `CommCenter` 联调） |
 
 ## 关键根因与修复记录
 
@@ -35,20 +35,24 @@
   - 第 3 轮（WMS 联调回归）：`BB_PDP up=1 ifx=2 mtu=1420 cfg_rc=0 rt_rc=0 tx=50 rx=45 drop=1 | dns=0/6 http=0/200/406 tls=0/1/512 burst=5/5`
   - 第 4 轮（WMS TLV `0x11` 回归）：`BB_PDP up=1 ifx=2 mtu=1420 cfg_rc=0 rt_rc=0 tx=49 rx=52 drop=1 | dns=0/10 http=0/200/316 tls=0/1/512 burst=5/5`
 
-### 3. Stage 3：`EnumaCommCenterBridge` 外挂 PCIe 适配
+### 3. Stage 3：`EnumaCommCenterBridge` 外挂 PCIe 适配与 `Mav16` 全前置链实机推进（Rounds 1–15）
 - 不修改只读 `../UniXNU/drivers/QcomBaseband/`，新增 `EnumaBbData.h`、`EnumaCommCenterPdp.cpp`、`EnumaCommCenterBridge.cpp`：
   - 保留外挂 PCIe SDX55M 原生端点 `{ep_type=3 PCIE, iface_id=4 IP_HW0}`（仅在缺 TLV `0x10` 时自动插入 `{3, 4}`）；
-  - 跳过 SoC IPA `DPM_OPEN_PORT (0x2F)`；
-  - 优先协商 `QMAP (5)` 并兼容 `QMAPv4 (8)`；
-  - 提供脱敏诊断 `BB_CC en=... pub=... srv=... cli=... sah=... data=... epfix=... act=... pdp0=...`，默认未启 `enuma-bb-cc=1` 时静默零冲突。
-- **剩余前置项**：本机 `inputs/` 与 `.cache/` 未包含 `iPad7,2 (J121AP)` 的 `Mav16.Release.bbfw` 固件包与 `CommCenter` postponement ticket `text_fixups`；`package/wifi/` 当前仅实现 STA `en0`，个人热点仍需后续补充 `ap1` SoftAP (`WMI_VDEV_TYPE_AP`) 与 NAT 转发。
+  - 跳过 SoC IPA `DPM_OPEN_PORT (0x2F)`，优先协商 `QMAP (5)` 并兼容 `QMAPv4 (8)`；
+  - 静默 `SIOCGIFMEDIA (0xc02c6938)` 并将其他未知 `bb_pdp_ioctl` 限频为每单元前 4 条，防止刷满 `klog`；
+  - 在 `profiles/enuma/package.py` 按 `enuma-bb-cc=1` 条件注入官方 `DeviceTree.j121ap.im4p` 对齐属性（`/baseband` 含 `baseband,n41`/`class=3`/`euicc-chip-id=2`/`imeisv=<`、`target-type=J121`、`target-sub-type=J121AP`、`model=iPad7,2`、`baseband-chipset=mav16`、`compatible-device-fallback=iPad6,8`、`personal-hotspot=1`、`gps-capable=1`、`product-id=61792bce...`、`coachz-baseband=1`）；不在静态 ADT 动根 `compatible`（避免阻断 `ArmDTPlatform` 匹配）而改为运行期设为 `J121AP\0xiaomi,enuma\0qcom,sm8250\0`（实机 `hwm=J121AP`）；
+  - 在 `enuma_bb_publish_dt_node()` 于 `mountroot` 后动态写入 48 字节 `/chosen/boot-manifest-hash`（规避静态注入导致的 `apfs_vfsop_mountroot` 卡顿）；
+  - 在 `profiles/enuma/arkv-objects.py`（`merge-filelist.py` 会用其替换 `xnu-objects` 的 `kern_exec.o`）按 `enuma-bb-cc=1` 挂载 **preboot 个性化路径与 standalone 双路径** `Mav16`（gitignored `.cache/overlays/baseband-mav16/baseband/Mav16/` 含 `Info.plist`/`Options.plist`、完整 `sbl1/acdb/mba/rpm/tz/restoresbl1.mbn` 与 `apps/qdsp6sw/bbcfg.mbn` 4 KiB 文件头，打入 `gpuaddon-nativemetal.bin` `62 entries`）；
+  - 在 `enuma_baseband_start()` 内同步提前调用 `coachz_baseband_configure()`，确保 22 个 `AppleBaseband*` 服务早于 `mountroot` / `launchd` / `CommCenter` 发布；
+  - Round 15 实机遥测：`BB_CC en=1 pub=1 dt=1 srv=46 cli=1 sah=0 data=0 epfix=0 act=0 op=0/0/0 ctl=0/1/0 abp=63 bcal=0 mav=0/0/0/0 hwm=J121AP pdp0=0/0/0`（`mav=0/0/0/0` 证实 preboot 与 standalone 双路径全部可读，`QMI_PROBE op=1/0`，`nas_reg=1/1/12`）。
+- **精确剩余阻断点**：`CommCenter`（`cc=84`）稳定存活但尚未打开任何 PCIe 通道（`op=0/0/0`, `bcal=0`, `cli=1`），且打开 `AppleBaseband` 的进程是 `abp=63` 而非 `cc=84`；下一步需抓取用户态 `com.apple.telephony.abm` / `CommCenter` `os_log` 并识别 PID 63，确认 ABM 未启动 `BootControllerLegacy` 的具体条件；个人热点仍需后续补充 `ath11k` `ap1` SoftAP（`NW_WMI_VDEV_TYPE_AP`）与 `pdp_ip0 <-> ap1` NAT 转发。
 
 ### 4. Stage 4：`QMI WMS (0x05)` 与 3GPP PDU
-- 新增无 `<stdio.h>` freestanding 模块 `Sdx55QmiWms.{h,c}`，实现 `SET_EVENT_REPORT (0x0001)`、`EVENT_REPORT_IND`、`LIST_MESSAGES (0x0031)`、`RAW_READ (0x0022)`、`RAW_SEND (0x0020)`、`DELETE (0x0024)` 及 3GPP TS 23.040 GSM-7/UCS-2 PDU 编解码。
+- 新增无 `<stdio.h>` freestanding 模块 `Sdx55QmiWms.{h,c}`，实现 `BIND_SUBSCRIPTION (0x004C)`、`SET_EVENT_REPORT (0x0001)`、`EVENT_REPORT_IND`、`LIST_MESSAGES (0x0031)`、`RAW_READ (0x0022)`、`RAW_SEND (0x0020)`、`DELETE (0x0024)` 及 3GPP TS 23.040 GSM-7/UCS-2 PDU 编解码。
 - `test_wms_pdu_and_qmi()` 内置严格防 PII 断言：编码/解码测试手机号与正文后，`sdx55_wms_format_diag()` 绝不含任何号码或正文。
-- 实机验证 `BB_WMS srv=1 ev=1/0`（事件注册成功）；`LIST_MESSAGES` 将 `msg_mode` 改为 TLV `0x11` 后由 `err=17 (MISSING_ARG)` 推进为 `err=47`，后续待补 `WMS_BIND_SUBSCRIPTION (0x004C)` 与 `CommCenter` 联调。
+- 实机验证 `BB_WMS srv=1 bind=1/0 ev=1/0 uim=0/47:0 nv=0/47:0`（`BIND_SUBSCRIPTION` 与 `SET_EVENT_REPORT` 均返回 `QMI_ERR_NONE`）；`LIST_MESSAGES` 仍返 `err=47`（MT 短信可经 `EVENT_REPORT_IND` 主动推送），待 Stage 3 `CommCenter` 接入 `QMUX` 后联调「信息」App。
 
 ## 后续人工协同与推进清单
-1. 提供 `Mav16.Release.bbfw`（`iPad7,2` / `J121AP`）外部构建输入及对应 `CommCenter` 兼容性副本（严禁提交进公开仓），开启 `enuma-bb-cc=1` 验证「设置 → 蜂窝网络」显示运营商/信号格/5G/APN；
+1. 开启 `enuma-bb-cc=1` 并补充用户态 `com.apple.telephony.abm` / `CommCenter` 日志采集，查明 `abp=63` 与 `cc=84` 未触发 `BootControllerLegacy`（`op=0/0/0`）的原因后，验证「设置 → 蜂窝网络」显示运营商/信号格/5G/APN；
 2. 补齐 `ath11k` `ap1` SoftAP 与 `pdp_ip0 <-> ap1` NAT 转发后，使用另一台手机实测连接个人热点上网；
-3. 补齐 `WMS_BIND_SUBSCRIPTION (0x004C)` 后，实机验收「信息」App 真实短信收发。
+3. Stage 3 `CommCenter` 接入 `QMUX` 后，实机验收「信息」App 真实短信收发（并按需排查 `WMS_LIST_MESSAGES` `err=47`）。
