@@ -148,7 +148,7 @@ def stage(text):
         "\t\t\tmemorystatus_approaching_fg_band(&thread->corpse_list_purged);\n"
         "\t\t}\n"
         "\t\tif (priority >= JETSAM_PRIORITY_FOREGROUND && priority < 140) {\n"
-        "\t\t\tfor (int _s = 0; _s < 10; ++_s) {\n"
+        "\t\t\tfor (int _s = 0; _s < 30; ++_s) {\n"
         "\t\t\t\tif (memorystatus_available_pages > memorystatus_available_pages_critical) {\n"
         "\t\t\t\t\tbreak;\n"
         "\t\t\t\t}\n"

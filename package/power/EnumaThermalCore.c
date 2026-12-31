@@ -63,6 +63,43 @@ uint32_t enuma_thermal_eval_level(uint32_t cur_level,
     return cur_level;
 }
 
+uint32_t enuma_thermal_eval_gpu_level(uint32_t cur_gpu_level,
+                                      int32_t gpu_dc, int32_t soc_max_dc,
+                                      int32_t batt_dc)
+{
+    if (cur_gpu_level > ENUMA_THERMAL_MAX_LEVEL)
+        cur_gpu_level = ENUMA_THERMAL_MAX_LEVEL;
+
+    // Decoupled GPU domain (#72 D7): transient 74-85 C CPU hotspots must not
+    // downclock a cool Adreno 650. Only escalate on GPU die, battery, or critical SoC (>= 92 C).
+    static const int32_t kGpuEnter[6]  = { 0, 740, 790, 850, 920, 980 };
+    static const int32_t kGpuExit[6]   = { 0, 690, 740, 800, 870, 930 };
+    static const int32_t kBattEnter[6] = { 0, 420, 430, 450, 470, 500 };
+    static const int32_t kBattExit[6]  = { 0, 400, 410, 430, 450, 480 };
+
+    int32_t effective_dc = gpu_dc;
+    if (soc_max_dc >= kGpuEnter[4] && soc_max_dc > effective_dc) {
+        effective_dc = soc_max_dc;
+    }
+
+    uint32_t want_up = 0u;
+    for (uint32_t lvl = ENUMA_THERMAL_MAX_LEVEL; lvl >= 1u; --lvl) {
+        if (effective_dc >= kGpuEnter[lvl] || batt_dc >= kBattEnter[lvl]) {
+            want_up = lvl;
+            break;
+        }
+    }
+    if (want_up > cur_gpu_level)
+        return want_up;
+
+    while (cur_gpu_level > 0u &&
+           effective_dc < kGpuExit[cur_gpu_level] &&
+           batt_dc < kBattExit[cur_gpu_level]) {
+        --cur_gpu_level;
+    }
+    return cur_gpu_level;
+}
+
 void enuma_thermal_get_ceilings(uint32_t level, struct enuma_thermal_ceilings *out)
 {
     if (!out)

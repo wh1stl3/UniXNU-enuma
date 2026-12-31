@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+"""Rebuild IOMemoryDescriptor.cpo with 4K physical segment/mapping fixes (#72 D9: no pgzalloc)."""
 """Rebuild IOMemoryDescriptor.cpo with ABI-safe iokit_physical_descriptor_close_notify."""
 
 import argparse

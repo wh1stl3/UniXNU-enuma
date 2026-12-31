@@ -100,6 +100,15 @@ class PatchClassificationTests(unittest.TestCase):
         arkv = (DEVICE / "profiles/enuma/arkv-objects.py").read_text(encoding="utf-8")
         self.assertIn("enuma-dyld-boothash", arkv)
         self.assertIn("enuma-dyld-boothash-v1", arkv)
+        self.assertNotIn("patches/xnu/arm64-ccidx-cache-info.patch", classified["headers"])
+        self.assertNotIn("patches/xnu/native-ktrace-bg-policy.patch", classified["headers"])
+        self.assertNotIn("patches/xnu/enuma-corpse-min-mb.patch", classified["headers"])
+        kms = (DEVICE / "profiles/enuma/kern-memorystatus-object.py").read_text(encoding="utf-8")
+        self.assertIn("_s < 30", kms)
+        vmf = (DEVICE / "profiles/enuma/vm-fault-object.py").read_text(encoding="utf-8")
+        self.assertIn("CS_BITMAP_CLEAR", vmf)
+        omo = (DEVICE / "profiles/enuma/outside-mem-objects.py").read_text(encoding="utf-8")
+        self.assertIn("12000ULL", omo)
 
         profile = json.loads((DEVICE / "profiles/enuma/profile.json").read_text(encoding="utf-8"))
         nodes = profile["nodes"]

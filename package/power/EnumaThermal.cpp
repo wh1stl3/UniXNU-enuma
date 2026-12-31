@@ -27,7 +27,7 @@ struct enuma_thermal_state enuma_thermal_state = {
 
 namespace {
 
-static constexpr uint32_t kThermalPollMs = 500u;
+static constexpr uint32_t kThermalPollMs = 250u;
 
 struct TsensWin {
     IOMemoryDescriptor *desc = nullptr;
@@ -91,6 +91,7 @@ static void thermal_worker(void *, wait_result_t)
     __atomic_store_n(&enuma_thermal_state.active, 1u, __ATOMIC_RELEASE);
 
     uint32_t cur_level = 0u;
+    uint32_t cur_gpu_level = 0u;
     for (;;) {
         uint32_t mask0 = 0u, mask1 = 0u;
         int32_t t_silver = 0, t_gold_prime = 0, t_gpu = 0, t_ddr = 0, t_wlan = 0, t_soc_max = 0;
@@ -151,13 +152,22 @@ static void thermal_worker(void *, wait_result_t)
         if ((mask0 == 0u && mask1 == 0u) && next_level < cur_level) {
             next_level = cur_level;
         }
+        uint32_t next_gpu_level = (mask0 == 0u && mask1 == 0u)
+            ? cur_gpu_level
+            : enuma_thermal_eval_gpu_level(cur_gpu_level, t_gpu, t_soc_max, t_batt_dc);
+        if (g_tsens_fs.active && next_gpu_level < ENUMA_THERMAL_FAILSAFE_LEVEL) {
+            next_gpu_level = ENUMA_THERMAL_FAILSAFE_LEVEL;
+        }
+        cur_gpu_level = next_gpu_level;
         struct enuma_thermal_ceilings ceil = {};
+        struct enuma_thermal_ceilings gpu_ceil = {};
         enuma_thermal_get_ceilings(next_level, &ceil);
+        enuma_thermal_get_ceilings(next_gpu_level, &gpu_ceil);
         static struct enuma_thermal_glide g_glide = { 7u, 0u };
         uint64_t now_ns = 0u;
         absolutetime_to_nanoseconds(mach_absolute_time(), &now_ns);
         const uint64_t now_ms = now_ns / 1000000ULL;
-        const uint32_t eff_gpu_perf = enuma_thermal_glide_gpu_perf(&g_glide, ceil.gpu_max_perf, next_level, now_ms);
+        const uint32_t eff_gpu_perf = enuma_thermal_glide_gpu_perf(&g_glide, gpu_ceil.gpu_max_perf, next_gpu_level, now_ms);
 
         __atomic_store_n(&enuma_thermal_state.valid_mask0, mask0, __ATOMIC_RELAXED);
         __atomic_store_n(&enuma_thermal_state.valid_mask1, mask1, __ATOMIC_RELAXED);

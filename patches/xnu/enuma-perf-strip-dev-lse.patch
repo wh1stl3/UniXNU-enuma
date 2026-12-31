@@ -29,7 +29,7 @@
  #  VM_BASE =        [ vm_pressure_events jetsam freeze memorystatus config_code_decryption phantom_cache config_secluded_memory config_cs_validation_bitmap ]
  #  VM_RELEASE =     [ VM_BASE ]
 -#  VM_DEV =         [ VM_BASE dynamic_codesigning ubsan_minimal pgzalloc ]
-+#  VM_DEV =         [ VM_BASE dynamic_codesigning pgzalloc ]
++#  VM_DEV =         [ VM_BASE dynamic_codesigning ]
  #  VM_DEBUG =       [ VM_BASE dynamic_codesigning ubsan_minimal pgzalloc ]
  #  VM_KASAN =       [ VM_BASE dynamic_codesigning config_kasan config_ubsan config_kcov config_ksancov kernel_tagging kernel_tbi]
  #  SECURITY_BASE =     [ config_macf kernel_integrity config_secure_bsd_root ]

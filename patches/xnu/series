@@ -19,3 +19,6 @@ enuma-perf-strip-dev-lse.patch
 enuma-4k-kernel-stack-32k.patch
 enuma-sandbox-metal-cache.patch
 enuma-dyld-stable-boothash.patch
+arm64-ccidx-cache-info.patch
+native-ktrace-bg-policy.patch
+enuma-corpse-min-mb.patch

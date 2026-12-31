@@ -207,7 +207,7 @@
         },
         {
           "path": "patches/xnu/enuma-perf-strip-dev-lse.patch",
-          "sha256": "849298d12604276757997e5e2082f76ae69f9748e20b238a425588a764093b5d"
+          "sha256": "29a720fd7d2f90045f215f4f4868ba1f027d851c86e22b48ea82f511f9437e49"
         },
         {
           "path": "patches/xnu/enuma-4k-kernel-stack-32k.patch",
@@ -215,7 +215,7 @@
         },
         {
           "path": "patches/xnu/series",
-          "sha256": "cb8cec8d889c16003658a578dd9fcad6f1b268df7b99ad6590f00c3b63476e6c",
+          "sha256": "88a2c9456685d713a19c146c1cdc803d491e4ece94ccf6c552c9a98c2a91b029",
           "kind": "source"
         },
         {
@@ -470,7 +470,7 @@
         },
         {
           "path": "patches/xnu/enuma-perf-strip-dev-lse.patch",
-          "sha256": "849298d12604276757997e5e2082f76ae69f9748e20b238a425588a764093b5d"
+          "sha256": "29a720fd7d2f90045f215f4f4868ba1f027d851c86e22b48ea82f511f9437e49"
         },
         {
           "path": "patches/xnu/enuma-4k-kernel-stack-32k.patch",
@@ -478,7 +478,7 @@
         },
         {
           "path": "patches/xnu/series",
-          "sha256": "cb8cec8d889c16003658a578dd9fcad6f1b268df7b99ad6590f00c3b63476e6c",
+          "sha256": "88a2c9456685d713a19c146c1cdc803d491e4ece94ccf6c552c9a98c2a91b029",
           "kind": "source"
         },
         {
@@ -692,7 +692,7 @@
         },
         {
           "path": "scripts/rebuild-sheng-ufs-generated-20261202.py",
-          "sha256": "60e54ea79be5d0cba3cbed4cd7a6980418c08abdb856a483a339f2ca8fe219a6",
+          "sha256": "df0d23aabe5de9704eb4e0fc3d92421e4540d0cbc72a1f97466f70bbfd777358",
           "kind": "source"
         },
         {
@@ -797,7 +797,7 @@
         },
         {
           "path": "scripts/rebuild-sheng-ufs-generated-20261202.py",
-          "sha256": "60e54ea79be5d0cba3cbed4cd7a6980418c08abdb856a483a339f2ca8fe219a6",
+          "sha256": "df0d23aabe5de9704eb4e0fc3d92421e4540d0cbc72a1f97466f70bbfd777358",
           "kind": "source"
         },
         {
@@ -954,7 +954,7 @@
         },
         {
           "path": "scripts/rebuild-sheng-ufs-generated-20261202.py",
-          "sha256": "60e54ea79be5d0cba3cbed4cd7a6980418c08abdb856a483a339f2ca8fe219a6",
+          "sha256": "df0d23aabe5de9704eb4e0fc3d92421e4540d0cbc72a1f97466f70bbfd777358",
           "kind": "source"
         },
         {
@@ -1113,7 +1113,7 @@
         },
         {
           "path": "scripts/rebuild-sheng-ufs-generated-20261202.py",
-          "sha256": "60e54ea79be5d0cba3cbed4cd7a6980418c08abdb856a483a339f2ca8fe219a6",
+          "sha256": "df0d23aabe5de9704eb4e0fc3d92421e4540d0cbc72a1f97466f70bbfd777358",
           "kind": "source"
         },
         {
@@ -1477,7 +1477,7 @@
         },
         {
           "path": "scripts/rebuild-sheng-ufs-generated-20261202.py",
-          "sha256": "60e54ea79be5d0cba3cbed4cd7a6980418c08abdb856a483a339f2ca8fe219a6",
+          "sha256": "df0d23aabe5de9704eb4e0fc3d92421e4540d0cbc72a1f97466f70bbfd777358",
           "kind": "source"
         },
         {
@@ -1533,7 +1533,7 @@
         },
         {
           "path": "scripts/rebuild-sheng-ufs-generated-20261202.py",
-          "sha256": "60e54ea79be5d0cba3cbed4cd7a6980418c08abdb856a483a339f2ca8fe219a6",
+          "sha256": "df0d23aabe5de9704eb4e0fc3d92421e4540d0cbc72a1f97466f70bbfd777358",
           "kind": "source"
         },
         {
@@ -1580,7 +1580,7 @@
         },
         {
           "path": "scripts/rebuild-sheng-ufs-generated-20261202.py",
-          "sha256": "60e54ea79be5d0cba3cbed4cd7a6980418c08abdb856a483a339f2ca8fe219a6",
+          "sha256": "df0d23aabe5de9704eb4e0fc3d92421e4540d0cbc72a1f97466f70bbfd777358",
           "kind": "source"
         },
         {
@@ -1639,7 +1639,7 @@
         },
         {
           "path": "scripts/rebuild-sheng-ufs-generated-20261202.py",
-          "sha256": "60e54ea79be5d0cba3cbed4cd7a6980418c08abdb856a483a339f2ca8fe219a6",
+          "sha256": "df0d23aabe5de9704eb4e0fc3d92421e4540d0cbc72a1f97466f70bbfd777358",
           "kind": "source"
         },
         {
@@ -1699,7 +1699,7 @@
         },
         {
           "path": "scripts/rebuild-sheng-ufs-generated-20261202.py",
-          "sha256": "60e54ea79be5d0cba3cbed4cd7a6980418c08abdb856a483a339f2ca8fe219a6",
+          "sha256": "df0d23aabe5de9704eb4e0fc3d92421e4540d0cbc72a1f97466f70bbfd777358",
           "kind": "source"
         },
         {
@@ -1748,7 +1748,7 @@
         },
         {
           "path": "scripts/rebuild-sheng-ufs-generated-20261202.py",
-          "sha256": "60e54ea79be5d0cba3cbed4cd7a6980418c08abdb856a483a339f2ca8fe219a6",
+          "sha256": "df0d23aabe5de9704eb4e0fc3d92421e4540d0cbc72a1f97466f70bbfd777358",
           "kind": "source"
         },
         {
@@ -1798,7 +1798,7 @@
         },
         {
           "path": "scripts/rebuild-sheng-ufs-generated-20261202.py",
-          "sha256": "60e54ea79be5d0cba3cbed4cd7a6980418c08abdb856a483a339f2ca8fe219a6",
+          "sha256": "df0d23aabe5de9704eb4e0fc3d92421e4540d0cbc72a1f97466f70bbfd777358",
           "kind": "source"
         },
         {
@@ -1848,7 +1848,7 @@
         },
         {
           "path": "scripts/rebuild-sheng-ufs-generated-20261202.py",
-          "sha256": "60e54ea79be5d0cba3cbed4cd7a6980418c08abdb856a483a339f2ca8fe219a6",
+          "sha256": "df0d23aabe5de9704eb4e0fc3d92421e4540d0cbc72a1f97466f70bbfd777358",
           "kind": "source"
         },
         {
@@ -1897,7 +1897,7 @@
         },
         {
           "path": "scripts/rebuild-sheng-ufs-generated-20261202.py",
-          "sha256": "60e54ea79be5d0cba3cbed4cd7a6980418c08abdb856a483a339f2ca8fe219a6",
+          "sha256": "df0d23aabe5de9704eb4e0fc3d92421e4540d0cbc72a1f97466f70bbfd777358",
           "kind": "source"
         },
         {
@@ -1946,7 +1946,7 @@
         },
         {
           "path": "scripts/rebuild-sheng-ufs-generated-20261202.py",
-          "sha256": "60e54ea79be5d0cba3cbed4cd7a6980418c08abdb856a483a339f2ca8fe219a6",
+          "sha256": "df0d23aabe5de9704eb4e0fc3d92421e4540d0cbc72a1f97466f70bbfd777358",
           "kind": "source"
         },
         {
@@ -1995,7 +1995,7 @@
         },
         {
           "path": "scripts/rebuild-sheng-ufs-generated-20261202.py",
-          "sha256": "60e54ea79be5d0cba3cbed4cd7a6980418c08abdb856a483a339f2ca8fe219a6",
+          "sha256": "df0d23aabe5de9704eb4e0fc3d92421e4540d0cbc72a1f97466f70bbfd777358",
           "kind": "source"
         },
         {
@@ -2027,7 +2027,7 @@
         {
           "path": "profiles/enuma/kern-memorystatus-object.py",
           "kind": "source",
-          "sha256": "0624865c4b4d708b3b916f6b7d1a6458ba794900bd7b2b9a4bc6ddb09f392d64"
+          "sha256": "6d06add0675bd589a879acb94a0cbc15c1a1999f69ca21047a9cdabb06abafff"
         },
         {
           "path": "profiles/enuma/kdebug-object.py",
@@ -2045,7 +2045,7 @@
         },
         {
           "path": "scripts/rebuild-sheng-ufs-generated-20261202.py",
-          "sha256": "60e54ea79be5d0cba3cbed4cd7a6980418c08abdb856a483a339f2ca8fe219a6",
+          "sha256": "df0d23aabe5de9704eb4e0fc3d92421e4540d0cbc72a1f97466f70bbfd777358",
           "kind": "source"
         },
         {
@@ -2094,7 +2094,7 @@
         },
         {
           "path": "scripts/rebuild-sheng-ufs-generated-20261202.py",
-          "sha256": "60e54ea79be5d0cba3cbed4cd7a6980418c08abdb856a483a339f2ca8fe219a6",
+          "sha256": "df0d23aabe5de9704eb4e0fc3d92421e4540d0cbc72a1f97466f70bbfd777358",
           "kind": "source"
         },
         {
@@ -2143,7 +2143,7 @@
         },
         {
           "path": "scripts/rebuild-sheng-ufs-generated-20261202.py",
-          "sha256": "60e54ea79be5d0cba3cbed4cd7a6980418c08abdb856a483a339f2ca8fe219a6",
+          "sha256": "df0d23aabe5de9704eb4e0fc3d92421e4540d0cbc72a1f97466f70bbfd777358",
           "kind": "source"
         },
         {
@@ -2205,7 +2205,7 @@
         },
         {
           "path": "scripts/rebuild-sheng-ufs-generated-20261202.py",
-          "sha256": "60e54ea79be5d0cba3cbed4cd7a6980418c08abdb856a483a339f2ca8fe219a6",
+          "sha256": "df0d23aabe5de9704eb4e0fc3d92421e4540d0cbc72a1f97466f70bbfd777358",
           "kind": "source"
         },
         {
@@ -2260,7 +2260,7 @@
         },
         {
           "path": "scripts/rebuild-sheng-ufs-generated-20261202.py",
-          "sha256": "60e54ea79be5d0cba3cbed4cd7a6980418c08abdb856a483a339f2ca8fe219a6",
+          "sha256": "df0d23aabe5de9704eb4e0fc3d92421e4540d0cbc72a1f97466f70bbfd777358",
           "kind": "source"
         },
         {
@@ -2315,7 +2315,7 @@
         },
         {
           "path": "scripts/rebuild-sheng-ufs-generated-20261202.py",
-          "sha256": "60e54ea79be5d0cba3cbed4cd7a6980418c08abdb856a483a339f2ca8fe219a6",
+          "sha256": "df0d23aabe5de9704eb4e0fc3d92421e4540d0cbc72a1f97466f70bbfd777358",
           "kind": "source"
         },
         {
@@ -2365,7 +2365,7 @@
         },
         {
           "path": "scripts/rebuild-sheng-ufs-generated-20261202.py",
-          "sha256": "60e54ea79be5d0cba3cbed4cd7a6980418c08abdb856a483a339f2ca8fe219a6",
+          "sha256": "df0d23aabe5de9704eb4e0fc3d92421e4540d0cbc72a1f97466f70bbfd777358",
           "kind": "source"
         },
         {
@@ -2443,7 +2443,7 @@
         },
         {
           "path": "scripts/rebuild-sheng-ufs-generated-20261202.py",
-          "sha256": "60e54ea79be5d0cba3cbed4cd7a6980418c08abdb856a483a339f2ca8fe219a6",
+          "sha256": "df0d23aabe5de9704eb4e0fc3d92421e4540d0cbc72a1f97466f70bbfd777358",
           "kind": "source"
         },
         {
@@ -2544,7 +2544,7 @@
         },
         {
           "path": "scripts/rebuild-sheng-ufs-generated-20261202.py",
-          "sha256": "60e54ea79be5d0cba3cbed4cd7a6980418c08abdb856a483a339f2ca8fe219a6",
+          "sha256": "df0d23aabe5de9704eb4e0fc3d92421e4540d0cbc72a1f97466f70bbfd777358",
           "kind": "source"
         },
         {
@@ -2597,7 +2597,7 @@
         },
         {
           "path": "scripts/rebuild-sheng-ufs-generated-20261202.py",
-          "sha256": "60e54ea79be5d0cba3cbed4cd7a6980418c08abdb856a483a339f2ca8fe219a6",
+          "sha256": "df0d23aabe5de9704eb4e0fc3d92421e4540d0cbc72a1f97466f70bbfd777358",
           "kind": "source"
         },
         {
@@ -2650,7 +2650,7 @@
         },
         {
           "path": "scripts/rebuild-sheng-ufs-generated-20261202.py",
-          "sha256": "60e54ea79be5d0cba3cbed4cd7a6980418c08abdb856a483a339f2ca8fe219a6",
+          "sha256": "df0d23aabe5de9704eb4e0fc3d92421e4540d0cbc72a1f97466f70bbfd777358",
           "kind": "source"
         },
         {
@@ -2719,7 +2719,7 @@
         },
         {
           "path": "patches/xnu/series",
-          "sha256": "cb8cec8d889c16003658a578dd9fcad6f1b268df7b99ad6590f00c3b63476e6c"
+          "sha256": "88a2c9456685d713a19c146c1cdc803d491e4ece94ccf6c552c9a98c2a91b029"
         },
         {
           "path": "patches/xnu/enuma-pid1-observer.patch",
@@ -2777,7 +2777,7 @@
         },
         {
           "path": "scripts/rebuild-sheng-ufs-generated-20261202.py",
-          "sha256": "60e54ea79be5d0cba3cbed4cd7a6980418c08abdb856a483a339f2ca8fe219a6",
+          "sha256": "df0d23aabe5de9704eb4e0fc3d92421e4540d0cbc72a1f97466f70bbfd777358",
           "kind": "source"
         },
         {
@@ -2836,7 +2836,7 @@
         },
         {
           "path": "scripts/rebuild-sheng-ufs-generated-20261202.py",
-          "sha256": "60e54ea79be5d0cba3cbed4cd7a6980418c08abdb856a483a339f2ca8fe219a6",
+          "sha256": "df0d23aabe5de9704eb4e0fc3d92421e4540d0cbc72a1f97466f70bbfd777358",
           "kind": "source"
         },
         {
@@ -3252,12 +3252,12 @@
         },
         {
           "path": "patches/xnu",
-          "sha256": "9d2b543fd5c805b6259e9e65fe92e24a7c891a21b11c3f2799dbe8dc9d466941",
+          "sha256": "1939ddd2c0fad4a5a59a49b70f734e7358db9c103bafd04e034a18febcbb59a0",
           "kind": "patched-source"
         },
         {
           "path": "patches/xnu/series",
-          "sha256": "cb8cec8d889c16003658a578dd9fcad6f1b268df7b99ad6590f00c3b63476e6c",
+          "sha256": "88a2c9456685d713a19c146c1cdc803d491e4ece94ccf6c552c9a98c2a91b029",
           "kind": "source"
         },
         {
@@ -3651,7 +3651,7 @@
         },
         {
           "path": "patches/xnu/enuma-perf-strip-dev-lse.patch",
-          "sha256": "849298d12604276757997e5e2082f76ae69f9748e20b238a425588a764093b5d"
+          "sha256": "29a720fd7d2f90045f215f4f4868ba1f027d851c86e22b48ea82f511f9437e49"
         },
         {
           "path": "patches/xnu/enuma-4k-kernel-stack-32k.patch",
@@ -3659,7 +3659,7 @@
         },
         {
           "path": "patches/xnu/series",
-          "sha256": "cb8cec8d889c16003658a578dd9fcad6f1b268df7b99ad6590f00c3b63476e6c",
+          "sha256": "88a2c9456685d713a19c146c1cdc803d491e4ece94ccf6c552c9a98c2a91b029",
           "kind": "source"
         },
         {
@@ -5598,17 +5598,17 @@
         {
           "path": "package/power/EnumaThermal.h",
           "kind": "source",
-          "sha256": "4c65278c740ecd3966960aeb858fc9eb58aaf044fe83dd20de56b9184daf1dda"
+          "sha256": "17664fab02dcbf3419c4fb3f530597fc5815e63c1b9293c96004bad51083047f"
         },
         {
           "path": "package/power/EnumaThermal.cpp",
           "kind": "source",
-          "sha256": "b47caeebf85473cd25a7570cfd2f2b2ce585143e68b55d24897257263ccd0d67"
+          "sha256": "1e0e96db1571aca4462fb933c7e80d13a668f872fb714544a893cb55acfaa44b"
         },
         {
           "path": "package/power/EnumaThermalCore.c",
           "kind": "source",
-          "sha256": "344473960df4e88196aeaa11377ab8b6abe8b85d309e4f2f036448e72861d51b"
+          "sha256": "c7f46d16401fad2e259e46b651168b38495aac56051d4aa20347a9504a88187a"
         },
         {
           "path": "package/baseband/Sdx55QmiLoc.h",
@@ -5658,7 +5658,7 @@
         {
           "path": "profiles/enuma/io-memory-descriptor-object.py",
           "kind": "source",
-          "sha256": "5102d4a94a169120b1cc82eaeef6ddb97ad81b6d361de79d46cd3749cb48f46a"
+          "sha256": "55d0fb4201abf6df288bd8037cd94d34f18f6b2bd33f3dbdc6e06bec53630b1a"
         },
         {
           "path": "profiles/enuma/iokit-bsd-init-object.py",
@@ -5728,7 +5728,7 @@
         {
           "path": "profiles/enuma/outside-mem-objects.py",
           "kind": "source",
-          "sha256": "f218cbb0073a9ae513e2c1b78a2c03a4d6bac851803f51419b11e5ab28e6079c"
+          "sha256": "73d734c6fdf4f14d2e1649a054e5a527391b712a65ff2102607e0a2d55997075"
         },
         {
           "path": "profiles/enuma/enuma-window-outside-memory-adoption.patch",
@@ -5789,7 +5789,7 @@
         },
         {
           "path": "scripts/rebuild-sheng-ufs-generated-20261202.py",
-          "sha256": "60e54ea79be5d0cba3cbed4cd7a6980418c08abdb856a483a339f2ca8fe219a6",
+          "sha256": "df0d23aabe5de9704eb4e0fc3d92421e4540d0cbc72a1f97466f70bbfd777358",
           "kind": "source"
         },
         {
@@ -5833,7 +5833,7 @@
         },
         {
           "path": "scripts/rebuild-sheng-ufs-generated-20261202.py",
-          "sha256": "60e54ea79be5d0cba3cbed4cd7a6980418c08abdb856a483a339f2ca8fe219a6",
+          "sha256": "df0d23aabe5de9704eb4e0fc3d92421e4540d0cbc72a1f97466f70bbfd777358",
           "kind": "source"
         },
         {
@@ -5882,7 +5882,7 @@
         },
         {
           "path": "scripts/rebuild-sheng-ufs-generated-20261202.py",
-          "sha256": "60e54ea79be5d0cba3cbed4cd7a6980418c08abdb856a483a339f2ca8fe219a6",
+          "sha256": "df0d23aabe5de9704eb4e0fc3d92421e4540d0cbc72a1f97466f70bbfd777358",
           "kind": "source"
         },
         {

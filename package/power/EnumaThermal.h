@@ -77,6 +77,12 @@ uint32_t enuma_thermal_eval_level(uint32_t cur_level,
                                   int32_t cpu_dc, int32_t gpu_dc,
                                   int32_t soc_max_dc, int32_t batt_dc);
 
+// Evaluate decoupled GPU thermal domain level (0..5) using GPU die + battery temps
+// (and critical SoC >= L4 safety clamp) so transient CPU hotspots never throttle a cool GPU.
+uint32_t enuma_thermal_eval_gpu_level(uint32_t cur_gpu_level,
+                                      int32_t gpu_dc, int32_t soc_max_dc,
+                                      int32_t batt_dc);
+
 // Apply sensor-loss fail-safe: if all TSENS channels invalid for >= 2 ticks, clamp level >= L3.
 uint32_t enuma_thermal_apply_failsafe(struct enuma_tsens_failsafe *fs,
                                       uint32_t mask0, uint32_t mask1,

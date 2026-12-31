@@ -45,10 +45,24 @@ def stage(text, diag_level=2):
               "\tint                     validated, tainted, nx;\n")
     text = replace_once(text, fields, fields + "\tENUMA_FXD_INC(enuma_fxd_sv);\n")
     anchor = "\t/* Boot-argument fixups of signed text land after validation, through the physical aperture, before any mapping. */"
-    return replace_once(text, anchor,
+    text = replace_once(text, anchor,
         "\tif (tainted != VMP_CS_ALL_FALSE) ENUMA_FXD_INC(enuma_fxd_taint);\n"
         "\tif (validated != VMP_CS_ALL_TRUE) ENUMA_FXD_INC(enuma_fxd_novalid);\n"
         "\tif (nx != VMP_CS_ALL_FALSE) ENUMA_FXD_INC(enuma_fxd_nx);\n" + anchor)
+    # #72 D8: clear vnode CS validation bitmap after text fixup so evicted pages re-apply fixup.
+    return replace_once(
+        text,
+        "\t\tcache_sync_page(VM_PAGE_GET_PHYS_PAGE(page));\n"
+        "\t}\n",
+        "\t\tcache_sync_page(VM_PAGE_GET_PHYS_PAGE(page));\n"
+        "#if CHECK_CS_VALIDATION_BITMAP\n"
+        "\t\tvnode_pager_cs_check_validation_bitmap(object->pager,\n"
+        "\t\t    mo_offset,\n"
+        "\t\t    CS_BITMAP_CLEAR);\n"
+        "#endif\n"
+        "\t\treturn;\n"
+        "\t}\n",
+    )
 
 
 def build(headers, output, diag_level=2):

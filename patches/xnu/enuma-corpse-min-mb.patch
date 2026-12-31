@@ -1,0 +1,38 @@
+diff --git a/osfmk/corpses/corpse.c b/osfmk/corpses/corpse.c
+--- a/osfmk/corpses/corpse.c
++++ b/osfmk/corpses/corpse.c
+@@ -688,6 +688,34 @@
+ 		return KERN_NOT_SUPPORTED;
+ 	}
+ 
++	/*
++	 * enuma (#72 D1): suppress multi-GB corpse generation when reclaimable
++	 * memory is below jetsam-corpse-min-mb (default 1024 MiB, 0 disables)
++	 * so crashing large apps do not trigger cascading resprings.
++	 */
++	{
++		static int32_t corpse_min_mb = -1;
++		int32_t min_mb = __atomic_load_n(&corpse_min_mb, __ATOMIC_RELAXED);
++		if (min_mb < 0) {
++			uint32_t arg = 1024u;
++			(void)PE_parse_boot_argn("jetsam-corpse-min-mb", &arg, sizeof(arg));
++			min_mb = (arg > 65536u) ? 65536 : (int32_t)arg;
++			__atomic_store_n(&corpse_min_mb, min_mb, __ATOMIC_RELAXED);
++		}
++		if (min_mb > 0) {
++			extern unsigned int vm_page_free_count;
++			extern unsigned int vm_page_speculative_count;
++			extern unsigned int vm_page_external_count;
++			uint64_t avail_pg = (uint64_t)vm_page_free_count +
++			    (uint64_t)vm_page_speculative_count +
++			    (uint64_t)vm_page_external_count;
++			uint64_t need_pg = ((uint64_t)min_mb * 1024ULL * 1024ULL) / PAGE_SIZE;
++			if (avail_pg < need_pg) {
++				return KERN_RESOURCE_SHORTAGE;
++			}
++		}
++	}
++
+ 	if (task_corpse_forking_disabled(task)) {
+ 		os_log(OS_LOG_DEFAULT, "corpse for pid %d disabled via SPI\n", task_pid(task));
+ 		ktriage_record(thread_tid(self), KDBG_TRIAGE_EVENTID(KDBG_TRIAGE_SUBSYS_CORPSE, KDBG_TRIAGE_RESERVED, KDBG_TRIAGE_CORPSE_DISABLED_FOR_PROC), 0 /* arg */);

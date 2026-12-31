@@ -114,12 +114,28 @@ static void test_tsens_failsafe(void)
     printf("PASS: test_tsens_failsafe\n");
 }
 
+static void test_gpu_domain_decoupling(void)
+{
+    /* CPU hotspot 78 C with cool GPU 56 C must keep GPU uncapped (level 0 -> perf 7). */
+    assert(enuma_thermal_eval_level(0u, 780, 560, 780, 310) == 1u);
+    assert(enuma_thermal_eval_gpu_level(0u, 560, 780, 310) == 0u);
+    /* Hot GPU 79 C independently throttles GPU to L2. */
+    assert(enuma_thermal_eval_gpu_level(0u, 790, 790, 310) == 2u);
+    /* Hysteresis holds L2 until GPU drops below 74 C. */
+    assert(enuma_thermal_eval_gpu_level(2u, 750, 750, 310) == 2u);
+    assert(enuma_thermal_eval_gpu_level(2u, 680, 680, 310) == 0u);
+    /* Critical SoC >= 92 C clamps GPU even when GPU sensor reads cooler. */
+    assert(enuma_thermal_eval_gpu_level(0u, 700, 920, 310) == 4u);
+    printf("PASS: test_gpu_domain_decoupling\n");
+}
+
 int main(void)
 {
     test_tsens_decode();
     test_hysteresis_transitions();
     test_gpu_glide();
     test_tsens_failsafe();
+    test_gpu_domain_decoupling();
     printf("ALL THERMAL UNIT TESTS PASSED\n");
     return 0;
 }

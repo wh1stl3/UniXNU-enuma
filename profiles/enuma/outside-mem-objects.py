@@ -163,6 +163,24 @@ def build(headers, output):
         pmap_txt.replace(pmap_old_trig, pmap_new_trig, 1).replace(pmap_old_flush, pmap_new_flush, 1)
     )
 
+    # #72 M3: default powergate_latency to 12 us when PE leaves it 0 so short
+    # delay_for_interval() calls spin instead of thrashing two context switches.
+    mr_path = stage_tree / "osfmk/arm64/machine_routines.c"
+    mr_txt = mr_path.read_text()
+    mr_old = "\tnanoseconds_to_absolutetime((uint64_t) in_processor_info->powergate_latency, &this_cpu_datap->cpu_idle_latency);\n"
+    mr_new = (
+        "\t{\n"
+        "\t\tuint64_t _pg_lat_ns = (uint64_t)in_processor_info->powergate_latency;\n"
+        "\t\tif (_pg_lat_ns == 0ULL) {\n"
+        "\t\t\t_pg_lat_ns = 12000ULL; /* enuma (#72 M3): 12 us default */\n"
+        "\t\t}\n"
+        "\t\tnanoseconds_to_absolutetime(_pg_lat_ns, &this_cpu_datap->cpu_idle_latency);\n"
+        "\t}\n"
+    )
+    if mr_txt.count(mr_old) != 1:
+        raise ValueError("machine_routines.c anchor mismatch for powergate_latency")
+    mr_path.write_text(mr_txt.replace(mr_old, mr_new, 1))
+
     # Overlay patched headers into unpacked header_dir (both source/osfmk and EXPORT_HDRS/osfmk)
     for rel in ("osfmk/arm/pmap/pmap_data.h", "osfmk/vm/pmap.h", "osfmk/mach/arm/thread_status.h"):
         src_hdr = stage_tree / rel
