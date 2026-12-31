@@ -402,6 +402,17 @@ uint32_t enuma_pd_9v_safe_icl_ma(uint32_t fixed_9v_ma)
     return clamp_u32(safe, 1000u, 2000u);
 }
 
+int enuma_pd_should_allow_9v(uint8_t latched_full,
+                             uint32_t soc_pct,
+                             uint8_t fixed_9v_obj_pos,
+                             uint32_t fail_streak)
+{
+    if (latched_full != 0u || soc_pct >= 90u || fixed_9v_obj_pos == 0u || fail_streak >= 1u) {
+        return 0;
+    }
+    return 1;
+}
+
 void enuma_pd_replug_init(struct enuma_pd_replug_fsm *fsm)
 {
     if (!fsm) return;

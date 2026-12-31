@@ -282,7 +282,7 @@ static uint32_t batt_uptime_ms()
 #define PMIC_USBIN_CMD_ICL_OVERRIDE 0x42u  // smb5-reg.h: CMD_ICL_OVERRIDE_REG
 #define PMIC_USBIN_ICL_OVERRIDE_BIT (1u << 0)
 #define PMIC_USBIN_ADAPTER_ALLOW    0x60u
-#define PMIC_USBIN_ALLOW_5V_TO_9V   0x03u
+#define PMIC_USBIN_ALLOW_5V_TO_9V   ENUMA_SMB5_ALLOW_5V_TO_9V  // 0x08u (continuous 5V..9V, never 12V)
 #define PMIC_USBIN_OPTIONS_1_CFG    0x62u
 #define PMIC_USBIN_HVDCP_EN_BIT     (1u << 2)
 #define PMIC_USBIN_AUTO_SRC_DET_BIT (1u << 3)
@@ -1041,6 +1041,9 @@ void AppleSmartBattery::fastchgThreadLoop()
     uint32_t discover_retries = 0u;
     uint64_t next_discover_ms = 0u;
     bool fault_latched = false;
+    uint32_t pd_9v_fail_streak = 0u;
+    uint64_t last_9v_req_ms = 0u;
+    uint64_t detached_since_ms = 0u;
     struct enuma_pd_replug_fsm replug_fsm;
     enuma_pd_replug_init(&replug_fsm);
     bool irq_mode = false;
@@ -1087,6 +1090,13 @@ void AppleSmartBattery::fastchgThreadLoop()
                     }
                 } else if (act == ENUMA_REPLUG_ACT_PLUG) {
                     // Physical cable replug detected (including <3s fast wall-adapter replug)!
+                    const uint64_t now_plug_ms = batt_uptime_ms64();
+                    if (detached_since_ms != 0u && now_plug_ms >= detached_since_ms &&
+                        (now_plug_ms - detached_since_ms) >= 5000u) {
+                        pd_9v_fail_streak = 0u;
+                        last_9v_req_ms = 0u;
+                    }
+                    detached_since_ms = 0u;
                     __atomic_fetch_add(&m_hotplugPlugCnt, 1u, __ATOMIC_RELAXED);
                     __atomic_store_n(&m_needApsdRerun, 1u, __ATOMIC_RELEASE);
                     discover_done = false;
@@ -1103,6 +1113,14 @@ void AppleSmartBattery::fastchgThreadLoop()
                         m_timer->setTimeoutMS(100u);
                     }
                 } else if (act == ENUMA_REPLUG_ACT_UNPLUG) {
+                    const uint64_t now_unplug_ms = batt_uptime_ms64();
+                    if (detached_since_ms == 0u)
+                        detached_since_ms = now_unplug_ms;
+                    if (last_9v_req_ms != 0u && now_unplug_ms >= last_9v_req_ms &&
+                        (now_unplug_ms - last_9v_req_ms) <= 5000u) {
+                        ++pd_9v_fail_streak;
+                        last_9v_req_ms = 0u;
+                    }
                     __atomic_fetch_add(&m_hotplugUnplugCnt, 1u, __ATOMIC_RELAXED);
                     __atomic_store_n(&m_needUnplugReset, 1u, __ATOMIC_RELEASE);
                     discover_done = false;
@@ -1142,6 +1160,10 @@ void AppleSmartBattery::fastchgThreadLoop()
 
         if (!snap.valid || !snap.ext_connected || live_pc_usb ||
             !snap.fastchg_enabled || !snap.pps_enabled) {
+            if (live_pc_usb) {
+                pd_9v_fail_streak = 0u;
+                last_9v_req_ms = 0u;
+            }
             discover_done = false;
             discover_retries = 0u;
             next_discover_ms = 0u;
@@ -1177,28 +1199,53 @@ void AppleSmartBattery::fastchgThreadLoop()
                         discover_done = true;
                         __atomic_store_n(&m_pdDiscoveryFinished, 1u, __ATOMIC_RELEASE);
                         discover_retries = 0u;
-                        const int allow_9v = (!snap.latched_full && snap.soc_pct < 90u &&
-                                              m_pdPe.pps_cap.fixed_9v_obj_pos != 0u) ? 1 : 0;
+                        const int allow_9v = enuma_pd_should_allow_9v(
+                            snap.latched_full ? 1u : 0u,
+                            snap.soc_pct,
+                            m_pdPe.pps_cap.fixed_9v_obj_pos,
+                            pd_9v_fail_streak);
                         const uint32_t safe_9v_icl = allow_9v
                             ? enuma_pd_9v_safe_icl_ma(m_pdPe.pps_cap.fixed_9v_ma)
                             : 0u;
-                        // #20: MUST write+readback SMB5 USBIN_ADAPTER_ALLOW=5V_TO_9V AND cap ICL
-                        // BEFORE requesting 9V RDO so 9V boost never trips adapter OCP!
+                        // #20: MUST write+readback SMB5 USBIN_ADAPTER_ALLOW=0x08 (5V_TO_9V) AND cap ICL
+                        // BEFORE requesting 9V RDO so 9V boost never trips adapter OCP or SMB5 window!
                         const bool allow_9v_hw = ensureSmb5Allow5vTo9v(true, safe_9v_icl);
                         uint32_t init_rdo = usbpd_pe_select_initial_rdo_checked(
                             &m_pdPe.pps_cap, allow_9v, allow_9v_hw ? 1 : 0);
                         if (init_rdo == 0u) {
                             init_rdo = usbpd_build_fixed_rdo(1u, ENUMA_PPS_SAFE_IBUS_MA, ENUMA_PPS_SAFE_IBUS_MA);
                         }
+                        int rdo_rc = USBPD_ERR_PARAM;
                         if (init_rdo != 0u) {
-                            (void)usbpd_pe_request_rdo(&m_pdPe, init_rdo);
+                            if (allow_9v && allow_9v_hw)
+                                last_9v_req_ms = batt_uptime_ms64();
+                            rdo_rc = usbpd_pe_request_rdo(&m_pdPe, init_rdo);
+                            if (allow_9v && allow_9v_hw && rdo_rc != USBPD_OK) {
+                                ++pd_9v_fail_streak;
+                                last_9v_req_ms = 0u;
+                                const uint32_t rdo_5v = usbpd_build_fixed_rdo(1u, ENUMA_PPS_SAFE_IBUS_MA, ENUMA_PPS_SAFE_IBUS_MA);
+                                if (rdo_5v != 0u)
+                                    (void)usbpd_pe_request_rdo(&m_pdPe, rdo_5v);
+                            }
                         }
-                        printf("enuma battery: USB-PD contract rev=%u has_caps=%u pps=%u %u-%umV %umA (%umW) 9v_pos=%u 9v_ma=%u icl9v=%u allow9v=%d hw5to9=%d\n",
+                        uint8_t post_usbin = 0u, post_chgr = 0u, post_allow = 0u, post_il = 0u;
+                        if (m_usbinApid >= 0) {
+                            (void)spmiReadByte(m_usbinApid, PMIC_INT_RT_STS, &post_usbin);
+                            (void)spmiReadByte(m_usbinApid, PMIC_USBIN_ADAPTER_ALLOW, &post_allow);
+                            (void)spmiReadByte(m_usbinApid, PMIC_USBIN_CMD_IL, &post_il);
+                        }
+                        if (m_chgrApid >= 0) {
+                            (void)spmiReadByte(m_chgrApid, PMIC_CHGR_STATUS, &post_chgr);
+                        }
+                        printf("enuma battery: USB-PD contract rev=%u has_caps=%u pps=%u %u-%umV %umA 9v_pos=%u 9v_ma=%u icl9v=%u allow9v=%d hw5to9=%d fail9v=%u rdo_rc=%d st=%u usbin=0x%02x chgr=0x%02x allow=0x%02x il=0x%02x\n",
                                m_pdTxSpecRev, m_pdPe.has_src_caps, m_pdPe.pps_cap.valid,
                                m_pdPe.pps_cap.min_mv, m_pdPe.pps_cap.max_mv,
-                               m_pdPe.pps_cap.max_ma, m_pdPe.pps_cap.max_power_mw,
+                               m_pdPe.pps_cap.max_ma,
                                m_pdPe.pps_cap.fixed_9v_obj_pos, m_pdPe.pps_cap.fixed_9v_ma,
-                               safe_9v_icl, allow_9v, allow_9v_hw ? 1 : 0);
+                               safe_9v_icl, allow_9v, allow_9v_hw ? 1 : 0,
+                               pd_9v_fail_streak, rdo_rc,
+                               static_cast<unsigned>(m_pdPe.state),
+                               post_usbin, post_chgr, post_allow, post_il);
                     } else {
                         ++discover_retries;
                         if (discover_retries >= 3u) {
@@ -1226,7 +1273,11 @@ void AppleSmartBattery::fastchgThreadLoop()
         if (m_pdphyEnabled && m_pdPe.state == PD_PE_READY) {
             int rx_svc_rc = usbpd_pe_service_rx(&m_pdPe);
             if (rx_svc_rc == USBPD_ERR_HARD_RESET) {
-                printf("enuma battery: PD Hard Reset RX -> re-negotiate\n");
+                if (last_9v_req_ms != 0u) {
+                    ++pd_9v_fail_streak;
+                    last_9v_req_ms = 0u;
+                }
+                printf("enuma battery: PD Hard Reset RX (fail9v=%u) -> re-negotiate\n", pd_9v_fail_streak);
                 discover_done = false;
                 m_adapterAllowConfigured = false;
                 shutdownPpsOnThread(false, false, PPS_FAULT_NONE);

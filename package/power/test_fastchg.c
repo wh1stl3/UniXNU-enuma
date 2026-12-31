@@ -1656,6 +1656,23 @@ static void test_fast_replug_resets_pd_and_protects_pc_usb(void)
     printf("PASS: test_fast_replug_resets_pd_and_protects_pc_usb\n");
 }
 
+static void test_pd_9v_hard_reset_loop_backoff(void)
+{
+    /* Verify continuous 5V_TO_9V register value (0x08, never 12V) per Qualcomm smb5-reg.h. */
+    assert(ENUMA_SMB5_ALLOW_5V_TO_9V == 0x08u);
+
+    /* First attempt allows 9V when not full, SOC < 90%, and 9V PDO exists. */
+    assert(enuma_pd_should_allow_9v(0u, 74u, 2u, 0u) == 1);
+    /* After 1 Hard Reset / brownout / failure, immediately fall back to 5V/3A (15W) steady charge. */
+    assert(enuma_pd_should_allow_9v(0u, 74u, 2u, 1u) == 0);
+    assert(enuma_pd_should_allow_9v(0u, 74u, 2u, 3u) == 0);
+    /* Also disallowed when latched full, SOC >= 90%, or no 9V PDO. */
+    assert(enuma_pd_should_allow_9v(1u, 74u, 2u, 0u) == 0);
+    assert(enuma_pd_should_allow_9v(0u, 90u, 2u, 0u) == 0);
+    assert(enuma_pd_should_allow_9v(0u, 74u, 0u, 0u) == 0);
+    printf("PASS: test_pd_9v_hard_reset_loop_backoff\n");
+}
+
 int main(void)
 {
     test_bq25970_init_adc_and_faults();
@@ -1691,7 +1708,8 @@ int main(void)
     test_pd_9v_requires_adapter_allow_else_5v_fallback();
     test_smb5_adapter_allow_decoupled_from_hvdcp_auto();
     test_pd_9v_safe_icl_prevents_ocp();
+    test_pd_9v_hard_reset_loop_backoff();
     test_fast_replug_resets_pd_and_protects_pc_usb();
-    printf("ALL 34 FASTCHG TIER3 UNIT TESTS PASSED\n");
+    printf("ALL 35 FASTCHG TIER3 UNIT TESTS PASSED\n");
     return 0;
 }

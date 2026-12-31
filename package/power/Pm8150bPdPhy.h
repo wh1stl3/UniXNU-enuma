@@ -300,6 +300,9 @@ uint32_t usbpd_pe_select_initial_rdo_checked(const struct usbpd_pps_cap *cap,
                                              int allow_9v_buck,
                                              int adapter_allow_5v_9v_ok);
 
+// #20: Qualcomm smb5-reg.h USBIN_ADAPTER_ALLOW_5V_TO_9V = 0x08 (continuous 5V..9V; 0x03 is discrete 5V_OR_9V).
+#define ENUMA_SMB5_ALLOW_5V_TO_9V      0x08u
+
 // #20: Decouple SMB5 USBIN_ADAPTER_ALLOW=5V_TO_9V from HVDCP_AUTO so PD negotiation never triggers 5V OVP.
 int enuma_smb5_should_config_adapter_allow(uint8_t ext_connected);
 int enuma_smb5_should_enable_hvdcp(uint8_t pc_usb_host,
@@ -310,6 +313,13 @@ int enuma_smb5_should_enable_hvdcp(uint8_t pc_usb_host,
 // #20: Compute safe SMB5 ICL cap for a PD 9V Fixed contract (100 mA margin, 50 mA step, [1000, 2000] mA)
 // so 9V boost never trips the adapter's OCP (e.g. 2800 mA on a 2000 mA 9V adapter).
 uint32_t enuma_pd_9v_safe_icl_ma(uint32_t fixed_9v_ma);
+
+// #20: Permit 9V Fixed only when not latched full, SOC < 90%, 9V PDO exists, and fail_streak == 0.
+// After even 1 Hard Reset / brownout / failure within 5s of 9V request, fall back to 5V/3A (15W) steady charge.
+int enuma_pd_should_allow_9v(uint8_t latched_full,
+                             uint32_t soc_pct,
+                             uint8_t fixed_9v_obj_pos,
+                             uint32_t fail_streak);
 
 // #20: Fast replug FSM (<3s wall adapter unplug/replug resets PD & HVDCP immediately;
 // PC USB keeps 2-tick debounce to protect COM4 from transient VBUS brownouts).
