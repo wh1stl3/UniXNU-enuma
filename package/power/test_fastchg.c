@@ -716,7 +716,7 @@ static void test_pdphy_pe_handshake_within_26ms(void)
     phy.drop_next_accept = 1u;
     t0 = phy.now_ms;
     assert(usbpd_pe_request_rdo(&pe, pps_rdo) == USBPD_ERR_TIMEOUT);
-    assert((phy.now_ms - t0) == USBPD_T_SENDER_RESPONSE_MS);
+    assert((phy.now_ms - t0) == USBPD_T_ACCEPT_WAIT_MS);
 
     // 5. Hard Reset received -> PD_PE_HARD_RESET_RCVD
     phy.hard_reset_on_next_rx = 1u;
@@ -1661,6 +1661,7 @@ static void test_pd_9v_hard_reset_loop_backoff(void)
 {
     /* Verify continuous 5V_TO_9V register value (0x08, never 12V) per Qualcomm smb5-reg.h. */
     assert(ENUMA_SMB5_ALLOW_5V_TO_9V == 0x08u);
+    assert(USBPD_T_ACCEPT_WAIT_MS == 60u);
 
     /* First attempt allows 9V when not full, SOC < 90%, and 9V PDO exists. */
     assert(enuma_pd_should_allow_9v(0u, 74u, 2u, 0u) == 1);

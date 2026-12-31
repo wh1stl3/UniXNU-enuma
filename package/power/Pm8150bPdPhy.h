@@ -79,6 +79,7 @@ enum enuma_qc_class {
 
 // USB-PD 3.0 Policy Engine timing budgets (ms)
 #define USBPD_T_SENDER_RESPONSE_MS  26u     // spec max 30 ms
+#define USBPD_T_ACCEPT_WAIT_MS      60u     // aligned with Linux tcpm.c PD_T_SENDER_RESPONSE (60 ms)
 #define USBPD_T_PS_TRANSITION_MS    550u    // spec max 550 ms
 #define USBPD_T_PPS_REQUEST_MS      8000u   // spec tPPSRequest max 10s (keepalive <= 8-9s)
 #define USBPD_PE_POLL_INTERVAL_MS   1u

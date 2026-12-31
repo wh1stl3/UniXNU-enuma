@@ -321,7 +321,7 @@ int usbpd_pe_request_rdo(struct usbpd_pe *pe, uint32_t rdo)
     pe->state = PD_PE_WAIT_ACCEPT;
     struct usbpd_rx_msg msg;
     memset(&msg, 0, sizeof(msg));
-    int rc = usbpd_pe_wait_rx(pe, USBPD_T_SENDER_RESPONSE_MS, &msg, match_accept_or_reject);
+    int rc = usbpd_pe_wait_rx(pe, USBPD_T_ACCEPT_WAIT_MS, &msg, match_accept_or_reject);
     if (rc != USBPD_OK) {
         if (rc != USBPD_ERR_HARD_RESET) {
             pe->state = PD_PE_DISABLED;

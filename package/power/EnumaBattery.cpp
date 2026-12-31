@@ -718,6 +718,7 @@ bool AppleSmartBattery::enablePdphyHw()
 void AppleSmartBattery::disablePdphyHw()
 {
     if (m_pdphyChnl.va) {
+        (void)spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_FRAME_FILTER_REG, 0x00u);
         (void)spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_EN_CONTROL_REG, 0x00u);
         (void)spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_RX_ACKNOWLEDGE_REG, 0x00u);
         (void)spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_INT_EN_CLR, 0xFFu);
@@ -1103,7 +1104,7 @@ void AppleSmartBattery::fastchgThreadLoop()
                     __atomic_store_n(&m_needApsdRerun, 1u, __ATOMIC_RELEASE);
                     discover_done = false;
                     discover_retries = 0u;
-                    next_discover_ms = 0u;
+                    next_discover_ms = now_plug_ms + 300u; /* Match cold-attach CC/VBUS settle window */
                     fault_latched = false;
                     m_hvdcpConfigured = false;
                     m_adapterAllowConfigured = false;
@@ -1219,6 +1220,7 @@ void AppleSmartBattery::fastchgThreadLoop()
                             init_rdo = usbpd_build_fixed_rdo(1u, ENUMA_PPS_SAFE_IBUS_MA, ENUMA_PPS_SAFE_IBUS_MA);
                         }
                         int rdo_rc = USBPD_ERR_PARAM;
+                        bool need_disable_pd = false;
                         if (init_rdo != 0u) {
                             if (allow_9v && allow_9v_hw)
                                 last_9v_req_ms = batt_uptime_ms64();
@@ -1231,10 +1233,9 @@ void AppleSmartBattery::fastchgThreadLoop()
                                     ++pd_9v_fail_streak;
                                     last_9v_req_ms = 0u;
                                 }
-                                if (pd_rdo_fail_streak >= 2u) {
-                                    // Circuit breaker: disable PDPHY so HW stops auto-GoodCRC & looping.
-                                    disablePdphyHw();
-                                }
+                                // Immediate circuit breaker on any RDO failure: disable PDPHY
+                                // right after logging so HW never auto-GoodCRCs into a 2.5s loop.
+                                need_disable_pd = true;
                             }
                         }
                         uint8_t post_usbin = 0u, post_chgr = 0u, post_allow = 0u, post_il = 0u;
@@ -1255,6 +1256,9 @@ void AppleSmartBattery::fastchgThreadLoop()
                                pd_9v_fail_streak, pd_rdo_fail_streak, rdo_rc,
                                static_cast<unsigned>(m_pdPe.state),
                                post_usbin, post_chgr, post_allow, post_il);
+                        if (need_disable_pd) {
+                            disablePdphyHw();
+                        }
                     } else {
                         ++discover_retries;
                         if (discover_retries >= 3u) {
