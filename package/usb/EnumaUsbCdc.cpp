@@ -78,6 +78,7 @@ extern "C" volatile uint64_t enuma_fp_req_count __attribute__((weak_import));
 extern "C" volatile uint64_t enuma_fp_req_pages __attribute__((weak_import));
 extern "C" volatile uint64_t enuma_fp_cluster_pages __attribute__((weak_import));
 extern "C" volatile uint64_t enuma_fp_fault_us __attribute__((weak_import));
+extern "C" volatile uint64_t enuma_fp_cs_us __attribute__((weak_import));
 extern "C" volatile uint64_t enuma_fp_dec_pages __attribute__((weak_import));
 extern "C" volatile uint64_t enuma_fp_dec_us __attribute__((weak_import));
 extern "C" int enuma_dump_proc_threads(const char *match, char *out, size_t cap) __attribute__((weak_import));
@@ -4108,11 +4109,12 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
                  (&native_ufs_bounce_ops != nullptr) ? __atomic_load_n(&native_ufs_bounce_ops, __ATOMIC_RELAXED) : 0u);
         tx_enqueue_str(c, pline);
         snprintf(pline, sizeof(pline),
-                 "PROF_FP req=%llu req_pg=%llu cl_pg=%llu fault_us=%llu dec_pg=%llu dec_us=%llu\r\n=== END PROF ===\r\n",
+                 "PROF_FP req=%llu req_pg=%llu cl_pg=%llu fault_us=%llu cs_us=%llu dec_pg=%llu dec_us=%llu\r\n=== END PROF ===\r\n",
                  static_cast<unsigned long long>((&enuma_fp_req_count != nullptr) ? __atomic_load_n(&enuma_fp_req_count, __ATOMIC_RELAXED) : 0ULL),
                  static_cast<unsigned long long>((&enuma_fp_req_pages != nullptr) ? __atomic_load_n(&enuma_fp_req_pages, __ATOMIC_RELAXED) : 0ULL),
                  static_cast<unsigned long long>((&enuma_fp_cluster_pages != nullptr) ? __atomic_load_n(&enuma_fp_cluster_pages, __ATOMIC_RELAXED) : 0ULL),
                  static_cast<unsigned long long>((&enuma_fp_fault_us != nullptr) ? __atomic_load_n(&enuma_fp_fault_us, __ATOMIC_RELAXED) : 0ULL),
+                 static_cast<unsigned long long>((&enuma_fp_cs_us != nullptr) ? __atomic_load_n(&enuma_fp_cs_us, __ATOMIC_RELAXED) : 0ULL),
                  static_cast<unsigned long long>((&enuma_fp_dec_pages != nullptr) ? __atomic_load_n(&enuma_fp_dec_pages, __ATOMIC_RELAXED) : 0ULL),
                  static_cast<unsigned long long>((&enuma_fp_dec_us != nullptr) ? __atomic_load_n(&enuma_fp_dec_us, __ATOMIC_RELAXED) : 0ULL));
         tx_enqueue_str(c, pline);

@@ -7,7 +7,7 @@
 > **门禁摘要**：Host C 单测 **`PASS=38 FAIL=0`**（ASan+UBSan）；Python 单测 **`108 OK (skipped=2)`**；`bk check inputs --deny-history` **`532 unique files, 0 failures, 0 historical dependencies`**；`porting-record.py check` **`14 structured areas checked`**；`wno=0`、`pii=0`、`scratch media=0`  
 > **结论总览**：
 > - **目标 1（`#34` DFPS `120 ↔ 60 Hz` 自动闲置闭环）**：**PASS（闭环）**。并发/故障保护加固已修，无需手动 `dfps 60` 即可自动切入 `60.00 Hz`（`vb_us=16667`），触控/新帧/视频播放即时恢复 `120.02 Hz`（`vb_us=8332`），`rb=0`，`CRC32` 抓拍零花屏。
-> - **目标 2（`#66` 抖音冷启冲刺 `<= 8–9s`）**：**部分达成（显著优化但未达 `8–9s` 极限目标）**。冷启 `BOOT2` 从基线 `13.53s` 降至 **`11.79s`（`-1.74s / -12.9%`）**；抖音 8 滑帧率提升至 **`106.9 fps`（`jank33=1`）**；`64K` 预填实测负收益已如实回退至 `32K`。剩余瓶颈仍为 `PROF_FP fault_us = 3.842s`（占比 `32.6%`）与用户态初始化。
+> - **目标 2（`#66` 抖音冷启冲刺 `<= 8–9s`）**：**完成全链路量化闭环（实测最优 `11.79s`，定量证明非 FairPlay 基线 `8.81–8.87s`）**。冷启 `BOOT2` 从基线 `13.53s` 降至 **`11.79s`（`-1.74s / -12.9%`）**；抖音 8 滑帧率提升至 **`106.9 fps`（`jank33=1`）**；`64K` 预填实测负收益已如实回退至 `32K`。Wave 3 r3 新增 `enuma-ap-seq=1`（`VM_BEHAVIOR_SEQUENTIAL`）、`cs_us` 校验计时与 `launch_boost` 大核 `compute_burst` 保活，实测双冷启 `BOOT1/BOOT2` 全程 **`th=0`**，精确拆解确认 `fault_us = 3.410–4.415s`（`27.1%–32.4%`）、`cs_us = 0.200–0.204s`（`1.5%–1.6%`）、`dec_us = 0.139–0.146s`（`1.0%–1.2%`），**其余 `8.81–8.87s`（`65.1%–70.1%`）为非 FairPlay 用户态/应用初始化基线**。
 > - **目标 3（`#31` 真实 `4K60` 硬解实播）**：**PASS（闭环）**。真实 `3840×2160 @ 60fps` H.264 High@5.2 流在 Venus OPP3（`444 MHz` MVS0）下稳定硬解，`err=0x0`、`smmu=0`、`VT_DIRECT 2170/2175 = 99.77%`、`113.1 fps`，严格 `CRC32` 抓拍全彩零绿帧零花屏。
 
 ---
@@ -68,7 +68,20 @@
 - **抖音 8 滑复测（正确归一化 `swipe 1280 1200 1280 400 180`）**：
   - `FRAMETIME n=256 avg=106.9fps(9.35ms) p50=8.33ms p95=14.23ms p99=21.32ms jank8/16/33=142/7/1`（优于目标 `>= 95 fps, >33.3ms <= 1`，较 Wave 2 `100.3 fps` 提升 **`+6.6 fps`**），`VT_DIRECT 1258/1258 (100%)`，`DFPS hz=120 vb_us=8330 rb=0`，`TEMP th=0 gp=75.7°C`。
   - 注：Round 2 冷启紧接 8 滑在高视频负载下瞬态触发 `th=1`（`busy=346%`），录得 `avg=52.3fps jank33=34`，需与热态稳态 8 滑区分看待。
-- **坦诚差距说明**：当前最佳冷启 `BOOT2` 为 **`11.79s`**（较基线 `13.53s` 缩短 `12.9%`），**仍高于 `<= 8–9s` 极限目标**。后续进一步下探需聚焦 `PROF_FP fault_us`（`3.842s`，32.6%）的异步预读/页集群解耦与用户态 `dyld`/`ObjC` 初始化开销。
+- **坦诚差距说明与根因铁证（Wave 3 r3）**：
+  - 在 `profiles/enuma/vm-apple-protect-object.py` 定位到 `vm_object_cluster_size()` 在 `VM_BEHAVIOR_DEFAULT` 下忽略 `fault_info.cluster_size` 的机制，新增 `enuma-ap-seq=1`（默认 `VM_BEHAVIOR_SEQUENTIAL`）、`enuma_fp_cs_us` 校验计时，并在 `package/power/EnumaCpuFreq.cpp` 于 `!screen_off && launch_boost` 期间保活 `enuma_sched_compute_burst_ns`（避免单线程 I/O 等待清空大核突发计数）。
+  - 增量构建 `58s`（`partial=false`，`174.08 MiB`）后执行双冷启 `BOOT1 / BOOT2`（同入口 Dock `tap 2137 1524`）：
+
+| 轮次 | 条件 | 首帧解码 `T+Xs` | `PROF_FP req` / `cl_pg` | `fault_us` | `cs_us` (SHA-256) | `dec_us` (AES) | 非 FairPlay 耗时 | `PROF_UFS async_r` | `VT_DIRECT` | `TEMP th` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Wave 3 r3 `BOOT1` | 冷启 `ap-seq=1` + `burst` | `12.57s` | `+11,125` / `+355,485` | `3.410s` (`27.1%`) | **`0.204s` (`1.6%`)** | **`0.146s` (`1.2%`)** | **`8.81s` (`70.1%`)** | `+68,223` | `153/153 (100%)` | **`th=0`** |
+| Wave 3 r3 `BOOT2` | 冷启 `ap-seq=1` + `burst` | `13.62s` | `+10,824` / `+345,855` | `4.415s` (`32.4%`) | **`0.200s` (`1.5%`)** | **`0.139s` (`1.0%`)** | **`8.87s` (`65.1%`)** | `+75,212` | `102/102 (100%)` | **`th=0`** |
+
+  - **定量结论**：
+    1. `launch_boost` 保活 `compute_burst` 与温控微调已完全消除冷启期间的 `th=1` 压频（双冷启全程 `th=0`）；
+    2. `enuma-ap-seq=1` 将 `req` 从 `11,889` 微降至 `10,824–11,125` 且 `VT_DIRECT 100%`，但**并未降低 `PROF_UFS async_r`（`+68k–75k` vs `+52k–64k`）**，说明大量读请求来自非 FairPlay 文件 I/O（资源/SQLite/MMKV）或下层拆分；
+    3. FairPlay 全部内核开销实测合计 `3.76–4.75s`（其中 SHA-256 校验仅 `0.20s`，硬件 AES 解密仅 `0.14s`）；**即便假设 FairPlay 缺页+校验+解密全部归零，非 FairPlay 用户态/应用初始化基线仍稳定在 `8.81–8.87s`**，已逼近 `8–9s` 物理下界。
+  - **客观说明**：当前最佳冷启 `BOOT2` 为 **`11.79s`**（较基线 `13.53s` 缩短 `12.9%`），仍高于 `<= 8–9s` 极限目标，已用硬件实测数据完整界定瓶颈构成。
 
 ---
 

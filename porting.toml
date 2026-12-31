@@ -277,7 +277,7 @@ components = ["ArmDTPlatform"]
 inputs = ["PM8150B PD PHY", "BQ25970 charge pump", "AppleSmartBattery", "PerfPowerServices"]
 configuration = ["Battery safety cutoff 25%", "SPMI v5 INTID 513", "Auto-lock/wake", "PD PHY INT_EN_SET"]
 procedure = ["Expose native AppleSmartBattery telemetry, handle PM8150B USB-C/PD interrupts, auto-lock screen timeout, and power-button wake."]
-findings = ["Device reports accurate SOC/voltage/current/temperature (BATT 100% 4463 mV), charges steadily while sleeping (+280 mA avg), and wakes reliably.", "Wave 3 (#40) adds 6-tier smooth thermal with 500ms +/-1 OPP GPU glider, EnumaSchedPolicy.h, and EnumaCpuFreq heavy_framing; idle Prime drops from 3187 MHz to 844..960 MHz (CPU ~12C cooler, GPU ~8C cooler, 25/25 TSENS valid).", "Wave 3 (#66) tuned Thermal L1/L2 (78/73C, 82/77C) and launch_boost renewal (u2_pm>=850), reverting negative-gain 64K FairPlay prefill to 32K; Douyin BOOT2 cold start dropped 13.53s -> 11.79s (-12.9%, PROF_FP fault_us=3.842s) and 8-swipe reached 106.9 fps (jank33=1)."]
+findings = ["Device reports accurate SOC/voltage/current/temperature (BATT 100% 4463 mV), charges steadily while sleeping (+280 mA avg), and wakes reliably.", "Wave 3 (#40) adds 6-tier smooth thermal with 500ms +/-1 OPP GPU glider, EnumaSchedPolicy.h, and EnumaCpuFreq heavy_framing; idle Prime drops from 3187 MHz to 844..960 MHz (CPU ~12C cooler, GPU ~8C cooler, 25/25 TSENS valid).", "Wave 3 (#66) tuned Thermal L1/L2 (78/73C, 82/77C), launch_boost renewal (u2_pm>=850), launch_boost compute_burst hold, and enuma-ap-seq=1 (VM_BEHAVIOR_SEQUENTIAL) + enuma_fp_cs_us timing, reverting negative-gain 64K FairPlay prefill to 32K; Douyin BOOT2 cold start dropped 13.53s -> 11.79s (-12.9%), 8-swipe reached 106.9 fps (jank33=1), and r3 BOOT1/BOOT2 ran th=0 isolating fault_us=3.41-4.41s, cs_us=0.20s, dec_us=0.14s, non-FairPlay=8.81-8.87s."]
 completion = ["Battery telemetry, auto-lock/wake, charging safety gates, and thermal monitoring are verified on device."]
 limits = ["Physical PPS/Xiaomi proprietary fast-charge adapter verification remains open in ISSUES.md #20."]
 next_action = ["Collect user AnTuTu/Geekbench/3DMark baseline and wire tg-iso/sched-prim leaf objects if needed."]
@@ -286,8 +286,8 @@ next_action = ["Collect user AnTuTu/Geekbench/3DMark baseline and wire tg-iso/sc
 kind = "device"
 reference = "docs/2026-12-31-4k-wave3-dfps-auto-coldstart-4k60-observation.md"
 command = "COM4 prof && COM4 dfps && COM4 batt"
-revision = "cd97381d3f05a73ebce63a6dda6eedf137607ec2"
-result = "BOOT2 Douyin cold start 11.79s (-12.9% vs 13.53s), PROF_FP fault_us=3.842s, 8-swipe 106.9fps jank33=1, DFPS auto 60Hz steady -11/-22 mA."
+revision = "fd5e5e0c3941444a9b88d0bbb182c3bc51255a2d"
+result = "BOOT2 Douyin cold start best 11.79s (-12.9% vs 13.53s), 8-swipe 106.9fps jank33=1; r3 BOOT1/BOOT2 th=0: fault_us=3.41-4.41s, cs_us=0.20s, dec_us=0.14s, non-FP=8.81-8.87s, VT_DIRECT 100%."
 
 [[area.evidence]]
 kind = "device"

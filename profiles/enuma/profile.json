@@ -89,8 +89,8 @@
     },
     {
       "path": "package/usb/EnumaUsbCdc.cpp",
-      "sha256": "5bdeecad0a3b489e771361a5583f1207854a68145790668c750ed61b915bada0",
-      "bytes": 207520
+      "sha256": "0e2ba2685ef75a5db803a2e7587699f0ab14802aff7d31bb2a3947e2e0713930",
+      "bytes": 215095
     },
     {
       "path": "package/usb/EnumaLastHangCore.h",
@@ -5301,7 +5301,7 @@
         {
           "path": "package/power/EnumaCpuFreq.cpp",
           "kind": "source",
-          "sha256": "3949ac73d5db01e1225d2ffd6552998ce469641ba16fa6b9943e95f862412001"
+          "sha256": "11e1ce487077f14410b8e7d786938cbe1f75286e6d033fc2baa296ac4012d74b"
         },
         {
           "path": "package/usb/Sm8250Dwc3.h",

@@ -717,7 +717,11 @@ static void cpufreq_worker(void *, wait_result_t)
 
         if (ring_warm) {
             static uint32_t s_compute_sat_ticks = 0u;
-            if (!screen_off && (u1_pm >= 800u || u2_pm >= 800u)) {
+            if (!screen_off && launch_boost) {
+                __atomic_store_n(&enuma_sched_compute_burst_ns,
+                                 now_ns + ENUMA_SCHED_COMPUTE_LEASE_NS, __ATOMIC_RELEASE);
+                s_compute_sat_ticks = 0u;
+            } else if (!screen_off && (u1_pm >= 800u || u2_pm >= 800u)) {
                 if (++s_compute_sat_ticks >= ENUMA_SCHED_COMPUTE_TICKS) {
                     __atomic_store_n(&enuma_sched_compute_burst_ns,
                                      now_ns + ENUMA_SCHED_COMPUTE_LEASE_NS, __ATOMIC_RELEASE);
