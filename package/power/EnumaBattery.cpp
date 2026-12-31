@@ -172,9 +172,14 @@ struct enuma_batt_full_diag {
     uint32_t pd_active_rdo;
     uint32_t pd_tx_err_sts;
     uint32_t pd_en_ctrl_rb;
+    uint32_t usbin_irq_cnt;
+    uint32_t pdphy_irq_cnt;
 };
 
 static struct enuma_batt_full_diag g_enuma_batt_full_diag = {};
+static volatile uint32_t g_fastchg_irq_cnt = 0u;
+static volatile uint32_t g_pdphy_irq_cnt = 0u;
+static void pdphy_wait_ms(bool pdphy_irq_mode, uint32_t ms);
 
 // Exported battery / fast-charging telemetry for USB CDC-ACM `status` (zero hot-path overhead)
 extern "C" volatile uint32_t enuma_batt_diag[6] = {0u, 0u, 0u, 0u, 0u, 0u};
@@ -265,7 +270,13 @@ static uint32_t batt_uptime_ms()
 #define PMIC_PDPHY_TX_CTRL_SEND_SOP    0x41u  // (2u << 5) retry=2 | (0u << 2) SOP | 0x01u SEND_MSG
 #define PMIC_PDPHY_EN_CONTROL_REG      0x46u
 #define PMIC_PDPHY_RX_SIZE_REG         0x48u
-#define PMIC_PDPHY_RX_ACKNOWLEDGE_REG  0x4Bu  // write 0x00 immediately after RX_BUF read to release FIFO token
+#define PMIC_PDPHY_RX_STATUS_REG       0x4Au  // [2:0] RX_FRAME_TYPE (0 = SOP)
+#define PMIC_PDPHY_RX_ACKNOWLEDGE_REG  0x4Bu  // BIT(0) RX_BUFFER_TOKEN; write 0x00 to release FIFO token
+#define PMIC_INT_SET_TYPE              0x11u
+#define PMIC_INT_POLARITY_HIGH         0x12u
+#define PMIC_INT_POLARITY_LOW          0x13u
+#define PMIC_INT_LATCHED_CLR           0x14u
+#define PMIC_INT_EN_SET                0x15u
 #define PMIC_PDPHY_FRAME_FILTER_REG    0x4Cu
 #define PMIC_PDPHY_FRAME_FILTER_SOP_HR 0x21u  // FRAME_FILTER_EN_SOP (BIT0) | FRAME_FILTER_EN_HARD_RESET (BIT5)
 #define PMIC_PDPHY_TX_BUF_HDR_REG      0x60u
@@ -471,6 +482,7 @@ private:
     bool m_ppsPmReady = false;
     bool m_pdphyHwPowered = false;
     bool m_pdphyEnabled = false;
+    bool m_pdphyIrqOk = false;
     bool m_ppsActive = false;
     int32_t m_pdLastDiscRc = 0;
     int32_t m_pdLastRdoRc = 0;
@@ -769,6 +781,8 @@ void AppleSmartBattery::syncPdDiag()
     g_enuma_batt_full_diag.pd_active_rdo = m_pdPe.active_rdo ? m_pdPe.active_rdo : m_pdLastAttemptRdo;
     g_enuma_batt_full_diag.pd_tx_err_sts = m_pdTxErrSts;
     g_enuma_batt_full_diag.pd_en_ctrl_rb = m_pdEnCtrlRb;
+    g_enuma_batt_full_diag.usbin_irq_cnt = __atomic_load_n(&g_fastchg_irq_cnt, __ATOMIC_RELAXED);
+    g_enuma_batt_full_diag.pdphy_irq_cnt = __atomic_load_n(&g_pdphy_irq_cnt, __ATOMIC_RELAXED);
 }
 
 void AppleSmartBattery::disablePdphyHw()
@@ -826,6 +840,23 @@ int AppleSmartBattery::pdphyTxMsgCb(void *ctx, uint8_t msg_type, const uint32_t 
     auto *self = static_cast<AppleSmartBattery *>(ctx);
     if (!self || !self->m_pdphyEnabled || !self->m_pdphyChnl.va || self->m_pdphyApid < 0 || num_objs > 7u)
         return USBPD_ERR_PARAM;
+
+    // Upstream alignment #1: check RX_ACKNOWLEDGE_REG (0x4B) RX_BUFFER_TOKEN before TX
+    // so an unread incoming frame is not collided with.
+    uint8_t rx_ack = 0u;
+    if (self->spmiReadByte(self->m_pdphyApid, PMIC_PDPHY_RX_ACKNOWLEDGE_REG, &rx_ack) &&
+        pm8150b_pdphy_rx_token_busy(rx_ack)) {
+        pdphy_wait_ms(self->m_pdphyIrqOk, 1u);
+        if (self->spmiReadByte(self->m_pdphyApid, PMIC_PDPHY_RX_ACKNOWLEDGE_REG, &rx_ack) &&
+            pm8150b_pdphy_rx_token_busy(rx_ack)) {
+            uint8_t pre_sts = 0u;
+            if (self->spmiReadByte(self->m_pdphyApid, PMIC_PDPHY_INT_LATCHED_STS, &pre_sts) &&
+                (pre_sts & PMIC_PDPHY_INT_MSG_RX_BIT) != 0u) {
+                return USBPD_ERR_IO;
+            }
+            (void)self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_RX_ACKNOWLEDGE_REG, 0x00u);
+        }
+    }
 
     const uint8_t eff_rev = (self->m_pdPe.spec_rev == 1u || self->m_pdPe.spec_rev == 2u)
                                 ? self->m_pdPe.spec_rev
@@ -917,7 +948,7 @@ int AppleSmartBattery::pdphyTxMsgCb(void *ctx, uint8_t msg_type, const uint32_t 
             self->m_pdEnCtrlRb = en_rb;
             return USBPD_ERR_TIMEOUT;
         }
-        IOSleep(USBPD_PE_POLL_INTERVAL_MS);
+        pdphy_wait_ms(self->m_pdphyIrqOk, USBPD_PE_POLL_INTERVAL_MS);
     }
 }
 
@@ -944,6 +975,15 @@ int AppleSmartBattery::pdphyRxPollCb(void *ctx, struct usbpd_rx_msg *out)
     }
     if ((irq_sts & PMIC_PDPHY_INT_MSG_RX_BIT) == 0u)
         return 0;
+
+    // Upstream alignment #2: verify RX_STATUS_REG (0x4A) RX_FRAME_TYPE == SOP (0).
+    uint8_t rx_sts = 0u;
+    if (self->spmiReadByte(self->m_pdphyApid, PMIC_PDPHY_RX_STATUS_REG, &rx_sts) &&
+        !pm8150b_pdphy_rx_is_sop(rx_sts)) {
+        (void)self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_RX_ACKNOWLEDGE_REG, 0x00u);
+        (void)self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_INT_LATCHED_CLR, PMIC_PDPHY_INT_MSG_RX_BIT);
+        return 0;
+    }
 
     uint8_t rx_size = 0u;
     bool ok = self->spmiReadByte(self->m_pdphyApid, PMIC_PDPHY_RX_SIZE_REG, &rx_size);
@@ -1110,17 +1150,49 @@ void AppleSmartBattery::stopFastchgThread()
 extern "C" int enuma_spmi_irq_register(uint32_t apid, void (*cb)(uint32_t st)) __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_spmi_irq_diag[4] __attribute__((weak_import));
 static volatile uint32_t g_fastchg_wake = 0u;
+static volatile uint32_t g_pdphy_wake = 0u;
 static void fastchg_spmi_irq_cb(uint32_t)
 {
+    __atomic_fetch_add(&g_fastchg_irq_cnt, 1u, __ATOMIC_RELAXED);
     __atomic_store_n(&g_fastchg_wake, 1u, __ATOMIC_RELEASE);
     thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_fastchg_wake)));
 }
-static void fastchg_wait_idle(bool, uint32_t)
+static void pdphy_spmi_irq_cb(uint32_t)
 {
-    /* #20: USBIN/TYPEC SPMI IRQs do not wake reliably on enuma; poll at 150 ms so
-     * wall-adapter unplug/replug (1 tick = 150 ms) and PC USB debounce (2 ticks = 300 ms)
-     * never miss an edge. */
-    IOSleep(150u);
+    __atomic_fetch_add(&g_pdphy_irq_cnt, 1u, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_pdphy_wake, 1u, __ATOMIC_RELEASE);
+    thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_pdphy_wake)));
+}
+static void fastchg_wait_idle(bool irq_mode, uint32_t unplug_streak)
+{
+    if (!irq_mode || unplug_streak > 0u) {
+        IOSleep(150u);
+        return;
+    }
+    assert_wait_timeout(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_fastchg_wake)),
+                        THREAD_UNINT, 2000u, NSEC_PER_MSEC);
+    if (__atomic_exchange_n(&g_fastchg_wake, 0u, __ATOMIC_ACQ_REL) != 0u) {
+        clear_wait(current_thread(), THREAD_AWAKENED);
+    } else {
+        thread_block(THREAD_CONTINUE_NULL);
+        __atomic_store_n(&g_fastchg_wake, 0u, __ATOMIC_RELEASE);
+    }
+}
+static void pdphy_wait_ms(bool pdphy_irq_mode, uint32_t ms)
+{
+    if (!pdphy_irq_mode || ms == 0u) {
+        if (ms > 0u)
+            IOSleep(ms);
+        return;
+    }
+    assert_wait_timeout(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_pdphy_wake)),
+                        THREAD_UNINT, ms, NSEC_PER_MSEC);
+    if (__atomic_exchange_n(&g_pdphy_wake, 0u, __ATOMIC_ACQ_REL) != 0u) {
+        clear_wait(current_thread(), THREAD_AWAKENED);
+    } else {
+        thread_block(THREAD_CONTINUE_NULL);
+        __atomic_store_n(&g_pdphy_wake, 0u, __ATOMIC_RELEASE);
+    }
 }
 
 void AppleSmartBattery::fastchgThreadLoop()
@@ -1135,24 +1207,40 @@ void AppleSmartBattery::fastchgThreadLoop()
     uint64_t detached_since_ms = 0u;
     struct enuma_pd_replug_fsm replug_fsm;
     enuma_pd_replug_init(&replug_fsm);
-    bool irq_mode = false;
+    bool usbin_irq_ok = false;
+    bool pdphy_irq_ok = false;
     if (&enuma_spmi_irq_register && &enuma_spmi_irq_diag != nullptr) {
         for (unsigned wait = 0u; wait < 80u; ++wait) {
             if (__atomic_load_n(&enuma_spmi_irq_diag[0], __ATOMIC_ACQUIRE) != 0u) break;
             IOSleep(100u);
         }
         if (__atomic_load_n(&enuma_spmi_irq_diag[0], __ATOMIC_ACQUIRE) == 1u) {
-            if (m_usbinApid >= 0 && enuma_spmi_irq_register(static_cast<uint32_t>(m_usbinApid), fastchg_spmi_irq_cb) == 0)
-                irq_mode = true;
-            if (m_typecApid >= 0 && enuma_spmi_irq_register(static_cast<uint32_t>(m_typecApid), fastchg_spmi_irq_cb) == 0)
-                irq_mode = true;
-            if (m_pdphyApid >= 0 && enuma_spmi_irq_register(static_cast<uint32_t>(m_pdphyApid), fastchg_spmi_irq_cb) == 0)
-                irq_mode = true;
+            if (m_usbinApid >= 0 && m_usbinChnl.va) {
+                bool icfg = spmiRmwByte(m_usbinApid, m_usbinChnl.va, PMIC_INT_SET_TYPE,
+                                        PMIC_USBIN_PLUGIN_BIT, PMIC_USBIN_PLUGIN_BIT);
+                icfg = icfg && spmiRmwByte(m_usbinApid, m_usbinChnl.va, PMIC_INT_POLARITY_HIGH,
+                                           PMIC_USBIN_PLUGIN_BIT, PMIC_USBIN_PLUGIN_BIT);
+                icfg = icfg && spmiRmwByte(m_usbinApid, m_usbinChnl.va, PMIC_INT_POLARITY_LOW,
+                                           PMIC_USBIN_PLUGIN_BIT, PMIC_USBIN_PLUGIN_BIT);
+                icfg = icfg && spmiWriteByte(m_usbinChnl.va, PMIC_INT_LATCHED_CLR, PMIC_USBIN_PLUGIN_BIT);
+                icfg = icfg && spmiRmwByte(m_usbinApid, m_usbinChnl.va, PMIC_INT_EN_SET,
+                                           PMIC_USBIN_PLUGIN_BIT, PMIC_USBIN_PLUGIN_BIT);
+                if (icfg && enuma_spmi_irq_register(static_cast<uint32_t>(m_usbinApid), fastchg_spmi_irq_cb) == 0)
+                    usbin_irq_ok = true;
+            }
+            if (m_pdphyApid >= 0 && enuma_spmi_irq_register(static_cast<uint32_t>(m_pdphyApid), pdphy_spmi_irq_cb) == 0) {
+                pdphy_irq_ok = true;
+                m_pdphyIrqOk = true;
+            }
         }
     }
-    printf("enuma battery: fastchg irq_mode=%d\n", irq_mode ? 1 : 0);
+    const bool irq_mode = usbin_irq_ok;
+    printf("enuma battery: fastchg usbin_irq=%d pdphy_irq=%d\n", usbin_irq_ok ? 1 : 0, pdphy_irq_ok ? 1 : 0);
 
     while (!m_fastchgStop) {
+        if (usbin_irq_ok && m_usbinChnl.va) {
+            (void)spmiWriteByte(m_usbinChnl.va, PMIC_INT_LATCHED_CLR, PMIC_USBIN_PLUGIN_BIT);
+        }
         // Fast 500 ms raw PM8150B USBIN edge detector (2-tick / ~1s unplug debounce,
         // decoupled from 6s UI debounce, serialized via m_spmiLock).
         // Immediately releases DWC3 PC-USB latch on genuine physical unplug so swapping from
@@ -2447,6 +2535,8 @@ void AppleSmartBattery::updateFastCharging(bool ext, const struct usbin_spmi_sam
         g_enuma_batt_full_diag.pd_active_rdo = m_pdPe.active_rdo ? m_pdPe.active_rdo : m_pdLastAttemptRdo;
         g_enuma_batt_full_diag.pd_tx_err_sts = m_pdTxErrSts;
         g_enuma_batt_full_diag.pd_en_ctrl_rb = m_pdEnCtrlRb;
+        g_enuma_batt_full_diag.usbin_irq_cnt = __atomic_load_n(&g_fastchg_irq_cnt, __ATOMIC_RELAXED);
+        g_enuma_batt_full_diag.pdphy_irq_cnt = __atomic_load_n(&g_pdphy_irq_cnt, __ATOMIC_RELAXED);
     }
     if (out_icl_ma) *out_icl_ma = adapter_icl_ma;
     if (out_volt_mv) *out_volt_mv = adapter_volt_mv;

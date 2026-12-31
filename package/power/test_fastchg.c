@@ -1690,6 +1690,16 @@ static void test_pd_9v_hard_reset_loop_backoff(void)
     assert(enuma_smb5_should_rerun_apsd(0u, 0u, 1u, 0u, 0u) == 0);
     assert(enuma_smb5_should_rerun_apsd(0u, 0u, 0u, 1u, 0u) == 0);
     assert(enuma_smb5_should_rerun_apsd(0u, 0u, 0u, 0u, 1u) == 0);
+    /* Upstream alignment #1/#2: RX_BUFFER_TOKEN busy & SOP frame type checks. */
+    assert(pm8150b_pdphy_rx_token_busy(0x00u) == 0);
+    assert(pm8150b_pdphy_rx_token_busy(0x02u) == 0);
+    assert(pm8150b_pdphy_rx_token_busy(0x01u) == 1);
+    assert(pm8150b_pdphy_rx_token_busy(0xFFu) == 1);
+    assert(pm8150b_pdphy_rx_is_sop(0x00u) == 1);
+    assert(pm8150b_pdphy_rx_is_sop(0xF8u) == 1);
+    assert(pm8150b_pdphy_rx_is_sop(0x01u) == 0);
+    assert(pm8150b_pdphy_rx_is_sop(0x02u) == 0);
+    assert(pm8150b_pdphy_rx_is_sop(0x05u) == 0);
     printf("PASS: test_pd_9v_hard_reset_loop_backoff\n");
 }
 

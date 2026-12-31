@@ -396,6 +396,8 @@ struct enuma_batt_full_diag {
     uint32_t pd_active_rdo;
     uint32_t pd_tx_err_sts;
     uint32_t pd_en_ctrl_rb;
+    uint32_t usbin_irq_cnt;
+    uint32_t pdphy_irq_cnt;
 };
 
 extern "C" {
@@ -3930,12 +3932,13 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
                      d.pdphy_enabled, d.pump_master_ready, d.pump_slave_ready);
             tx_enqueue_str(c, line);
             snprintf(line, sizeof(line),
-                     "BATT_PD apid=%d chnl=%u disc_rc=%d rdo_rc=%d fstg=%u st=%u rfail=%u f9v=%u rdo=0x%08x tx=%u rx=%u irq=0x%02x tx_err=0x%02x en=0x%02x\r\n",
+                     "BATT_PD apid=%d chnl=%u disc_rc=%d rdo_rc=%d fstg=%u st=%u rfail=%u f9v=%u rdo=0x%08x tx=%u rx=%u irq=0x%02x tx_err=0x%02x en=0x%02x irqs=%u/%u\r\n",
                      d.pd_apid, d.pd_chnl_ok, d.pd_disc_rc,
                      d.pd_last_rdo_rc, d.pd_last_fail_stage, d.pd_pe_state,
                      d.pd_rdo_fail_streak, d.pd_9v_fail_streak, d.pd_active_rdo,
                      d.pd_tx_cnt, d.pd_rx_cnt, d.pd_irq_sts,
-                     d.pd_tx_err_sts, d.pd_en_ctrl_rb);
+                     d.pd_tx_err_sts, d.pd_en_ctrl_rb,
+                     d.usbin_irq_cnt, d.pdphy_irq_cnt);
             tx_enqueue_str(c, line);
         } else {
             snprintf(line, sizeof(line), "BATT not linked usb_st=%u\r\n", usb_st);

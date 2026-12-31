@@ -135,6 +135,21 @@ enum enuma_qc_class {
 #define PMIC_PDPHY_INT_MSG_RX_DISCARD  (1u << 6)  // 0x40: RX discarded (FIFO full)
 #define PMIC_PDPHY_INT_MASK_ALL        0x7Fu
 
+// #20: PM8150B qcom,usb-pdphy@1700 RX status (0x4A) & RX acknowledge (0x4B) helpers
+#define PMIC_PDPHY_RX_FRAME_TYPE_MASK   0x07u
+#define PMIC_PDPHY_RX_FRAME_TYPE_SOP    0x00u
+#define PMIC_PDPHY_RX_BUFFER_TOKEN_BIT  (1u << 0)
+
+static inline int pm8150b_pdphy_rx_is_sop(uint8_t rx_status_reg)
+{
+    return ((rx_status_reg & PMIC_PDPHY_RX_FRAME_TYPE_MASK) == PMIC_PDPHY_RX_FRAME_TYPE_SOP) ? 1 : 0;
+}
+
+static inline int pm8150b_pdphy_rx_token_busy(uint8_t rx_ack_reg)
+{
+    return ((rx_ack_reg & PMIC_PDPHY_RX_BUFFER_TOKEN_BIT) != 0u) ? 1 : 0;
+}
+
 static inline uint8_t pm8150b_pdphy_msg_config(uint8_t spec_rev)
 {
     /* SINK (0) | UFP (0) | SPEC_REV [1:0] (1 = PD 2.0, 2 = PD 3.0) */
