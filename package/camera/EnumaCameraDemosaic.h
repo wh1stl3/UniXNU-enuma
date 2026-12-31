@@ -159,12 +159,16 @@ static inline int enuma_cam_raw10_to_nv12(const uint8_t *raw,
     }
 
     uint32_t col_x[2048];
+    uint16_t col_a[2048];
+    uint16_t col_b[2048];
     uint8_t line0[8192];
     uint8_t line1[8192];
     for (uint32_t x = 0u; x < ow; ++x) {
         uint32_t sx = (x0 + (uint32_t)(((uint64_t)x * cw) / ow)) & ~1u;
         if (sx + 1u >= sw) sx = (sw - 2u) & ~1u;
         col_x[x] = sx;
+        col_a[x] = (uint16_t)((sx / 4u) * 5u + (sx % 4u));
+        col_b[x] = (uint16_t)(((sx + 1u) / 4u) * 5u + ((sx + 1u) % 4u));
     }
     const uint32_t b_start = (col_x[0] / 4u) * 5u;
     const uint32_t b_end = ((col_x[ow - 1u] + 1u) / 4u) * 5u + 5u;
@@ -172,18 +176,21 @@ static inline int enuma_cam_raw10_to_nv12(const uint8_t *raw,
 
     uint32_t sum_r = 0u, sum_g = 0u, sum_b = 0u, samples = 0u;
     uint32_t sum_c[4] = {0u, 0u, 0u, 0u};
+    uint32_t prev_sy = 0xFFFFFFFFu;
     for (uint32_t y = 0u; y < oh; ++y) {
         uint32_t sy = (y0 + (uint32_t)(((uint64_t)y * ch) / oh)) & ~1u;
         if (sy + 1u >= sh) sy = (sh - 2u) & ~1u;
-        memcpy(line0 + b_start, raw + (size_t)sy * stride + b_start, copy_len);
-        memcpy(line1 + b_start, raw + (size_t)(sy + 1u) * stride + b_start, copy_len);
+        if (sy != prev_sy) {
+            memcpy(line0 + b_start, raw + (size_t)sy * stride + b_start, copy_len);
+            memcpy(line1 + b_start, raw + (size_t)(sy + 1u) * stride + b_start, copy_len);
+            prev_sy = sy;
+        }
 
         uint8_t *yo = y_plane + (size_t)y * y_stride;
         uint8_t *co = uv_plane + (size_t)(y / 2u) * uv_stride;
         for (uint32_t x = 0u; x < ow; ++x) {
-            const uint32_t sx = col_x[x];
-            const uint32_t a = (sx / 4u) * 5u + (sx % 4u);
-            const uint32_t b = ((sx + 1u) / 4u) * 5u + ((sx + 1u) % 4u);
+            const uint32_t a = col_a[x];
+            const uint32_t b = col_b[x];
             const uint32_t c[4] = {line0[a], line0[b], line1[a], line1[b]};
             const uint32_t r  = c[rs];
             const uint32_t bl = c[bs];

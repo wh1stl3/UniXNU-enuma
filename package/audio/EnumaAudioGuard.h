@@ -60,6 +60,8 @@ struct enuma_audio_guard {
     int64_t wf_lpf_r_q12;
     struct enuma_biquad_q30 tw_hpf_l;
     struct enuma_biquad_q30 tw_hpf_r;
+    struct enuma_biquad_q30 tw_hpf2_l;
+    struct enuma_biquad_q30 tw_hpf2_r;
 };
 
 static inline int64_t enuma_guard_round_div_q30(int64_t acc)
@@ -134,6 +136,8 @@ static inline void enuma_audio_guard_reset(struct enuma_audio_guard *g)
     g->wf_lpf_r_q12 = 0;
     g->tw_hpf_l.x1 = g->tw_hpf_l.x2 = g->tw_hpf_l.y1 = g->tw_hpf_l.y2 = 0;
     g->tw_hpf_r.x1 = g->tw_hpf_r.x2 = g->tw_hpf_r.y1 = g->tw_hpf_r.y2 = 0;
+    g->tw_hpf2_l.x1 = g->tw_hpf2_l.x2 = g->tw_hpf2_l.y1 = g->tw_hpf2_l.y2 = 0;
+    g->tw_hpf2_r.x1 = g->tw_hpf2_r.x2 = g->tw_hpf2_r.y1 = g->tw_hpf2_r.y2 = 0;
 }
 
 static inline void enuma_audio_guard_init(struct enuma_audio_guard *g, uint32_t hpf_hz)
@@ -237,9 +241,11 @@ static inline void enuma_audio_guard_step_q12(struct enuma_audio_guard *g,
 }
 
 /*
- * Full per-sample guard + Q30/Q12 2-way crossover:
- *   Woofers: 1st-order 2800 Hz LPF (alpha_q30 = 329485337)
- *   Tweeters: 2nd-order Butterworth 2400 Hz HPF + -3.0 dB pad (*46341 >> 16)
+ * Full per-sample guard + Q30/Q12 2-way crossover (#4 tweeter excursion/buzz fix):
+ *   Woofers: 1st-order 3600 Hz LPF (alpha_q30 = 403481647)
+ *   Tweeters: 4th-order Linkwitz-Riley 3600 Hz HPF (two cascaded 2nd-order Butterworth stages,
+ *             -45 dB @ 1 kHz, -31 dB @ 1.5 kHz, -21.6 dB @ 2 kHz, -6 dB @ 3.6 kHz)
+ *             + -4.5 dB pad (*39045 >> 16)
  */
 static inline void enuma_audio_guard_process_frame(struct enuma_audio_guard *g,
                                                    int32_t x_l,
@@ -250,29 +256,31 @@ static inline void enuma_audio_guard_process_frame(struct enuma_audio_guard *g,
                                                    int16_t *out_yl,
                                                    int16_t *out_yr)
 {
-    static const int64_t kWfLpfAlphaQ30 = 329485337LL; /* 1 - exp(-2*pi*2800/48000) */
+    static const int64_t kWfLpfAlphaQ30 = 403481647LL; /* 1 - exp(-2*pi*3600/48000) */
     static const struct enuma_biquad_coeff_q30 kTwHpf = {
-         859629548LL,
-        -1719259095LL,
-         859629548LL,
-        -1676130396LL,
-         688645970LL
+         768517192LL,
+        -1537034384LL,
+         768517192LL,
+        -1448443087LL,
+         551883857LL
     };
 
     int64_t gl_q12 = 0, gr_q12 = 0;
     enuma_audio_guard_step_q12(g, x_l, x_r, vol_db_q8, &gl_q12, &gr_q12);
 
-    /* Woofers: Q30/Q12 1st-order 2800 Hz LPF with symmetric rounding (no deadzone). */
+    /* Woofers: Q30/Q12 1st-order 3600 Hz LPF with symmetric rounding (no deadzone). */
     g->wf_lpf_l_q12 += enuma_guard_round_div_q30(kWfLpfAlphaQ30 * (gl_q12 - g->wf_lpf_l_q12));
     g->wf_lpf_r_q12 += enuma_guard_round_div_q30(kWfLpfAlphaQ30 * (gr_q12 - g->wf_lpf_r_q12));
     *out_wl = (int16_t)enuma_guard_q12_to_s16(g->wf_lpf_l_q12);
     *out_wr = (int16_t)enuma_guard_q12_to_s16(g->wf_lpf_r_q12);
 
-    /* Tweeters: Q30/Q12 2nd-order Butterworth 2400 Hz HPF + -3.0 dB pad (*46341 >> 16). */
+    /* Tweeters: Q30/Q12 4th-order LR 3600 Hz HPF (-24 dB/oct) + -4.5 dB pad (*39045 >> 16). */
     int64_t yl_q12 = enuma_biquad_q30_step(&g->tw_hpf_l, gl_q12, &kTwHpf);
     int64_t yr_q12 = enuma_biquad_q30_step(&g->tw_hpf_r, gr_q12, &kTwHpf);
-    yl_q12 = (yl_q12 * 46341LL + (yl_q12 >= 0 ? 32768LL : -32768LL)) / 65536LL;
-    yr_q12 = (yr_q12 * 46341LL + (yr_q12 >= 0 ? 32768LL : -32768LL)) / 65536LL;
+    yl_q12 = enuma_biquad_q30_step(&g->tw_hpf2_l, yl_q12, &kTwHpf);
+    yr_q12 = enuma_biquad_q30_step(&g->tw_hpf2_r, yr_q12, &kTwHpf);
+    yl_q12 = (yl_q12 * 39045LL + (yl_q12 >= 0 ? 32768LL : -32768LL)) / 65536LL;
+    yr_q12 = (yr_q12 * 39045LL + (yr_q12 >= 0 ? 32768LL : -32768LL)) / 65536LL;
     *out_yl = (int16_t)enuma_guard_q12_to_s16(yl_q12);
     *out_yr = (int16_t)enuma_guard_q12_to_s16(yr_q12);
 }

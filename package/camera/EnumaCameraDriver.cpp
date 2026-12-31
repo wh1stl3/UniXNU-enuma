@@ -1733,7 +1733,7 @@ static void cam_stream_worker_rear_ov50c40(EnumaCameraControl *ctl)
                 while (__atomic_load_n(&g_c5_stop_req, __ATOMIC_ACQUIRE) == 0u) {
                     uint32_t cur_slot = enuma_cam_ring_pick_next_slot(ENUMA_CAMERA_REAR_BUFFERS, ctl->latest, ctl->reading);
                     if (cur_slot >= ENUMA_CAMERA_REAR_BUFFERS) {
-                        IOSleep(5u);
+                        IOSleep(1u);
                         continue;
                     }
                     ctl->writing = cur_slot;
@@ -2048,23 +2048,18 @@ static void cam_stream_worker(void *, wait_result_t)
 
                 uint32_t consec_to = 0u;
                 uint32_t cur_slot = 0u;
-                while (__atomic_load_n(&g_c5_stop_req, __ATOMIC_ACQUIRE) == 0u) {
-                    cur_slot = enuma_cam_ring_pick_next_slot(ENUMA_CAMERA_MAX_BUFFERS, ctl->latest, ctl->reading);
-                    if (cur_slot >= ENUMA_CAMERA_MAX_BUFFERS) {
-                        IOSleep(5u);
-                        continue;
-                    }
-                    ctl->writing = cur_slot;
-                    cam_dsb();
-                    // Re-arm IFE-lite WM0 for the chosen slot
-                    uint64_t dst_pa = iovas[cur_slot];
-                    ife[IFE_LITE_BUS_WR_IRQ_CLEAR0 / 4u] = 0xFFFFFFFFu;
-                    ife[IFE_LITE_BUS_WR_IRQ_CMD / 4u]    = 1u;
-                    ife[IFE_LITE_WM0_IMAGE_ADDR / 4u] = static_cast<uint32_t>(dst_pa & 0xFFFFFFFFu);
-                    ife[IFE_LITE_WM0_CFG / 4u]        = IFE_LITE_WM0_CFG_EN;
-                    ife[IFE_LITE_WM0_REG_UPDATE / 4u] = 1u;
-                    cam_dsb();
+                uint32_t seq = 0u;
+                /* #22: Keep WM0 continuously enabled and double-buffer next_slot on FRAME_DONE
+                 * to eliminate mid-frame DMA restarts (horizontal banding) and skipped VBLANKs. */
+                ctl->writing = cur_slot;
+                ife[IFE_LITE_BUS_WR_IRQ_CLEAR0 / 4u] = 0xFFFFFFFFu;
+                ife[IFE_LITE_BUS_WR_IRQ_CMD / 4u]    = 1u;
+                ife[IFE_LITE_WM0_IMAGE_ADDR / 4u]    = static_cast<uint32_t>(iovas[cur_slot] & 0xFFFFFFFFu);
+                ife[IFE_LITE_WM0_CFG / 4u]           = IFE_LITE_WM0_CFG_EN;
+                ife[IFE_LITE_WM0_REG_UPDATE / 4u]    = 1u;
+                cam_dsb();
 
+                while (__atomic_load_n(&g_c5_stop_req, __ATOMIC_ACQUIRE) == 0u) {
                     bool done = false;
                     for (unsigned t = 0u; t < 160u; ++t) {
                         if (__atomic_load_n(&g_c5_stop_req, __ATOMIC_ACQUIRE) != 0u) break;
@@ -2080,9 +2075,8 @@ static void cam_stream_worker(void *, wait_result_t)
                             break;
                         }
                     }
-                    ife[IFE_LITE_WM0_CFG / 4u] = 0u;
-                    cam_dsb();
                     if (!done) {
+                        if (__atomic_load_n(&g_c5_stop_req, __ATOMIC_ACQUIRE) != 0u) break;
                         ctl->timeouts = ctl->timeouts + 1u;
                         if (++consec_to >= 10u) {
                             ctl->error = -1;
@@ -2090,16 +2084,28 @@ static void cam_stream_worker(void *, wait_result_t)
                             enuma_cam_c5_diag[2] = EnumaCameraFailed;
                             break;
                         }
+                        ife[IFE_LITE_WM0_IMAGE_ADDR / 4u] = static_cast<uint32_t>(iovas[cur_slot] & 0xFFFFFFFFu);
+                        ife[IFE_LITE_WM0_REG_UPDATE / 4u] = 1u;
+                        cam_dsb();
                         continue;
                     }
                     consec_to = 0u;
-                    ctl->writing = ENUMA_CAMERA_NONE;
+                    uint32_t next_slot = enuma_cam_ring_pick_next_slot(ENUMA_CAMERA_MAX_BUFFERS, cur_slot, ctl->reading);
+                    if (next_slot >= ENUMA_CAMERA_MAX_BUFFERS) {
+                        next_slot = cur_slot;
+                    }
+                    /* Arm next_slot immediately so hardware latches it cleanly at the next SOF. */
+                    ife[IFE_LITE_WM0_IMAGE_ADDR / 4u] = static_cast<uint32_t>(iovas[next_slot] & 0xFFFFFFFFu);
+                    ife[IFE_LITE_WM0_REG_UPDATE / 4u] = 1u;
+                    cam_dsb();
+
                     ctl->latest = cur_slot;
                     ctl->timestamp = mach_absolute_time();
                     cam_dsb();
-                    uint32_t seq = ctl->seq + 1u;
+                    ++seq;
                     ctl->seq = seq;
                     enuma_cam_c5_diag[3] = seq;
+                    ctl->writing = next_slot;
 
                     // #22: Coupled exposure + analog gain AE every 4 frames (exp clamped below VTS 0x05EA)
                     if ((seq & 3u) == 0u) {
@@ -2127,7 +2133,10 @@ static void cam_stream_worker(void *, wait_result_t)
                             ctl->gain = cur_gain;
                         }
                     }
+                    cur_slot = next_slot;
                 }
+                ife[IFE_LITE_WM0_CFG / 4u] = 0u;
+                cam_dsb();
             } else {
                 ctl->error = rc;
                 ctl->state = EnumaCameraFailed;

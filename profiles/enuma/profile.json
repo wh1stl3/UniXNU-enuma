@@ -5457,7 +5457,7 @@
         {
           "path": "package/camera/EnumaCameraDriver.cpp",
           "kind": "source",
-          "sha256": "83a3d028a60477f822d9107ca861c1906a41895821268e2b50821418cd57beab"
+          "sha256": "28f155efc504636c41ecfafea4dedd0374f813e89d2453652ea7afe041874368"
         },
         {
           "path": "package/video/EnumaVenusCore.h",
@@ -6328,7 +6328,7 @@
         },
         {
           "path": ".cache/firmware/adreno/gpuaddon-nativemetal.bin",
-          "sha256": "7b0ee74931fd2d1eac67391cfa9f328ee36e2ffdc8aa06af80544998b70ac78f",
+          "sha256": "defb4d8edbb244776541a848421a8270175258de6df519fbb13328dc20e95020",
           "kind": "external"
         }
       ],

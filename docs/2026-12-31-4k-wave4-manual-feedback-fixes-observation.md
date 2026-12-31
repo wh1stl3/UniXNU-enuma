@@ -150,6 +150,18 @@
 2. **`#4` 根治特定时间点破音并进一步降音量**：`EnumaAudioVolume.h` 与 `EnumaAudioGuard.h` 原先在硬件衰减前以零前瞻 `-5.5 dBFS (17395)` 硬限幅截顶所有正常母带峰值；本次将 `ENUMA_LIMITER_CEILING_S16` 与 `ENUMA_GUARD_LIM_CEIL_Q12` 均抬升至 **`-1.0 dBFS (29204)`**，`ENUMA_GUARD_DRC_THRESH_Q12` 调整为 **`-5.0 dBFS (18426)`**（平滑 `5 ms` attack 2:1 DRC）；同时将 `Cs35l41Amp.c` `AMP_GAIN_CTRL` 从 `0x0A (10.5 dB)` 降至 **`0x06 (6.5 dB)`**，`enuma_volume_hw_db_steps` 下调至 `25% → -11.0 dB`、`50% → -5.0 dB`、`75% → -2.0 dB`、`100% → 0.0 dB`（`EnumaAudio.driver` `88,298 B`，CDHash `2ad33229c5c58d460bb2bd2cbaad4c79c419ba1a`），并同步更新 `test_audio.c` 断言。
 3. **构建与全量门禁**：`gpuaddon-nativemetal.bin` `28,811,344 B`（SHA-256 `7b0ee74931fd...` 已同步 `profiles/enuma/profile.json`），`macho=31/31 sig=1/1 extra=17/17 OK`；`bootimg-0.bin` **`182,534,144 B` (`174.08 MiB <= 176 MiB`)**；`bk check inputs --deny-history` `532` 文件 `0` 失败、`porting-record.py check` `14` 区全绿、Python 单测 `108/108`（skip=2）、主机 C 单测 **`PASS=38 FAIL=0`**。实机静置 `COM4`：`m_soc=77%`、`m_ma=-91 mA`（`<= 100 mA`）、`GPU lvl=1 busy=0`、`T=69/52/33 th=0`、`AUDIO st=5 amps=8/8 lpass=5`、`BATT_PD disc_rc=0`。
 
+## 11. Wave 4g 修复前摄条带错位 + 前后摄卡顿（`#22`）与高音单元 4 阶 3600 Hz 分频（`#4`）（2026-12-31 21:25–21:33）
+
+用户确认 Wave 4f 后**后摄预览画面已可收口**、**总体音量正合适**（不再改动 `AMP_GAIN_CTRL=0x06` 与 `enuma_volume_hw_db_steps`），但反馈**前摄偶尔条带状错位、前后摄均有卡顿**且**特定时间点仍有破音**：
+1. **`#22` 前摄条带错位与双摄卡顿根治**：
+   - `EnumaCameraDriver.cpp`：前摄 `cam_stream_worker` 取消每帧关/开 `IFE_LITE_WM0_CFG` 的异步启停（该操作在帧中段重启 DMA 引发水平条带错位并丢隔帧 VBLANK），改为保持 `IFE_LITE_WM0_CFG_EN` 常开，在 `FRAME_DONE` 后立即将 `next_slot` 写入 `WM0_IMAGE_ADDR` + `WM0_REG_UPDATE = 1` 实现硬件 SOF 双缓冲无缝切换；后摄 `cam_stream_worker_rear_ov50c40` 等待槽位休眠从 `5 ms` 缩至 `1 ms`。
+   - `EnumaCameraDemosaic.h`：预计算 `col_a[2048]`/`col_b[2048]` 消除逐像素除模，增加 `prev_sy` 缓存跳过重复的 WC 非缓存行 `memcpy`（保留 `1.45×` 饱和度增强）。
+   - `mac-mini` 重编 `enuma-camerad`（消费轮询 `usleep(4000) → usleep(1000)`）并以原生 4K `codesign` 重签（`101,024 B`，`ver=0x20400 flags=0x2 nSpec=7 nCode=25 pageSz=4096 execFlags=0x1`）。
+2. **`#4` 4 阶 Linkwitz-Riley 3600 Hz 高音保护分频**：
+   - `EnumaAudioGuard.h`：低音 LPF 从 `2800 Hz` 调至 `3600 Hz`（`alpha_q30=403481647`）；高音 HPF 从 2 阶 `2400 Hz` + `-3.0 dB` 升级为**级联双 2 阶 Butterworth（4 阶 Linkwitz-Riley `-24 dB/oct` @ `3600 Hz`：`{768517192, -1537034384, 768517192, -1448443087, 551883857}`，`-45.15 dB @ 1 kHz`、`-31.20 dB @ 1.5 kHz`、`-21.63 dB @ 2 kHz`、`-6.02 dB @ 3.6 kHz`）+ `-4.5 dB` pad（`*39045 >> 16`）**，消除中频漏入微型高音单元引发的共振杂音。
+3. **构建与实机门禁**：`gpuaddon-nativemetal.bin` `28,811,264 B`（SHA-256 `defb4d8edbb2...` 及 `EnumaCameraDriver.cpp` SHA-256 `28f155efc504...` 已同步 `profiles/enuma/profile.json`），`macho=31/31 sig=1/1 extra=17/17 OK`；`bootimg-0.bin` **`182,534,144 B` (`174.08 MiB <= 176 MiB`)**；`bk check inputs --deny-history` `532` 文件 `0` 失败、`porting-record.py check` `14` 区全绿、Python 单测 `108/108`（skip=2）、主机 C 单测 **`PASS=38 FAIL=0`**。实机 `COM4`：`CAM st=6 rc=0 ready=1`、`CAM_CAP st=7 pkts=1234 fsr=0x0`、`CAM_REAR_CAP st=7 pkts=4042 fsr=0x0`、`CAM_C5 svc=1 r0=0x1f r4=0x87b`（零 AMFI 击杀）、`m_soc=75%`、`m_ma=-73 mA`、`GPU lvl=1 busy=0`、`T=64-73/51/32 th=0`、`appsync=1`。
+
+
 
 
 
