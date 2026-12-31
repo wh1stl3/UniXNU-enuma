@@ -5199,7 +5199,7 @@
         },
         {
           "path": "package/power/EnumaFreqOptPolicy.h",
-          "sha256": "9986ccf4311d3762c9f11214b222dce480f4e1b630ee6a1eb6ba8d8ddc2db883",
+          "sha256": "45873931c1fdef10d0db6e9468e2199ad5d6884724687a45c08115ff15debd5f",
           "kind": "source"
         },
         {
@@ -5301,7 +5301,7 @@
         {
           "path": "package/power/EnumaCpuFreq.cpp",
           "kind": "source",
-          "sha256": "322f66aba5ff7d135aaa6ec2120ec5e9f0a2f8702405f762d4af76a344c88553"
+          "sha256": "3949ac73d5db01e1225d2ffd6552998ce469641ba16fa6b9943e95f862412001"
         },
         {
           "path": "package/usb/Sm8250Dwc3.h",
@@ -5338,6 +5338,10 @@
         },
         {
           "path": "package/usb/EnumaCpuTraceCore.h",
+          "kind": "source"
+        },
+        {
+          "path": "package/display/EnumaDfpsCore.h",
           "kind": "source"
         },
         {
@@ -5656,7 +5660,7 @@
         {
           "path": "package/power/EnumaThermalCore.c",
           "kind": "source",
-          "sha256": "3084a20e24910429e291dffd49c83ae24246236ad96702c9a413c31620d7d6f2"
+          "sha256": "653421160e912b16dddb156d5898206754ddbd11f6ab6b9fb85bbad8ad0fddde"
         },
         {
           "path": "package/baseband/Sdx55QmiLoc.h",
@@ -5690,7 +5694,7 @@
         },
         {
           "path": "package/power/EnumaFreqOptPolicy.h",
-          "sha256": "9986ccf4311d3762c9f11214b222dce480f4e1b630ee6a1eb6ba8d8ddc2db883",
+          "sha256": "45873931c1fdef10d0db6e9468e2199ad5d6884724687a45c08115ff15debd5f",
           "kind": "source"
         }
       ],

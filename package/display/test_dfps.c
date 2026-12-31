@@ -1,9 +1,31 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
-/* Host C11 ASan+UBSan unit test for EnumaDfpsCore.h (Wave 2 Part 2). */
+/* Host C11 ASan+UBSan unit test for EnumaDfpsCore.h (Wave 3). */
 #include <assert.h>
+#include <pthread.h>
 #include <stdio.h>
 
 #include "EnumaDfpsCore.h"
+
+static volatile uint32_t g_init_state = 0u;
+static int g_init_count = 0;
+
+static void *init_worker(void *arg)
+{
+    (void)arg;
+    uint32_t s = __atomic_load_n(&g_init_state, __ATOMIC_ACQUIRE);
+    if (s != 2u) {
+        uint32_t expected = 0u;
+        if (__atomic_compare_exchange_n(&g_init_state, &expected, 1u, 0,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            __atomic_fetch_add(&g_init_count, 1, __ATOMIC_RELAXED);
+            __atomic_store_n(&g_init_state, 2u, __ATOMIC_RELEASE);
+        } else {
+            while (__atomic_load_n(&g_init_state, __ATOMIC_ACQUIRE) != 2u) {
+            }
+        }
+    }
+    return NULL;
+}
 
 int main(void)
 {
@@ -23,6 +45,9 @@ int main(void)
     const uint64_t t0 = 1000000000ULL;
     enuma_dfps_init(&st, true, t0);
     assert(st.cur_hz == 120u);
+    assert(enuma_dfps_can_apply(&st, 60u));
+    assert(enuma_dfps_can_apply(&st, 120u));
+    assert(!enuma_dfps_can_apply(&st, 90u));
 
     /* Before 1.5 s static -> stay 120 Hz. */
     assert(enuma_dfps_eval_target_hz(&st, t0 + 1499000000ULL, true, false, false, false) == 120u);
@@ -31,16 +56,75 @@ int main(void)
     enuma_dfps_note_switch(&st, 60u, true);
     assert(st.cur_hz == 60u && st.switches_to_60 == 1ULL);
 
-    /* Touch / frame / video immediately restores 120 Hz. */
+    /* Touch / frame / video each immediately restores 120 Hz. */
     assert(enuma_dfps_eval_target_hz(&st, t0 + 1600000000ULL, true, true, false, false) == 120u);
     enuma_dfps_note_switch(&st, 120u, true);
     assert(st.cur_hz == 120u && st.switches_to_120 == 1ULL);
 
-    /* Failed switch triggers rollback & faults out (stays safely at 120 Hz). */
+    /* Frame-active recovery from 60 Hz. */
+    assert(enuma_dfps_eval_target_hz(&st, t0 + 3100000000ULL, true, false, false, false) == 60u);
+    enuma_dfps_note_switch(&st, 60u, true);
+    assert(enuma_dfps_eval_target_hz(&st, t0 + 3200000000ULL, true, false, true, false) == 120u);
+    enuma_dfps_note_switch(&st, 120u, true);
+
+    /* Video-playing recovery and hold at 120 Hz. */
+    assert(enuma_dfps_eval_target_hz(&st, t0 + 4700000000ULL, true, false, false, false) == 60u);
+    enuma_dfps_note_switch(&st, 60u, true);
+    assert(enuma_dfps_eval_target_hz(&st, t0 + 4800000000ULL, true, false, false, true) == 120u);
+    enuma_dfps_note_switch(&st, 120u, true);
+    assert(enuma_dfps_eval_target_hz(&st, t0 + 9000000000ULL, true, false, false, true) == 120u);
+
+    /* Screen-off forces 120 Hz and resets last_active_ns so wake holds 120 Hz for 1.5 s. */
+    assert(enuma_dfps_eval_target_hz(&st, t0 + 10500000000ULL, true, false, false, false) == 60u);
+    enuma_dfps_note_switch(&st, 60u, true);
+    assert(enuma_dfps_eval_target_hz(&st, t0 + 11000000000ULL, false, false, false, false) == 120u);
+    enuma_dfps_note_switch(&st, 120u, true);
+    assert(enuma_dfps_eval_target_hz(&st, t0 + 12400000000ULL, true, false, false, false) == 120u);
+    assert(enuma_dfps_eval_target_hz(&st, t0 + 12500000000ULL, true, false, false, false) == 60u);
+
+    /* Repeated multi-cycle idle <-> active invariants. */
+    uint64_t now = t0 + 20000000000ULL;
+    const uint64_t prev_60 = st.switches_to_60;
+    const uint64_t prev_120 = st.switches_to_120;
+    for (uint32_t i = 0u; i < 20u; ++i) {
+        assert(enuma_dfps_eval_target_hz(&st, now, true, true, false, false) == 120u);
+        enuma_dfps_note_switch(&st, 120u, true);
+        now += 1500000000ULL;
+        assert(enuma_dfps_eval_target_hz(&st, now, true, false, false, false) == 60u);
+        enuma_dfps_note_switch(&st, 60u, true);
+        assert(st.cur_hz == 60u);
+        now += 500000000ULL;
+        assert(enuma_dfps_eval_target_hz(&st, now, true, false, true, false) == 120u);
+        enuma_dfps_note_switch(&st, 120u, true);
+        assert(st.cur_hz == 120u);
+        now += 100000000ULL;
+    }
+    assert(st.switches_to_60 == prev_60 + 20ULL);
+    assert(st.switches_to_120 == prev_120 + 20ULL);
+
+    /* Failed switch triggers rollback & faults out (fail-closed: blocks 60 Hz, allows 120 Hz). */
     enuma_dfps_note_switch(&st, 60u, false);
     assert(st.faulted && st.cur_hz == 120u && st.rollbacks == 1ULL);
-    assert(enuma_dfps_eval_target_hz(&st, t0 + 5000000000ULL, true, false, false, false) == 120u);
+    assert(!enuma_dfps_can_apply(&st, 60u));
+    assert(enuma_dfps_can_apply(&st, 120u));
+    assert(enuma_dfps_eval_target_hz(&st, now + 5000000000ULL, true, false, false, false) == 120u);
 
-    puts("PASS: test_dfps (VFP 120<->60 Hz + rollback)");
+    /* Disabled state (enuma-dfps=0) blocks 60 Hz and always evaluates 120 Hz. */
+    enuma_dfps_init(&st, false, t0);
+    assert(!enuma_dfps_can_apply(&st, 60u));
+    assert(enuma_dfps_can_apply(&st, 120u));
+    assert(enuma_dfps_eval_target_hz(&st, t0 + 9000000000ULL, true, false, false, false) == 120u);
+
+    /* Multi-threaded one-time init state machine check. */
+    pthread_t th[4];
+    for (int i = 0; i < 4; ++i) {
+        assert(pthread_create(&th[i], NULL, init_worker, NULL) == 0);
+    }
+    for (int i = 0; i < 4; ++i) {
+        assert(pthread_join(th[i], NULL) == 0);
+    }
+    assert(__atomic_load_n(&g_init_count, __ATOMIC_RELAXED) == 1);
+
+    puts("PASS: test_dfps (VFP 120<->60 Hz + auto-idle + faulted + init race)");
     return 0;
 }

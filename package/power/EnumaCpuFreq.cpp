@@ -39,6 +39,8 @@ extern "C" void enuma_cpufreq_kick(void);
 extern "C" void enuma_gpu_dcvs_kick(void) __attribute__((weak_import));
 extern "C" int enuma_ddr_bw_set_level(uint32_t high) __attribute__((weak_import));
 extern "C" volatile uint64_t enuma_fp_dec_pages __attribute__((weak_import));
+extern "C" int enuma_dfps_auto_tick(uint64_t now_ns, bool screen_on, bool touch_active,
+                                    bool frame_active, bool video_playing) __attribute__((weak_import));
 extern "C" volatile uint64_t cs_native4k_bytes __attribute__((weak_import));
 
 static struct enuma_wi_frame_tracker g_enuma_wi_tracker = {};
@@ -565,6 +567,17 @@ static void cpufreq_worker(void *, wait_result_t)
         const bool screen_off = ui_ready && (&enuma_bl_diag) &&
                                 (__atomic_load_n(&enuma_bl_diag[3], __ATOMIC_RELAXED) == 0u) &&
                                 (__atomic_load_n(&enuma_bl_diag[5], __ATOMIC_RELAXED) == 0u);
+        if (&enuma_dfps_auto_tick) {
+            const bool dfps_screen_on = ui_ready && !screen_off;
+            const bool dfps_touch_active = (last_touch_ns != 0ULL) &&
+                                           (now_ns <= last_touch_ns ||
+                                            (now_ns - last_touch_ns) <= 250ULL * 1000000ULL);
+            /* Ignore SpringBoard 10 Hz clock heartbeats; require >=3 active slots in 128 ms window. */
+            const bool dfps_frame_active = (gpu_active_wins >= 3u);
+            const bool dfps_video_playing = (now_ns < venus_active_until_ns);
+            (void)enuma_dfps_auto_tick(now_ns, dfps_screen_on, dfps_touch_active,
+                                       dfps_frame_active, dfps_video_playing);
+        }
         __atomic_store_n(&enuma_sched_panel_dark, screen_off ? 1u : 0u, __ATOMIC_RELEASE);
         if (screen_off) {
             __atomic_store_n(&enuma_sched_compute_burst_ns, 0ULL, __ATOMIC_RELEASE);

@@ -34,14 +34,14 @@ uint32_t enuma_thermal_eval_level(uint32_t cur_level,
         hot_dc = soc_max_dc;
 
     // 6-tier enter thresholds (deci-Celsius):
-    //   L1 (Shed CPU):  SoC >= 74.0 C or Batt >= 42.0 C (protects GPU fps, trims Silver/Prime turbo)
-    //   L2 (Mild):      SoC >= 79.0 C or Batt >= 43.0 C
+    //   L1 (Shed CPU):  SoC >= 78.0 C or Batt >= 42.0 C (protects burst launch while preserving safety)
+    //   L2 (Mild):      SoC >= 82.0 C or Batt >= 43.0 C
     //   L3 (Moderate):  SoC >= 85.0 C or Batt >= 45.0 C
     //   L4 (Heavy):     SoC >= 92.0 C or Batt >= 47.0 C
     //   L5 (Critical):  SoC >= 98.0 C or Batt >= 50.0 C (instant bypass glide)
     // Exit hysteresis: -5.0 C for SoC, -2.0 C for battery.
-    static const int32_t kSocEnter[6]  = { 0, 740, 790, 850, 920, 980 };
-    static const int32_t kSocExit[6]   = { 0, 690, 740, 800, 870, 930 };
+    static const int32_t kSocEnter[6]  = { 0, 780, 820, 850, 920, 980 };
+    static const int32_t kSocExit[6]   = { 0, 730, 770, 800, 870, 930 };
     static const int32_t kBattEnter[6] = { 0, 420, 430, 450, 470, 500 };
     static const int32_t kBattExit[6]  = { 0, 400, 410, 430, 450, 480 };
 

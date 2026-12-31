@@ -57,7 +57,7 @@ enum : uint32_t {
 constexpr uint32_t PixH264 = 0x34363248u; /* 'H264' */
 constexpr uint32_t PixHevc = 0x43564548u; /* 'HEVC' */
 constexpr uint32_t PixNv12 = 0x3231564Eu; /* 'NV12' */
-constexpr uint32_t kOutputBytes = 2u << 20;
+constexpr uint32_t kOutputBytes = 4u << 20;
 
 struct V4l2Buffer {
     uint32_t index, type, bytesused, flags, field, pad0;

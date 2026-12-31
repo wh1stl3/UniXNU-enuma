@@ -190,6 +190,10 @@ static inline bool enuma_cpufreq_should_renew_launch(bool recent_touch_3s,
     if (ufs_read_delta >= 4ULL && (recent_touch_3s || launch_active || u2_pm >= 750u)) {
         return true;
     }
+    /* Keep Prime/L3 boosted during CPU-bound single-threaded dyld/ObjC/UIKit cold init. */
+    if (launch_active && u2_pm >= 850u) {
+        return true;
+    }
     return false;
 }
 

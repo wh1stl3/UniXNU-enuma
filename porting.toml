@@ -128,10 +128,17 @@ components = ["ArmDTPlatform"]
 inputs = ["MDSS DPU 6.0", "KTZ8866 backlight", "Venus 5.x HW decode", "PM8008 + OV8856/OV50C40"]
 configuration = ["1600x2560 @ 120 Hz", "UBWC 4.0 direct scan", "adaptive 60/30 Hz idle drop", "vt-direct=1", "enuma-camera=2"]
 procedure = ["Drive DPU 6.0 zero-copy direct scan with UBWC 4.0, KTZ8866 PWM/I2C backlight, Venus WC/NC HFI queues with broadcast dc civac, and Camera Phase 1/2 RAW10 capture."]
-findings = ["Zero DPU misses (mfail=0, fmt0/fmt1=0xfa0000); cold-start Bilibili HD plays 900/900 frames at 30 fps with zero green frames; Camera Phase 2 captures real OV8856 RAW10 frames (pkts=1234, ecc=0, crc=0, bytes=2467008, fsr=0x0); Camera C5 EnumaCamera IOUserClient and C6 enuma-camerad CMIOExtension are connected by mediaserverd on device (r0=0x1f).", "Wave 3 C7 enuma_cam_hook.dylib verified on unlocked device: CAM_C5 svc=1 ops=0x01020002 st=0 seq=0 r0..3=0x1f,0x0,0x0,0x0 r4..7=0x23,0x0,0x0,0x1 (IOServiceOpen rc=0, BWFigCaptureDeviceVendor loaded, _handleCMIOExtensionDevicesChangedNotification: hooked).", "Wave 1 (#52) fixed lock/unlock 120 Hz Apple Logo flicker via idempotent enumaUbwcStore, native_adreno_ensure_ubwc_companion, slot eviction cleanup, and clearBootFramebufferOnce (25/25 host C tests ASan+UBSan PASS; 5x lock/unlock + 12 home swipes keep map=6, boot=2, all 3 slots +0x14000 UBWC offset, mfail=0, GPU_REC n=0, CRASH=2)."]
+findings = ["Zero DPU misses (mfail=0, fmt0/fmt1=0xfa0000); cold-start Bilibili HD plays 900/900 frames at 30 fps with zero green frames; Camera Phase 2 captures real OV8856 RAW10 frames (pkts=1234, ecc=0, crc=0, bytes=2467008, fsr=0x0); Camera C5 EnumaCamera IOUserClient and C6 enuma-camerad CMIOExtension are connected by mediaserverd on device (r0=0x1f).", "Wave 3 C7 enuma_cam_hook.dylib verified on unlocked device: CAM_C5 svc=1 ops=0x01020002 st=0 seq=0 r0..3=0x1f,0x0,0x0,0x0 r4..7=0x23,0x0,0x0,0x1 (IOServiceOpen rc=0, BWFigCaptureDeviceVendor loaded, _handleCMIOExtensionDevicesChangedNotification: hooked).", "Wave 1 (#52) fixed lock/unlock 120 Hz Apple Logo flicker via idempotent enumaUbwcStore, native_adreno_ensure_ubwc_companion, slot eviction cleanup, and clearBootFramebufferOnce (25/25 host C tests ASan+UBSan PASS; 5x lock/unlock + 12 home swipes keep map=6, boot=2, all 3 slots +0x14000 UBWC offset, mfail=0, GPU_REC n=0, CRASH=2).", "Wave 3 (#34, #31) hardened DFPS concurrency (atomic init_state + faulted fail-closed -5) and wired enuma_dfps_auto_tick() with 10 Hz heartbeat filtering (auto to60=47/to120=46, rb=0, exact 60.00/120.02 Hz, video hold 120 Hz, static -84 vs -119 mA & -11 mA steady); Venus defaults to OPP3 (444 MHz MVS0) with 4 MiB output buffer, passing real 3840x2160@60fps H.264 High@5.2 playback (dpb=10/12591104, opb=8/12533760, smmu=0, err=0x0, VT_DIRECT 2170/2175=99.77%, 113.1 fps, CRC32 0xe5e1e667 zero green frames)."]
 completion = ["120 Hz display, backlight sleep/wake, H.264/HEVC HW decode, Camera Phase 1/2 capture, and C5/C6 CMIOExtension registration all verified on device."]
 limits = ["C7 Camera.app built-in device binding/photo save and 60fps/4K60 user video acceptance remain open in ISSUES.md."]
 next_action = ["Investigate _updateCMIOExtensionDevices and cs_getBackingsForBuiltInAndExternalCameras on 21H461 for Camera.app built-in front camera binding (#22)."]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/2026-12-31-4k-wave3-dfps-auto-coldstart-4k60-observation.md"
+command = "COM4 dfps && COM4 venus && COM4 snap"
+revision = "cd97381d3f05a73ebce63a6dda6eedf137607ec2"
+result = "Wave 3 (174.08 MiB): DFPS auto to60=47/to120=46 rb=0 (60.00/120.02 Hz, -84 vs -119 mA); 4K60 H.264 High@5.2 OPP3 444 MHz opb=8/12533760 smmu=0 err=0x0 VT_DIRECT 2170/2175=99.77% 113.1fps CRC32=0xe5e1e667."
 
 [[area.evidence]]
 kind = "device"
@@ -270,10 +277,17 @@ components = ["ArmDTPlatform"]
 inputs = ["PM8150B PD PHY", "BQ25970 charge pump", "AppleSmartBattery", "PerfPowerServices"]
 configuration = ["Battery safety cutoff 25%", "SPMI v5 INTID 513", "Auto-lock/wake", "PD PHY INT_EN_SET"]
 procedure = ["Expose native AppleSmartBattery telemetry, handle PM8150B USB-C/PD interrupts, auto-lock screen timeout, and power-button wake."]
-findings = ["Device reports accurate SOC/voltage/current/temperature (BATT 100% 4463 mV), charges steadily while sleeping (+280 mA avg), and wakes reliably.", "Wave 3 (#40) adds 6-tier smooth thermal with 500ms +/-1 OPP GPU glider, EnumaSchedPolicy.h, and EnumaCpuFreq heavy_framing; idle Prime drops from 3187 MHz to 844..960 MHz (CPU ~12C cooler, GPU ~8C cooler, 25/25 TSENS valid)."]
+findings = ["Device reports accurate SOC/voltage/current/temperature (BATT 100% 4463 mV), charges steadily while sleeping (+280 mA avg), and wakes reliably.", "Wave 3 (#40) adds 6-tier smooth thermal with 500ms +/-1 OPP GPU glider, EnumaSchedPolicy.h, and EnumaCpuFreq heavy_framing; idle Prime drops from 3187 MHz to 844..960 MHz (CPU ~12C cooler, GPU ~8C cooler, 25/25 TSENS valid).", "Wave 3 (#66) tuned Thermal L1/L2 (78/73C, 82/77C) and launch_boost renewal (u2_pm>=850), reverting negative-gain 64K FairPlay prefill to 32K; Douyin BOOT2 cold start dropped 13.53s -> 11.79s (-12.9%, PROF_FP fault_us=3.842s) and 8-swipe reached 106.9 fps (jank33=1)."]
 completion = ["Battery telemetry, auto-lock/wake, charging safety gates, and thermal monitoring are verified on device."]
 limits = ["Physical PPS/Xiaomi proprietary fast-charge adapter verification remains open in ISSUES.md #20."]
 next_action = ["Collect user AnTuTu/Geekbench/3DMark baseline and wire tg-iso/sched-prim leaf objects if needed."]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/2026-12-31-4k-wave3-dfps-auto-coldstart-4k60-observation.md"
+command = "COM4 prof && COM4 dfps && COM4 batt"
+revision = "cd97381d3f05a73ebce63a6dda6eedf137607ec2"
+result = "BOOT2 Douyin cold start 11.79s (-12.9% vs 13.53s), PROF_FP fault_us=3.842s, 8-swipe 106.9fps jank33=1, DFPS auto 60Hz steady -11/-22 mA."
 
 [[area.evidence]]
 kind = "device"

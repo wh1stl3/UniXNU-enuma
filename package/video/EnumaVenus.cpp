@@ -776,6 +776,7 @@ static bool enable_gdsc(void *cc_va, uint32_t off)
 
 extern "C" {
 volatile uint32_t enuma_venus_clk_diag[2] = {0};
+int enuma_venus_set_opp(uint32_t opp);
 }
 
 static bool enable_video_pll0_and_mvs0_rcg(void *cc_va)
@@ -901,6 +902,15 @@ static void venus_bringup_worker(void *, wait_result_t)
     bool v_ahb = enable_cbcr(g_videocc_va, ENUMA_VIDEOCC_AHB_CBCR);
     bool v_xo  = enable_cbcr(g_videocc_va, ENUMA_VIDEOCC_XO_CBCR);
     bool pll_ok = enable_video_pll0_and_mvs0_rcg(g_videocc_va);
+    if (pll_ok) {
+        /* Scale VIDEO_PLL0 up to OPP3 (444 MHz MVS0) before firmware boot for 4K60 headroom.
+         * Override with enuma-venus-opp=0 to force 240 MHz OPP0. */
+        uint32_t want_opp = 3u;
+        PE_parse_boot_argn("enuma-venus-opp", &want_opp, sizeof(want_opp));
+        if (want_opp > 0u) {
+            (void)enuma_venus_set_opp(want_opp);
+        }
+    }
     IOLog("EnumaVenus: VIDEO_PLL0 ok=%d mode=0x%08x mvs0_rcg=0x%08x\n",
           pll_ok ? 1 : 0, enuma_venus_clk_diag[0], enuma_venus_clk_diag[1]);
     bool c_on  = enable_gdsc(g_videocc_va, ENUMA_VIDEOCC_MVS0C_GDSCR);
@@ -1449,7 +1459,7 @@ extern "C" int enuma_venus_set_opp(uint32_t opp)
         { 0x39u, 0x3000u, 366u }, /* OPP2: 1098 MHz PLL0 -> 366 MHz MVS0 */
         { 0x45u, 0x6000u, 444u }, /* OPP3: 1332 MHz PLL0 -> 444 MHz MVS0 */
     };
-    uint32_t max_opp = 0u; /* Opt-in only; never hot-reprogram VIDEO_PLL0 while Venus is running. */
+    uint32_t max_opp = 3u; /* Default OPP3 (444 MHz) for 4K60; set enuma-venus-opp=0 to cap at 240 MHz. */
     PE_parse_boot_argn("enuma-venus-opp", &max_opp, sizeof(max_opp));
     if (opp > max_opp) opp = max_opp;
     if (opp > 3u) opp = 3u;

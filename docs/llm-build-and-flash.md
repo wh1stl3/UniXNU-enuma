@@ -124,3 +124,21 @@ This loads the image into RAM without modifying `boot_a`. Never flash `boot_a` u
 - From fastboot: `fastboot -s <serial> reboot` returns to the active Android slot (`boot_a`).
 - If warm reset keeps returning to `fastboot`, see `docs/enuma-fastboot-entry-and-pmgr-write.md` for `PON_SOFT_RB_SPARE` / `IMEM_RESTART_REASON` behavior.
 - If a device appears unbootable due to slot flags, check `fastboot -s <serial> getvar slot-unbootable:a` and only re-enable a known-good slot.
+
+---
+
+## 5. COM4 自动化触控坐标换算公式（`orient 1` 竖屏 / `snap preview`）
+
+`EnumaTouchDriver` 的 `enuma_touch_inject_point(x_px, y_px)` 将 `x_px ∈ [0, 2559]` 归一化映射至 HID 水平轴（`0..30479`），`y_px ∈ [0, 1599]` 归一化映射至 HID 垂直轴（`0..20319`）；而 `COM4 snap preview` 输出的是 1/4 缩略竖屏画面（`400 × 640`，对应物理屏 `1600 × 2560`）。
+
+在 `orient 1`（竖屏）下，从 `snap preview` 像素坐标 `(u, v)`（`u ∈ [0, 399]` 自左向右，`v ∈ [0, 639]` 自上而下）换算为 `COM4 tap x y` 命令参数的精确公式为：
+
+```text
+x_tap = round(u / 400 * 2559)
+y_tap = round(v / 640 * 1599)
+```
+
+实机校验示例：
+- Page 2 抖音图标：`preview (200, 342)` → `tap 1280 854`（与 Wave 2 Part 2 实测 `(1285, 843)` 吻合）
+- Dock 第 2 格 Safari：`preview (67, 612)` → `tap 430 1529`（Dock 中心 `y ≈ 1528–1535`）
+- 抖音竖屏上滑切换视频：`swipe 1280 1200 1280 400 180`

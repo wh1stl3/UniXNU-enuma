@@ -168,6 +168,10 @@ static void test_half_frame_rush_and_ddr_ceiling(void) {
     assert(enuma_cpufreq_should_renew_launch(false, 4u, 0u, 0u, 0u, true));
     assert(!enuma_cpufreq_should_renew_launch(false, 2u, 0u, 0u, 200u, false));
     assert(!enuma_cpufreq_should_renew_launch(false, 4u, 0u, 0u, 200u, false));
+    /* Wave 3: CPU-bound single-threaded cold init keeps Prime/L3 boosted without idle regression. */
+    assert(enuma_cpufreq_should_renew_launch(false, 0u, 0u, 0u, 850u, true));
+    assert(!enuma_cpufreq_should_renew_launch(false, 0u, 0u, 0u, 849u, true));
+    assert(!enuma_cpufreq_should_renew_launch(false, 0u, 0u, 0u, 950u, false));
     puts("PASS: test_half_frame_rush_and_ddr_ceiling");
 }
 

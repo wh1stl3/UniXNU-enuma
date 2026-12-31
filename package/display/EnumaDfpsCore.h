@@ -85,6 +85,15 @@ static inline void enuma_dfps_init(struct enuma_dfps_state *st, bool enabled, ui
     st->last_vblank_us = 0u;
 }
 
+static inline bool enuma_dfps_can_apply(const struct enuma_dfps_state *st,
+                                        uint32_t target_hz)
+{
+    if (!st) return false;
+    if (st->faulted && target_hz != ENUMA_DFPS_HZ_HIGH) return false;
+    if (!st->enabled && target_hz == ENUMA_DFPS_HZ_LOW) return false;
+    return (target_hz == ENUMA_DFPS_HZ_LOW || target_hz == ENUMA_DFPS_HZ_HIGH);
+}
+
 static inline uint32_t enuma_dfps_eval_target_hz(struct enuma_dfps_state *st,
                                                  uint64_t now_ns,
                                                  bool screen_on,
@@ -92,7 +101,14 @@ static inline uint32_t enuma_dfps_eval_target_hz(struct enuma_dfps_state *st,
                                                  bool frame_active,
                                                  bool video_playing)
 {
-    if (!st || !st->enabled || st->faulted || !screen_on) {
+    if (!st) {
+        return ENUMA_DFPS_HZ_HIGH;
+    }
+    if (!screen_on) {
+        st->last_active_ns = now_ns;
+        return ENUMA_DFPS_HZ_HIGH;
+    }
+    if (!st->enabled || st->faulted) {
         return ENUMA_DFPS_HZ_HIGH;
     }
     if (touch_active || frame_active || video_playing) {

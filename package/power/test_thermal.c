@@ -38,13 +38,13 @@ static void test_hysteresis_transitions(void)
     uint32_t lvl = 0u;
     lvl = enuma_thermal_eval_level(lvl, 380, 360, 390, 300);
     assert(lvl == 0u);
-    lvl = enuma_thermal_eval_level(lvl, 739, 700, 739, 350);
+    lvl = enuma_thermal_eval_level(lvl, 779, 700, 779, 350);
     assert(lvl == 0u);
+    lvl = enuma_thermal_eval_level(lvl, 780, 700, 780, 350);
+    assert(lvl == 1u);
     lvl = enuma_thermal_eval_level(lvl, 740, 700, 740, 350);
     assert(lvl == 1u);
-    lvl = enuma_thermal_eval_level(lvl, 700, 700, 700, 350);
-    assert(lvl == 1u);
-    lvl = enuma_thermal_eval_level(lvl, 689, 680, 689, 350);
+    lvl = enuma_thermal_eval_level(lvl, 729, 680, 729, 350);
     assert(lvl == 0u);
 
     lvl = enuma_thermal_eval_level(lvl, 930, 800, 930, 380);
