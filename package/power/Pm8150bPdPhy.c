@@ -386,9 +386,20 @@ int enuma_smb5_should_config_adapter_allow(uint8_t ext_connected)
 
 int enuma_smb5_should_enable_hvdcp(uint8_t pc_usb_host,
                                    uint8_t pdphy_enabled,
-                                   uint8_t pd_contract_active)
+                                   uint8_t pd_contract_active,
+                                   uint8_t pd_discovery_pending)
 {
-    return (!pc_usb_host && !pdphy_enabled && !pd_contract_active) ? 1 : 0;
+    return (!pc_usb_host && !pdphy_enabled && !pd_contract_active && !pd_discovery_pending) ? 1 : 0;
+}
+
+uint32_t enuma_pd_9v_safe_icl_ma(uint32_t fixed_9v_ma)
+{
+    if (fixed_9v_ma == 0u) {
+        return 1500u;
+    }
+    uint32_t safe = (fixed_9v_ma > 100u) ? (fixed_9v_ma - 100u) : fixed_9v_ma;
+    safe = (safe / 50u) * 50u;
+    return clamp_u32(safe, 1000u, 2000u);
 }
 
 void enuma_pd_replug_init(struct enuma_pd_replug_fsm *fsm)

@@ -304,7 +304,12 @@ uint32_t usbpd_pe_select_initial_rdo_checked(const struct usbpd_pps_cap *cap,
 int enuma_smb5_should_config_adapter_allow(uint8_t ext_connected);
 int enuma_smb5_should_enable_hvdcp(uint8_t pc_usb_host,
                                    uint8_t pdphy_enabled,
-                                   uint8_t pd_contract_active);
+                                   uint8_t pd_contract_active,
+                                   uint8_t pd_discovery_pending);
+
+// #20: Compute safe SMB5 ICL cap for a PD 9V Fixed contract (100 mA margin, 50 mA step, [1000, 2000] mA)
+// so 9V boost never trips the adapter's OCP (e.g. 2800 mA on a 2000 mA 9V adapter).
+uint32_t enuma_pd_9v_safe_icl_ma(uint32_t fixed_9v_ma);
 
 // #20: Fast replug FSM (<3s wall adapter unplug/replug resets PD & HVDCP immediately;
 // PC USB keeps 2-tick debounce to protect COM4 from transient VBUS brownouts).

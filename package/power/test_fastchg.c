@@ -1613,13 +1613,24 @@ static void test_smb5_adapter_allow_decoupled_from_hvdcp_auto(void)
     assert(enuma_smb5_should_config_adapter_allow(0u) == 0);
     assert(enuma_smb5_should_config_adapter_allow(1u) == 1);
 
-    /* HVDCP_AUTO is strictly deferred/disabled during PC USB, PD discovery, and PD contract. */
-    assert(enuma_smb5_should_enable_hvdcp(1u, 0u, 0u) == 0);
-    assert(enuma_smb5_should_enable_hvdcp(0u, 1u, 0u) == 0);
-    assert(enuma_smb5_should_enable_hvdcp(0u, 1u, 1u) == 0);
-    assert(enuma_smb5_should_enable_hvdcp(0u, 0u, 1u) == 0);
-    assert(enuma_smb5_should_enable_hvdcp(0u, 0u, 0u) == 1);
+    /* HVDCP_AUTO is strictly deferred/disabled during PC USB, PD discovery, pending discovery, and PD contract. */
+    assert(enuma_smb5_should_enable_hvdcp(1u, 0u, 0u, 0u) == 0);
+    assert(enuma_smb5_should_enable_hvdcp(0u, 1u, 0u, 0u) == 0);
+    assert(enuma_smb5_should_enable_hvdcp(0u, 1u, 1u, 0u) == 0);
+    assert(enuma_smb5_should_enable_hvdcp(0u, 0u, 1u, 0u) == 0);
+    assert(enuma_smb5_should_enable_hvdcp(0u, 0u, 0u, 1u) == 0);
+    assert(enuma_smb5_should_enable_hvdcp(0u, 0u, 0u, 0u) == 1);
     printf("PASS: test_smb5_adapter_allow_decoupled_from_hvdcp_auto\n");
+}
+
+static void test_pd_9v_safe_icl_prevents_ocp(void)
+{
+    assert(enuma_pd_9v_safe_icl_ma(0u) == 1500u);
+    assert(enuma_pd_9v_safe_icl_ma(2000u) == 1900u);
+    assert(enuma_pd_9v_safe_icl_ma(2220u) == 2000u);
+    assert(enuma_pd_9v_safe_icl_ma(3000u) == 2000u);
+    assert(enuma_pd_9v_safe_icl_ma(1000u) == 1000u);
+    printf("PASS: test_pd_9v_safe_icl_prevents_ocp\n");
 }
 
 static void test_fast_replug_resets_pd_and_protects_pc_usb(void)
@@ -1679,7 +1690,8 @@ int main(void)
     test_pm8150b_irq_bits_and_passive_discovery();
     test_pd_9v_requires_adapter_allow_else_5v_fallback();
     test_smb5_adapter_allow_decoupled_from_hvdcp_auto();
+    test_pd_9v_safe_icl_prevents_ocp();
     test_fast_replug_resets_pd_and_protects_pc_usb();
-    printf("ALL 33 FASTCHG TIER3 UNIT TESTS PASSED\n");
+    printf("ALL 34 FASTCHG TIER3 UNIT TESTS PASSED\n");
     return 0;
 }
