@@ -76,3 +76,20 @@
 - **`COM4 snap` 错位根治**：
   - 根因：此前 `snap_com4.ps1` 默认串口接收缓冲区溢出丢失 1 个 512B USB Bulk 包（导致 `CRC32` 失配并整行错位），且旧解码脚本在 `CRC32` 失败时仍静默渲染坏帧。
   - 修复：`snap_com4.ps1` 设 `ReadBufferSize=1048576`、去除循环睡眠并在收到精确 `magic_idx + 32 + payload_bytes` 后立即停止（耗时从 `~25s` 降至 **`227 ms`**）；解码脚本改为 `CRC32` 失败直接非零退出，拒绝渲染任何错位帧。
+
+---
+
+## 6. 追加闭环：`#7` `.csstore` `BOOT2` 丢 29 个系统 App 根因定位与彻底修复
+
+- **诊断证据（对照实验 `BOOT1_FRESH -> BOOT2_FRESH`）**：
+  - 通过持久化缓冲 `COM4 bindfs` 证实：即便 `fsid=2f832cf0:23`、`ATTR_VOL_UUID=bedfaaeb-8b1f-57a8-82e4-39ea1ce3c798`、`nb=0`、`loc=1`、`ct=1777578417` 完全一致，且 `BOOT1_FRESH` 上 `bindfs_vget[0..15]` 全部 `gp=0 lk=0 mm=0 err=0`，`BOOT2_FRESH` 重载新鲜 `.csstore` 时仍零次调用 `bindfs_vget` 并直接裁掉全部 29 个 `staged_system_apps`（仅留 `/` 卷上的设置、App Store 等）。
+- **真正根因**：
+  - `profiles/enuma/vfs-syscalls-object.py` 对 `/Applications` 的 `native_reported_fsid()` 此前错查了 `vnode_lookup("/Applications", ...)`（等于原样返回 `bindfs` 的合成 `f_fsid`），导致 `lsd` 将 29 个系统 App 注册在独立 `bindfs` 卷下；下次启动在调用 `bindfs_vget()` 之前就将其标为 offline。
+- **修复方案（2 处内核叶对象 + 默认开关）**：
+  - [vfs-syscalls-object.py](file:///d:/Code/PortingiOS/enuma/UniXNU-enuma/profiles/enuma/vfs-syscalls-object.py)：对非 `coreservicesd` 调用方将 `/Applications` 改为 `vnode_lookup("/", ...)`，返回根 OS APFS 卷 `/` 的 `f_fsid`（保持 `coreservicesd` 独立防 `FileIDTree` 冲突）。
+  - [bind-vfsops-object.py](file:///d:/Code/PortingiOS/enuma/UniXNU-enuma/profiles/enuma/bind-vfsops-object.py)：对非 `coreservicesd` 调用方将 `/Applications` 的 `ATTR_VOL_UUID` 嫁接至下层根 OS 卷 `vfa.f_uuid`，并从下层 APFS 转发 `f_create_time`/`f_modify_time`/`f_access_time`。
+  - [EnumaFirstBootPrefs.c](file:///d:/Code/PortingiOS/enuma/UniXNU-enuma/package/EnumaFirstBootPrefs.c)：清理临时诊断缓冲后，将默认 `ls_opt` 切为 `0`（保留 `ls-store=1` 强制清库开关）。
+- **实机双启验收（`BOOT1_GRAFT -> BOOT2_GRAFT`）**：
+  - `BOOT1_GRAFT`（`ls-store=1`）：`U`/`V` 均归零，`lsd` 直接把 `/Applications` 29 个系统 App 注册到根 OS 卷 `/` 的新 `.csstore`。
+  - `BOOT2_GRAFT`（`ls-store=0`）：`ls /Applications` **29/29**；严格 `CRC32` 截图第 1 页（`338 ms`, `512,032 B`）与第 2 页（`212 ms`, `512,032 B`）视觉确认 **全部 29 个系统 App 及第三方 App 完整保留**，点击「天气」正常启动（`avg=93.2 fps, p50=8.40ms, slow=0, jank33=1`），零 `FileIDTree` 崩溃。
+- **单测**：已更新 `scripts/tests/test_enuma_bindfs_csstore.py` 锁定 `vnode_lookup("/")`、`grafted_root = 1` 与 APFS 时间戳转发。

@@ -71,7 +71,10 @@ def stage(text):
         text,
         "\tVFSATTR_WANTED(vfap, f_capabilities);\n",
         "\tVFSATTR_WANTED(vfap, f_capabilities);\n"
-        "\tVFSATTR_WANTED(vfap, f_uuid);\n",
+        "\tVFSATTR_WANTED(vfap, f_uuid);\n"
+        "\tVFSATTR_WANTED(vfap, f_create_time);\n"
+        "\tVFSATTR_WANTED(vfap, f_modify_time);\n"
+        "\tVFSATTR_WANTED(vfap, f_access_time);\n",
     )
     uuid_helper = (
         "\nstatic uint64_t\n"
@@ -210,6 +213,27 @@ def stage(text):
     )
     text = replace_once(
         text,
+        "\tif (VFSATTR_IS_ACTIVE(vfap, f_create_time)) {\n"
+        "\t\tVFSATTR_RETURN(vfap, f_create_time, tzero);\n"
+        "\t}\n\n"
+        "\tif (VFSATTR_IS_ACTIVE(vfap, f_modify_time)) {\n"
+        "\t\tVFSATTR_RETURN(vfap, f_modify_time, tzero);\n"
+        "\t}\n\n"
+        "\tif (VFSATTR_IS_ACTIVE(vfap, f_access_time)) {\n"
+        "\t\tVFSATTR_RETURN(vfap, f_access_time, tzero);\n"
+        "\t}\n",
+        "\tif (VFSATTR_IS_ACTIVE(vfap, f_create_time)) {\n"
+        "\t\tVFSATTR_RETURN(vfap, f_create_time, VFSATTR_IS_SUPPORTED(&vfa, f_create_time) ? vfa.f_create_time : tzero);\n"
+        "\t}\n\n"
+        "\tif (VFSATTR_IS_ACTIVE(vfap, f_modify_time)) {\n"
+        "\t\tVFSATTR_RETURN(vfap, f_modify_time, VFSATTR_IS_SUPPORTED(&vfa, f_modify_time) ? vfa.f_modify_time : tzero);\n"
+        "\t}\n\n"
+        "\tif (VFSATTR_IS_ACTIVE(vfap, f_access_time)) {\n"
+        "\t\tVFSATTR_RETURN(vfap, f_access_time, VFSATTR_IS_SUPPORTED(&vfa, f_access_time) ? vfa.f_access_time : tzero);\n"
+        "\t}\n",
+    )
+    text = replace_once(
+        text,
         "\tif (VFSATTR_IS_ACTIVE(vfap, f_ffree)) {\n"
         "\t\tVFSATTR_RETURN(vfap, f_ffree, sp->f_ffree);\n"
         "\t}\n\n"
@@ -222,11 +246,24 @@ def stage(text):
         "\t}\n\n"
         "\tif (VFSATTR_IS_ACTIVE(vfap, f_uuid)) {\n"
         "\t\tuuid_t low_u = {0}, out_u = {0};\n"
-        "\t\tif (VFSATTR_IS_SUPPORTED(&vfa, f_uuid)) {\n"
+        "\t\tint low_sup = VFSATTR_IS_SUPPORTED(&vfa, f_uuid) ? 1 : 0;\n"
+        "\t\tint grafted_root = 0;\n"
+        "\t\tif (low_sup) {\n"
         "\t\t\tmemcpy(low_u, vfa.f_uuid, sizeof(low_u));\n"
         "\t\t}\n"
-        "\t\tenuma_bindfs_derive_uuid(low_u, sp->f_mntonname, sp->f_mntfromname,\n"
-        "\t\t    (uint32_t)sp->f_fsid.val[0], out_u);\n"
+        "\t\tif (low_sup && strcmp(sp->f_mntonname, \"/Applications\") == 0) {\n"
+        "\t\t\tchar comm[MAXCOMLEN + 1];\n"
+        "\t\t\tcomm[0] = '\\0';\n"
+        "\t\t\tproc_selfname(comm, sizeof(comm));\n"
+        "\t\t\tif (strcmp(comm, \"coreservicesd\") != 0) {\n"
+        "\t\t\t\tmemcpy(out_u, low_u, sizeof(out_u));\n"
+        "\t\t\t\tgrafted_root = 1;\n"
+        "\t\t\t}\n"
+        "\t\t}\n"
+        "\t\tif (!grafted_root) {\n"
+        "\t\t\tenuma_bindfs_derive_uuid(low_u, sp->f_mntonname, sp->f_mntfromname,\n"
+        "\t\t\t    (uint32_t)sp->f_fsid.val[0], out_u);\n"
+        "\t\t}\n"
         "\t\tmemcpy(vfap->f_uuid, out_u, sizeof(vfap->f_uuid));\n"
         "\t\tVFSATTR_SET_SUPPORTED(vfap, f_uuid);\n"
         "\t}\n\n"
