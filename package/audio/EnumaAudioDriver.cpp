@@ -2326,7 +2326,7 @@ void EnumaAudioDriver::submitStereoPcm(const int16_t *stereo_in, uint32_t frames
                                               m_speakerFxMode, fxVolQ24);
                         src = fxBuf;
                     }
-                    // Q30/Q12 excursion-protection HPF + volume-aware DRC + -6 dBFS soft limiter
+                    // Q30/Q12 excursion-protection HPF + volume-aware DRC + -1 dBFS soft limiter
                     // + Q30/Q12 2-way crossover + 4-way 8-slot audio_spin with 480-frame crossfade.
                     for (uint32_t f = 0u; f < chunk; ++f) {
                         int16_t wl = 0, wr = 0, yl = 0, yr = 0;
@@ -2337,7 +2337,15 @@ void EnumaAudioDriver::submitStereoPcm(const int16_t *stereo_in, uint32_t frames
                             static_cast<int32_t>(m_volumeDbQ8),
                             &wl, &wr, &yl, &yr);
                         int16_t *out8 = m_tdm8Scratch + static_cast<size_t>(f) * 8u;
-                        enuma_audio_spin_pack_tdm8(&m_spin, wl, wr, yl, yr, out8);
+                        /* #4: -6.02 dB linear digital pad (>> 1) before TDM keeps every wire sample
+                         * strictly within [-14602, +14602] (< ±16384) to prevent 1-bit MSB wraparound;
+                         * compensated by +6.0 dB analog AMP_GAIN_CTRL (6.5 -> 12.5 dB). */
+                        enuma_audio_spin_pack_tdm8(&m_spin,
+                                                   static_cast<int16_t>(wl >> 1),
+                                                   static_cast<int16_t>(wr >> 1),
+                                                   static_cast<int16_t>(yl >> 1),
+                                                   static_cast<int16_t>(yr >> 1),
+                                                   out8);
                     }
                 }
                 memcpy(dst, m_tdm8Scratch, byteLen);

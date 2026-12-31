@@ -225,7 +225,7 @@ static void test_cs35l41_octa_probe_and_config(void)
         assert((mock_chip_rd(c, CS35L41_REG_ASP_DATA_CONTROL1) & 0x3Fu) == 16u);
         assert((mock_chip_rd(c, CS35L41_REG_ASP_DATA_CONTROL5) & 0x3Fu) == 16u);
         assert(mock_chip_rd(c, CS35L41_REG_AMP_GAIN_CTRL) ==
-               ((0x06u << 5) | CS35L41_AMP_GAIN_ZC_BIT));
+               ((0x0Cu << 5) | CS35L41_AMP_GAIN_ZC_BIT));
         assert(amps[i].otp_id == 0x08u);
         assert(amps[i].otp_trimmed == 1u);
         assert((mock_chip_rd(c, CS35L41_REG_TRIM_OSC) & (CS35L41_TRIM_OSC_DONE_BIT | 0xFu)) ==
@@ -2453,7 +2453,7 @@ static void test_stage_a_volume_limiter_and_cs35l41_headroom(void)
         const struct mock_cs35l41_chip *c =
             &world.chips[amps[i].board.bus_id][amps[i].board.i2c_addr - 0x40u];
         assert(mock_chip_rd(c, CS35L41_REG_AMP_GAIN_CTRL) ==
-               ((0x06u << 5) | CS35L41_AMP_GAIN_ZC_BIT));
+               ((0x0Cu << 5) | CS35L41_AMP_GAIN_ZC_BIT));
     }
 
     assert(cs35l41_set_volume_db_q8(&amps[0], (int16_t)(1 * 256)) == CS35L41_OK);

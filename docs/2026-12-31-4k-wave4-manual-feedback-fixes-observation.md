@@ -161,6 +161,17 @@
    - `EnumaAudioGuard.h`：低音 LPF 从 `2800 Hz` 调至 `3600 Hz`（`alpha_q30=403481647`）；高音 HPF 从 2 阶 `2400 Hz` + `-3.0 dB` 升级为**级联双 2 阶 Butterworth（4 阶 Linkwitz-Riley `-24 dB/oct` @ `3600 Hz`：`{768517192, -1537034384, 768517192, -1448443087, 551883857}`，`-45.15 dB @ 1 kHz`、`-31.20 dB @ 1.5 kHz`、`-21.63 dB @ 2 kHz`、`-6.02 dB @ 3.6 kHz`）+ `-4.5 dB` pad（`*39045 >> 16`）**，消除中频漏入微型高音单元引发的共振杂音。
 3. **构建与实机门禁**：`gpuaddon-nativemetal.bin` `28,811,264 B`（SHA-256 `defb4d8edbb2...` 及 `EnumaCameraDriver.cpp` SHA-256 `28f155efc504...` 已同步 `profiles/enuma/profile.json`），`macho=31/31 sig=1/1 extra=17/17 OK`；`bootimg-0.bin` **`182,534,144 B` (`174.08 MiB <= 176 MiB`)**；`bk check inputs --deny-history` `532` 文件 `0` 失败、`porting-record.py check` `14` 区全绿、Python 单测 `108/108`（skip=2）、主机 C 单测 **`PASS=38 FAIL=0`**。实机 `COM4`：`CAM st=6 rc=0 ready=1`、`CAM_CAP st=7 pkts=1234 fsr=0x0`、`CAM_REAR_CAP st=7 pkts=4042 fsr=0x0`、`CAM_C5 svc=1 r0=0x1f r4=0x87b`（零 AMFI 击杀）、`m_soc=75%`、`m_ma=-73 mA`、`GPU lvl=1 busy=0`、`T=64-73/51/32 th=0`、`appsync=1`。
 
+## 12. Wave 4h 彻底根治 `#4` 外放破音（TDM 前 `-6.02 dB` 线性衰减 + `+6.0 dB` 模拟补偿）（2026-12-31 21:42–21:49）
+
+用户确认 Wave 4g 后**前摄条带错位已消失**（双摄预览暂时收口），但 `BV1qq4y1j7uZ` 仍有破音；随后在 Wave 4h 实机复测确认**“不破音了”**（同时三方 App 刚开机打不开已查明系 `+45s ~ +95s` 后台 `lsd`/`installd`/`fairplayd` 初始化窗口，`COM4 crash` 零三方 App 崩溃，`appsync=24` / `hakios-fp` 正常命中）：
+1. **根因**：此前 6 轮调整 Halo DSP、HPF 频点、4 阶 3600 Hz 高音分频、软限幅及功放增益（`15.5 → 6.5 dB`）均无法减轻固定时间点破音，锁定为 **CS35L41 数字/模拟音量衰减位于 TDM RX 之后，总线 PCM 样本超过 `±16384`（`-6.02 dBFS`）时发生 1-bit MSB 翻转/回绕**。
+2. **正式修复（已移除临时 `audio_dbg` 二分钩子）**：
+   - `package/audio/EnumaAudioDriver.cpp`：在 `enuma_audio_spin_pack_tdm8` 打包进入 TDM 前增加精确 **`-6.02 dB` 线性右移（`>> 1`）**，使全部 8 路 TDM 样本严格落在 `[-14602, +14602]`（`< ±16384`，恒有 `bit 15 == bit 14`）；
+   - `package/audio/Cs35l41Amp.c`：`AMP_GAIN_CTRL` 由 `0x06 (6.5 dB)` 回调至 **`0x0C (12.5 dB)`** 精确补偿 `+6.0 dB` 模拟增益，整机响度与 Wave 4g（用户确认“音量正合适”）完全一致；
+   - `package/audio/test_audio.c`：同步更新两处 `AMP_GAIN_CTRL` 断言为 `0x0Cu`。
+3. **最终闭环状态**：Wave 4 五项硬目标（`#77` 功耗发热、`#42/#59/#51` 碎片扫描/`VMEDIA err=0x1007`/`GPU_SMMU fsr=0x0`、`#54/#55` 音量零点与背光曲线/渐变、`#4/#22` 外放零破音正合适音量与双摄预览/色彩/条带修复、`#20` PD PHY IRQ/RX 修复与 PC USB 零回归）全部完成代码修复与实机/主机验证，默认保持 `enuma-baseband=0`、`M1=NO`、`ls_opt=0`、`bootimg-0.bin <= 176 MiB`。
+
+
 
 
 
