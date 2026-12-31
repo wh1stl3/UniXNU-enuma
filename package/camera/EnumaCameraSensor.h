@@ -183,6 +183,63 @@ int enuma_cam_h6isp_dequeue_frame(struct enuma_camera_dev *cam,
 // 21H461 H6ISPCaptureDevice 4-frame ring bridge: return consumed frame slot to DMA ring.
 int enuma_cam_h6isp_requeue_frame(struct enuma_camera_dev *cam, uint8_t slot_index);
 
+// #22: Coupled exposure + analog gain AE step (pure C11, host-testable).
+// Target mean [80, 130]; raises exposure up to exp_max (below VTS) first,
+// then ramps analog gain up to gain_max; when bright (>130), lowers gain first.
+static inline bool enuma_cam_ae_step(uint32_t mean,
+                                     uint32_t exp_min,
+                                     uint32_t exp_max,
+                                     uint32_t gain_min,
+                                     uint32_t gain_max,
+                                     uint32_t *io_exp,
+                                     uint32_t *io_gain)
+{
+    if (!io_exp || !io_gain) return false;
+    uint32_t exp = *io_exp;
+    uint32_t gain = *io_gain;
+    if (exp < exp_min) exp = exp_min;
+    if (exp > exp_max) exp = exp_max;
+    if (gain < gain_min) gain = gain_min;
+    if (gain > gain_max) gain = gain_max;
+
+    bool changed = false;
+    if (mean < 80u) {
+        if (exp < exp_max) {
+            uint32_t next = (exp * 5u + 3u) / 4u;
+            if (next <= exp) next = exp + 1u;
+            if (next > exp_max) next = exp_max;
+            exp = next;
+            changed = true;
+        } else if (gain < gain_max) {
+            uint32_t next = (gain * 5u + 3u) / 4u;
+            if (next <= gain) next = gain + 1u;
+            if (next > gain_max) next = gain_max;
+            gain = next;
+            changed = true;
+        }
+    } else if (mean > 130u) {
+        if (gain > gain_min) {
+            uint32_t next = (gain * 4u) / 5u;
+            if (next >= gain) next = gain - 1u;
+            if (next < gain_min) next = gain_min;
+            gain = next;
+            changed = true;
+        } else if (exp > exp_min) {
+            uint32_t next = (exp * 4u) / 5u;
+            if (next >= exp) next = exp - 1u;
+            if (next < exp_min) next = exp_min;
+            exp = next;
+            changed = true;
+        }
+    }
+    if (exp != *io_exp || gain != *io_gain) {
+        *io_exp = exp;
+        *io_gain = gain;
+        return true;
+    }
+    return changed;
+}
+
 #ifdef __cplusplus
 }
 #endif

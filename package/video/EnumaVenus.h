@@ -47,6 +47,7 @@ int enuma_venus_rx_paused(void);
 void enuma_venus_wait_rx(uint32_t timeout_ms);
 void enuma_venus_wake_rx(void);
 int enuma_venus_set_opp(uint32_t opp);
+uint32_t enuma_venus_get_cur_opp(void);
 
 #ifdef __cplusplus
 }

@@ -19,9 +19,9 @@ extern "C" {
 #define ENUMA_GPU_DCVS_BOOST_MS_DEFAULT     550u   /* keeps L7 across 500ms-spaced swipes; idle still drops */
 #define ENUMA_GPU_DCVS_DEEP_IDLE_MS_DEFAULT 500u   /* down from 2000 ms */
 #define ENUMA_GPU_DCVS_UP_SPAN_DEFAULT      2u     /* 2-frame debounce (was 3) */
-#define ENUMA_GPU_DCVS_TOP_BUSY_PM          350u   /* down from 450 permille for scroll responsiveness */
-#define ENUMA_GPU_DCVS_MID_BUSY_PM          250u   /* up from 220 permille */
-#define ENUMA_GPU_DCVS_DOWN_BUSY_PM         200u
+#define ENUMA_GPU_DCVS_TOP_BUSY_PM          720u   /* #77: avoid locking L7 on ~40% video load */
+#define ENUMA_GPU_DCVS_MID_BUSY_PM          480u   /* #77: proportional mid ramp */
+#define ENUMA_GPU_DCVS_DOWN_BUSY_PM         260u
 
 struct enuma_gpu_dcvs_state {
     uint32_t high_streak;
@@ -89,19 +89,20 @@ static inline uint32_t enuma_gpu_dcvs_eval_target(struct enuma_gpu_dcvs_state *s
         st->low_ns = 0ULL;
         target = ENUMA_GPU_DCVS_TOUCH_START_PERF;
     } else if (in->busy_pm >= ENUMA_GPU_DCVS_TOP_BUSY_PM ||
-               (in->inflight > 0u && in->busy_pm >= 250u)) {
+               (in->inflight > 0u && in->busy_pm >= 600u)) {
         st->mid_streak = 0u;
         st->low_ns = 0ULL;
         if (st->high_streak < up_span) st->high_streak++;
         if (st->high_streak >= up_span) {
-            target = 7u;
+            target = (in->busy_pm >= 800u) ? 7u : ((target + 2u <= 7u) ? (target + 2u) : 7u);
+            st->high_streak = 0u;
         }
     } else if (in->busy_pm >= ENUMA_GPU_DCVS_MID_BUSY_PM && target < 7u) {
         st->high_streak = 0u;
         st->low_ns = 0ULL;
         if (st->mid_streak < up_span) st->mid_streak++;
         if (st->mid_streak >= up_span) {
-            target = (target + 2u <= 7u) ? (target + 2u) : 7u;
+            target = (target + 1u <= 7u) ? (target + 1u) : 7u;
             st->mid_streak = 0u;
         }
     } else if (in->busy_pm < ENUMA_GPU_DCVS_DOWN_BUSY_PM && target > eff_min) {

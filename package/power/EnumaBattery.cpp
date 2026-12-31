@@ -246,12 +246,6 @@ static uint32_t batt_uptime_ms()
 #define PMIC_PDPHY_INT_EN_SET          0x15u
 #define PMIC_PDPHY_INT_EN_CLR          0x16u
 #define PMIC_PDPHY_INT_LATCHED_STS     0x18u
-#define PMIC_PDPHY_INT_MASK_ALL        0x1Fu
-#define PMIC_PDPHY_INT_MSG_TX_BIT      (1u << 0)
-#define PMIC_PDPHY_INT_MSG_TX_DISCARD  (1u << 1)
-#define PMIC_PDPHY_INT_MSG_TX_FAIL     (1u << 2)
-#define PMIC_PDPHY_INT_MSG_RX_BIT      (1u << 3)
-#define PMIC_PDPHY_INT_SIG_RX_BIT      (1u << 4)
 #define PMIC_PDPHY_MSG_CONFIG_REG      0x40u
 #define PMIC_PDPHY_MSG_CONFIG_SNK_3_0  0x02u  // SPEC_REV_3_0 (0x02) | SINK (0) | UFP (0)
 #define PMIC_PDPHY_TX_SIZE_REG         0x42u
@@ -696,9 +690,12 @@ bool AppleSmartBattery::enablePdphyHw()
     // 3) Configure edge-triggered rising-polarity SPMI interrupts and unmask INT_EN_SET (0x15) = 0x1F
     //    (without INT_EN_SET, INT_LATCHED_STS (0x18) stays 0 and RX/TX/GoodCRC are never observed)
     // 4) Clear latched interrupts, then EN_CONTROL (0x46) = 0x01
+    // #20: Release any stale RX FIFO token BEFORE enabling EN_CONTROL, and write exact
+    // SPEC_REV [1:0] without masking against 0x02 (which corrupted PD 2.0 to PD 1.0).
     bool ok = spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_MSG_CONFIG_REG,
-                            static_cast<uint8_t>((m_pdTxSpecRev & 0x03u) & PMIC_PDPHY_MSG_CONFIG_SNK_3_0));
+                            pm8150b_pdphy_msg_config(m_pdTxSpecRev));
     ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_FRAME_FILTER_REG, PMIC_PDPHY_FRAME_FILTER_SOP_HR);
+    ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_RX_ACKNOWLEDGE_REG, 0x00u);
     ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_INT_SET_TYPE, PMIC_PDPHY_INT_MASK_ALL);
     ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_INT_POLARITY_HIGH, PMIC_PDPHY_INT_MASK_ALL);
     ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_INT_POLARITY_LOW, 0x00u);
@@ -762,6 +759,8 @@ int AppleSmartBattery::pdphyTxMsgCb(void *ctx, uint8_t msg_type, const uint32_t 
         uint8_t sts = 0u;
         if (!self->spmiReadByte(self->m_pdphyApid, PMIC_PDPHY_INT_LATCHED_STS, &sts))
             return USBPD_ERR_IO;
+        if (sts != 0u)
+            self->m_pdLastIrqSts = sts;
         if ((sts & PMIC_PDPHY_INT_SIG_RX_BIT) != 0u) {
             (void)self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_INT_LATCHED_CLR, PMIC_PDPHY_INT_SIG_RX_BIT);
             return USBPD_ERR_HARD_RESET;
@@ -798,6 +797,10 @@ int AppleSmartBattery::pdphyRxPollCb(void *ctx, struct usbpd_rx_msg *out)
         (void)self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_INT_LATCHED_CLR, PMIC_PDPHY_INT_SIG_RX_BIT);
         out->hard_reset = 1u;
         return 1;
+    }
+    if ((irq_sts & PMIC_PDPHY_INT_MSG_RX_DISCARD) != 0u) {
+        (void)self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_RX_ACKNOWLEDGE_REG, 0x00u);
+        (void)self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_INT_LATCHED_CLR, PMIC_PDPHY_INT_MSG_RX_DISCARD);
     }
     if ((irq_sts & PMIC_PDPHY_INT_MSG_RX_BIT) == 0u)
         return 0;
@@ -1129,7 +1132,9 @@ void AppleSmartBattery::fastchgThreadLoop()
                 if (enablePdphyHw()) {
                     int disc_rc = usbpd_pe_discover_caps(&m_pdPe);
                     m_pdLastDiscRc = disc_rc;
-                    if (disc_rc == USBPD_OK && (m_pdPe.has_src_caps || m_pdPe.pps_cap.valid)) {
+                    const bool caps_ok = (disc_rc == USBPD_OK || disc_rc == USBPD_ERR_NO_PPS) &&
+                                         (m_pdPe.has_src_caps || m_pdPe.pps_cap.valid);
+                    if (caps_ok) {
                         discover_done = true;
                         discover_retries = 0u;
                         const int allow_9v = (!snap.latched_full && snap.soc_pct < 90u &&
@@ -1147,13 +1152,16 @@ void AppleSmartBattery::fastchgThreadLoop()
                                m_pdPe.pps_cap.max_ma, m_pdPe.pps_cap.max_power_mw,
                                m_pdPe.pps_cap.fixed_9v_obj_pos, allow_9v);
                     } else {
-                        disablePdphyHw();
                         ++discover_retries;
                         if (discover_retries >= 3u) {
+                            disablePdphyHw();
                             discover_done = true;
                             m_pdTxSpecRev = 2u;
                         } else {
-                            next_discover_ms = now_disc_ms + 500u;
+                            /* #20: Keep EN_CONTROL=1 across retries so HW auto-GoodCRC stays active. */
+                            (void)spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_MSG_CONFIG_REG,
+                                                pm8150b_pdphy_msg_config((discover_retries == 1u) ? 1u : 2u));
+                            next_discover_ms = now_disc_ms + 300u;
                         }
                     }
                 } else {
@@ -1865,12 +1873,12 @@ void AppleSmartBattery::updateFastCharging(bool ext, const struct usbin_spmi_sam
         return;
     }
 
-    // One-time HVDCP 5V-9V (NEVER 12V, disabled on PC USB host), disable suspend-on-collapse, & ICL override setup.
-    if (m_usbinChnl.va && !m_hvdcpConfigured) {
+    // One-time HVDCP 5V-9V (NEVER 12V, disabled on PC USB host or while PD discovery/contract is active).
+    const bool pd_contract_active = m_pdphyEnabled && m_pdPe.has_src_caps;
+    if (m_usbinChnl.va && !m_hvdcpConfigured && !(m_pdphyEnabled && !pd_contract_active)) {
         bool ok = true;
         ok = ok && spmiRmwByte(m_usbinApid, m_usbinChnl.va, PMIC_USBIN_ADAPTER_ALLOW,
                                0x0Fu, PMIC_USBIN_ALLOW_5V_TO_9V);
-        const bool pd_contract_active = m_pdphyEnabled && m_pdPe.has_src_caps;
         const uint8_t hvdcp_val = (pc_usb_host || pd_contract_active)
             ? PMIC_USBIN_AUTO_SRC_DET_BIT
             : static_cast<uint8_t>(PMIC_USBIN_HVDCP_EN_BIT | PMIC_USBIN_AUTO_SRC_DET_BIT | PMIC_USBIN_HVDCP_AUTO_BIT);
@@ -1886,6 +1894,9 @@ void AppleSmartBattery::updateFastCharging(bool ext, const struct usbin_spmi_sam
                                PMIC_USBIN_MODE_CHG_BIT, PMIC_USBIN_MODE_CHG_BIT);
         if (ok)
             m_hvdcpConfigured = true;
+    } else if (m_usbinChnl.va && m_hvdcpConfigured && pd_contract_active) {
+        (void)spmiRmwByte(m_usbinApid, m_usbinChnl.va, PMIC_USBIN_OPTIONS_1_CFG,
+                          PMIC_USBIN_HVDCP_EN_BIT | PMIC_USBIN_HVDCP_AUTO_BIT, 0x00u);
     }
 
     // Mandatory Dual-Pack JEITA, Voltage & Full-Stop Safety Guards aligned to stock k81 DTS

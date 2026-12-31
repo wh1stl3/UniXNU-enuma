@@ -35,6 +35,7 @@ extern "C" volatile uint32_t enuma_bright_idle_drop_now = 0u;
 extern "C" volatile uint32_t enuma_cpufreq_util_diag[4] = {};
 extern "C" volatile uint64_t enuma_last_touch_down_ns = 0ULL;
 extern "C" volatile uint64_t enuma_cpufreq_rush_diag[2] = {}; /* [0]=triggers [1]=cancels */
+extern "C" uint32_t enuma_venus_get_cur_opp(void) __attribute__((weak_import));
 extern "C" void enuma_cpufreq_kick(void);
 extern "C" void enuma_gpu_dcvs_kick(void) __attribute__((weak_import));
 extern "C" int enuma_ddr_bw_set_level(uint32_t high) __attribute__((weak_import));
@@ -532,14 +533,24 @@ static void cpufreq_worker(void *, wait_result_t)
         if (frame_activity) {
             last_frame_ns = now_ns;
         }
-        /* #75: 120 Hz half-frame (4.17 ms) deadline Rush state machine. */
+        const uint32_t cur_venus_etb = (&enuma_venus_media_diag)
+            ? __atomic_load_n(&enuma_venus_media_diag[10], __ATOMIC_RELAXED) : 0u;
+        const uint32_t cur_venus_ftb = (&enuma_venus_media_diag)
+            ? __atomic_load_n(&enuma_venus_media_diag[11], __ATOMIC_RELAXED) : 0u;
+        if (cur_venus_etb != prev_venus_etb || cur_venus_ftb != prev_venus_ftb) {
+            prev_venus_etb = cur_venus_etb;
+            prev_venus_ftb = cur_venus_ftb;
+            venus_active_until_ns = now_ns + 1000ULL * 1000000ULL;
+        }
+        const bool venus_playing = (now_ns < venus_active_until_ns) && !burst_touch && !launch_boost;
+        /* #75/#77: 120 Hz half-frame (4.17 ms) deadline Rush only during interactive/non-video work. */
         static struct enuma_half_frame_rush_state s_rush = {};
-        if (flip_completed) {
+        if (flip_completed || (venus_playing && !touch_only)) {
             enuma_half_frame_rush_cancel(&s_rush);
-        } else if (gpu_submitted && !s_rush.armed) {
+        } else if (gpu_submitted && !s_rush.armed && (!venus_playing || touch_only)) {
             enuma_half_frame_rush_arm(&s_rush, now_ns);
         }
-        const bool rush_boost = thermal_boost_ok && ui_ready &&
+        const bool rush_boost = thermal_boost_ok && ui_ready && (!venus_playing || touch_only) &&
                                 enuma_half_frame_rush_eval(&s_rush, now_ns);
         __atomic_store_n(&enuma_cpufreq_rush_diag[0], s_rush.triggers, __ATOMIC_RELAXED);
         __atomic_store_n(&enuma_cpufreq_rush_diag[1], s_rush.cancels, __ATOMIC_RELAXED);
@@ -553,17 +564,6 @@ static void cpufreq_worker(void *, wait_result_t)
         if (gpu_active_wins >= 1u)
             frame_floor_until_ns = now_ns + 350ULL * 1000000ULL;
         const bool frame_floor = (now_ns < frame_floor_until_ns);
-        // Detect active Venus video decode (ETB/FTB advancing) so steady video does not force peak CPU OPPs.
-        const uint32_t cur_venus_etb = (&enuma_venus_media_diag)
-            ? __atomic_load_n(&enuma_venus_media_diag[10], __ATOMIC_RELAXED) : 0u;
-        const uint32_t cur_venus_ftb = (&enuma_venus_media_diag)
-            ? __atomic_load_n(&enuma_venus_media_diag[11], __ATOMIC_RELAXED) : 0u;
-        if (cur_venus_etb != prev_venus_etb || cur_venus_ftb != prev_venus_ftb) {
-            prev_venus_etb = cur_venus_etb;
-            prev_venus_ftb = cur_venus_ftb;
-            venus_active_until_ns = now_ns + 1000ULL * 1000000ULL;
-        }
-        const bool venus_playing = (now_ns < venus_active_until_ns) && !burst_touch && !launch_boost;
         const bool screen_off = ui_ready && (&enuma_bl_diag) &&
                                 (__atomic_load_n(&enuma_bl_diag[3], __ATOMIC_RELAXED) == 0u) &&
                                 (__atomic_load_n(&enuma_bl_diag[5], __ATOMIC_RELAXED) == 0u);
@@ -670,7 +670,9 @@ static void cpufreq_worker(void *, wait_result_t)
         if (&enuma_ddr_bw_set_level != nullptr) {
             static uint64_t s_ddr_hold_until_ns = 0ULL;
             static uint32_t s_ddr_last_want = 0xFFFFFFFFu;
-            const bool ddr_burst = !ui_ready || (!screen_off && (boot_boost || full_boost || rush_boost || venus_playing || u1_pm >= 800u || u2_pm >= 800u));
+            const bool venus_high_bw = venus_playing && (&enuma_venus_get_cur_opp != nullptr) &&
+                                       (enuma_venus_get_cur_opp() >= 2u);
+            const bool ddr_burst = !ui_ready || (!screen_off && (boot_boost || full_boost || rush_boost || venus_high_bw || u1_pm >= 800u || u2_pm >= 800u));
             const bool ddr_high = enuma_ddr_bw_should_boost(
                 screen_off, bright_idle_drop, ddr_burst, now_ns, &s_ddr_hold_until_ns);
             const uint32_t ddr_want = enuma_cpufreq_ddr_tier(
@@ -779,7 +781,7 @@ static void cpufreq_worker(void *, wait_result_t)
         // #74/#75: Dynamic Prime parking with 200 ms hysteresis during bright-idle / light scroll.
         static struct enuma_prime_park_state s_prime_park = {};
         if (enuma_prime_park_update(&s_prime_park, now_ns, bright_idle_drop, screen_off,
-                                    burst_touch, touch_boost, frame_floor, launch_boost,
+                                    burst_touch, touch_boost, frame_floor && !venus_playing, launch_boost,
                                     miss_boost || rush_boost, u1_pm, u2_pm)) {
             out_p = 0u;
         }
@@ -853,7 +855,7 @@ static void cpufreq_worker(void *, wait_result_t)
                     : 0u;
                 if (!venus_playing && frame_floor && heavy_frame && thermal_boost_ok)
                     want_l3 = apply_pct_floor(want_l3, doms[EPSS_DOM_L3].rows, 92u);
-                if (touch_boost && thermal_boost_ok)
+                if (((!venus_playing && touch_boost) || touch_only || launch_boost) && thermal_boost_ok)
                     want_l3 = apply_pct_floor(want_l3, doms[EPSS_DOM_L3].rows, 100u);
                 epss_set_perf_idx(&doms[EPSS_DOM_L3], EPSS_DOM_L3, want_l3);
             }

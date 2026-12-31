@@ -2053,12 +2053,26 @@ static OSStatus Enuma_SetPropertyData(AudioServerPlugInDriverRef inDriver,
         } else {
             return kAudioHardwareUnknownPropertyError;
         }
-        if (!(newScalar >= 0.0f)) newScalar = 0.0f;
+        if (!(newScalar >= 0.0f) || newScalar <= 1e-4f) newScalar = 0.0f;
         if (newScalar > 1.0f) newScalar = 1.0f;
 
+        Boolean muteChanged = 0;
+        Boolean newMuted = 0;
         pthread_mutex_lock(&gStateLock);
         gVolumeScalar = newScalar;
         kernel_sync_volume_locked(gVolumeScalar);
+        /* #54: Sync mute when dragging volume to 0 so Control Center stays at 0 on reopen. */
+        if (newScalar <= 0.0f && !gMuted) {
+            gMuted = 1;
+            newMuted = 1;
+            muteChanged = 1;
+            kernel_sync_mute_locked(1);
+        } else if (newScalar > 0.0f && gMuted) {
+            gMuted = 0;
+            newMuted = 0;
+            muteChanged = 1;
+            kernel_sync_mute_locked(0);
+        }
         host = gHost;
         pthread_mutex_unlock(&gStateLock);
 
@@ -2066,6 +2080,15 @@ static OSStatus Enuma_SetPropertyData(AudioServerPlugInDriverRef inDriver,
         if (milli < 0) milli = 0;
         if (milli > 1000) milli = 1000;
         save_persisted_audio_int(host, "enuma.volume.milli", milli);
+        if (muteChanged) {
+            save_persisted_audio_int(host, "enuma.muted", newMuted ? 1 : 0);
+            if (host && host->PropertiesChanged) {
+                AudioObjectPropertyAddress muteAddr = {
+                    kAudioBooleanControlPropertyValue, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain
+                };
+                host->PropertiesChanged(host, kObjectID_Mute_Output_Master, 1, &muteAddr);
+            }
+        }
 
         changed[0] = (AudioObjectPropertyAddress){
             kAudioLevelControlPropertyScalarValue, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain
@@ -2364,9 +2387,9 @@ static OSStatus Enuma_DoIOOperation(AudioServerPlugInDriverRef inDriver,
         uint64_t t = (uint64_t)inIOCycleInfo->mOutputTime.mSampleTime;
         for (UInt32 i = 0u; i < inIOBufferFrameSize; ++i, ++t) {
             int16_t *dst = ring + 2u * (t & (ENUMA_AUDIO_RING_FRAMES - 1u));
-            /* Clean -6 dBFS linear mix + hard clamp; leaves full headroom for SpeakerEffects + Q14 crossover. */
-            int32_t sl = (int32_t)dst[0] + (int32_t)(src[2u * i + 0u] * 16384.0f);
-            int32_t sr = (int32_t)dst[1] + (int32_t)(src[2u * i + 1u] * 16384.0f);
+            /* #4: -2.0 dBFS linear mix + hard clamp (raised from -6 dBFS to restore speaker loudness). */
+            int32_t sl = (int32_t)dst[0] + (int32_t)(src[2u * i + 0u] * 26028.0f);
+            int32_t sr = (int32_t)dst[1] + (int32_t)(src[2u * i + 1u] * 26028.0f);
             if (sl > 32767) sl = 32767; else if (sl < -32768) sl = -32768;
             if (sr > 32767) sr = 32767; else if (sr < -32768) sr = -32768;
             dst[0] = (int16_t)sl;

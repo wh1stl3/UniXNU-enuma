@@ -140,7 +140,7 @@ static void *cam_capture_thread(void *arg);
         p.activeFormatIndex = @(self.activeFormatIndex);
     }
     if ([properties containsObject:CMIOExtensionPropertyStreamFrameDuration]) {
-        CMTime d = CMTimeMake(1, 15);
+        CMTime d = CMTimeMake(1, 30);
         p.frameDuration = CFBridgingRelease(CMTimeCopyAsDictionary(d, kCFAllocatorDefault));
     }
     return p;

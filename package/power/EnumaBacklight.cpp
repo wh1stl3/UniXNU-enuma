@@ -90,14 +90,14 @@ static void bl_delay_us(void *, unsigned us)
     IODelay(us);
 }
 
-// CIE 1976 L* perceptual lightness curve mapped to 2..420 nits (fixed 16.16):
-// L*<=8: Y/Yn = L*/903.296, L*>8: Y/Yn = ((L*+16)/116)^3 (50% ~79.3 nits, 70% ~172 nits).
-// Verified KTZ8866 cfg1=0x33 linear mode on v140.
+// #55: Lifted perceptual curve mapped to 2..420 nits (fixed 16.16):
+// Raises 10%-40% brightness (10% ~20, 20% ~43, 30% ~69, 40% ~96 nits) and aligns
+// 50% (~118 nits) with ENUMA_BL_MID_NITS (115 nits). Verified KTZ8866 cfg1=0x33 linear mode.
 static const int32_t kCieLstarNitsFx16[20] = {
-    0x00020000, 0x00046f7f, 0x0006ff99, 0x000a9a61, 0x000f9f62,
-    0x00164a92, 0x001ed7eb, 0x00298364, 0x003688f6, 0x00462499,
-    0x00589245, 0x006e0df3, 0x0086d39b, 0x00a31f36, 0x00c32cba,
-    0x00e73822, 0x010f7d64, 0x013c387a, 0x016da55b, 0x01a40000,
+    0x00020000, 0x000a0000, 0x00140000, 0x001f0000, 0x002b0000,
+    0x00380000, 0x00450000, 0x00520000, 0x00600000, 0x006e0000,
+    0x007e0000, 0x00900000, 0x00a60000, 0x00c00000, 0x00de0000,
+    0x01000000, 0x01250000, 0x014d0000, 0x01770000, 0x01a40000,
 };
 
 static uint32_t levelForNits(int32_t fixed)
@@ -590,6 +590,13 @@ void EnumaBacklight::setPower(bool on, uint32_t milliseconds)
 {
     if (milliseconds > 5000u)
         milliseconds = 5000u;
+    /* #55: Never abort an already-running fade toward the same power state with a 0 ms cut. */
+    if (milliseconds == 0u && m_fading && ((on && m_fadeTo > 0u) || (!on && m_fadeTo == 0u))) {
+        return;
+    }
+    if (milliseconds == 0u) {
+        milliseconds = on ? 220u : 180u;
+    }
     uint32_t goal = 0u;
     if (on) {
         const uint32_t target = __atomic_load_n(&m_userTargetLevel, __ATOMIC_ACQUIRE);
@@ -645,11 +652,12 @@ IOReturn EnumaBacklight::setProperties(OSObject *properties)
                 return kIOReturnSuccess;
             }
             const uint32_t goal = levelForNits(rawNits);
+            const uint32_t fadeMs = static_cast<uint32_t>(milliseconds);
             bl_hist_record(2u, static_cast<uint32_t>(rawNits), goal);
-            recordWakeDiag(goal, 0u);
+            recordWakeDiag(goal, fadeMs);
             __atomic_store_n(&enuma_bl_diag[5], goal, __ATOMIC_RELAXED);
-            __atomic_store_n(&enuma_bl_diag[6], 0u, __ATOMIC_RELAXED);
-            scheduleLevel(goal, 0u);
+            __atomic_store_n(&enuma_bl_diag[6], fadeMs, __ATOMIC_RELAXED);
+            scheduleLevel(goal, fadeMs);
             publishDisplayParameters(goal);
             return kIOReturnSuccess;
         }
@@ -701,11 +709,13 @@ IOReturn EnumaBacklight::setProperties(OSObject *properties)
                 const uint32_t last = __atomic_load_n(&m_userTargetLevel, __ATOMIC_ACQUIRE);
                 recordWakeDiag(last ? last : ENUMA_BL_INIT_LEVEL, static_cast<uint32_t>(milliseconds));
             }
+            const uint32_t ctrlFadeMs = (milliseconds > 0) ? static_cast<uint32_t>(milliseconds)
+                                                           : (ctrlOn ? 220u : 180u);
             __atomic_fetch_add(&enuma_bl_diag[7], 1u, __ATOMIC_RELAXED);
-            __atomic_store_n(&enuma_bl_diag[6], static_cast<uint32_t>(milliseconds), __ATOMIC_RELAXED);
-            bl_hist_record(4u, ctrlOn ? 1u : 0u, static_cast<uint32_t>(milliseconds));
-            printf("enuma backlight: backlight-control=%d\n", ctrlOn ? 1 : 0);
-            setPower(ctrlOn, static_cast<uint32_t>(milliseconds));
+            __atomic_store_n(&enuma_bl_diag[6], ctrlFadeMs, __ATOMIC_RELAXED);
+            bl_hist_record(4u, ctrlOn ? 1u : 0u, ctrlFadeMs);
+            printf("enuma backlight: backlight-control=%d ms=%u\n", ctrlOn ? 1 : 0, ctrlFadeMs);
+            setPower(ctrlOn, ctrlFadeMs);
         }
     }
     return kIOReturnSuccess;
@@ -725,7 +735,7 @@ extern "C" void enuma_backlight_set_power(bool on)
     if (!bl)
         return;
     printf("enuma backlight: set_power(%d)\n", on ? 1 : 0);
-    bl->setPower(on, 0u);
+    bl->setPower(on, on ? 220u : 180u);
 }
 
 extern "C" void enuma_backlight_start(void)

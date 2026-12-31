@@ -1721,8 +1721,9 @@ static void cam_stream_worker_rear_ov50c40(EnumaCameraControl *ctl)
                                           OV50C40_REG_STREAM_CTRL, SM8250_CCI_DATA_8BIT, 1u);
             }
             if (rc == CAMSS_OK) {
-                uint32_t cur_exp = 0x0C16u;
-                uint32_t cur_gain = 0x0100u;
+                uint32_t cur_exp = 0x0C50u;   /* #22: full frame-time exposure below VTS (0x0C66) */
+                uint32_t cur_gain = 0x0400u;  /* #22: 4.0x indoor initial analog gain (was stuck at 1.0x) */
+                cam_ov50c40_apply_exposure(&cci0, cur_exp, cur_gain);
                 ctl->exposure = cur_exp;
                 ctl->gain = cur_gain;
                 ctl->state = EnumaCameraStreaming;
@@ -1745,9 +1746,9 @@ static void cam_stream_worker_rear_ov50c40(EnumaCameraControl *ctl)
                     cam_dsb();
 
                     bool done = false;
-                    for (unsigned t = 0u; t < 50u; ++t) {
+                    for (unsigned t = 0u; t < 200u; ++t) {
                         if (__atomic_load_n(&g_c5_stop_req, __ATOMIC_ACQUIRE) != 0u) break;
-                        IOSleep(4u);
+                        IOSleep(1u);
                         uint32_t birq = ife[IFE_LITE_BUS_WR_IRQ_STATUS0 / 4u];
                         if (birq != 0u) {
                             ife[IFE_LITE_BUS_WR_IRQ_CLEAR0 / 4u] = birq;
@@ -1780,7 +1781,7 @@ static void cam_stream_worker_rear_ov50c40(EnumaCameraControl *ctl)
                     ctl->seq = seq;
                     enuma_cam_c5_diag[3] = seq;
 
-                    if ((seq & 7u) == 0u) {
+                    if ((seq & 3u) == 0u) {
                         const volatile uint8_t *fb = reinterpret_cast<const volatile uint8_t *>(frames);
                         uint32_t sum = 0u, cnt = 0u;
                         for (uint32_t y = 128u; y < lines; y += 128u) {
@@ -1797,14 +1798,10 @@ static void cam_stream_worker_rear_ov50c40(EnumaCameraControl *ctl)
                             cam_ov50c40_apply_exposure(&cci0, m_exp ? m_exp : cur_exp, m_gain ? m_gain : cur_gain);
                             ctl->exposure = m_exp ? m_exp : cur_exp;
                             ctl->gain = m_gain ? m_gain : cur_gain;
-                        } else if (mean < 70u && cur_exp < 0x0BF0u) {
-                            cur_exp = (cur_exp * 5u) / 4u;
+                        } else if (enuma_cam_ae_step(mean, 0x0040u, 0x0C50u, 0x0100u, 0x0F00u, &cur_exp, &cur_gain)) {
                             cam_ov50c40_apply_exposure(&cci0, cur_exp, cur_gain);
                             ctl->exposure = cur_exp;
-                        } else if (mean > 150u && cur_exp > 0x0040u) {
-                            cur_exp = (cur_exp * 4u) / 5u;
-                            cam_ov50c40_apply_exposure(&cci0, cur_exp, cur_gain);
-                            ctl->exposure = cur_exp;
+                            ctl->gain = cur_gain;
                         }
                     }
                 }
@@ -2069,9 +2066,9 @@ static void cam_stream_worker(void *, wait_result_t)
                     cam_dsb();
 
                     bool done = false;
-                    for (unsigned t = 0u; t < 40u; ++t) {
+                    for (unsigned t = 0u; t < 160u; ++t) {
                         if (__atomic_load_n(&g_c5_stop_req, __ATOMIC_ACQUIRE) != 0u) break;
-                        IOSleep(4u);
+                        IOSleep(1u);
                         uint32_t birq = ife[IFE_LITE_BUS_WR_IRQ_STATUS0 / 4u];
                         if (birq != 0u) {
                             ife[IFE_LITE_BUS_WR_IRQ_CLEAR0 / 4u] = birq;
@@ -2104,8 +2101,8 @@ static void cam_stream_worker(void *, wait_result_t)
                     ctl->seq = seq;
                     enuma_cam_c5_diag[3] = seq;
 
-                    // Lightweight AE every 8 frames (unless manual exposure is requested)
-                    if ((seq & 7u) == 0u) {
+                    // #22: Coupled exposure + analog gain AE every 4 frames (exp clamped below VTS 0x05EA)
+                    if ((seq & 3u) == 0u) {
                         const volatile uint8_t *fb = reinterpret_cast<const volatile uint8_t *>(frames) +
                                                      cur_slot * ENUMA_CAMERA_SLOT_BYTES;
                         const uint32_t ae_stride = stride;
@@ -2124,14 +2121,10 @@ static void cam_stream_worker(void *, wait_result_t)
                             cam_ov8856_apply_exposure(&cci1, m_exp ? m_exp : cur_exp, m_gain ? m_gain : cur_gain);
                             ctl->exposure = m_exp ? m_exp : cur_exp;
                             ctl->gain = m_gain ? m_gain : cur_gain;
-                        } else if (mean < 70u && cur_exp < 0x0BF0u) {
-                            cur_exp = (cur_exp * 5u) / 4u;
+                        } else if (enuma_cam_ae_step(mean, 0x0040u, 0x05E0u, 0x0080u, 0x07C0u, &cur_exp, &cur_gain)) {
                             cam_ov8856_apply_exposure(&cci1, cur_exp, cur_gain);
                             ctl->exposure = cur_exp;
-                        } else if (mean > 150u && cur_exp > 0x0040u) {
-                            cur_exp = (cur_exp * 4u) / 5u;
-                            cam_ov8856_apply_exposure(&cci1, cur_exp, cur_gain);
-                            ctl->exposure = cur_exp;
+                            ctl->gain = cur_gain;
                         }
                     }
                 }

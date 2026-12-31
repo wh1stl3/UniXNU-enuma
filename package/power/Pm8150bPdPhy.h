@@ -123,6 +123,23 @@ enum enuma_qc_class {
 #define USBPD_ERR_HARD_RESET        (-104)
 #define USBPD_ERR_TIMEOUT           (-110)
 
+// #20: PM8150B qcom,usb-pdphy@1700 hardware interrupt bits (verified against fdt-live.dts:4733-4734
+// and upstream Linux qcom_pmic_typec_pdphy.c).
+#define PMIC_PDPHY_INT_SIG_TX_BIT      (1u << 0)  // 0x01: signal TX done
+#define PMIC_PDPHY_INT_SIG_RX_BIT      (1u << 1)  // 0x02: Hard/Cable Reset RX
+#define PMIC_PDPHY_INT_MSG_TX_BIT      (1u << 2)  // 0x04: TX succeeded + GoodCRC received
+#define PMIC_PDPHY_INT_MSG_RX_BIT      (1u << 3)  // 0x08: RX frame in FIFO + GoodCRC sent
+#define PMIC_PDPHY_INT_MSG_TX_FAIL     (1u << 4)  // 0x10: TX failed (no GoodCRC)
+#define PMIC_PDPHY_INT_MSG_TX_DISCARD  (1u << 5)  // 0x20: TX discarded (collision / incoming RX)
+#define PMIC_PDPHY_INT_MSG_RX_DISCARD  (1u << 6)  // 0x40: RX discarded (FIFO full)
+#define PMIC_PDPHY_INT_MASK_ALL        0x7Fu
+
+static inline uint8_t pm8150b_pdphy_msg_config(uint8_t spec_rev)
+{
+    /* SINK (0) | UFP (0) | SPEC_REV [1:0] (1 = PD 2.0, 2 = PD 3.0) */
+    return (uint8_t)(spec_rev & 0x03u);
+}
+
 struct usbpd_pps_cap {
     uint8_t  valid;
     uint8_t  obj_pos;       // 1-based USB-PD object position (1..7)

@@ -98,6 +98,7 @@ extern "C" {volatile uint32_t native_adreno_table_switches[8];}
 extern "C" volatile uint32_t enuma_adreno_ring0_submitted = 0u;
 extern "C" volatile uint32_t *enuma_adreno_ring0_fence_ptr = nullptr;
 extern "C" void enuma_gpu_dcvs_kick(void) __attribute__((weak_import));
+extern "C" void enuma_gpu_busy_note_submit(void) __attribute__((weak_import));
 IOReturn NativeAdrenoRing::poison()
 {
     poisoned_=true;return kIOReturnIOError;
@@ -623,6 +624,7 @@ IOReturn NativeAdrenoRing::submitWords(const uint32_t *words,size_t word_count,u
     else restore_wptr_=true;
     next_=end;seqno_=number;*fence=number;++submissions_;
     if(!secondary_)__atomic_store_n(&enuma_adreno_ring0_submitted,seqno_,__ATOMIC_RELEASE);
+    if(framed && &enuma_gpu_busy_note_submit)enuma_gpu_busy_note_submit();
     if(framed && &enuma_gpu_dcvs_kick)enuma_gpu_dcvs_kick();
     if(reset)reset_pending_=false;
     if(table) {table_pending_=false;native_adreno_table_switches[0]=native_adreno_table_switches[0]+1;}

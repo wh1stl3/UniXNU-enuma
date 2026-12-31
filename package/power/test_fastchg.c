@@ -1482,6 +1482,110 @@ static void test_pps_disable_pumps_checked_retry(void)
     printf("PASS: test_pps_disable_pumps_checked_retry\n");
 }
 
+static uint64_t s_pd20_now_ms = 0u;
+static int s_pd20_tx_calls = 0;
+static int s_pd20_rx_stage = 0;
+
+static uint64_t pd20_time_ms(void *ctx) { (void)ctx; return s_pd20_now_ms; }
+static void pd20_sleep_ms(void *ctx, uint32_t ms) { (void)ctx; s_pd20_now_ms += ms; }
+
+static int pd20_tx_discard_on_collision(void *ctx, uint8_t msg_type, const uint32_t *objs, uint8_t num_objs, uint8_t msg_id)
+{
+    (void)ctx; (void)msg_type; (void)objs; (void)num_objs; (void)msg_id;
+    s_pd20_tx_calls++;
+    /* Simulate msg-tx-discarded because charger sent unsolicited Source_Capabilities simultaneously. */
+    s_pd20_rx_stage = 1;
+    return USBPD_ERR_IO;
+}
+
+static int pd20_rx_poll(void *ctx, struct usbpd_rx_msg *out)
+{
+    (void)ctx;
+    if (s_pd20_rx_stage == 1) {
+        s_pd20_rx_stage = 2;
+        out->hard_reset = 0u;
+        out->msg_type = USBPD_DATA_SRC_CAPS;
+        out->num_objs = 2u;
+        out->header = (uint16_t)((2u << 12) | (2u << 6) | USBPD_DATA_SRC_CAPS);
+        /* Fixed 5V / 3A PDO + PPS APDO 3.3-11V / 3A */
+        out->objs[0] = (0u << 30) | ((5000u / 50u) << 10) | (3000u / 10u);
+        out->objs[1] = (3u << 30) | (0u << 28) | ((11000u / 100u) << 17) |
+                       ((3300u / 100u) << 8) | (3000u / 50u);
+        return 1;
+    }
+    return 0;
+}
+
+static int pd20_rx_unsolicited(void *ctx, struct usbpd_rx_msg *out)
+{
+    (void)ctx;
+    if (s_pd20_now_ms >= 80u && s_pd20_rx_stage == 0) {
+        s_pd20_rx_stage = 1;
+        out->hard_reset = 0u;
+        out->msg_type = USBPD_DATA_SRC_CAPS;
+        out->num_objs = 1u;
+        out->header = (uint16_t)((1u << 12) | (1u << 6) | USBPD_DATA_SRC_CAPS);
+        out->objs[0] = (0u << 30) | ((5000u / 50u) << 10) | (3000u / 10u);
+        return 1;
+    }
+    return 0;
+}
+
+static void test_pm8150b_irq_bits_and_passive_discovery(void)
+{
+    /* #20: Exact PM8150B qcom,usb-pdphy@1700 hardware IRQ bit layout (fdt-live.dts:4733-4734). */
+    assert(PMIC_PDPHY_INT_SIG_TX_BIT == 0x01u);
+    assert(PMIC_PDPHY_INT_SIG_RX_BIT == 0x02u);
+    assert(PMIC_PDPHY_INT_MSG_TX_BIT == 0x04u);
+    assert(PMIC_PDPHY_INT_MSG_RX_BIT == 0x08u);
+    assert(PMIC_PDPHY_INT_MSG_TX_FAIL == 0x10u);
+    assert(PMIC_PDPHY_INT_MSG_TX_DISCARD == 0x20u);
+    assert(PMIC_PDPHY_INT_MSG_RX_DISCARD == 0x40u);
+    assert(PMIC_PDPHY_INT_MASK_ALL == 0x7Fu);
+
+    /* PD 2.0 MSG_CONFIG must be 0x01 (NOT 0x00 from broken '& 0x02' mask). */
+    assert(pm8150b_pdphy_msg_config(1u) == 0x01u);
+    assert(pm8150b_pdphy_msg_config(2u) == 0x02u);
+    assert(pm8150b_pdphy_msg_config(0xFFu) == 0x03u);
+
+    /* Passive wait captures unsolicited Fixed-only PD 2.0 Source_Capabilities with ZERO TX packets. */
+    s_pd20_now_ms = 0u;
+    s_pd20_tx_calls = 0;
+    s_pd20_rx_stage = 0;
+    struct usbpd_phy_ops ops_passive = {
+        .ctx = NULL,
+        .tx_msg = pd20_tx_discard_on_collision,
+        .rx_poll = pd20_rx_unsolicited,
+        .get_time_ms = pd20_time_ms,
+        .sleep_ms = pd20_sleep_ms,
+    };
+    struct usbpd_pe pe;
+    assert(usbpd_pe_init(&pe, &ops_passive) == USBPD_OK);
+    assert(usbpd_pe_discover_caps(&pe) == USBPD_ERR_NO_PPS);
+    assert(s_pd20_tx_calls == 0);
+    assert(pe.has_src_caps == 1u);
+    assert(pe.state == PD_PE_READY);
+
+    /* TX-discarded (collision) recovers by polling incoming Source_Capabilities in RX FIFO. */
+    s_pd20_now_ms = 0u;
+    s_pd20_tx_calls = 0;
+    s_pd20_rx_stage = 0;
+    struct usbpd_phy_ops ops_collision = {
+        .ctx = NULL,
+        .tx_msg = pd20_tx_discard_on_collision,
+        .rx_poll = pd20_rx_poll,
+        .get_time_ms = pd20_time_ms,
+        .sleep_ms = pd20_sleep_ms,
+    };
+    assert(usbpd_pe_init(&pe, &ops_collision) == USBPD_OK);
+    assert(usbpd_pe_discover_caps(&pe) == USBPD_OK);
+    assert(s_pd20_tx_calls == 1);
+    assert(pe.has_src_caps == 1u);
+    assert(pe.state == PD_PE_READY);
+
+    printf("PASS: test_pm8150b_irq_bits_and_passive_discovery\n");
+}
+
 int main(void)
 {
     test_bq25970_init_adc_and_faults();
@@ -1513,6 +1617,7 @@ int main(void)
     test_pps_entry_timeout_and_low_vbat();
     test_dual_pump_imbalance_and_light_load();
     test_pps_disable_pumps_checked_retry();
-    printf("ALL 29 FASTCHG TIER3 UNIT TESTS PASSED\n");
+    test_pm8150b_irq_bits_and_passive_discovery();
+    printf("ALL 30 FASTCHG TIER3 UNIT TESTS PASSED\n");
     return 0;
 }

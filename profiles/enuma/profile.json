@@ -84,7 +84,7 @@
     },
     {
       "path": "package/gpu/EnumaGpuStage1.cpp",
-      "sha256": "73b1aab29eefb928aabf17488ff5e6d88099275cc0b6d6f3300d281f0664b5d0",
+      "sha256": "a8b1c06de0b5686e201fc59a3a29c6a3121343374eb25a699dd3e389b0d5d541",
       "bytes": 121303
     },
     {
@@ -5199,7 +5199,7 @@
         },
         {
           "path": "package/power/EnumaFreqOptPolicy.h",
-          "sha256": "45873931c1fdef10d0db6e9468e2199ad5d6884724687a45c08115ff15debd5f",
+          "sha256": "50b49d5deee207e7681cdf0abc25a59c91b1489bb252702b7e7cdb8940ae5fb2",
           "kind": "source"
         },
         {
@@ -5301,7 +5301,7 @@
         {
           "path": "package/power/EnumaCpuFreq.cpp",
           "kind": "source",
-          "sha256": "11e1ce487077f14410b8e7d786938cbe1f75286e6d033fc2baa296ac4012d74b"
+          "sha256": "07f62d9f7510c5e0ddce8946cbeef5832cab1b97fe67416ac24d6ce9b842b333"
         },
         {
           "path": "package/usb/Sm8250Dwc3.h",
@@ -5367,7 +5367,7 @@
         {
           "path": "package/audio/EnumaAudioDriver.cpp",
           "kind": "source",
-          "sha256": "7dc0f5ffa6426d9e0a230fa8c53bb4f2ed81435c61615ef4c0883f468177e049"
+          "sha256": "601af68db9b21bb1ca0edf6f12669f7ea9f5495d2f2bd3d0015a93e170a4102a"
         },
         {
           "path": "package/wifi/EnumaWifiDriver.cpp",
@@ -5457,7 +5457,7 @@
         {
           "path": "package/camera/EnumaCameraDriver.cpp",
           "kind": "source",
-          "sha256": "e37a3b41fae1d474580cd31e41192c39a66b7cc28b8b175ee8e701fb55c57a89"
+          "sha256": "956a84411f88a62dd797f507ab1672df1f07c11151a66b0ce70414ec13bb9ace"
         },
         {
           "path": "package/video/EnumaVenusCore.h",
@@ -5689,12 +5689,12 @@
         },
         {
           "path": "package/power/EnumaBuiltinBootArgs.c",
-          "sha256": "a45dd55fcbc5248fd8255f43306ac421219ae0c8c388aac53024146b26339e0e",
+          "sha256": "79bbaeb26f5857797d12b67ed043233752074974fe999c3f4050c141f1c659ef",
           "kind": "source"
         },
         {
           "path": "package/power/EnumaFreqOptPolicy.h",
-          "sha256": "45873931c1fdef10d0db6e9468e2199ad5d6884724687a45c08115ff15debd5f",
+          "sha256": "50b49d5deee207e7681cdf0abc25a59c91b1489bb252702b7e7cdb8940ae5fb2",
           "kind": "source"
         }
       ],
@@ -6328,7 +6328,7 @@
         },
         {
           "path": ".cache/firmware/adreno/gpuaddon-nativemetal.bin",
-          "sha256": "0179d2dc34e443ecc8fe1bfa929a866898428c033654f849b298654e23d445dd",
+          "sha256": "a76442d7316a496b2042af5ea1b394ce3a98aa5dbcbea6c5453677d6228b06bc",
           "kind": "external"
         }
       ],

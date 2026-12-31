@@ -166,14 +166,17 @@ static inline int enuma_cam_raw10_to_nv12(const uint8_t *raw,
         if (sx + 1u >= sw) sx = (sw - 2u) & ~1u;
         col_x[x] = sx;
     }
+    const uint32_t b_start = (col_x[0] / 4u) * 5u;
+    const uint32_t b_end = ((col_x[ow - 1u] + 1u) / 4u) * 5u + 5u;
+    const size_t copy_len = (b_end <= stride) ? (size_t)(b_end - b_start) : (size_t)(stride - b_start);
 
     uint32_t sum_r = 0u, sum_g = 0u, sum_b = 0u, samples = 0u;
     uint32_t sum_c[4] = {0u, 0u, 0u, 0u};
     for (uint32_t y = 0u; y < oh; ++y) {
         uint32_t sy = (y0 + (uint32_t)(((uint64_t)y * ch) / oh)) & ~1u;
         if (sy + 1u >= sh) sy = (sh - 2u) & ~1u;
-        memcpy(line0, raw + (size_t)sy * stride, stride);
-        memcpy(line1, raw + (size_t)(sy + 1u) * stride, stride);
+        memcpy(line0 + b_start, raw + (size_t)sy * stride + b_start, copy_len);
+        memcpy(line1 + b_start, raw + (size_t)(sy + 1u) * stride + b_start, copy_len);
 
         uint8_t *yo = y_plane + (size_t)y * y_stride;
         uint8_t *co = uv_plane + (size_t)(y / 2u) * uv_stride;

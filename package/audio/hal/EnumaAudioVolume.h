@@ -13,15 +13,16 @@
 
 #include <stdint.h>
 
-#define ENUMA_VOLUME_MIN_DB (-36.0f)
+#define ENUMA_VOLUME_MIN_DB (-72.0f)
 #define ENUMA_VOLUME_MAX_DB (0.0f)
 
-#define ENUMA_LIMITER_CEILING_S16 20675   /* -4.0 dBFS peak ceiling in s16 scale (prevents biquad overshoot clipping) */
+#define ENUMA_LIMITER_CEILING_S16 27571   /* -1.5 dBFS peak ceiling in s16 scale (lifted loudness, zero clip) */
 #define ENUMA_LIMITER_Q16_UNITY   65536u
 
-/* Low-step-quiet (+1 dB), lifted-midrange [-36.0, 0.0] dB curve (-25 dB step 1, -5.0 dB at 50%, -2.0 dB at 75%). */
+/* #54: Full-range [-72.0, 0.0] dB curve matching CS35L41 mute floor & kernel_sync_volume_locked.
+ * Step 0 (-72 dB) is truly silent so Control Center never rebounds above 0. */
 static const float enuma_volume_db_steps[17] = {
-    -36.0f, -25.0f, -20.0f, -15.5f, -12.0f, -9.5f, -7.5f, -6.0f, -5.0f,
+    -72.0f, -25.0f, -20.0f, -15.5f, -12.0f, -9.5f, -7.5f, -6.0f, -5.0f,
     -4.2f, -3.4f, -2.7f, -2.0f, -1.5f, -1.0f, -0.5f, 0.0f
 };
 

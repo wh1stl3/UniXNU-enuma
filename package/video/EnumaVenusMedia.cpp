@@ -511,10 +511,28 @@ static void prepare_source_change(MediaSession *s)
 }
 
 /* Step 2 (IocStreamon TypeCaptureMplane): exact Linux vdec_start_capture() sequence. */
+static void venus_update_opp_for_sessions_locked(void)
+{
+    uint64_t total_px = 0ULL;
+    uint32_t max_fps = 30u;
+    for (unsigned i = 0; i < kMaxSessions; ++i) {
+        const MediaSession &ms = g_sessions[i];
+        if (!ms.used || !ms.hfi_open || ms.closing) continue;
+        const uint64_t px = static_cast<uint64_t>(ms.width) * static_cast<uint64_t>(ms.height);
+        total_px += px;
+        if (ms.width >= 1920u && ms.height >= 1080u && ms.display_delay_en && ms.display_delay == 0) {
+            max_fps = 60u;
+        }
+    }
+    const uint32_t want_opp = enuma_venus_select_opp(total_px, max_fps);
+    (void)enuma_venus_set_opp(want_opp);
+}
+
 static void finish_capture_reconf_locked(MediaSession *s)
 {
     if (s->closing || !s->hfi_open || s->reconf_done) return;
     update_capture_geom(s);
+    venus_update_opp_for_sessions_locked();
     uint8_t pkt[64];
     size_t plen = 0u;
 
@@ -536,8 +554,8 @@ static void finish_capture_reconf_locked(MediaSession *s)
         (void)enuma_venus_send_cmd(pkt, static_cast<uint32_t>(plen));
     if (enuma_venus_encode_set_frame_size(pkt, sizeof(pkt), s->id, ENUMA_HFI_BUFFER_OUTPUT2, s->width, s->height, &plen) == 0)
         (void)enuma_venus_send_cmd(pkt, static_cast<uint32_t>(plen));
-    if (enuma_venus_encode_set_buf_count(pkt, sizeof(pkt), s->id, ENUMA_HFI_BUFFER_INPUT, s->in_count, &plen) == 0)
-        (void)enuma_venus_send_cmd(pkt, static_cast<uint32_t>(plen));
+    /* #59: Do NOT send SET_BUF_COUNT for ENUMA_HFI_BUFFER_INPUT during capture-port DRC pause;
+     * Venus V6 rejects INPUT reconfig while started with HFI_ERR_SESSION_INCORRECT_STATE_OPERATION (0x1007). */
     if (enuma_venus_encode_set_buf_count(pkt, sizeof(pkt), s->id, ENUMA_HFI_BUFFER_OUTPUT, dpb_slots, &plen) == 0)
         (void)enuma_venus_send_cmd(pkt, static_cast<uint32_t>(plen));
     if (enuma_venus_encode_set_buf_count(pkt, sizeof(pkt), s->id, ENUMA_HFI_BUFFER_OUTPUT2, opb_cnt, &plen) == 0)
@@ -730,10 +748,9 @@ static void rx_dispatcher_thread(void *, wait_result_t)
                         }
                         ExtSlot &c = s->cap[fi.output_tag];
                         c.queued = false;
-                        // Filter HFI_BUFFERFLAG_DATACORRUPT (0x00000008) and HFI_BUFFERFLAG_DROP_FRAME (0x20000000)
-                        // so incomplete/zeroed NV12 buffers during ABR switch never flash green frames.
-                        const bool bad_frame = (fi.error_type != 0u) ||
-                                               ((fi.flags & 0x20000008u) != 0u);
+                        // Filter HFI_BUFFERFLAG_DATACORRUPT (0x00000008), DROP_FRAME (0x20000000),
+                        // and non-EOS zero-byte FBD1 so VtHost always releases pendingFrames.
+                        const bool bad_frame = enuma_venus_is_dropped_fbd1(fi.filled_len, fi.flags, fi.error_type);
                         uint32_t vflags = (bad_frame ? BufFlagError : 0u) |
                                           ((fi.flags & 1u) ? BufFlagLast : 0u);
                         push_dqbuf(batch, bcnt, sid, TypeCaptureMplane, fi.output_tag, c,
@@ -840,6 +857,7 @@ static int start_hfi_session_locked(MediaSession *s)
     }
     s->hfi_open = true;
     update_capture_geom(s);
+    venus_update_opp_for_sessions_locked();
     const bool decode_order = s->display_delay_en && (s->display_delay == 0);
     /* WORK_MODE_2 conflicts with OUTPUT_ORDER_DECODE on SM8250 Venus V6 (causes ~2s B-frame
      * stall + zeroed NV12 green frames). Restore golden DECODE-order work_mode=1. */
@@ -1036,6 +1054,7 @@ int iris_media_close(unsigned device, uint32_t session)
         enuma_venus_media_diag[9] = 0xDEADBAFFu;
     }
     memset(s, 0, sizeof(*s));
+    venus_update_opp_for_sessions_locked();
     IOLockUnlock(g_media_lock);
     return 0;
 }

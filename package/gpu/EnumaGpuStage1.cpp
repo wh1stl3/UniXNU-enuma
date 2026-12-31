@@ -75,6 +75,67 @@ extern "C" void native_adreno_gpu_interrupt(uint32_t status) __attribute__((weak
 // under static kernel link (strong board implementations override automatically if present).
 extern "C" volatile uint64_t enuma_gpu_disp_wait_ns = 0ULL;
 extern "C" void enuma_gpu_dcvs_kick(void);
+extern "C" void enuma_gpu_busy_note_submit(void);
+/* #77: Software GPU active-time accounting (immune to GMU 0x5044/0x5045 GX-on saturation under IFPC=0). */
+static volatile uint64_t g_gpu_busy_start_ns = 0ULL;
+static volatile uint64_t g_gpu_busy_accum_ns = 0ULL;
+
+static inline uint64_t gpu_uptime_ns(void)
+{
+    uint64_t ticks = 0ULL, ns = 0ULL;
+    clock_get_uptime(&ticks);
+    absolutetime_to_nanoseconds(ticks, &ns);
+    return ns;
+}
+
+extern "C" void enuma_gpu_busy_note_submit(void)
+{
+    const uint64_t now = gpu_uptime_ns();
+    uint64_t expected = 0ULL;
+    (void)__atomic_compare_exchange_n(&g_gpu_busy_start_ns, &expected, now,
+                                        false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+}
+
+static void enuma_gpu_busy_note_fence_irq(void)
+{
+    const volatile uint32_t *fp = (&enuma_adreno_ring0_fence_ptr)
+        ? __atomic_load_n(&enuma_adreno_ring0_fence_ptr, __ATOMIC_ACQUIRE) : nullptr;
+    const uint32_t ring_sub = (&enuma_adreno_ring0_submitted)
+        ? __atomic_load_n(&enuma_adreno_ring0_submitted, __ATOMIC_ACQUIRE) : 0u;
+    const bool still_inflight = (fp != nullptr) &&
+                                (ring_sub != __atomic_load_n(fp + 1, __ATOMIC_ACQUIRE));
+    if (still_inflight) return;
+    const uint64_t start = __atomic_exchange_n(&g_gpu_busy_start_ns, 0ULL, __ATOMIC_ACQ_REL);
+    if (start != 0ULL) {
+        const uint64_t now = gpu_uptime_ns();
+        if (now > start) {
+            __atomic_fetch_add(&g_gpu_busy_accum_ns, now - start, __ATOMIC_RELEASE);
+        }
+    }
+}
+
+static uint32_t enuma_gpu_busy_sample_permille(uint64_t cur_ns, uint64_t delta_ns, bool ring_inflight)
+{
+    uint64_t active_ns = __atomic_exchange_n(&g_gpu_busy_accum_ns, 0ULL, __ATOMIC_ACQ_REL);
+    if (ring_inflight) {
+        uint64_t start = __atomic_load_n(&g_gpu_busy_start_ns, __ATOMIC_ACQUIRE);
+        if (start != 0ULL && cur_ns > start) {
+            if (__atomic_compare_exchange_n(&g_gpu_busy_start_ns, &start, cur_ns,
+                                            false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+                active_ns += (cur_ns - start);
+            }
+        }
+    } else {
+        const uint64_t start = __atomic_exchange_n(&g_gpu_busy_start_ns, 0ULL, __ATOMIC_ACQ_REL);
+        if (start != 0ULL && cur_ns > start) {
+            active_ns += (cur_ns - start);
+        }
+    }
+    if (delta_ns == 0ULL) return 0u;
+    uint64_t pm = (active_ns * 1000ULL) / delta_ns;
+    if (pm > 1000ULL) pm = 1000ULL;
+    return static_cast<uint32_t>(pm);
+}
 extern "C" __attribute__((weak)) void enuma_gpu_run_pending_purge(void) {}
 extern "C" __attribute__((weak)) void sheng_sched_note_gpu_client_thread(void) {}
 extern "C" void sheng_gpu_note_display_wait(void) {
@@ -1464,6 +1525,7 @@ void gpu_stage1_thread(void *, wait_result_t) {
                             __asm__ volatile("dsb sy" ::: "memory");
                             if (&native_adreno_gpu_interrupt)
                                 native_adreno_gpu_interrupt(status);
+                            enuma_gpu_busy_note_fence_irq();
                         }
                         if (ifpc_ka) {
                             (void)g_gmu_win.write32(0x50c3u * 4u, 0u);
@@ -1927,7 +1989,7 @@ void gpu_stage1_thread(void *, wait_result_t) {
                         PE_parse_boot_argn("enuma-gpu-dcvs-min", &dcvs_min, sizeof(dcvs_min));
                         if (dcvs_min < 1u) dcvs_min = 1u;
                         if (dcvs_min > 7u) dcvs_min = 7u;
-                        unsigned dcvs_active_min = 6u;
+                        unsigned dcvs_active_min = 2u;
                         PE_parse_boot_argn("enuma-gpu-dcvs-active-min", &dcvs_active_min, sizeof(dcvs_active_min));
                         if (dcvs_active_min < 1u) dcvs_active_min = 1u;
                         if (dcvs_active_min > 7u) dcvs_active_min = 7u;
@@ -1950,7 +2012,7 @@ void gpu_stage1_thread(void *, wait_result_t) {
                         native_gpu_dcvs[2] = 0u;
                         native_gpu_dcvs[3] = 0u;
                         native_gpu_dcvs[4] = 0u;
-                        uint64_t prev_busy = read_busy_xoclk();
+                        (void)read_busy_xoclk();
                         uint64_t prev_ticks = 0ULL, prev_ns = 0ULL;
                         clock_get_uptime(&prev_ticks);
                         absolutetime_to_nanoseconds(prev_ticks, &prev_ns);
@@ -1976,21 +2038,19 @@ void gpu_stage1_thread(void *, wait_result_t) {
                                 IOSleep(sleep_ms);
                             }
                             enuma_gpu_run_pending_purge();
-                            const uint64_t cur_busy = read_busy_xoclk();
                             uint64_t cur_ticks = 0ULL, cur_ns = 0ULL;
                             clock_get_uptime(&cur_ticks);
                             absolutetime_to_nanoseconds(cur_ticks, &cur_ns);
-                            uint32_t busy_permille = 0u;
                             const uint64_t delta_ns = (cur_ns > prev_ns) ? (cur_ns - prev_ns) : 0ULL;
-                            const uint64_t delta_busy = (cur_busy >= prev_busy) ? (cur_busy - prev_busy) : 0ULL;
-                            if (delta_ns > 0ULL) {
-                                const uint64_t busy_ns = (delta_busy * 1000000000ULL) / 19200000ULL;
-                                uint64_t pm = (busy_ns * 1000ULL) / delta_ns;
-                                if (pm > 1000ULL) pm = 1000ULL;
-                                busy_permille = static_cast<uint32_t>(pm);
-                            }
-                            prev_busy = cur_busy;
                             prev_ns = cur_ns;
+                            const volatile uint32_t *fp = (&enuma_adreno_ring0_fence_ptr)
+                                ? __atomic_load_n(&enuma_adreno_ring0_fence_ptr, __ATOMIC_ACQUIRE) : nullptr;
+                            const uint32_t ring_sub = (&enuma_adreno_ring0_submitted)
+                                ? __atomic_load_n(&enuma_adreno_ring0_submitted, __ATOMIC_ACQUIRE) : 0u;
+                            const bool ring_inflight = (fp != nullptr) &&
+                                (ring_sub != __atomic_load_n(fp + 1, __ATOMIC_ACQUIRE));
+                            const uint32_t busy_permille =
+                                enuma_gpu_busy_sample_permille(cur_ns, delta_ns, ring_inflight);
                             unsigned effective_min = dcvs_min;
                             uint32_t inflight = 0u;
 
@@ -2015,11 +2075,6 @@ void gpu_stage1_thread(void *, wait_result_t) {
                                     ? __atomic_load_n(&enuma_wi_overrun_until_ns, __ATOMIC_ACQUIRE) : 0ULL;
                                 const bool wi_overrun_active =
                                     gpu_thermal_boost_ok && ui_ready && (wi_ovr_ns != 0ULL) && (cur_ns < wi_ovr_ns);
-                                const volatile uint32_t *fp = (&enuma_adreno_ring0_fence_ptr)
-                                    ? __atomic_load_n(&enuma_adreno_ring0_fence_ptr, __ATOMIC_ACQUIRE) : nullptr;
-                                const uint32_t ring_sub = (&enuma_adreno_ring0_submitted)
-                                    ? __atomic_load_n(&enuma_adreno_ring0_submitted, __ATOMIC_ACQUIRE) : 0u;
-                                const bool ring_inflight = (fp != nullptr) && (ring_sub != __atomic_load_n(fp + 1, __ATOMIC_ACQUIRE));
                                 inflight =
                                     __atomic_load_n(&native_adreno_metal_diag.inflight, __ATOMIC_RELAXED) |
                                     (ring_inflight ? 1u : 0u);
@@ -2041,7 +2096,7 @@ void gpu_stage1_thread(void *, wait_result_t) {
                                 const bool disp_wait_boost =
                                     gpu_thermal_boost_ok && (disp_wait_until_ns != 0ULL) && (cur_ns < disp_wait_until_ns);
                                 if (boot_boost_active || touch_boost_active || miss_boost_active ||
-                                    disp_wait_boost || busy_permille >= 50u) {
+                                    disp_wait_boost) {
                                     last_active_ns = cur_ns;
                                 }
                                 const bool active_window =
@@ -2162,15 +2217,25 @@ void gpu_stage1_thread(void *, wait_result_t) {
                             (void)g_gpu_win.read32(0x0807u * 4u, &cp_wptr);
                             if (cb0_off && cb0_off + 0x70u <= g_smmu_win.bytes) {
                                 (void)g_smmu_win.read32(cb0_off + 0x58u, &cb0_fsr);
-                                uint32_t far_lo = 0u, far_hi = 0u, syn0 = 0u, syn1 = 0u;
-                                (void)g_smmu_win.read32(cb0_off + 0x60u, &far_lo);
-                                (void)g_smmu_win.read32(cb0_off + 0x64u, &far_hi);
-                                (void)g_smmu_win.read32(cb0_off + 0x68u, &syn0);
-                                (void)g_smmu_win.read32(cb0_off + 0x6cu, &syn1);
-                                enuma_gpu_smmu_fault[0] = far_lo;
-                                enuma_gpu_smmu_fault[1] = far_hi;
-                                enuma_gpu_smmu_fault[2] = syn0;
-                                enuma_gpu_smmu_fault[3] = syn1;
+                                /* ARM SMMUv2 CBn_FSR bits [10:9] = FORMAT (0x400 = AArch64), NOT a fault. */
+                                const uint32_t fault_bits = cb0_fsr & ~0x600u;
+                                if (fault_bits != 0u) {
+                                    uint32_t far_lo = 0u, far_hi = 0u, syn0 = 0u, syn1 = 0u;
+                                    (void)g_smmu_win.read32(cb0_off + 0x60u, &far_lo);
+                                    (void)g_smmu_win.read32(cb0_off + 0x64u, &far_hi);
+                                    (void)g_smmu_win.read32(cb0_off + 0x68u, &syn0);
+                                    (void)g_smmu_win.read32(cb0_off + 0x6cu, &syn1);
+                                    enuma_gpu_smmu_fault[0] = far_lo;
+                                    enuma_gpu_smmu_fault[1] = far_hi;
+                                    enuma_gpu_smmu_fault[2] = syn0;
+                                    enuma_gpu_smmu_fault[3] = syn1;
+                                } else {
+                                    cb0_fsr = 0u;
+                                    enuma_gpu_smmu_fault[0] = 0u;
+                                    enuma_gpu_smmu_fault[1] = 0u;
+                                    enuma_gpu_smmu_fault[2] = 0u;
+                                    enuma_gpu_smmu_fault[3] = 0u;
+                                }
                             }
                             enuma_gpu_diag2[0] = ((native_adreno_metal_diag.name_reads & 0xffu) << 24) |
                                                  ((native_adreno_metal_diag.opens & 0xffu) << 16) |

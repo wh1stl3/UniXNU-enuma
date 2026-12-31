@@ -920,6 +920,35 @@ static void test_ov50c40_rear_cphy_and_demosaic(void) {
     printf("[PASS] test_ov50c40_rear_cphy_and_demosaic\n");
 }
 
+static void test_ae_exposure_and_gain_loop(void) {
+    // Rear OV50C40: starts near VTS (0x0C50), dark frame (mean=21) must ramp analog gain up to 0x0F00.
+    uint32_t exp = 0x0C16u, gain = 0x0100u;
+    for (int i = 0; i < 20; ++i) {
+        (void)enuma_cam_ae_step(21u, 0x0040u, 0x0C50u, 0x0100u, 0x0F00u, &exp, &gain);
+    }
+    assert(exp == 0x0C50u);
+    assert(gain > 0x0400u && gain <= 0x0F00u);
+
+    // Bright frame (mean=220) lowers gain FIRST before lowering exposure.
+    uint32_t prev_exp = exp, prev_gain = gain;
+    assert(enuma_cam_ae_step(220u, 0x0040u, 0x0C50u, 0x0100u, 0x0F00u, &exp, &gain));
+    assert(gain < prev_gain && exp == prev_exp);
+
+    // Front OV8856: exposure clamped below VTS (0x05EA -> 0x05E0), dark frame ramps gain up.
+    uint32_t f_exp = 0x0400u, f_gain = 0x0100u;
+    for (int i = 0; i < 16; ++i) {
+        (void)enuma_cam_ae_step(30u, 0x0040u, 0x05E0u, 0x0080u, 0x07C0u, &f_exp, &f_gain);
+    }
+    assert(f_exp == 0x05E0u);
+    assert(f_gain > 0x0200u && f_gain <= 0x07C0u);
+
+    // Deadband [80, 130]: no change.
+    uint32_t d_exp = 0x0400u, d_gain = 0x0200u;
+    assert(!enuma_cam_ae_step(105u, 0x0040u, 0x05E0u, 0x0080u, 0x07C0u, &d_exp, &d_gain));
+    assert(d_exp == 0x0400u && d_gain == 0x0200u);
+    printf("[PASS] test_ae_exposure_and_gain_loop\n");
+}
+
 int main(void) {
     test_pm8008_regulator();
     test_sm8250_cci();
@@ -928,6 +957,7 @@ int main(void) {
     test_error_and_rollback_paths();
     test_phase3_ring_and_demosaic();
     test_ov50c40_rear_cphy_and_demosaic();
-    printf("ALL 7 CAMERA TEST SUITES PASSED!\n");
+    test_ae_exposure_and_gain_loop();
+    printf("ALL 8 CAMERA TEST SUITES PASSED!\n");
     return 0;
 }

@@ -52,10 +52,31 @@ static void test_buffer_release_quarantine(void)
     assert(enuma_venus_decide_release(ENUMA_VENUS_OWNER_QUARANTINED, 0, 0) == ENUMA_VENUS_OWNER_QUARANTINED);
 }
 
+static void test_dynamic_opp_and_zero_byte_fbd1(void)
+{
+    /* Idle and <= 1080p30 stay at OPP0 (240 MHz). */
+    assert(enuma_venus_select_opp(0ULL, 0u) == 0u);
+    assert(enuma_venus_select_opp(1920ULL * 1080ULL, 24u) == 0u);
+    assert(enuma_venus_select_opp(1920ULL * 1080ULL, 30u) == 0u);
+    /* 1080p60 bumps to OPP1 (338 MHz). */
+    assert(enuma_venus_select_opp(1920ULL * 1080ULL, 60u) == 1u);
+    /* >1080p / 4K / multi-stream uses OPP3 (444 MHz) for 4K60 headroom. */
+    assert(enuma_venus_select_opp(2560ULL * 1440ULL, 30u) == 3u);
+    assert(enuma_venus_select_opp(3840ULL * 2160ULL, 60u) == 3u);
+
+    /* Zero-byte FBD1 without EOS must be treated as dropped/error so VtHost frees pendingFrames. */
+    assert(enuma_venus_is_dropped_fbd1(0u, 0u, 0u));
+    assert(!enuma_venus_is_dropped_fbd1(0u, 1u, 0u)); /* EOS zero-byte is valid */
+    assert(!enuma_venus_is_dropped_fbd1(4096u, 0u, 0u));
+    assert(enuma_venus_is_dropped_fbd1(4096u, 0x20000000u, 0u));
+    assert(enuma_venus_is_dropped_fbd1(4096u, 0u, 1u));
+}
+
 int main(void)
 {
     test_ctrl_wait_serialization_and_gen();
     test_buffer_release_quarantine();
-    printf("PASS: test_venus_lifecycle (ctrl wait gen + ACK/TLBSYNC quarantine)\n");
+    test_dynamic_opp_and_zero_byte_fbd1();
+    printf("PASS: test_venus_lifecycle (ctrl wait gen + ACK/TLBSYNC quarantine + OPP + FBD1)\n");
     return 0;
 }

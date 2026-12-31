@@ -221,23 +221,21 @@ int usbpd_pe_discover_caps(struct usbpd_pe *pe)
         return USBPD_ERR_PARAM;
     }
 
-    // Check if an unsolicited Source_Capabilities frame is already queued in RX FIFO.
+    // #20: Passive wait (~250 ms) for unsolicited Source_Capabilities before sending Get_Source_Cap,
+    // matching tTypeCSinkWaitCap / tTypeCSendSourceCap to avoid CC collisions on attach.
     struct usbpd_rx_msg msg;
     memset(&msg, 0, sizeof(msg));
-    int pre_rx = pe->ops.rx_poll(pe->ops.ctx, &msg);
-    if (pre_rx > 0) {
-        pe->rx_count++;
-        if (msg.hard_reset) {
-            pe->state = PD_PE_HARD_RESET_RCVD;
-            pe->in_pps_contract = 0u;
-            return USBPD_ERR_HARD_RESET;
-        }
-        if (match_src_caps(&msg)) {
-            pe->has_src_caps = 1u;
-            int parse_rc = usbpd_parse_source_caps(msg.objs, msg.num_objs, &pe->pps_cap);
-            pe->state = (parse_rc == USBPD_OK) ? PD_PE_READY : PD_PE_DISABLED;
-            return parse_rc;
-        }
+    int passive_rc = usbpd_pe_wait_rx(pe, 250u, &msg, match_src_caps);
+    if (passive_rc == USBPD_OK) {
+        pe->has_src_caps = 1u;
+        int parse_rc = usbpd_parse_source_caps(msg.objs, msg.num_objs, &pe->pps_cap);
+        pe->state = (parse_rc == USBPD_OK || parse_rc == USBPD_ERR_NO_PPS) ? PD_PE_READY : PD_PE_DISABLED;
+        return parse_rc;
+    }
+    if (passive_rc == USBPD_ERR_HARD_RESET) {
+        pe->state = PD_PE_HARD_RESET_RCVD;
+        pe->in_pps_contract = 0u;
+        return USBPD_ERR_HARD_RESET;
     }
 
     for (uint32_t attempt = 0u; attempt < USBPD_PE_DISCOVER_RETRIES; ++attempt) {
@@ -253,6 +251,16 @@ int usbpd_pe_discover_caps(struct usbpd_pe *pe)
             return USBPD_ERR_HARD_RESET;
         }
         if (tx_rc != USBPD_OK) {
+            // Check RX FIFO in case TX was discarded by an incoming Source_Capabilities frame.
+            memset(&msg, 0, sizeof(msg));
+            int rx_rc = pe->ops.rx_poll(pe->ops.ctx, &msg);
+            if (rx_rc > 0 && !msg.hard_reset && match_src_caps(&msg)) {
+                pe->rx_count++;
+                pe->has_src_caps = 1u;
+                int parse_rc = usbpd_parse_source_caps(msg.objs, msg.num_objs, &pe->pps_cap);
+                pe->state = (parse_rc == USBPD_OK || parse_rc == USBPD_ERR_NO_PPS) ? PD_PE_READY : PD_PE_DISABLED;
+                return parse_rc;
+            }
             continue;
         }
 
@@ -262,7 +270,7 @@ int usbpd_pe_discover_caps(struct usbpd_pe *pe)
         if (rx_rc == USBPD_OK) {
             pe->has_src_caps = 1u;
             int parse_rc = usbpd_parse_source_caps(msg.objs, msg.num_objs, &pe->pps_cap);
-            pe->state = (parse_rc == USBPD_OK) ? PD_PE_READY : PD_PE_DISABLED;
+            pe->state = (parse_rc == USBPD_OK || parse_rc == USBPD_ERR_NO_PPS) ? PD_PE_READY : PD_PE_DISABLED;
             return parse_rc;
         }
         if (rx_rc == USBPD_ERR_HARD_RESET || rx_rc == USBPD_ERR_IO) {

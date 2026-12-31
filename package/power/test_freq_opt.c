@@ -21,10 +21,20 @@ static void test_gpu_dcvs_span_and_idle(void) {
     in.ui_ready = true;
     in.idle_drop_enabled = true;
 
-    /* Single spike at 35% busy must NOT jump to L7 when span=2. */
-    in.busy_pm = 350u;
+    /* #77: 40% GPU load (1080p video) must NOT ramp to L7. */
+    in.busy_pm = 400u;
     assert(enuma_gpu_dcvs_eval_target(&st, &in) == 2u);
-    /* 2nd consecutive high frame ramps to L7. */
+    assert(enuma_gpu_dcvs_eval_target(&st, &in) == 2u);
+
+    /* Mid-high load (50%) steps up gradually (+1 per span). */
+    in.busy_pm = ENUMA_GPU_DCVS_MID_BUSY_PM;
+    assert(enuma_gpu_dcvs_eval_target(&st, &in) == 2u);
+    assert(enuma_gpu_dcvs_eval_target(&st, &in) == 3u);
+
+    /* Sustained >= 80% busy ramps to L7. */
+    in.cur_perf = 5u;
+    in.busy_pm = 800u;
+    assert(enuma_gpu_dcvs_eval_target(&st, &in) == 5u);
     assert(enuma_gpu_dcvs_eval_target(&st, &in) == 7u);
 
     /* Thermal cap always clamps L7 down; pure touch_boost starts gently at L4 (#75). */

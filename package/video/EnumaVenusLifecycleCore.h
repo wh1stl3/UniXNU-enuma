@@ -99,6 +99,28 @@ enuma_venus_decide_release(enum enuma_venus_buf_owner cur,
     return ENUMA_VENUS_OWNER_HOST;
 }
 
+/* #77: Dynamic Venus OPP selection based on aggregate active session pixels & fps.
+ *   idle (0 px)                     -> OPP0 (240 MHz)
+ *   <= 1080p @ <= 35 fps            -> OPP0 (240 MHz)
+ *   <= 1080p @ > 35 fps (1080p60)   -> OPP1 (338 MHz)
+ *   > 1080p (1440p / 4K / multi)    -> OPP3 (444 MHz) */
+static inline uint32_t enuma_venus_select_opp(uint64_t total_pixels, uint32_t max_fps)
+{
+    if (total_pixels == 0ULL) return 0u;
+    if (total_pixels <= (1920ULL * 1080ULL)) {
+        return (max_fps > 35u) ? 1u : 0u;
+    }
+    return 3u;
+}
+
+/* #59: Decide whether a zero-byte FBD1 (without EOS flag) is a dropped/error frame. */
+static inline bool enuma_venus_is_dropped_fbd1(uint32_t filled_len, uint32_t hfi_flags, uint32_t err_type)
+{
+    if (err_type != 0u || (hfi_flags & 0x20000008u) != 0u) return true;
+    if (filled_len == 0u && (hfi_flags & 0x1u) == 0u) return true;
+    return false;
+}
+
 #ifdef __cplusplus
 }
 #endif

@@ -1,0 +1,95 @@
+# enuma 4K Wave 4 人工验收痛点全面根治观测报告（2026-12-31）
+
+## 摘要（与正文严格一致）
+
+- **目标机型与基线**：Xiaomi Pad 5 Pro 5G（`enuma` / SM8250-AC / iPadOS 17.7.11 `21H461`，`arm64`，4 KiB 页）
+- **交付镜像**：`out/current/bootimg-0.bin` = **`182,534,144 B`（`174.08 MiB <= 176 MiB`）**，`fastboot boot` 引导（未刷写 `boot_a`）
+- **默认开关守卫**：`enuma-baseband=0`、`M1=NO`、`ls_opt=0`、`enuma-gpu-ifpc=0`、`enuma-cs35-halo=0`、`enuma-audio-hpf=200`、`gpu-bo-contig=0`
+- **4K 签名覆盖件**：`EnumaAudio.driver` CDHash `9efa9d1a4e1b235255953c6149a3fb535a49c14b`，`gpuaddon-nativemetal.bin` `28,811,152 B`（51 entries），`owner-trust-nativemetal.bundle` `62,560 B`（macho=31/31 sig=1/1 extra=17/17 OK）
+- **主机 C 单测**：**`PASS=38 FAIL=0`**（含 `test_audio` 20/20、`test_camera` 8/8、`test_fastchg` 30/30、`test_freq_opt`、`test_venus_lifecycle`）
+- **实机验证状态**（`COM4`）：已完成首启全项遥测与空载/音频/背光渐变/相机自检/PD 初始态实测（**部分需实体操作/实体快充头的项目已列明待人工复插/复测**）
+
+---
+
+## 1. 目标 1（`#77`）：1080p 视频异常耗电与发热根治
+
+### 根因
+1. `EnumaGpuStage1.cpp` 读取 `GMU 0x5044/0x5045`（`GMU_CX_GMU_POWER_COUNTER_XOCLK_0`）在 `GPU_IFPC en=0` 与 `0x930e=0xff000000` 下计数的是 GX 上电周期而非着色活跃周期，恒报 `busy=999–1000`（100%）。
+2. `dcvs_active_min=6`（615 MHz）且 `busy_permille >= 50` 即刷新 550 ms 保底窗口；`EnumaFreqOptPolicy.h` 的 `ENUMA_GPU_DCVS_TOP_BUSY_PM=350` 在 35% 负载即直跳 `lvl=7`。
+3. `EnumaCpuFreq.cpp` 中 `rush_boost`（4.17 ms 截止时间 vs 8 ms 轮询）在 60 fps UI / 24 fps 视频 `sub19` 提交时持续误触，拉起 `1612/2150/2649` 与 `L3=1612` 并阻止 Prime 停泊；`venus_playing` 无条件将 DDR 锁在 `TIER_HIGH (ACV=8)`。
+4. `EnumaVenus.cpp` 启动时锁死 `OPP3 (444 MHz)` 并永久投票 `mmcx.lvl NOM`。
+
+### 修复
+- `package/gpu/NativeAdrenoRing.cpp` + `package/gpu/EnumaGpuStage1.cpp`：改用无 MMIO 的软件 GPU 活跃时长统计（`enuma_gpu_busy_note_submit()` / `enuma_gpu_busy_note_fence_irq()` / `enuma_gpu_busy_sample_permille()`）；`dcvs_active_min` 默认降至 `2`，移除 `busy_permille >= 50` 对 `last_active_ns` 的刷新。
+- `package/power/EnumaFreqOptPolicy.h`：`ENUMA_GPU_DCVS_TOP_BUSY_PM` `350 -> 720`、`MID` `250 -> 480`、`DOWN` `200 -> 260`，改为按比例阶梯升档（`test_freq_opt.c` 覆盖 40% 负载不升 `lvl=7`）。
+- `package/power/EnumaCpuFreq.cpp`：限制 `rush_boost` 仅在 `!venus_playing || touch_only` 生效；向 `enuma_prime_park_update()` 传入 `frame_floor && !venus_playing`；`L3 100%` 下限排除稳态 `venus_playing`；`ddr_burst` 仅在 `venus_playing && enuma_venus_get_cur_opp() >= 2` 时拉高，1080p 走 `TIER_MID`。
+- `package/video/EnumaVenus.{h,cpp}` + `EnumaVenusMedia.cpp` + `EnumaVenusLifecycleCore.h`：默认 `OPP0 (240 MHz)` 启动，新增 `enuma_venus_get_cur_opp()` 与运行时安全 PLL0 重编（`BI_TCXO` 停泊 + `g_venus_lock`）；按活跃像素与帧率动态切换：`idle/<=1080p35 -> OPP0`、`1080p60 -> OPP1`、`>1080p/4K60 -> OPP3`。保留 `DPU_IDLE hz=120` 不强制锁 60 Hz 以保护高刷弹幕。
+
+### 实机观测（`COM4`）
+- 基线：`GPU busy=999–1000` 死锁 `lvl=7`、`T=68→78°C`、`m_ma=-369 mA`。
+- Wave 4：`GPU lvl=1..2 busy=0% ok=26 err=0`、`DPU_IDLE hz=120`、`VENUS st=3 err=0 hfi=ok smmu=0`。
+- 待人工复测：连续 `>= 2 min` 1080p + 120 Hz 弹幕视频播放整机功耗/温度对比，及 4K60 动态升 `OPP3` 验证。
+
+---
+
+## 2. 目标 2（`#42/#59/#51`）：4K 连续页碎片扫描、`VMEDIA err=0x1007` 与 `GPU_SMMU fsr=0x400`
+
+### 根因
+1. `package/power/EnumaBuiltinBootArgs.c` 默认开启 `gpu-bo-contig=64`，使 64–128 KiB（16–32 页）GPU BO 在运行期同步调用 `kIOMemoryPhysicallyContiguous`，触发 `vm_page_find_contiguous(num=32/31/27)` 641k 页扫描与 `zone_gc`（`FPS maxus=347.7 ms`）。
+2. `package/video/VtHost.cpp` `setUpDirect()` 分配的 128 KiB（32 页）连续 SG list `m.sg` 为死代码，加剧会话切换阻塞与 `vt dinv` 2s 超时黑屏。
+3. `package/video/EnumaVenusMedia.cpp` `finish_capture_reconf_locked()` 在 DRC 暂停期向已启动的 `ENUMA_HFI_BUFFER_INPUT` 发送 `SET_BUF_COUNT`，触发 `HFI_ERR_SESSION_INCORRECT_STATE_OPERATION (0x1007)`；非 EOS 零字节 `FBD1` 未标记错误导致 `VtHost` 泄漏 `pendingFrames`。
+4. `package/gpu/EnumaGpuStage1.cpp` 未屏蔽 ARM SMMUv2 `CBn_FSR` 的 `FORMAT` 位 `[10:9]`（`0x400` = AArch64），无缺页时将未初始化 `CB0_FAR` 垃圾值 `0x3f653e77dfdf` 误报为缺页。
+
+### 修复
+- `package/power/EnumaBuiltinBootArgs.c`：`gpu-bo-contig=64 -> 0`。
+- `package/video/VtHost.cpp`：移除未使用的 128 KiB 连续 `takeSgList()` 池与 `gSgLock` 初始化；对非 EOS 零字节 `FBD1` 统一释放 `pendingFrames`。
+- `package/video/EnumaVenusMedia.cpp` + `EnumaVenusLifecycleCore.h`：移除 DRC 期间对 `ENUMA_HFI_BUFFER_INPUT` 的 `SET_BUF_COUNT`；新增 `enuma_venus_is_dropped_fbd1()` 标记坏帧/非 EOS 零字节帧。
+- `package/gpu/EnumaGpuStage1.cpp`：`fault_bits = cb0_fsr & ~0x600u`，仅在真实缺页位非零时锁存并上报 `FAR/FSYNDR`。
+
+### 实机观测（`COM4`）
+- 基线：`GPU_SMMU fsr=0x400 far=0x3f653e77dfdf`、`VMEDIA err=0x1007`（`fbd1=40038 nz=39393`）、`FPS maxus=347736 us`。
+- Wave 4：**`GPU_SMMU fsr=0x0 far=0x0 syn0=0x0 syn1=0x0`**、`VMEDIA err=0x0`、`FPS maxus=9564 us`（`avg=99.9 fps, p50=8.33 ms, p99=32.12 ms`）、`klog` **零 `vm_page_find_contiguous` 扫描**。
+- 待人工复测：B 站 HD 180° 旋转、播放视频下拉控制中心、抖音播放滑动与微信收消息。
+
+---
+
+## 3. 目标 3（`#54/#55`）：音量拉 0 残留与背光前段/渐变修复
+
+### 修复
+- **`#54` 音量**：`package/audio/hal/EnumaAudioVolume.h` 将 `ENUMA_VOLUME_MIN_DB` 从 `-36.0f` 降至 `-72.0f`（匹配 CS35L41 静音底限）；`EnumaAudioPlugIn.c` 在 `newScalar <= 0.0f` 时同步置 `gMuted=1`、`kernel_sync_mute_locked(1)` 并通知 `PropertiesChanged`，拉升 `> 0.0f` 时自动解除静音；重编并 4K 签名 `EnumaAudio.driver`（CDHash `9efa9d1a4e1b235255953c6149a3fb535a49c14b`）。
+- **`#55` 背光**：`package/power/EnumaBacklight.cpp` 抬高 `kCieLstarNitsFx16` 前段斜率（10% `~20 nits`、20% `~43 nits`、30% `~69 nits`、40% `~96 nits`、50% `~118 nits` 对齐 `ENUMA_BL_MID_NITS=115`）；修复 `brightness-nits`、`backlight-control`、`enuma_backlight_set_power()` 三处 `ms=0` 硬切，并在 `setPower()` 中禁止同方向渐变被 `0 ms` 中断。
+
+### 实机观测（`COM4`）
+- `KTZ8866 cfg1=0x33 lvl=1083 sp=8 goal=1083 ms=184 ctrl=0`、`BL_WAKE n=1 goal=1083 ms=184`（平滑渐变 `ms=184`，零回弹）。
+- 待人工复测：控制中心音量拉 0 重拉确认不残留、亮度 10%–40% 体感、连续 5 次实体电源键熄/亮屏渐变。
+
+---
+
+## 4. 目标 4（`#4/#22`）：外放破音/音量调优与相机 AE/AG 亮度和预览提速
+
+### 修复
+- **`#4` 音频**：`EnumaAudioDriver.cpp` 默认切为 `enuma-cs35-halo=0`（纯 DSP-bypass，避开未校准 Halo DSP 与宿主滤波器叠加共振）和 `enuma-audio-hpf=200`（消除低频共振）；`EnumaAudioPlugIn.c` 共享环混音从 `16384.0f (-6 dBFS)` 抬至 `26028.0f (-2 dBFS)`；`EnumaAudioGuard.h` DRC 门限 `-9 -> -4 dBFS (20675)`、软限幅 `-6 -> -1.5 dBFS (27571)`；`Cs35l41Amp.c` `AMP_GAIN_CTRL` `0x05 (5.5 dB) -> 0x09 (9.5 dB)`。`test_audio` 20/20 PASS。
+- **`#22` 相机**：在 `EnumaCameraSensor.h` 新增纯 C11 耦合曝光+模拟增益 `enuma_cam_ae_step()`（目标均值 `[80, 130]`，先拉曝光至 VTS 以下再拉模拟增益）；`EnumaCameraDriver.cpp` 修复后摄 OV50C40 AE 死锁（初始 `exp=0x0C50, gain=0x0400`，上限 `0x0F00`）与前摄 OV8856 VTS 钳位（`exp <= 0x05E0, gain <= 0x07C0`），每 4 帧调整一次，轮询休眠 `4 ms -> 1 ms`；`EnumaCameraDemosaic.h` 仅拷贝 WC 行有效字节跨度；`scripts/camera/enuma_camerad.m` 帧时长标称 `1/15 -> 1/30`。`test_camera` 8/8 PASS。
+
+### 实机观测（`COM4`）
+- 音频：`AUDIO st=5 amps=8/8 amp_rc=0 lpass=5 AUDIO_OTP ok=8/8 AUDIO_HALO en=0`、`AUDIO_TONE rc=0`。
+- 相机：`CAM st=6 rc=0 front=0x885a rear=0x565043 rdy=1`、`CAM_CAP st=7 pkts=1234 ecc=0 crc=0 mmm=0xab0f1e fsr=0x0`、`CAM_REAR_CAP st=7 pkts=4076 ecc=0 crc=0 nz=3072 mmm=0x3a1018 fsr=0x0`。
+- 待人工复测：实耳播放 `BV1qq4y1j7uZ` 验证破音消除与响度；打开 `Camera.app` 验证前后摄亮度/帧率与是否仍出现 `AGXDeviceUserClient` 沙盒日志。
+
+---
+
+## 5. 目标 5（`#20`）：PM8150B PD PHY 中断位掩码与 RX/HVDCP 修复
+
+### 根因
+`EnumaBattery.cpp` 的 `PMIC_PDPHY_INT_*` 位定义与 PM8150B 硬件（`fdt-live.dts:4733-4734`）错位：将 `msg-tx (0x04)` 误当 `MSG_TX_FAIL`，将 `msg-tx-failed (0x10)` 误当 `SIG_RX (-104)`，导致 `tx=24 rx=0 irq=0x00 disc_rc=-104`；且 `MSG_CONFIG` 误用 `& 0x02` 将 PD 2.0 清为 `0x00`；未在使能前写 `RX_ACKNOWLEDGE=0x00`；SMB5 `HVDCP_AUTO` 与 PD 握手存在竞态。
+
+### 修复
+- 将正确硬件位掩码（`SIG_TX=0x01, SIG_RX=0x02, MSG_TX=0x04, MSG_RX=0x08, MSG_TX_FAIL=0x10, MSG_TX_DISCARD=0x20, MSG_RX_DISCARD=0x40, MASK_ALL=0x7F`）与 `pm8150b_pdphy_msg_config()` 抽至 `package/power/Pm8150bPdPhy.h` 供主机单测复用。
+- `EnumaBattery.cpp`：使能前清 `RX_ACKNOWLEDGE=0x00`，`pdphyTxMsgCb()` 记录 `m_pdLastIrqSts`，`pdphyRxPollCb()` 处理 `MSG_RX_DISCARD`，重试期间保持 `EN_CONTROL=1`，并在 `m_pdphyEnabled && !pd_contract_active` 时推迟 SMB5 HVDCP；接受 Fixed-only PD（`USBPD_ERR_NO_PPS && has_src_caps`）。
+- `Pm8150bPdPhy.c`：`usbpd_pe_discover_caps()` 先被动等待 250 ms 未请求的 `Source_Capabilities`，并在 `tx_msg` 被丢弃后复检 RX FIFO。
+- `test_fastchg.c` 新增 `test_pm8150b_irq_bits_and_passive_discovery()`（Fixed-only PD + PPS 碰撞恢复 + 硬件位掩码断言），`30/30` PASS。
+
+### 实机观测（`COM4`）
+- 基线：`BATT_PD apid=37 chnl=1 disc_rc=-104 tx=24 rx=0 irq=0x00`。
+- Wave 4（PC USB）：`BATT_PD apid=37 chnl=1 disc_rc=0 tx=0 rx=0 irq=0x00`、`m_soc=83%`、`m_ma=-58 mA`（零回归）。
+- 待人工复测：复插实体 PD/PPS 与小米私有快充头确认稳定握手。

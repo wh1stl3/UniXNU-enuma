@@ -903,11 +903,11 @@ static void venus_bringup_worker(void *, wait_result_t)
     bool v_xo  = enable_cbcr(g_videocc_va, ENUMA_VIDEOCC_XO_CBCR);
     bool pll_ok = enable_video_pll0_and_mvs0_rcg(g_videocc_va);
     if (pll_ok) {
-        /* Scale VIDEO_PLL0 up to OPP3 (444 MHz MVS0) before firmware boot for 4K60 headroom.
-         * Override with enuma-venus-opp=0 to force 240 MHz OPP0. */
-        uint32_t want_opp = 3u;
-        PE_parse_boot_argn("enuma-venus-opp", &want_opp, sizeof(want_opp));
-        if (want_opp > 0u) {
+        /* #77: Boot at OPP0 (240 MHz MVS0) to avoid permanent NOM mmcx.lvl vote at idle/1080p.
+         * Runtime sessions dynamically scale OPP0 -> OPP1 (1080p60) -> OPP3 (4K60).
+         * Explicit boot-arg enuma-venus-opp=0..3 still acts as an upper cap/override. */
+        uint32_t want_opp = 0u;
+        if (PE_parse_boot_argn("enuma-venus-opp", &want_opp, sizeof(want_opp)) && want_opp > 0u) {
             (void)enuma_venus_set_opp(want_opp);
         }
     }
@@ -1451,6 +1451,11 @@ static bool venus_vote_mmcx_nom(void)
     return ok;
 }
 
+extern "C" uint32_t enuma_venus_get_cur_opp(void)
+{
+    return __atomic_load_n(&g_venus_cur_opp, __ATOMIC_ACQUIRE);
+}
+
 extern "C" int enuma_venus_set_opp(uint32_t opp)
 {
     static const struct { uint32_t l; uint32_t alpha; uint32_t mhz; } kOpps[4] = {
@@ -1459,15 +1464,14 @@ extern "C" int enuma_venus_set_opp(uint32_t opp)
         { 0x39u, 0x3000u, 366u }, /* OPP2: 1098 MHz PLL0 -> 366 MHz MVS0 */
         { 0x45u, 0x6000u, 444u }, /* OPP3: 1332 MHz PLL0 -> 444 MHz MVS0 */
     };
-    uint32_t max_opp = 3u; /* Default OPP3 (444 MHz) for 4K60; set enuma-venus-opp=0 to cap at 240 MHz. */
+    uint32_t max_opp = 3u; /* Upper cap; runtime dynamic OPP picks 0/1 for <=1080p, 3 for >1080p/4K60. */
     PE_parse_boot_argn("enuma-venus-opp", &max_opp, sizeof(max_opp));
     if (opp > max_opp) opp = max_opp;
     if (opp > 3u) opp = 3u;
     if (!g_videocc_va) return -19;
     if (opp == g_venus_cur_opp) return 0;
-    if (enuma_venus_is_ready()) {
-        return -16; /* Refuse hot PLL0 reprogram while Venus firmware is active */
-    }
+    /* Safe runtime Lucid PLL0 reprogram: vote NOM mmcx.lvl before raising opp > 0,
+     * park MVS0_CFG_RCGR on BI_TCXO under g_venus_lock, relock PLL0, and switch back. */
     if (opp > 0u && !venus_vote_mmcx_nom()) {
         /* Fail closed: never raise PLL0 without NOM mmcx.lvl vote */
         return -5;

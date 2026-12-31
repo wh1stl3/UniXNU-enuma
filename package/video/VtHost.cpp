@@ -558,36 +558,10 @@ int ioctl(Session *s, uint32_t code, void *payload, uint32_t out, uint32_t in) {
 
 struct SgEntry { uint64_t start; uint32_t length, padding; };   // one run of a buffer's pages
 
-// The lists of direct slots: physically contiguous (the device reads each from one descriptor), about 100 KB for a 4K P010
-// frame whose pages are all apart, and a guest that has been up a while has no such run free; made once and kept for every
-// session after (MaxSgLists of them, any session's slots).
-constexpr unsigned MaxSgLists = 64;
-constexpr uint32_t SgListBytes = 128u << 10;   // 8192 entries: 32 MiB of pages
-IOLock *gSgLock;
-IOBufferMemoryDescriptor *gSgLists[MaxSgLists];
-bool gSgBusy[MaxSgLists];
-
-IOBufferMemoryDescriptor *takeSgList() {
-    IOLockLock(gSgLock);
-    IOBufferMemoryDescriptor *list = nullptr;
-    for (unsigned i = 0; i < MaxSgLists && !list; ++i) {
-        if (gSgBusy[i]) continue;
-        if (!gSgLists[i])
-            gSgLists[i] = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, IOOptionBits(kIODirectionOut) |
-                                                                           IOOptionBits(kIOMemoryPhysicallyContiguous), SgListBytes,
-                                                                           0x0000fffffffff000ULL);
-        if (gSgLists[i]) { gSgBusy[i] = true; list = gSgLists[i]; }
-        else break;
-    }
-    IOLockUnlock(gSgLock);
-    return list;
-}
-
-void giveSgList(IOBufferMemoryDescriptor *list) {
-    IOLockLock(gSgLock);
-    for (unsigned i = 0; i < MaxSgLists; ++i) if (gSgLists[i] == list) gSgBusy[i] = false;
-    IOLockUnlock(gSgLock);
-}
+// Unused SG list pool removed (#42/#59): enuma maps capture buffers directly via
+// iris_media_qbuf() IOMemoryDescriptor, so allocating 128 KiB (32-page) physically
+// contiguous SG lists in setUpDirect() only triggered vm_page_find_contiguous scans.
+static inline void giveSgList(IOBufferMemoryDescriptor *) {}
 
 void unmapBuffer(Session *s, Mapped &m) {
     if (m.buffer) { m.buffer->complete(); m.buffer->release(); }
@@ -901,13 +875,6 @@ bool setUpDirect(Session *s) {
         if (r || !b.plane.length) { failed(10, r ? r : -1); return false; }
         Mapped &m = s->capture[i];
         m.length = b.plane.length;
-        // A list for any surface of this length (every page apart), kept across sessions.
-        if (!m.sg && m.length / 4096 + 2 <= SgListBytes / sizeof(SgEntry)) {
-            m.sg = takeSgList();
-            m.sharedSg = m.sg != nullptr;
-            m.sgCapacity = m.sg ? SgListBytes : 0;
-            if (!m.sg) failed(83, int32_t(i));
-        }
         if (!takeSurface(s, i)) {
             if (i == 0) return false;
             giveSurfacesBack(s);
@@ -1633,8 +1600,9 @@ void workerMain(void *argument, wait_result_t) {
                 IOLockLock(s->lock);
                 if (s->pendingFrames) --s->pendingFrames;
                 IOLockUnlock(s->lock);
-            } else if ((e.flags & BufFlagError) && isOutstanding(s, e.sec)) {
-                // The device could not decode it (after a drain: the references it let go): dropped, now.
+            } else if (((e.flags & BufFlagError) || (e.bytesused == 0u && !(e.flags & BufFlagLast))) &&
+                       isOutstanding(s, e.sec)) {
+                // Dropped/zero-byte frame: always release pendingFrames so it never leaks.
                 forgetFrame(s, e.sec);
                 handOverDropped(s, e.sec);
                 IOLockLock(s->lock);
@@ -2916,10 +2884,6 @@ void *vt_host_client_open(void *transport, bool (*send)(void *, const uint8_t *,
     if (!gTableLock) {
         IOLock *lock = IOLockAlloc();
         if (!OSCompareAndSwapPtr(nullptr, lock, &gTableLock)) IOLockFree(lock);
-    }
-    if (!gSgLock) {
-        IOLock *lock = IOLockAlloc();
-        if (!OSCompareAndSwapPtr(nullptr, lock, &gSgLock)) IOLockFree(lock);
     }
     Client *c = new Client();
     if (!c) return nullptr;

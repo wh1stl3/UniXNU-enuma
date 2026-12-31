@@ -1602,15 +1602,15 @@ bool EnumaAudioDriver::start(IOService *provider)
                     uint32_t fxMode = 0u;
                     PE_parse_boot_argn("enuma-speaker-fx", &fxMode, sizeof(fxMode));
                     m_speakerFxMode = (fxMode < SHENG_EFFECTS_MODES) ? fxMode : 0u;
-                    uint32_t hpfHz = 120u;
+                    uint32_t hpfHz = 200u;
                     PE_parse_boot_argn("enuma-audio-hpf", &hpfHz, sizeof(hpfHz));
-                    m_audioHpfHz = (hpfHz == 0u || hpfHz == 200u) ? hpfHz : 120u;
+                    m_audioHpfHz = (hpfHz == 0u || hpfHz == 120u || hpfHz == 200u) ? hpfHz : 200u;
                     enuma_audio_guard_init(&m_guard, m_audioHpfHz);
                     uint32_t spinMode = 1u;
                     PE_parse_boot_argn("enuma-audio-spin", &spinMode, sizeof(spinMode));
                     m_audioSpinMode = (spinMode <= 2u) ? spinMode : 1u;
                     enuma_audio_spin_init(&m_spin, m_audioSpinMode);
-                    uint32_t haloEn = 1u;
+                    uint32_t haloEn = 0u; /* #4: default DSP-bypass (uncalibrated Halo DSP caused resonance/distortion) */
                     PE_parse_boot_argn("enuma-cs35-halo", &haloEn, sizeof(haloEn));
                     enuma_audio_halo_diag[3] = haloEn ? 1u : 0u;
                     if (haloEn) {
