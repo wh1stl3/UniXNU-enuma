@@ -921,30 +921,30 @@ static void test_ov50c40_rear_cphy_and_demosaic(void) {
 }
 
 static void test_ae_exposure_and_gain_loop(void) {
-    // Rear OV50C40: starts near VTS (0x0C50), dark frame (mean=21) ramps gain up to max 0x0600 (6.0x).
+    // Rear OV50C40: starts near VTS (0x0C50), dark frame (mean=21) ramps gain up to max 0x0900 (9.0x).
     uint32_t exp = 0x0C16u, gain = 0x0100u;
     for (int i = 0; i < 20; ++i) {
-        (void)enuma_cam_ae_step(21u, 0x0040u, 0x0C50u, 0x0100u, 0x0600u, &exp, &gain);
+        (void)enuma_cam_ae_step(21u, 0x0040u, 0x0C50u, 0x0100u, 0x0900u, &exp, &gain);
     }
     assert(exp == 0x0C50u);
-    assert(gain > 0x0400u && gain <= 0x0600u);
+    assert(gain > 0x0400u && gain <= 0x0900u);
 
-    // Bright frame (mean=120 > 72) lowers gain FIRST before lowering exposure.
+    // Bright frame (mean=120 > 92) lowers gain FIRST before lowering exposure.
     uint32_t prev_exp = exp, prev_gain = gain;
-    assert(enuma_cam_ae_step(120u, 0x0040u, 0x0C50u, 0x0100u, 0x0600u, &exp, &gain));
+    assert(enuma_cam_ae_step(120u, 0x0040u, 0x0C50u, 0x0100u, 0x0900u, &exp, &gain));
     assert(gain < prev_gain && exp == prev_exp);
 
-    // Front OV8856: exposure clamped below VTS (0x05EA -> 0x05E0), dark frame ramps gain up to 0x0380 (7.0x).
+    // Front OV8856: exposure clamped below VTS (0x05EA -> 0x05E0), dark frame ramps gain up to 0x0480 (9.0x).
     uint32_t f_exp = 0x0400u, f_gain = 0x0100u;
     for (int i = 0; i < 16; ++i) {
-        (void)enuma_cam_ae_step(24u, 0x0040u, 0x05E0u, 0x0080u, 0x0380u, &f_exp, &f_gain);
+        (void)enuma_cam_ae_step(24u, 0x0040u, 0x05E0u, 0x0080u, 0x0480u, &f_exp, &f_gain);
     }
     assert(f_exp == 0x05E0u);
-    assert(f_gain > 0x0200u && f_gain <= 0x0380u);
+    assert(f_gain > 0x0200u && f_gain <= 0x0480u);
 
-    // Deadband [46, 72]: no change (avoids gamma-2.0 highlight blowout).
+    // Deadband [62, 92]: no change (balanced brightness without blowout).
     uint32_t d_exp = 0x0400u, d_gain = 0x0200u;
-    assert(!enuma_cam_ae_step(58u, 0x0040u, 0x05E0u, 0x0080u, 0x0380u, &d_exp, &d_gain));
+    assert(!enuma_cam_ae_step(77u, 0x0040u, 0x05E0u, 0x0080u, 0x0480u, &d_exp, &d_gain));
     assert(d_exp == 0x0400u && d_gain == 0x0200u);
     printf("[PASS] test_ae_exposure_and_gain_loop\n");
 }

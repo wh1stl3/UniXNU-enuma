@@ -489,10 +489,10 @@ int cs35l41_configure_tdm(struct cs35l41_amp *amp, uint32_t sample_rate_hz,
     // Without Halo DSP excursion/limiter firmware, 3.5 dB provides 2 dB extra analog headroom across 8 parallel amps.
     rc = cs35l41_reg_update_bits(amp, CS35L41_REG_DAC_PCM1_SRC, 0x3Fu, 0x08u);
     if (rc != CS35L41_OK) return rc;
-    // 14.5 dB (0x0E << 5; #4 clean analog loudness under fixed 8.0V boost + 200 Hz HPF + -3.0 dBFS soft limiter).
+    // 15.5 dB (0x0F << 5; #4 full max loudness with cleaner -5.0 dBFS mix / -4.5 dBFS soft limiter).
     rc = cs35l41_reg_update_bits(amp, CS35L41_REG_AMP_GAIN_CTRL,
                                  (0x1Fu << 5) | CS35L41_AMP_GAIN_ZC_BIT,
-                                 (0x0Eu << 5) | CS35L41_AMP_GAIN_ZC_BIT);
+                                 (0x0Fu << 5) | CS35L41_AMP_GAIN_ZC_BIT);
     if (rc != CS35L41_OK) return rc;
 
     // Enable ASP RX1 and TX1.

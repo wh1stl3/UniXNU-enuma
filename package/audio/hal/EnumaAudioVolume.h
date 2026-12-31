@@ -16,23 +16,22 @@
 #define ENUMA_VOLUME_MIN_DB (-72.0f)
 #define ENUMA_VOLUME_MAX_DB (0.0f)
 
-#define ENUMA_LIMITER_CEILING_S16 23198   /* -3.0 dBFS peak ceiling in s16 scale (zero clip; analog +5 dB) */
+#define ENUMA_LIMITER_CEILING_S16 19518   /* -4.5 dBFS peak ceiling in s16 scale (zero transient clip; analog 15.5 dB) */
 #define ENUMA_LIMITER_Q16_UNITY   65536u
 
-/* #54: Full-range [-72.0, 0.0] dB curve matching CS35L41 mute floor & kernel_sync_volume_locked.
- * Step 0 (-72 dB) is truly silent so Control Center never rebounds above 0. */
+/* #54/#4: Full-range [-72.0, 0.0] dB curve with lifted 0-50% midrange (-3.0 dB at 50%). */
 static const float enuma_volume_db_steps[17] = {
-    -72.0f, -25.0f, -20.0f, -15.5f, -12.0f, -9.5f, -7.5f, -6.0f, -5.0f,
-    -4.2f, -3.4f, -2.7f, -2.0f, -1.5f, -1.0f, -0.5f, 0.0f
+    -72.0f, -18.0f, -14.0f, -10.5f, -8.0f, -6.2f, -4.8f, -3.8f, -3.0f,
+    -2.4f, -1.9f, -1.5f, -1.1f, -0.8f, -0.5f, -0.2f, 0.0f
 };
 
 /* Precomputed 10^(enuma_volume_db_steps[i] / 20) matching enuma_volume_db_steps exactly (no libm). */
 static const float enuma_volume_gain_steps[17] = {
     0.0f,
-    0.0562341f, 0.1000000f, 0.1678804f, 0.2511886f,
-    0.3349654f, 0.4216965f, 0.5011872f, 0.5623413f,
-    0.6165950f, 0.6760830f, 0.7328245f, 0.7943282f,
-    0.8413951f, 0.8912509f, 0.9440609f, 1.0f
+    0.1258925f, 0.1995262f, 0.2985383f, 0.3981072f,
+    0.4897788f, 0.5754399f, 0.6456542f, 0.7079458f,
+    0.7585776f, 0.8035261f, 0.8413951f, 0.8810489f,
+    0.9120108f, 0.9440609f, 0.9772372f, 1.0f
 };
 
 static inline int enuma_f32_isfinite(float x)

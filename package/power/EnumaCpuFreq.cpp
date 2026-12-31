@@ -503,12 +503,24 @@ static void cpufreq_worker(void *, wait_result_t)
             ? __atomic_load_n(&cs_native4k_bytes, __ATOMIC_RELAXED) : 0ULL;
         const uint64_t cs4k_delta = cur_cs4k_bytes - prev_cs4k_bytes;
         prev_cs4k_bytes = cur_cs4k_bytes;
+        const uint32_t cur_venus_etb = (&enuma_venus_media_diag)
+            ? __atomic_load_n(&enuma_venus_media_diag[10], __ATOMIC_RELAXED) : 0u;
+        const uint32_t cur_venus_ftb = (&enuma_venus_media_diag)
+            ? __atomic_load_n(&enuma_venus_media_diag[11], __ATOMIC_RELAXED) : 0u;
+        if (cur_venus_etb != prev_venus_etb || cur_venus_ftb != prev_venus_ftb) {
+            prev_venus_etb = cur_venus_etb;
+            prev_venus_ftb = cur_venus_ftb;
+            venus_active_until_ns = now_ns + 1000ULL * 1000000ULL;
+        }
+        const bool venus_active_now = (now_ns < venus_active_until_ns);
         const bool recent_touch_3s = (last_touch_ns != 0ULL) &&
                                      (now_ns <= last_touch_ns || (now_ns - last_touch_ns) <= 3000ULL * 1000000ULL);
         const uint32_t prev_u2_pm = __atomic_load_n(&enuma_cpufreq_util_diag[2], __ATOMIC_RELAXED);
         const bool launch_was_active = (now_ns < launch_boost_until_ns);
-        const bool heavy_cold_load = enuma_cpufreq_should_renew_launch(
-            recent_touch_3s, ufs_read_delta, fp_dec_delta, cs4k_delta, prev_u2_pm, launch_was_active);
+        /* #77: Video streaming UFS I/O must NOT trigger/renew launch_boost when untouched. */
+        const bool heavy_cold_load = !(venus_active_now && !recent_touch_3s) &&
+            enuma_cpufreq_should_renew_launch(
+                recent_touch_3s, ufs_read_delta, fp_dec_delta, cs4k_delta, prev_u2_pm, launch_was_active);
         if (thermal_boost_ok && ui_ready && heavy_cold_load) {
             launch_boost_until_ns = now_ns + static_cast<uint64_t>(ENUMA_CPU_LAUNCH_BOOST_MS_DEFAULT) * 1000000ULL;
         }
@@ -521,16 +533,7 @@ static void cpufreq_worker(void *, wait_result_t)
         const bool burst_touch = false;
         const bool touch_only = thermal_boost_ok && ui_ready && (boost_ms > 0u) && (last_touch_ns != 0ULL) &&
                                 (now_ns <= last_touch_ns || (now_ns - last_touch_ns) <= boost_ns);
-        const uint32_t cur_venus_etb = (&enuma_venus_media_diag)
-            ? __atomic_load_n(&enuma_venus_media_diag[10], __ATOMIC_RELAXED) : 0u;
-        const uint32_t cur_venus_ftb = (&enuma_venus_media_diag)
-            ? __atomic_load_n(&enuma_venus_media_diag[11], __ATOMIC_RELAXED) : 0u;
-        if (cur_venus_etb != prev_venus_etb || cur_venus_ftb != prev_venus_ftb) {
-            prev_venus_etb = cur_venus_etb;
-            prev_venus_ftb = cur_venus_ftb;
-            venus_active_until_ns = now_ns + 1000ULL * 1000000ULL;
-        }
-        const bool venus_playing = (now_ns < venus_active_until_ns) && !burst_touch && !launch_boost;
+        const bool venus_playing = venus_active_now && !burst_touch && !launch_boost;
         /* #77: 60 fps video (16.67 ms) must NOT trigger 120 Hz wi_boost/miss_boost -> full_boost! */
         const bool full_boost = boot_boost || launch_boost || (miss_boost && (!venus_playing || touch_only));
         const bool touch_boost = full_boost || touch_only;
@@ -858,6 +861,10 @@ static void cpufreq_worker(void *, wait_result_t)
                     want_l3 = apply_pct_floor(want_l3, doms[EPSS_DOM_L3].rows, 92u);
                 if (((!venus_playing && touch_boost) || touch_only || launch_boost) && thermal_boost_ok)
                     want_l3 = apply_pct_floor(want_l3, doms[EPSS_DOM_L3].rows, 100u);
+                if (venus_playing && !touch_only && !launch_boost) {
+                    const uint32_t l3_cap = apply_pct_floor(0u, doms[EPSS_DOM_L3].rows, 50u);
+                    if (want_l3 > l3_cap) want_l3 = l3_cap;
+                }
                 epss_set_perf_idx(&doms[EPSS_DOM_L3], EPSS_DOM_L3, want_l3);
             }
         }

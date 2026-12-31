@@ -225,7 +225,7 @@ static void test_cs35l41_octa_probe_and_config(void)
         assert((mock_chip_rd(c, CS35L41_REG_ASP_DATA_CONTROL1) & 0x3Fu) == 16u);
         assert((mock_chip_rd(c, CS35L41_REG_ASP_DATA_CONTROL5) & 0x3Fu) == 16u);
         assert(mock_chip_rd(c, CS35L41_REG_AMP_GAIN_CTRL) ==
-               ((0x0Eu << 5) | CS35L41_AMP_GAIN_ZC_BIT));
+               ((0x0Fu << 5) | CS35L41_AMP_GAIN_ZC_BIT));
         assert(amps[i].otp_id == 0x08u);
         assert(amps[i].otp_trimmed == 1u);
         assert((mock_chip_rd(c, CS35L41_REG_TRIM_OSC) & (CS35L41_TRIM_OSC_DONE_BIT | 0xFu)) ==
@@ -2323,10 +2323,10 @@ static void test_stage_a_volume_limiter_and_cs35l41_headroom(void)
 {
     // 1. Perceptual 17-point volume curve: endpoints, monotonicity, round-trip, NaN/clamp safety
     assert(enuma_volume_to_db(0.0f) == -72.0f);
-    assert(enuma_volume_to_db(0.5f) == -5.0f);
+    assert(enuma_volume_to_db(0.5f) == -3.0f);
     assert(enuma_volume_to_db(1.0f) == 0.0f);
     assert(enuma_volume_to_scalar(-72.0f) == 0.0f);
-    assert(enuma_volume_to_scalar(-5.0f) == 0.5f);
+    assert(enuma_volume_to_scalar(-3.0f) == 0.5f);
     assert(enuma_volume_to_scalar(0.0f) == 1.0f);
 
     const float nan_f = test_bits_to_f32(0x7FC00000u);
@@ -2408,7 +2408,7 @@ static void test_stage_a_volume_limiter_and_cs35l41_headroom(void)
         int32_t al = (l < 0) ? -(int32_t)l : (int32_t)l;
         int32_t ar = (r < 0) ? -(int32_t)r : (int32_t)r;
         assert(al <= ENUMA_LIMITER_CEILING_S16 && ar <= ENUMA_LIMITER_CEILING_S16);
-        assert(al > 22000 && ar > 5500 && ar < 6100); // stereo-linked 4:1 ratio preserved at -3.0 dBFS ceiling
+        assert(al > 18500 && ar > 4600 && ar < 5100); // stereo-linked 4:1 ratio preserved at -4.5 dBFS ceiling
         if (i & 1u) {
             assert(l < 0 && r < 0);
         } else {
@@ -2450,7 +2450,7 @@ static void test_stage_a_volume_limiter_and_cs35l41_headroom(void)
         const struct mock_cs35l41_chip *c =
             &world.chips[amps[i].board.bus_id][amps[i].board.i2c_addr - 0x40u];
         assert(mock_chip_rd(c, CS35L41_REG_AMP_GAIN_CTRL) ==
-               ((0x0Eu << 5) | CS35L41_AMP_GAIN_ZC_BIT));
+               ((0x0Fu << 5) | CS35L41_AMP_GAIN_ZC_BIT));
     }
 
     assert(cs35l41_set_volume_db_q8(&amps[0], (int16_t)(1 * 256)) == CS35L41_OK);
@@ -2603,7 +2603,7 @@ static void test_wave2a_audio_guard_and_q30_crossover(void)
         enuma_audio_guard_step_q12(&glim, 32767, 8192, 0, &gl, &gr);
         int32_t sl = enuma_guard_q12_to_s16(gl);
         int32_t sr = enuma_guard_q12_to_s16(gr);
-        assert(abs(sl) <= 23198 && abs(sr) <= 23198);
+        assert(abs(sl) <= 19518 && abs(sr) <= 19518);
         assert(fabs(((double)sl / (double)(sr ? sr : 1)) - 4.0) <= 0.05);
     }
     uint32_t prev_g = glim.lim_gain_q16;

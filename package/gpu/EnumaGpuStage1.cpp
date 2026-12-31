@@ -2188,6 +2188,10 @@ void gpu_stage1_thread(void *, wait_result_t) {
                                 dcvs_in.bcl_cap = (&enuma_bcl_gpu_cap)
                                     ? __atomic_load_n(&enuma_bcl_gpu_cap, __ATOMIC_ACQUIRE) : 0u;
                                 unsigned target_perf = enuma_gpu_dcvs_eval_target(&dcvs_policy_st, &dcvs_in);
+                                /* #77: Cap steady video playback GPU to L4 (490 MHz) to avoid L7 power cliff. */
+                                if (suppress_video_boost && target_perf > 4u) {
+                                    target_perf = 4u;
+                                }
                                 if (target_perf != cur_perf && cur_ns >= dcvs_backoff_until_ns) {
                                     A650GmuGxResult dcvs_res;
                                     memset(&dcvs_res, 0, sizeof(dcvs_res));

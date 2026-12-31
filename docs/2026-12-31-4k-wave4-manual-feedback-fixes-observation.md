@@ -5,7 +5,7 @@
 - **目标机型与基线**：Xiaomi Pad 5 Pro 5G（`enuma` / SM8250-AC / iPadOS 17.7.11 `21H461`，`arm64`，4 KiB 页）
 - **交付镜像**：`out/current/bootimg-0.bin` = **`182,534,144 B`（`174.08 MiB <= 176 MiB`）**，`fastboot boot` 引导（未刷写 `boot_a`）
 - **默认开关守卫**：`enuma-baseband=0`、`M1=NO`、`ls_opt=0`、`enuma-gpu-ifpc=0`、`enuma-cs35-halo=0`、`enuma-audio-hpf=200`、`gpu-bo-contig=0`
-- **4K 签名覆盖件**：`EnumaAudio.driver` CDHash `da36d974d609f7e75002d71889c07a14f90e16ea`，`gpuaddon-nativemetal.bin` `28,811,152 B`（51 entries），`owner-trust-nativemetal.bundle` `62,560 B`（macho=31/31 sig=1/1 extra=17/17 OK）
+- **4K 签名覆盖件**：`EnumaAudio.driver` CDHash `933064e7b327538a4bb67ab2b9c429622a67a513`，`gpuaddon-nativemetal.bin` `28,811,184 B`（51 entries），`owner-trust-nativemetal.bundle` `62,560 B`（macho=31/31 sig=1/1 extra=17/17 OK）
 - **主机 C 单测**：**`PASS=38 FAIL=0`**（含 `test_audio` 20/20、`test_camera` 8/8、`test_fastchg` 30/30、`test_freq_opt`、`test_venus_lifecycle`）
 - **实机验证状态**（`COM4`）：已完成首启全项遥测与空载/音频/背光渐变/相机自检/PD 初始态实测（**部分需实体操作/实体快充头的项目已列明待人工复插/复测**）
 
@@ -109,4 +109,14 @@
    - `EnumaCameraDemosaic.h` 对线性 RAW 施加 `sqrt()`（gamma 1/2.0），原 AE 目标 `[80, 130]` + `15x` 增益导致高光过曝通道削顶。将 `EnumaCameraSensor.h` `enuma_cam_ae_step()` 线性 RAW 死区回调至 `[46, 72]`，后摄 OV50C40 初始增益 `0x0280`、上限 `0x0600`（6x），前摄 OV8856 上限 `0x0380`（7x）。
 4. **`#4` 残余破音与音量偏小**：
    - 共享环混音从 `26028.0f (-2 dBFS)` 回退至 `20675.0f (-4.0 dBFS)` 消除混音削顶；`EnumaAudioGuard.h` 改为 `-6.0 dBFS DRC / -3.0 dBFS 软限幅`；`Cs35l41Amp.c` `AMP_GAIN_CTRL` 从 `0x09 (9.5 dB)` 提至 **`0x0E (14.5 dB)`** 提升无削波有效响度；重编 4K 签名 `EnumaAudio.driver`（CDHash `da36d974d609f7e75002d71889c07a14f90e16ea`）。
+
+---
+
+## 7. Wave 4c 实拍取证与最终调优（2026-12-31 19:47–19:51）
+
+1. **`#22` 前/后摄 Bayer 序修正（`BGGR → GBRG`）**：现场 `CAM_C5` `site_means_packed = 0x47372f46`（`c0=70, c3=71` 绿、`c2=55` 红、`c1=47` 蓝）叠加实拍青色瓶盖变紫铁证，证实原 `BGGR` 把绿通道混入红/蓝通道。已将前后摄统一修正为 **`ENUMA_CAM_BAYER_GBRG`**，线性 RAW AE 死区调整为平衡的 **`[62, 92]`**（后摄初始 `0x0380`/上限 `0x0900`，前摄上限 `0x0480`）。
+2. **`#77` 视频播放 `launch_boost` 冲频根治**：`EnumaCpuFreq.cpp` 在无触控视频期间禁止流缓存 I/O 触发/续期 `launch_boost`，`L3` 上限 `50%`；`EnumaGpuStage1.cpp` 在 `suppress_video_boost` 时将稳态视频 GPU 上限封在 `L4 (490 MHz)`。
+3. **`#55` 0–40% 亮度前段再抬升**：`EnumaBacklight.cpp` 硬件写边界凹型表抬升为 `{0, 560, 820, 1010, 1170, 1300, ...}`，保持逻辑滑块零回弹。
+4. **`#4` 0–50% 响度抬升与消除最后轻微破音**：`EnumaAudioVolume.h` 中低段抬升（50% `-5.0 → -3.0 dB`，0% 仍为 `-72.0 dB` + `mute=1`）；混音 `-5.0 dBFS`、DRC `-7.0 dBFS`、限幅 `-4.5 dBFS`、功放 **`15.5 dB`（`0x0F << 5`）**；重编 4K 签名 `EnumaAudio.driver`（CDHash `933064e7b327538a4bb67ab2b9c429622a67a513`）。
+
 

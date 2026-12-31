@@ -203,7 +203,7 @@ static inline bool enuma_cam_ae_step(uint32_t mean,
     if (gain > gain_max) gain = gain_max;
 
     bool changed = false;
-    if (mean < 46u) {
+    if (mean < 62u) {
         if (exp < exp_max) {
             uint32_t next = (exp * 5u + 3u) / 4u;
             if (next <= exp) next = exp + 1u;
@@ -217,7 +217,7 @@ static inline bool enuma_cam_ae_step(uint32_t mean,
             gain = next;
             changed = true;
         }
-    } else if (mean > 72u) {
+    } else if (mean > 92u) {
         if (gain > gain_min) {
             uint32_t next = (gain * 4u) / 5u;
             if (next >= gain) next = gain - 1u;

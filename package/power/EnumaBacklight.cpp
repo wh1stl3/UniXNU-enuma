@@ -325,8 +325,8 @@ bool EnumaBacklight::hwSetBlEnable(bool enable)
 // across m_hwLevel, m_userTargetLevel, IODisplayParameters, and BL_HIST so Control Center
 // keeps zero rebound while 10%-40% physical brightness is lifted ~1.6x-2.2x.
 static const uint32_t kLogicalToHwLevel[17] = {
-    0u, 340u, 580u, 780u, 960u, 1115u, 1255u, 1380u, 1490u,
-    1590u, 1680u, 1760u, 1835u, 1900u, 1955u, 2005u, 2047u,
+    0u, 560u, 820u, 1010u, 1170u, 1300u, 1410u, 1510u, 1600u,
+    1680u, 1750u, 1815u, 1875u, 1925u, 1970u, 2010u, 2047u,
 };
 
 static uint32_t hwLevelForLogical(uint32_t logical)
