@@ -12,6 +12,7 @@
 extern "C" {
 #include "EnumaFrameTrace.h"
 #include "EnumaGeniI2c.h"
+#include "EnumaTouchGuard.h"
 #include "GeniSpi.h"
 #include "Nvt36523.h"
 }
@@ -459,6 +460,8 @@ static void touch_worker(void *, wait_result_t)
     uint8_t pt[NVT36523_POINT_DATA_LEN];
     struct nvt36523_contact prev[NVT36523_MAX_FINGERS];
     unsigned prev_count = 0;
+    struct enuma_touch_guard touch_guard;
+    enuma_touch_guard_init(&touch_guard);
     bool logged_first = false;
     uint32_t irq_latches = 0;
     unsigned wdt_run = 0;
@@ -521,6 +524,7 @@ static void touch_worker(void *, wait_result_t)
                     : nvt36523_decode_points(pt, panel_w, panel_h, cur);
                 if (count > 0u)
                     normalize_contacts(cur, count, prev, prev_count);
+                count = enuma_touch_guard_filter(&touch_guard, cur, count, touch_now_ns());
                 cur_count = count;
                 if (count > 0u && !logged_first) {
                     logged_first = true;

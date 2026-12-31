@@ -19,7 +19,7 @@ jobs:
       - name: Install host test toolchain
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang
 
-      - name: Run 33 host C11 ASan+UBSan unit tests
+      - name: Run 35 host C11 ASan+UBSan unit tests
         run: bash scripts/run_host_c_tests.sh
 
       - name: Run zero-proprietary Python unit tests

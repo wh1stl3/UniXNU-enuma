@@ -84,12 +84,12 @@
     },
     {
       "path": "package/gpu/EnumaGpuStage1.cpp",
-      "sha256": "5366767e6dc3dfbc1b3bc1f17f0c46ecb013844afdf2f4eb71ae809f026eb8d3",
+      "sha256": "cb665557e40d132bc767c500b553d4f9707e938be998989364bfeffacb3b8fca",
       "bytes": 121303
     },
     {
       "path": "package/usb/EnumaUsbCdc.cpp",
-      "sha256": "ebd0d26d5e0e2d90d80c91d1f41207cf123af8020a56350e4593ff5b9a85fcdc",
+      "sha256": "83718d4f955dc6105e42bf0f9dfd5b72d8f589797dfa195edda34f0fc20ca5c2",
       "bytes": 207520
     },
     {
@@ -215,7 +215,7 @@
         },
         {
           "path": "patches/xnu/series",
-          "sha256": "d41a4716e259b4c9d81a6ee2293e31b9a5f269bf73ab651eb38fb3ba9e11172d",
+          "sha256": "1caff933f10c2c4d7a94200eeaa81848c1af2519a43b55886437ff2aa52052c3",
           "kind": "source"
         },
         {
@@ -387,6 +387,11 @@
           "path": "patches/xnu/arm64-el1-ssbs-default.patch",
           "sha256": "0d2c00a6936b5b8faf30e07dfaeb9e9afc059d1ba57cb5556d05af6ec4aa1641",
           "kind": "source"
+        },
+        {
+          "path": "patches/xnu/enuma-memorystatus-idle-warn.patch",
+          "sha256": "2dd9c58fc5d55f453bbecb74480797189a9ede1a4decaef1d0f39a92a96066e2",
+          "kind": "source"
         }
       ],
       "outputs": [
@@ -483,7 +488,7 @@
         },
         {
           "path": "patches/xnu/series",
-          "sha256": "d41a4716e259b4c9d81a6ee2293e31b9a5f269bf73ab651eb38fb3ba9e11172d",
+          "sha256": "1caff933f10c2c4d7a94200eeaa81848c1af2519a43b55886437ff2aa52052c3",
           "kind": "source"
         },
         {
@@ -664,6 +669,11 @@
         {
           "path": "patches/xnu/arm64-el1-ssbs-default.patch",
           "sha256": "0d2c00a6936b5b8faf30e07dfaeb9e9afc059d1ba57cb5556d05af6ec4aa1641",
+          "kind": "source"
+        },
+        {
+          "path": "patches/xnu/enuma-memorystatus-idle-warn.patch",
+          "sha256": "2dd9c58fc5d55f453bbecb74480797189a9ede1a4decaef1d0f39a92a96066e2",
           "kind": "source"
         }
       ],
@@ -2037,7 +2047,7 @@
         {
           "path": "profiles/enuma/kern-memorystatus-object.py",
           "kind": "source",
-          "sha256": "6d06add0675bd589a879acb94a0cbc15c1a1999f69ca21047a9cdabb06abafff"
+          "sha256": "23f8eab45103fd8212a179e3c90a3b3d3b923ed2eec109242f3d49a52bcbc42d"
         },
         {
           "path": "profiles/enuma/kdebug-object.py",
@@ -2729,7 +2739,7 @@
         },
         {
           "path": "patches/xnu/series",
-          "sha256": "d41a4716e259b4c9d81a6ee2293e31b9a5f269bf73ab651eb38fb3ba9e11172d"
+          "sha256": "1caff933f10c2c4d7a94200eeaa81848c1af2519a43b55886437ff2aa52052c3"
         },
         {
           "path": "patches/xnu/enuma-pid1-observer.patch",
@@ -3262,12 +3272,12 @@
         },
         {
           "path": "patches/xnu",
-          "sha256": "a92679604b3277148937462fdb9c141e090c7749e6d3345c7f7c30a7c12d8fe0",
+          "sha256": "6833b089ba0931456eababbc34593afaef37fa0f0c2f70658fe6557d60ff2940",
           "kind": "patched-source"
         },
         {
           "path": "patches/xnu/series",
-          "sha256": "d41a4716e259b4c9d81a6ee2293e31b9a5f269bf73ab651eb38fb3ba9e11172d",
+          "sha256": "1caff933f10c2c4d7a94200eeaa81848c1af2519a43b55886437ff2aa52052c3",
           "kind": "source"
         },
         {
@@ -3669,7 +3679,7 @@
         },
         {
           "path": "patches/xnu/series",
-          "sha256": "d41a4716e259b4c9d81a6ee2293e31b9a5f269bf73ab651eb38fb3ba9e11172d",
+          "sha256": "1caff933f10c2c4d7a94200eeaa81848c1af2519a43b55886437ff2aa52052c3",
           "kind": "source"
         },
         {
@@ -3680,6 +3690,11 @@
         {
           "path": "patches/xnu/arm64-el1-ssbs-default.patch",
           "sha256": "0d2c00a6936b5b8faf30e07dfaeb9e9afc059d1ba57cb5556d05af6ec4aa1641",
+          "kind": "source"
+        },
+        {
+          "path": "patches/xnu/enuma-memorystatus-idle-warn.patch",
+          "sha256": "2dd9c58fc5d55f453bbecb74480797189a9ede1a4decaef1d0f39a92a96066e2",
           "kind": "source"
         }
       ],
@@ -4598,6 +4613,10 @@
         {
           "path": "package/sensors/NativeHidSensors.cpp",
           "kind": "source"
+        },
+        {
+          "path": "package/touch/EnumaTouchGuard.h",
+          "kind": "source"
         }
       ],
       "outputs": [
@@ -5180,12 +5199,16 @@
         },
         {
           "path": "package/power/EnumaFreqOptPolicy.h",
-          "sha256": "0b38156c048bd6b46eefcaafdf98867fd0ba3b3f9ccd0bdba5135c93c0163e16",
+          "sha256": "2a3a020396429a5b085c3db53cc8c1f85ea1e7f48b3525ce77d4608d40a2805f",
           "kind": "source"
         },
         {
           "path": "package/gpu/EnumaGpuHurryPolicy.h",
           "sha256": "d7e0e4046d597f68b2b8d573b284c2954479fa51d88ea4b94b1ecf04e9678875",
+          "kind": "source"
+        },
+        {
+          "path": "package/gpu/EnumaGpuBoReclaimCore.h",
           "kind": "source"
         }
       ],
@@ -5278,7 +5301,7 @@
         {
           "path": "package/power/EnumaCpuFreq.cpp",
           "kind": "source",
-          "sha256": "f5f38bfd6129851ed0622d9c850e3d959adb98e5e2d8d538a6e5fc1d27c8295f"
+          "sha256": "c5eab22b6ed70f8051b5eca17b54963cc155a0ff5b22fe0d756cd011d7cd886a"
         },
         {
           "path": "package/usb/Sm8250Dwc3.h",
@@ -5667,7 +5690,7 @@
         },
         {
           "path": "package/power/EnumaFreqOptPolicy.h",
-          "sha256": "0b38156c048bd6b46eefcaafdf98867fd0ba3b3f9ccd0bdba5135c93c0163e16",
+          "sha256": "2a3a020396429a5b085c3db53cc8c1f85ea1e7f48b3525ce77d4608d40a2805f",
           "kind": "source"
         }
       ],
@@ -6298,6 +6321,11 @@
             "generation": "Added mobile/Library/MobileInstallation and mobile/Library/FrontBoard (501:501 0755) in macOS 15.8.3 VM on 2026-12-01; staged at out/apple-inputs/data.ls-dirs-20261201.dbr (2,302,096 B packed; logical 2,146,996,224 B SHA-256 396522b82a961c06ae5abc1cf7b9563475c2f3955bf323ce8188b06b0769dd67)",
             "irreproducible": "Other declared inputs omit the original OS image and VM APFS state; a fresh seed has different APFS UUIDs and transaction metadata."
           }
+        },
+        {
+          "path": ".cache/firmware/adreno/gpuaddon-nativemetal.bin",
+          "sha256": "0179d2dc34e443ecc8fe1bfa929a866898428c033654f849b298654e23d445dd",
+          "kind": "external"
         }
       ],
       "outputs": [

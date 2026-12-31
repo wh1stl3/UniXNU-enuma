@@ -737,7 +737,8 @@ static void cpufreq_worker(void *, wait_result_t)
         // #74: Dynamic Prime parking with 200 ms hysteresis during bright-idle / light scroll.
         static struct enuma_prime_park_state s_prime_park = {};
         if (enuma_prime_park_update(&s_prime_park, now_ns, bright_idle_drop, screen_off,
-                                    burst_touch, launch_boost, miss_boost, u1_pm, u2_pm)) {
+                                    burst_touch, touch_boost, frame_floor, launch_boost,
+                                    miss_boost, u1_pm, u2_pm)) {
             out_p = 0u;
         }
 

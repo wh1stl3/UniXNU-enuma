@@ -224,6 +224,74 @@ def stage(text):
         "\t(void)enuma_gpu_jetsam_reclaim();\n"
         "\tkilled = memorystatus_kill_hiwat_proc(errors, &purged, memory_reclaimed);\n",
     )
+    # #72 M8: Warn idle-aging sysprocs above inactive limit before demoting to IDLE.
+    text = replace_once(
+        text,
+        "static void\nmemorystatus_perform_idle_demotion(__unused void *spare1, __unused void *spare2)\n{\n",
+        "#define MEMSTAT_IDLE_DEMOTION_WARN_MAX 32\n\n"
+        "struct memstat_idle_demotion_warns {\n"
+        "\tproc_t procs[MEMSTAT_IDLE_DEMOTION_WARN_MAX];\n"
+        "\tboolean_t fatal[MEMSTAT_IDLE_DEMOTION_WARN_MAX];\n"
+        "\tunsigned int count;\n"
+        "};\n\n"
+        "static void\n"
+        "_memstat_queue_idle_warn_locked(proc_t p, struct memstat_idle_demotion_warns *warns)\n"
+        "{\n"
+        "\tif (warns == NULL || warns->count >= MEMSTAT_IDLE_DEMOTION_WARN_MAX || p->p_memstat_memlimit_inactive <= 0) {\n"
+        "\t\treturn;\n"
+        "\t}\n"
+        "\ttask_t t = proc_task(p);\n"
+        "\tif (t == TASK_NULL) {\n"
+        "\t\treturn;\n"
+        "\t}\n"
+        "\tconst uint64_t limit = (uint64_t)p->p_memstat_memlimit_inactive << 20;\n"
+        "\tconst uint64_t footprint = get_task_phys_footprint(t);\n"
+        "\tif (footprint < (limit - (limit / 5))) {\n"
+        "\t\tp->p_memstat_state &= ~P_MEMSTAT_INACTIVE_WARNED;\n"
+        "\t\treturn;\n"
+        "\t}\n"
+        "\tif (footprint >= limit && !(p->p_memstat_state & P_MEMSTAT_INACTIVE_WARNED) &&\n"
+        "\t    proc_ref(p, true) == p) {\n"
+        "\t\tp->p_memstat_state |= P_MEMSTAT_INACTIVE_WARNED;\n"
+        "\t\twarns->procs[warns->count] = p;\n"
+        "\t\twarns->fatal[warns->count] = ((p->p_memstat_state & P_MEMSTAT_MEMLIMIT_INACTIVE_FATAL) != 0);\n"
+        "\t\twarns->count++;\n"
+        "\t}\n"
+        "}\n\n"
+        "static void\nmemorystatus_perform_idle_demotion(__unused void *spare1, __unused void *spare2)\n{\n"
+        "\tstruct memstat_idle_demotion_warns warns = { .count = 0 };\n",
+    )
+    text = replace_once(
+        text,
+        "\t\t\t\t\tmemorystatus_invalidate_idle_demotion_locked(p, TRUE);\n\n"
+        "\t\t\t\t\tmemorystatus_update_priority_locked(p, JETSAM_PRIORITY_IDLE, false, true);\n",
+        "\t\t\t\t\tif (isSysProc(p)) {\n"
+        "\t\t\t\t\t\t_memstat_queue_idle_warn_locked(p, &warns);\n"
+        "\t\t\t\t\t}\n"
+        "\t\t\t\t\tmemorystatus_invalidate_idle_demotion_locked(p, TRUE);\n\n"
+        "\t\t\t\t\tmemorystatus_update_priority_locked(p, JETSAM_PRIORITY_IDLE, false, true);\n",
+    )
+    text = replace_once(
+        text,
+        "\tmemorystatus_reschedule_idle_demotion_locked();\n\n"
+        "\tproc_list_unlock();\n\n"
+        "\tKDBG(MEMSTAT_CODE(BSD_MEMSTAT_IDLE_DEMOTE) | DBG_FUNC_END);\n",
+        "\tmemorystatus_reschedule_idle_demotion_locked();\n\n"
+        "\tproc_list_unlock();\n\n"
+        "\tfor (unsigned int i = 0; i < warns.count; i++) {\n"
+        "\t\tboolean_t delivered = FALSE;\n"
+        "#if VM_PRESSURE_EVENTS\n"
+        "\t\tdelivered = memorystatus_warn_process_ref(warns.procs[i], FALSE, warns.fatal[i], FALSE);\n"
+        "#endif\n"
+        "\t\tif (!delivered) {\n"
+        "\t\t\tproc_list_lock();\n"
+        "\t\t\twarns.procs[i]->p_memstat_state &= ~P_MEMSTAT_INACTIVE_WARNED;\n"
+        "\t\t\tproc_list_unlock();\n"
+        "\t\t}\n"
+        "\t\tproc_rele(warns.procs[i]);\n"
+        "\t}\n\n"
+        "\tKDBG(MEMSTAT_CODE(BSD_MEMSTAT_IDLE_DEMOTE) | DBG_FUNC_END);\n",
+    )
     return text
 
 

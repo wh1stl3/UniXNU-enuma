@@ -32,6 +32,13 @@ class Phase2IncrementalTests(unittest.TestCase):
         self.assertFalse(any(i.get("node") == "final-prelink" for i in base_inputs))
         self.assertFalse(any(i.get("path") == "profiles/enuma/boot_args.json" for i in base_inputs))
         self.assertFalse(any("adt-random" in (i.get("path") or "") for i in base_inputs))
+        addon_entries = [
+            i for i in base_inputs
+            if i.get("path") == ".cache/firmware/adreno/gpuaddon-nativemetal.bin"
+        ]
+        self.assertEqual(len(addon_entries), 1, "payload-base must declare gpuaddon-nativemetal.bin")
+        self.assertEqual(addon_entries[0].get("kind"), "external")
+        self.assertTrue(addon_entries[0].get("sha256"))
 
         payload_inputs = nodes["payload"]["inputs"]
         self.assertTrue(any(i.get("node") == "payload-base" for i in payload_inputs))

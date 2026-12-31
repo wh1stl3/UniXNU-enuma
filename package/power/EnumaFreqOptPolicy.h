@@ -16,10 +16,10 @@ extern "C" {
 
 /* ---------- #74.1: GPU DCVS tightening ---------- */
 
-#define ENUMA_GPU_DCVS_BOOST_MS_DEFAULT     300u   /* down from 1000 ms */
+#define ENUMA_GPU_DCVS_BOOST_MS_DEFAULT     550u   /* keeps L7 across 500ms-spaced swipes; idle still drops */
 #define ENUMA_GPU_DCVS_DEEP_IDLE_MS_DEFAULT 500u   /* down from 2000 ms */
-#define ENUMA_GPU_DCVS_UP_SPAN_DEFAULT      3u     /* up from 1 frame */
-#define ENUMA_GPU_DCVS_TOP_BUSY_PM          450u   /* up from 300 permille */
+#define ENUMA_GPU_DCVS_UP_SPAN_DEFAULT      2u     /* 2-frame debounce (was 3) */
+#define ENUMA_GPU_DCVS_TOP_BUSY_PM          350u   /* down from 450 permille for scroll responsiveness */
 #define ENUMA_GPU_DCVS_MID_BUSY_PM          250u   /* up from 220 permille */
 #define ENUMA_GPU_DCVS_DOWN_BUSY_PM         200u
 
@@ -165,8 +165,8 @@ static inline void enuma_ddr_bcm_encode_votes(uint32_t tier,
 
 /* ---------- #74.3: Touch/launch hold & bright-idle OPP 0 ---------- */
 
-#define ENUMA_CPU_TOUCH_BURST_MS_DEFAULT  250u   /* down from 550 ms */
-#define ENUMA_CPU_TOUCH_BOOST_MS_DEFAULT  600u   /* down from 1000 ms */
+#define ENUMA_CPU_TOUCH_BURST_MS_DEFAULT  450u   /* covers swipe + initial fling deceleration */
+#define ENUMA_CPU_TOUCH_BOOST_MS_DEFAULT  750u   /* bridges consecutive scroll swipes */
 #define ENUMA_CPU_LAUNCH_BOOST_MS_DEFAULT 900u   /* down from 1500 ms */
 
 /* ---------- #74.4: Dynamic Prime parking with hysteresis ---------- */
@@ -183,6 +183,8 @@ static inline bool enuma_prime_park_update(struct enuma_prime_park_state *st,
                                            bool bright_idle_drop,
                                            bool screen_off,
                                            bool burst_touch,
+                                           bool touch_boost,
+                                           bool frame_floor,
                                            bool launch_boost,
                                            bool miss_boost,
                                            uint32_t u1_pm,
@@ -194,8 +196,9 @@ static inline bool enuma_prime_park_update(struct enuma_prime_park_state *st,
         st->parked = true;
         return true;
     }
-    /* Immediate unpark on heavy/interactive demand. */
-    if (burst_touch || launch_boost || miss_boost || u1_pm >= 700u || u2_pm >= 350u) {
+    /* Immediate unpark on heavy/interactive demand (including active scroll). */
+    if (burst_touch || touch_boost || frame_floor || launch_boost || miss_boost ||
+        u1_pm >= 700u || u2_pm >= 350u) {
         st->light_since_ns = 0ULL;
         st->parked = false;
         return false;

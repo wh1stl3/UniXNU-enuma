@@ -47,6 +47,7 @@ run_test test_fairplay_aes package/fairplay/test_fairplay_aes.c -Ipackage/fairpl
 run_test test_a650_hw_init package/gpu/test_a650_hw_init.c package/gpu/EnumaA650HwInit.c -Ipackage/gpu
 run_test test_a650_zap package/gpu/test_a650_zap.c package/gpu/EnumaA650Zap.c -Ipackage/gpu
 run_test test_gpu_purge package/gpu/test_gpu_purge.c -Ipackage/gpu -pthread
+run_test test_gpu_bo_reclaim package/gpu/test_gpu_bo_reclaim.c -Ipackage/gpu -pthread
 run_test test_gpu_hurry package/gpu/test_gpu_hurry.c -Ipackage/gpu
 run_test test_fastchg package/power/test_fastchg.c package/power/Bq25970Pump.c package/power/Pm8150bPdPhy.c -Ipackage/power
 run_test test_geni_i2c package/power/test_geni_i2c.c package/power/EnumaGeniI2c.c -Ipackage/power
@@ -59,6 +60,7 @@ run_test test_timebase_compat package/power/test_timebase_compat.c -Ipackage/pow
 run_test test_sensors package/sensors/test_sensors.c -Ipackage/sensors
 run_test test_ufs_queue package/storage/test_ufs_queue.c -Ipackage/storage
 run_test test_buttons package/touch/test_buttons.c -Ipackage/touch
+run_test test_touch_guard package/touch/test_touch_guard.c -Ipackage/touch
 run_test test_nvt36523 package/touch/test_nvt36523.c package/touch/Nvt36523.c -Ipackage/touch
 run_test test_autotest package/usb/test_autotest.c package/usb/EnumaFrameTrace.c package/usb/EnumaAutotestCore.c -Ipackage/usb
 run_test test_ubwc_decode package/usb/test_ubwc_decode.c -Ipackage/usb

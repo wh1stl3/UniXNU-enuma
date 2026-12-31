@@ -21,11 +21,10 @@ static void test_gpu_dcvs_span_and_idle(void) {
     in.ui_ready = true;
     in.idle_drop_enabled = true;
 
-    /* Single spike at 50% busy must NOT jump to L7 when span=3. */
-    in.busy_pm = 500u;
+    /* Single spike at 35% busy must NOT jump to L7 when span=2. */
+    in.busy_pm = 350u;
     assert(enuma_gpu_dcvs_eval_target(&st, &in) == 2u);
-    assert(enuma_gpu_dcvs_eval_target(&st, &in) == 2u);
-    /* 3rd consecutive high frame ramps to L7. */
+    /* 2nd consecutive high frame ramps to L7. */
     assert(enuma_gpu_dcvs_eval_target(&st, &in) == 7u);
 
     /* Thermal cap always clamps L7 down. */
@@ -86,22 +85,27 @@ static void test_prime_park_hysteresis(void) {
     const uint64_t t0 = 1000000000ULL;
 
     /* Screen off parks immediately. */
-    assert(enuma_prime_park_update(&st, t0, false, true, false, false, false, 0u, 0u));
+    assert(enuma_prime_park_update(&st, t0, false, true, false, false, false, false, false, 0u, 0u));
 
     /* Burst touch unparks immediately. */
-    assert(!enuma_prime_park_update(&st, t0 + 1000ULL, false, false, true, false, false, 100u, 0u));
+    assert(!enuma_prime_park_update(&st, t0 + 1000ULL, false, false, true, false, false, false, false, 100u, 0u));
 
-    /* Light steady scroll waits 200 ms before parking. */
-    assert(!enuma_prime_park_update(&st, t0 + 10000000ULL, false, false, false, false, false, 400u, 100u));
-    assert(!enuma_prime_park_update(&st, t0 + 200000000ULL, false, false, false, false, false, 400u, 100u));
-    assert(enuma_prime_park_update(&st, t0 + 220000000ULL, false, false, false, false, false, 400u, 100u));
+    /* Active scroll (touch_boost or frame_floor) keeps Prime unparked even under light util. */
+    assert(!enuma_prime_park_update(&st, t0 + 2000000ULL, false, false, false, true, false, false, false, 100u, 0u));
+    assert(!enuma_prime_park_update(&st, t0 + 300000000ULL, false, false, false, true, false, false, false, 100u, 0u));
+    assert(!enuma_prime_park_update(&st, t0 + 600000000ULL, false, false, false, false, true, false, false, 100u, 0u));
+
+    /* Light steady state (no touch_boost / frame_floor) waits 200 ms before parking. */
+    assert(!enuma_prime_park_update(&st, t0 + 1000000000ULL, false, false, false, false, false, false, false, 400u, 100u));
+    assert(!enuma_prime_park_update(&st, t0 + 1190000000ULL, false, false, false, false, false, false, false, 400u, 100u));
+    assert(enuma_prime_park_update(&st, t0 + 1210000000ULL, false, false, false, false, false, false, false, 400u, 100u));
 
     /* High Gold utilization unparks immediately. */
-    assert(!enuma_prime_park_update(&st, t0 + 230000000ULL, false, false, false, false, false, 700u, 100u));
+    assert(!enuma_prime_park_update(&st, t0 + 1230000000ULL, false, false, false, false, false, false, false, 700u, 100u));
 
-    /* Bright-idle parks after 200 ms. */
-    assert(!enuma_prime_park_update(&st, t0 + 300000000ULL, true, false, false, false, false, 50u, 0u));
-    assert(enuma_prime_park_update(&st, t0 + 510000000ULL, true, false, false, false, false, 50u, 0u));
+    /* Bright-idle parks after 200 ms when touch_boost and frame_floor are false. */
+    assert(!enuma_prime_park_update(&st, t0 + 1300000000ULL, true, false, false, false, false, false, false, 50u, 0u));
+    assert(enuma_prime_park_update(&st, t0 + 1510000000ULL, true, false, false, false, false, false, false, 50u, 0u));
     puts("PASS: test_prime_park_hysteresis");
 }
 

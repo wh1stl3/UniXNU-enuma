@@ -24,3 +24,4 @@ native-ktrace-bg-policy.patch
 enuma-corpse-min-mb.patch
 enuma-builtin-boot-args.patch
 arm64-el1-ssbs-default.patch
+enuma-memorystatus-idle-warn.patch
