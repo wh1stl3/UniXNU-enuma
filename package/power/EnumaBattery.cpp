@@ -777,6 +777,7 @@ void AppleSmartBattery::disablePdphyHw()
         // #20: Aligned to qcom_pmic_typec_pdphy.c set_pd_rx(false): clear FRAME_FILTER (0x4C)
         // to stop RX/auto-GoodCRC without toggling EN_CONTROL (0x46) off (which broke 2nd+ TX).
         (void)spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_FRAME_FILTER_REG, 0x00u);
+        (void)spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_TX_CONTROL_REG, 0x00u);
         (void)spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_RX_ACKNOWLEDGE_REG, 0x00u);
         (void)spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_INT_EN_CLR, 0xFFu);
         (void)spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_INT_LATCHED_CLR, 0xFFu);
@@ -850,11 +851,15 @@ int AppleSmartBattery::pdphyTxMsgCb(void *ctx, uint8_t msg_type, const uint32_t 
                                    static_cast<uint8_t>(PMIC_PDPHY_INT_MSG_TX_BIT |
                                                         PMIC_PDPHY_INT_MSG_TX_DISCARD |
                                                         PMIC_PDPHY_INT_MSG_TX_FAIL));
-    // TX_CONTROL (0x44) = 0x41: (2u << 5) retry=2 | (0u << 2) SOP | 0x01u SEND_MSG
+    // TX_CONTROL (0x44) = 0x41: (2u << 5) retry=2 | (0u << 2) SOP | 0x01u SEND_MSG.
+    // Upstream qcom_pmic_typec_pdphy.c clears USB_PDPHY_TX_CONTROL_REG to 0 so SEND_MSG
+    // always gets a fresh 0->1 edge on every TX (incl. 2nd+ plug).
     self->m_pdTxErrSts = 0u;
+    ok = ok && self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_TX_CONTROL_REG, 0x00u);
     ok = ok && self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_TX_CONTROL_REG, PMIC_PDPHY_TX_CTRL_SEND_SOP);
     if (!ok) {
         uint8_t en_rb = 0u;
+        (void)self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_TX_CONTROL_REG, 0x00u);
         (void)self->spmiReadByte(self->m_pdphyApid, PMIC_PDPHY_EN_CONTROL_REG, &en_rb);
         self->m_pdEnCtrlRb = en_rb;
         return USBPD_ERR_IO;
@@ -867,6 +872,7 @@ int AppleSmartBattery::pdphyTxMsgCb(void *ctx, uint8_t msg_type, const uint32_t 
         uint8_t sts = 0u;
         if (!self->spmiReadByte(self->m_pdphyApid, PMIC_PDPHY_INT_LATCHED_STS, &sts)) {
             uint8_t en_rb = 0u;
+            (void)self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_TX_CONTROL_REG, 0x00u);
             (void)self->spmiReadByte(self->m_pdphyApid, PMIC_PDPHY_EN_CONTROL_REG, &en_rb);
             self->m_pdTxErrSts = last_sts;
             self->m_pdEnCtrlRb = en_rb;
@@ -878,6 +884,7 @@ int AppleSmartBattery::pdphyTxMsgCb(void *ctx, uint8_t msg_type, const uint32_t 
         }
         if ((sts & PMIC_PDPHY_INT_SIG_RX_BIT) != 0u) {
             uint8_t en_rb = 0u;
+            (void)self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_TX_CONTROL_REG, 0x00u);
             (void)self->spmiReadByte(self->m_pdphyApid, PMIC_PDPHY_EN_CONTROL_REG, &en_rb);
             self->m_pdTxErrSts = sts;
             self->m_pdEnCtrlRb = en_rb;
@@ -885,6 +892,7 @@ int AppleSmartBattery::pdphyTxMsgCb(void *ctx, uint8_t msg_type, const uint32_t 
             return USBPD_ERR_HARD_RESET;
         }
         if ((sts & PMIC_PDPHY_INT_MSG_TX_BIT) != 0u) {
+            (void)self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_TX_CONTROL_REG, 0x00u);
             self->m_pdTxErrSts = sts;
             self->m_pdEnCtrlRb = 1u;
             (void)self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_INT_LATCHED_CLR, PMIC_PDPHY_INT_MSG_TX_BIT);
@@ -892,6 +900,7 @@ int AppleSmartBattery::pdphyTxMsgCb(void *ctx, uint8_t msg_type, const uint32_t 
         }
         if ((sts & (PMIC_PDPHY_INT_MSG_TX_FAIL | PMIC_PDPHY_INT_MSG_TX_DISCARD)) != 0u) {
             uint8_t en_rb = 0u;
+            (void)self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_TX_CONTROL_REG, 0x00u);
             (void)self->spmiReadByte(self->m_pdphyApid, PMIC_PDPHY_EN_CONTROL_REG, &en_rb);
             self->m_pdTxErrSts = sts;
             self->m_pdEnCtrlRb = en_rb;
@@ -902,6 +911,7 @@ int AppleSmartBattery::pdphyTxMsgCb(void *ctx, uint8_t msg_type, const uint32_t 
         }
         if ((batt_uptime_ms64() - start_ms) >= USBPD_T_SENDER_RESPONSE_MS) {
             uint8_t en_rb = 0u;
+            (void)self->spmiWriteByte(self->m_pdphyChnl.va, PMIC_PDPHY_TX_CONTROL_REG, 0x00u);
             (void)self->spmiReadByte(self->m_pdphyApid, PMIC_PDPHY_EN_CONTROL_REG, &en_rb);
             self->m_pdTxErrSts = last_sts;
             self->m_pdEnCtrlRb = en_rb;
