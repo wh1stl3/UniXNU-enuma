@@ -1057,20 +1057,12 @@ static void fastchg_spmi_irq_cb(uint32_t)
     __atomic_store_n(&g_fastchg_wake, 1u, __ATOMIC_RELEASE);
     thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_fastchg_wake)));
 }
-static void fastchg_wait_idle(bool irq_mode, uint32_t unplug_streak)
+static void fastchg_wait_idle(bool, uint32_t)
 {
-    if (!irq_mode || unplug_streak > 0u) {
-        IOSleep(ENUMA_FASTCHG_IDLE_MS);
-        return;
-    }
-    assert_wait_timeout(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_fastchg_wake)),
-                        THREAD_UNINT, 30000u, NSEC_PER_MSEC);
-    if (__atomic_exchange_n(&g_fastchg_wake, 0u, __ATOMIC_ACQ_REL) != 0u) {
-        clear_wait(current_thread(), THREAD_AWAKENED);
-    } else {
-        thread_block(THREAD_CONTINUE_NULL);
-        __atomic_store_n(&g_fastchg_wake, 0u, __ATOMIC_RELEASE);
-    }
+    /* #20: USBIN/TYPEC SPMI IRQs do not wake reliably on enuma; poll at 150 ms so
+     * wall-adapter unplug/replug (1 tick = 150 ms) and PC USB debounce (2 ticks = 300 ms)
+     * never miss an edge. */
+    IOSleep(150u);
 }
 
 void AppleSmartBattery::fastchgThreadLoop()
