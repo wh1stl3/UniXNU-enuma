@@ -35,6 +35,7 @@ jobs:
             scripts/tests/test_enuma_net_log_objects.py \
             scripts/tests/test_enuma_real_bindings.py \
             scripts/tests/test_enuma_boot_args_budget.py \
+            scripts/tests/test_enuma_bindfs_csstore.py \
             scripts/tests/test_enuma_app_profiler.py
 
       - name: Validate TOML syntax and repo hygiene

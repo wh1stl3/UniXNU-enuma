@@ -51,6 +51,19 @@ native_reported_fsid(mount_t mp)
 \t\t\t}
 \t\t}
 \t}
+\tif (strcmp(mp->mnt_vfsstat.f_mntonname, "/Applications") == 0) {
+\t\tchar comm[MAXCOMLEN + 1];
+\t\tcomm[0] = '\\0';
+\t\tproc_selfname(comm, sizeof(comm));
+\t\tif (strcmp(comm, "coreservicesd") != 0) {
+\t\t\tvnode_t avp = NULLVP;
+\t\t\tif (vnode_lookup("/Applications", 0, &avp, vfs_context_current()) == 0 && avp != NULLVP) {
+\t\t\t\tfsid_t afsid = avp->v_mount->mnt_vfsstat.f_fsid;
+\t\t\t\tvnode_put(avp);
+\t\t\t\treturn afsid;
+\t\t\t}
+\t\t}
+\t}
 \treturn mp->mnt_vfsstat.f_fsid;
 }
 """

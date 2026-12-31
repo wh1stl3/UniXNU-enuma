@@ -5716,7 +5716,7 @@
         {
           "path": "profiles/enuma/io-memory-descriptor-object.py",
           "kind": "source",
-          "sha256": "55d0fb4201abf6df288bd8037cd94d34f18f6b2bd33f3dbdc6e06bec53630b1a"
+          "sha256": "fe3947b3f2162f15ef8d3b88e448ca7c0a944b43e7ebb2466851a8819b9f44b3"
         },
         {
           "path": "profiles/enuma/iokit-bsd-init-object.py",

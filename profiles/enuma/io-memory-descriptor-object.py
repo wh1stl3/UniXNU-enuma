@@ -137,6 +137,18 @@ def patch_memory_descriptor(text):
         "\t\t\tcloseHandler(closeContext);\n"
         "\t\t}\n",
     )
+    # #59: Rate-limit "physical with managed page" backtrace spam so the 16 KiB klog
+    # ring stays readable for nmv2-stats and runtime diagnostics.
+    text = one(
+        text,
+        "\t\t\tOSReportWithBacktrace(\"IOMemoryDescriptor physical with managed page 0x%qx:0x%qx\",\n"
+        "\t\t\t    physAddr, (uint64_t)segLen);\n",
+        "\t\t\tstatic uint32_t s_enuma_managed_page_warns = 0u;\n"
+        "\t\t\tif (__atomic_fetch_add(&s_enuma_managed_page_warns, 1u, __ATOMIC_RELAXED) < 4u) {\n"
+        "\t\t\t\tOSReportWithBacktrace(\"IOMemoryDescriptor physical with managed page 0x%qx:0x%qx\",\n"
+        "\t\t\t\t    physAddr, (uint64_t)segLen);\n"
+        "\t\t\t}\n",
+    )
     return text
 
 

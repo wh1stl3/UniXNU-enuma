@@ -1352,6 +1352,8 @@ static BbTftpRamFile g_tftp_ram[8] = {};
 static BbTftpRoHandle g_tftp_handles[SDX55_TFTP_SLOTS] = {};
 static uint32_t g_qrtr_lkp_svcs[8] = {};
 static volatile uint32_t g_qrtr_lkp_cnt = 0u;
+static uint32_t g_qrtr_srv_svcs[16] = {};
+static volatile uint32_t g_qrtr_srv_cnt = 0u;
 
 static int bb_tftp_send_cb(void *, uint32_t src_port, uint32_t dst_node, uint32_t dst_port,
                            const uint8_t *buf, uint32_t len)
@@ -2188,6 +2190,17 @@ static void baseband_worker(void *, wait_result_t)
                 struct sdx55_qrtr_server srv = {};
                 if (sdx55_qrtr_ctrl_process(&g_mhi, &pkt, &ev_type, &srv) == SDX55_OK) {
                     if (ev_type == SDX55_QRTR_TYPE_NEW_SERVER) {
+                        uint32_t scnt = __atomic_load_n(&g_qrtr_srv_cnt, __ATOMIC_RELAXED);
+                        if (scnt < 16u) {
+                            bool sseen = false;
+                            for (uint32_t si = 0u; si < scnt; ++si) {
+                                if (g_qrtr_srv_svcs[si] == srv.service) { sseen = true; break; }
+                            }
+                            if (!sseen) {
+                                g_qrtr_srv_svcs[scnt] = srv.service;
+                                __atomic_store_n(&g_qrtr_srv_cnt, scnt + 1u, __ATOMIC_RELEASE);
+                            }
+                        }
                         if (srv.service == SDX55_QMI_SVC_LOC) {
                             if (!g_loc_srv.active) {
                                 g_loc_srv = srv;
@@ -2547,6 +2560,17 @@ extern "C" int enuma_baseband_get_snap_lines(char *out, size_t cap)
             for (uint32_t i = 0u; i < lcnt && i < 8u; ++i) {
                 int we = snprintf(out + n, cap - static_cast<size_t>(n), "%s0x%x",
                                   (i ? "," : ""), g_qrtr_lkp_svcs[i]);
+                if (we > 0 && static_cast<size_t>(n + we) < cap) n += we;
+                else break;
+            }
+        }
+        uint32_t scnt = __atomic_load_n(&g_qrtr_srv_cnt, __ATOMIC_ACQUIRE);
+        if (scnt > 0u) {
+            int ws = snprintf(out + n, cap - static_cast<size_t>(n), " srv=");
+            if (ws > 0 && static_cast<size_t>(n + ws) < cap) n += ws;
+            for (uint32_t i = 0u; i < scnt && i < 16u; ++i) {
+                int we = snprintf(out + n, cap - static_cast<size_t>(n), "%s0x%x",
+                                  (i ? "," : ""), g_qrtr_srv_svcs[i]);
                 if (we > 0 && static_cast<size_t>(n + we) < cap) n += we;
                 else break;
             }
