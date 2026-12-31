@@ -27,10 +27,12 @@ static void test_gpu_dcvs_span_and_idle(void) {
     /* 2nd consecutive high frame ramps to L7. */
     assert(enuma_gpu_dcvs_eval_target(&st, &in) == 7u);
 
-    /* Thermal cap always clamps L7 down. */
-    in.thermal_cap = 5u;
+    /* Thermal cap always clamps L7 down; pure touch_boost starts gently at L4 (#75). */
     in.touch_boost = true;
-    assert(enuma_gpu_dcvs_eval_target(&st, &in) == 5u);
+    in.cur_perf = 1u;
+    assert(enuma_gpu_dcvs_eval_target(&st, &in) == ENUMA_GPU_DCVS_TOUCH_START_PERF);
+    in.thermal_cap = 3u;
+    assert(enuma_gpu_dcvs_eval_target(&st, &in) == 3u);
     in.thermal_cap = 0u;
     in.touch_boost = false;
 
@@ -87,12 +89,12 @@ static void test_prime_park_hysteresis(void) {
     /* Screen off parks immediately. */
     assert(enuma_prime_park_update(&st, t0, false, true, false, false, false, false, false, 0u, 0u));
 
-    /* Burst touch unparks immediately. */
-    assert(!enuma_prime_park_update(&st, t0 + 1000ULL, false, false, true, false, false, false, false, 100u, 0u));
+    /* #75: Pure light touch does NOT wake Prime; launch/miss/frame_floor/high load do. */
+    assert(enuma_prime_park_update(&st, t0 + 1000ULL, false, false, true, true, false, false, false, 100u, 0u));
 
-    /* Active scroll (touch_boost or frame_floor) keeps Prime unparked even under light util. */
-    assert(!enuma_prime_park_update(&st, t0 + 2000000ULL, false, false, false, true, false, false, false, 100u, 0u));
-    assert(!enuma_prime_park_update(&st, t0 + 300000000ULL, false, false, false, true, false, false, false, 100u, 0u));
+    /* Launch / miss / frame_floor unpark Prime immediately. */
+    assert(!enuma_prime_park_update(&st, t0 + 2000000ULL, false, false, false, false, false, true, false, 100u, 0u));
+    assert(!enuma_prime_park_update(&st, t0 + 300000000ULL, false, false, false, false, false, false, true, 100u, 0u));
     assert(!enuma_prime_park_update(&st, t0 + 600000000ULL, false, false, false, false, true, false, false, 100u, 0u));
 
     /* Light steady state (no touch_boost / frame_floor) waits 200 ms before parking. */
@@ -127,11 +129,45 @@ static void test_wi_run_gap_filter(void) {
     puts("PASS: test_wi_run_gap_filter");
 }
 
+static void test_half_frame_rush_and_ddr_ceiling(void) {
+    struct enuma_half_frame_rush_state rs;
+    memset(&rs, 0, sizeof(rs));
+    const uint64_t t0 = 1000000000ULL;
+
+    /* On-time frame completion cancels without triggering Rush. */
+    enuma_half_frame_rush_arm(&rs, t0);
+    assert(!enuma_half_frame_rush_eval(&rs, t0 + 3000000ULL));
+    enuma_half_frame_rush_cancel(&rs);
+    assert(rs.triggers == 0ULL && rs.cancels == 1ULL);
+
+    /* Frame exceeding 4.17 ms half-frame budget triggers Rush. */
+    enuma_half_frame_rush_arm(&rs, t0);
+    assert(!enuma_half_frame_rush_eval(&rs, t0 + 4169999ULL));
+    assert(enuma_half_frame_rush_eval(&rs, t0 + 4170000ULL));
+    assert(rs.triggers == 1ULL && rs.rushed);
+    enuma_half_frame_rush_cancel(&rs);
+    assert(rs.cancels == 1ULL); /* rushed frame does not increment cancels */
+
+    /* DDR tier: touch scroll stays MID; launch/miss/rush/heavy uses HIGH; idle drops to IDLE. */
+    assert(enuma_cpufreq_ddr_tier(true, false, 500u, true) == ENUMA_DDR_TIER_IDLE);
+    assert(enuma_cpufreq_ddr_tier(false, true, 100u, false) == ENUMA_DDR_TIER_IDLE);
+    assert(enuma_cpufreq_ddr_tier(false, false, 300u, false) == ENUMA_DDR_TIER_MID);
+    assert(enuma_cpufreq_ddr_tier(false, false, 300u, true) == ENUMA_DDR_TIER_HIGH);
+
+    /* Thermal/BCL ceiling 0-tick direct drop helper (#76 Wave A). */
+    bool direct = false;
+    assert(enuma_cpufreq_ceiling_step(15u, 15u, 8u, true, &direct) == 8u && direct);
+    assert(enuma_cpufreq_ceiling_step(6u, 15u, 8u, true, &direct) == 8u && !direct);
+    assert(enuma_cpufreq_ceiling_step(10u, 4u, 8u, false, &direct) == 4u && !direct);
+    puts("PASS: test_half_frame_rush_and_ddr_ceiling");
+}
+
 int main(void) {
     test_gpu_dcvs_span_and_idle();
     test_ddr_bcm_votes();
     test_prime_park_hysteresis();
     test_wi_run_gap_filter();
+    test_half_frame_rush_and_ddr_ceiling();
     puts("ALL FREQ OPT TESTS PASSED");
     return 0;
 }

@@ -373,9 +373,18 @@ static int wifi_smmu_cb6_init(uint32_t cb)
     __asm__ volatile("dsb sy" ::: "memory");
     cb_wr32(0x7F0u, 0u);         // CB_TLBSYNC
     __asm__ volatile("dsb sy" ::: "memory");
+    bool tlb_synced = false;
     for (unsigned i = 0; i < 10000u; ++i) {
-        if ((cb_rd32(0x7F4u) & 1u) == 0u) break;
+        if ((cb_rd32(0x7F4u) & 1u) == 0u) {
+            tlb_synced = true;
+            break;
+        }
         IODelay(1u);
+    }
+    if (!tlb_synced) {
+        IOLog("enuma wifi: CB%u TLBSYNC timeout; refusing to publish arena ready\n", cb);
+        g_arena.ready = false;
+        return SM8250_PCIE_ERR_TIMEOUT;
     }
     cb_wr32(0x00u, 0x1167u);     // SCTLR: M=1, TRE=1, AFE=1, CFRE=1, HUPCF=1, ASIDPNE=1
     __asm__ volatile("dsb sy" ::: "memory");
@@ -1894,9 +1903,18 @@ static void wifi_smmu_cb6_init_identity_coherent(uint32_t cb)
     __asm__ volatile("dsb sy" ::: "memory");
     cb_wr32(0x7F0u, 0u);         // CB_TLBSYNC
     __asm__ volatile("dsb sy" ::: "memory");
+    bool tlb_synced = false;
     for (unsigned i = 0; i < 10000u; ++i) {
-        if ((cb_rd32(0x7F4u) & 1u) == 0u) break;
+        if ((cb_rd32(0x7F4u) & 1u) == 0u) {
+            tlb_synced = true;
+            break;
+        }
         IODelay(1u);
+    }
+    if (!tlb_synced) {
+        IOLog("enuma wifi(ath11k): CB%u TLBSYNC timeout; coherent mode NOT published\n", cb);
+        g_ath11k_cb6_coherent = false;
+        return;
     }
     cb_wr32(0x00u, 0x1167u);     // SCTLR: M=1, TRE=1, AFE=1, CFRE=1, HUPCF=1, ASIDPNE=1
     __asm__ volatile("dsb sy" ::: "memory");

@@ -1056,7 +1056,9 @@ void btWorker(void *, wait_result_t) {
             }
             if (enuma_bt_ibs_check_idle(&gIbs, txLen > 0u, btNowNs()) == ENUMA_BT_IBS_ACT_SEND_SLEEP) {
                 static const uint8_t kSleepInd[1] = {ENUMA_QCA_IBS_SLEEP_IND};
-                (void)uart6SendFifo(kSleepInd, 1u);
+                const bool sleepSent = uart6SendFifo(kSleepInd, 1u);
+                enuma_bt_ibs_commit_sleep(&gIbs, sleepSent);
+                if (!sleepSent) busy = true;
             }
         }
 

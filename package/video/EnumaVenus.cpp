@@ -156,21 +156,26 @@ struct VenusSmmuCtx {
     uint32_t last_map_idx;
     IOLock *lock;
     bool ready;
+    bool faulted;
+    uint32_t quarantined_pages;
 };
 
 static VenusSmmuCtx g_vsmmu = {};
 
-static void vsmmu_tlbi_sync_locked(void)
+static int vsmmu_tlbi_sync_locked(void)
 {
-    if (!g_vsmmu.smmuVa) return;
+    if (!g_vsmmu.smmuVa) return -5;
     mmio_wr32(g_vsmmu.smmuVa, g_vsmmu.cbOff + 0x618u, 0u); /* CB_TLBIALL */
     __asm__ volatile("dsb sy" : : : "memory");
     mmio_wr32(g_vsmmu.smmuVa, g_vsmmu.cbOff + 0x7F0u, 0u); /* CB_TLBSYNC */
     __asm__ volatile("dsb sy" : : : "memory");
     for (unsigned i = 0u; i < 10000u; ++i) {
-        if ((mmio_rd32(g_vsmmu.smmuVa, g_vsmmu.cbOff + 0x7F4u) & 1u) == 0u) break;
+        if ((mmio_rd32(g_vsmmu.smmuVa, g_vsmmu.cbOff + 0x7F4u) & 1u) == 0u) return 0;
         IODelay(1u);
     }
+    g_vsmmu.faulted = true;
+    enuma_venus_diag[5] = enuma_venus_diag[5] + 1u;
+    return -110;
 }
 
 static bool vsmmu_bitmap_test(uint32_t idx)
@@ -420,8 +425,11 @@ extern "C" int enuma_venus_smmu_map_desc(void *iomem_desc, uint32_t size, uint32
         IOByteCount seg = 0;
         uint64_t pa = static_cast<uint64_t>(desc->getPhysicalSegment(off, &seg, kIOMemoryMapperNone));
         if (pa == 0ULL || seg == 0u || (pa & 0xFFFull) != 0ULL) {
-            for (uint32_t q = 0u; q < p; ++q) l3_base[run_start + q] = 0ULL;
-            venus_dcache_clean(l3_base + run_start, size_t(p) * sizeof(uint64_t));
+            for (uint32_t q = 0u; q < p; ++q) {
+                l3_base[run_start + q] = 0ULL;
+                vsmmu_bitmap_clear(run_start + q);
+            }
+            if (p > 0u) venus_dcache_clean(l3_base + run_start, size_t(p) * sizeof(uint64_t));
             IOLockUnlock(g_vsmmu.lock);
             return -14;
         }
@@ -431,8 +439,18 @@ extern "C" int enuma_venus_smmu_map_desc(void *iomem_desc, uint32_t size, uint32
     }
     venus_dcache_clean(l3_base + run_start, size_t(npages) * sizeof(uint64_t));
     const bool smmu_lk = (&enuma_apps_smmu_lock) ? enuma_apps_smmu_lock() : false;
-    vsmmu_tlbi_sync_locked();
+    const int tlbi_rc = vsmmu_tlbi_sync_locked();
     if (smmu_lk && &enuma_apps_smmu_unlock) enuma_apps_smmu_unlock();
+    if (tlbi_rc != 0) {
+        for (uint32_t q = 0u; q < npages; ++q) {
+            l3_base[run_start + q] = 0ULL;
+            /* Keep IOVA quarantined on TLBSYNC timeout so DMA cannot reuse stale TLB. */
+        }
+        venus_dcache_clean(l3_base + run_start, size_t(npages) * sizeof(uint64_t));
+        g_vsmmu.quarantined_pages += npages;
+        IOLockUnlock(g_vsmmu.lock);
+        return tlbi_rc;
+    }
     const uint32_t map_iova = kVenusIovaBase + (run_start << 12);
     g_vsmmu.last_map[g_vsmmu.last_map_idx & 7u] = { map_iova, npages << 12 };
     g_vsmmu.last_map_idx++;
@@ -477,34 +495,43 @@ extern "C" int enuma_venus_smmu_remap_desc(uint32_t iova, void *iomem_desc, uint
     }
     venus_dcache_clean(l3_base + start, size_t(npages) * sizeof(uint64_t));
     const bool smmu_lk = (&enuma_apps_smmu_lock) ? enuma_apps_smmu_lock() : false;
-    vsmmu_tlbi_sync_locked();
+    const int tlbi_rc = vsmmu_tlbi_sync_locked();
     if (smmu_lk && &enuma_apps_smmu_unlock) enuma_apps_smmu_unlock();
     g_vsmmu.last_map[g_vsmmu.last_map_idx & 7u] = { iova, npages << 12 };
     g_vsmmu.last_map_idx++;
     IOLockUnlock(g_vsmmu.lock);
-    return 0;
+    return tlbi_rc;
 }
 
-extern "C" void enuma_venus_smmu_unmap(uint32_t iova, uint32_t size)
+extern "C" int enuma_venus_smmu_unmap(uint32_t iova, uint32_t size)
 {
-    if (!g_vsmmu.ready || iova < kVenusIovaBase || size == 0u) return;
+    if (!g_vsmmu.ready || iova < kVenusIovaBase || size == 0u) return -22;
     const uint32_t start = (iova - kVenusIovaBase) >> 12;
     const uint32_t npages = (size + 4095u) >> 12;
-    if (start >= kVenusIovaPages || start + npages > kVenusIovaPages) return;
+    if (start >= kVenusIovaPages || start + npages > kVenusIovaPages) return -22;
 
     IOLockLock(g_vsmmu.lock);
     uint64_t *l3_base = g_vsmmu.ptVa + 2u * 512u;
     for (uint32_t p = 0u; p < npages; ++p) {
         l3_base[start + p] = 0ULL;
-        vsmmu_bitmap_clear(start + p);
     }
     venus_dcache_clean(l3_base + start, size_t(npages) * sizeof(uint64_t));
     const bool smmu_lk = (&enuma_apps_smmu_lock) ? enuma_apps_smmu_lock() : false;
-    vsmmu_tlbi_sync_locked();
+    const int tlbi_rc = vsmmu_tlbi_sync_locked();
     if (smmu_lk && &enuma_apps_smmu_unlock) enuma_apps_smmu_unlock();
+    if (tlbi_rc == 0) {
+        for (uint32_t p = 0u; p < npages; ++p) {
+            vsmmu_bitmap_clear(start + p);
+        }
+    } else {
+        /* TLBSYNC timed out: keep bitmap bits set (quarantined) and report failure so caller
+         * retains IOMemoryDescriptor instead of returning DMA-accessible pages to the OS. */
+        g_vsmmu.quarantined_pages += npages;
+    }
     g_vsmmu.last_unmap[g_vsmmu.last_unmap_idx & 7u] = { kVenusIovaBase + (start << 12), npages << 12 };
     g_vsmmu.last_unmap_idx++;
     IOLockUnlock(g_vsmmu.lock);
+    return tlbi_rc;
 }
 
 static IOBufferMemoryDescriptor *venus_alloc_paged_mapped(size_t size, IODirection dir,

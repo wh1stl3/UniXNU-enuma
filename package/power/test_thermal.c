@@ -129,6 +129,34 @@ static void test_gpu_domain_decoupling(void)
     printf("PASS: test_gpu_domain_decoupling\n");
 }
 
+static void test_domain_failsafe(void)
+{
+    struct enuma_tsens_domain_failsafe dfs = { {0u, 0u}, {0u, 0u}, {0u, 0u}, 0u };
+    uint32_t cpu_lvl = 0u, gpu_lvl = 0u;
+
+    /* Tick 1: GPU lost, CPU valid -> not yet failsafe. */
+    enuma_thermal_apply_domain_failsafe(&dfs, 1, 1, 0, &cpu_lvl, &gpu_lvl);
+    assert(cpu_lvl == 0u && gpu_lvl == 0u && dfs.active_domains == 0u);
+
+    /* Tick 2: GPU still lost, CPU valid -> ONLY GPU enters L3 failsafe; CPU not penalized. */
+    enuma_thermal_apply_domain_failsafe(&dfs, 1, 1, 0, &cpu_lvl, &gpu_lvl);
+    assert(cpu_lvl == 0u && gpu_lvl == ENUMA_THERMAL_FAILSAFE_LEVEL && dfs.active_domains == 4u);
+
+    /* GPU recovers -> exits failsafe cleanly. */
+    cpu_lvl = 0u; gpu_lvl = 0u;
+    enuma_thermal_apply_domain_failsafe(&dfs, 1, 1, 1, &cpu_lvl, &gpu_lvl);
+    assert(cpu_lvl == 0u && gpu_lvl == 0u && dfs.active_domains == 0u);
+
+    /* All domains lost for 2 ticks -> both CPU and GPU clamped to >= L3. */
+    enuma_thermal_apply_domain_failsafe(&dfs, 0, 0, 0, &cpu_lvl, &gpu_lvl);
+    assert(cpu_lvl == 0u && gpu_lvl == 0u);
+    enuma_thermal_apply_domain_failsafe(&dfs, 0, 0, 0, &cpu_lvl, &gpu_lvl);
+    assert(cpu_lvl == ENUMA_THERMAL_FAILSAFE_LEVEL &&
+           gpu_lvl == ENUMA_THERMAL_FAILSAFE_LEVEL &&
+           dfs.active_domains == 7u);
+    printf("PASS: test_domain_failsafe\n");
+}
+
 int main(void)
 {
     test_tsens_decode();
@@ -136,6 +164,7 @@ int main(void)
     test_gpu_glide();
     test_tsens_failsafe();
     test_gpu_domain_decoupling();
+    test_domain_failsafe();
     printf("ALL THERMAL UNIT TESTS PASSED\n");
     return 0;
 }

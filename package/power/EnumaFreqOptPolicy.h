@@ -72,17 +72,22 @@ static inline uint32_t enuma_gpu_dcvs_eval_target(struct enuma_gpu_dcvs_state *s
         (in->busy_pm < 20u) && in->idle_drop_enabled &&
         (in->idle_elapsed_ns >= in->idle_drop_ns);
 
+#define ENUMA_GPU_DCVS_TOUCH_START_PERF     4u     /* #75: gentle L4 start on touch (not L7) */
+
     if (gpu_deep_idle) {
         st->high_streak = 0u;
         st->mid_streak = 0u;
         st->low_ns = 0ULL;
         target = dcvs_min;
-    } else if (in->boot_boost || in->touch_boost || in->miss_boost ||
+    } else if (in->boot_boost || in->miss_boost ||
                in->disp_wait_boost || in->wake_boost || in->hurry_boost) {
         st->high_streak = 0u;
         st->mid_streak = 0u;
         st->low_ns = 0ULL;
         target = 7u;
+    } else if (in->touch_boost && target < ENUMA_GPU_DCVS_TOUCH_START_PERF) {
+        st->low_ns = 0ULL;
+        target = ENUMA_GPU_DCVS_TOUCH_START_PERF;
     } else if (in->busy_pm >= ENUMA_GPU_DCVS_TOP_BUSY_PM ||
                (in->inflight > 0u && in->busy_pm >= 250u)) {
         st->mid_streak = 0u;
@@ -165,9 +170,87 @@ static inline void enuma_ddr_bcm_encode_votes(uint32_t tier,
 
 /* ---------- #74.3: Touch/launch hold & bright-idle OPP 0 ---------- */
 
+#define ENUMA_CPU_TOUCH_DOWN_START_MS     48u    /* #75: gentle 32-64ms DOWN start (no Prime wake) */
 #define ENUMA_CPU_TOUCH_BURST_MS_DEFAULT  450u   /* covers swipe + initial fling deceleration */
 #define ENUMA_CPU_TOUCH_BOOST_MS_DEFAULT  750u   /* bridges consecutive scroll swipes */
 #define ENUMA_CPU_LAUNCH_BOOST_MS_DEFAULT 900u   /* down from 1500 ms */
+
+/* ---------- #75: 120 Hz half-frame (4.17 ms) deadline Rush state machine ---------- */
+
+#define ENUMA_HALF_FRAME_RUSH_NS 4170000ULL /* 4.17 ms half-frame budget at 120 Hz */
+
+struct enuma_half_frame_rush_state {
+    bool armed;
+    bool rushed;
+    uint64_t deadline_ns;
+    uint64_t triggers;
+    uint64_t cancels;
+};
+
+static inline void enuma_half_frame_rush_arm(struct enuma_half_frame_rush_state *st,
+                                             uint64_t now_ns)
+{
+    if (!st) return;
+    st->armed = true;
+    st->rushed = false;
+    st->deadline_ns = now_ns + ENUMA_HALF_FRAME_RUSH_NS;
+}
+
+static inline void enuma_half_frame_rush_cancel(struct enuma_half_frame_rush_state *st)
+{
+    if (!st) return;
+    if (st->armed && !st->rushed) {
+        st->cancels++;
+    }
+    st->armed = false;
+    st->rushed = false;
+    st->deadline_ns = 0ULL;
+}
+
+static inline bool enuma_half_frame_rush_eval(struct enuma_half_frame_rush_state *st,
+                                              uint64_t now_ns)
+{
+    if (!st || !st->armed) return false;
+    if (st->rushed) return true;
+    if (now_ns >= st->deadline_ns) {
+        st->rushed = true;
+        st->triggers++;
+        return true;
+    }
+    return false;
+}
+
+/* ---------- #75: DDR tier selection (touch scroll stays MID) ---------- */
+
+static inline uint32_t enuma_cpufreq_ddr_tier(bool screen_off,
+                                              bool bright_idle_drop,
+                                              uint32_t max_util_pm,
+                                              bool ddr_high_demand)
+{
+    if (screen_off || (bright_idle_drop && max_util_pm < 200u)) {
+        return ENUMA_DDR_TIER_IDLE;
+    }
+    return ddr_high_demand ? ENUMA_DDR_TIER_HIGH : ENUMA_DDR_TIER_MID;
+}
+
+/* ---------- #76 Wave A: Thermal/BCL ceiling 0-tick direct drop helper ---------- */
+
+static inline uint32_t enuma_cpufreq_ceiling_step(uint32_t cur_idx,
+                                                  uint32_t want_idx,
+                                                  uint32_t ceil_idx,
+                                                  bool has_ceil,
+                                                  bool *out_direct_drop)
+{
+    if (out_direct_drop) *out_direct_drop = false;
+    if (has_ceil && want_idx > ceil_idx) {
+        want_idx = ceil_idx;
+    }
+    if (has_ceil && cur_idx > ceil_idx) {
+        if (out_direct_drop) *out_direct_drop = true;
+        return want_idx;
+    }
+    return want_idx;
+}
 
 /* ---------- #74.4: Dynamic Prime parking with hysteresis ---------- */
 
@@ -190,14 +273,17 @@ static inline bool enuma_prime_park_update(struct enuma_prime_park_state *st,
                                            uint32_t u1_pm,
                                            uint32_t u2_pm)
 {
+    (void)burst_touch;
+    (void)touch_boost;
     if (!st) return false;
     if (screen_off) {
         st->light_since_ns = 0ULL;
         st->parked = true;
         return true;
     }
-    /* Immediate unpark on heavy/interactive demand (including active scroll). */
-    if (burst_touch || touch_boost || frame_floor || launch_boost || miss_boost ||
+    /* #75: Pure light touch does NOT wake Prime; reserve Prime for launch,
+     * miss/rush, active frame overrun, or real high Gold/Prime load. */
+    if (frame_floor || launch_boost || miss_boost ||
         u1_pm >= 700u || u2_pm >= 350u) {
         st->light_since_ns = 0ULL;
         st->parked = false;

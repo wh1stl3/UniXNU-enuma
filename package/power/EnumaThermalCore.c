@@ -196,3 +196,37 @@ uint32_t enuma_thermal_apply_failsafe(struct enuma_tsens_failsafe *fs,
     }
     return level;
 }
+
+static uint32_t enuma_thermal_step_domain_fs(struct enuma_tsens_failsafe *fs, int valid)
+{
+    if (!valid) {
+        if (fs->invalid_ticks < UINT32_MAX) {
+            ++fs->invalid_ticks;
+        }
+        if (fs->invalid_ticks >= ENUMA_THERMAL_FAILSAFE_TICKS) {
+            fs->active = 1u;
+        }
+    } else {
+        fs->invalid_ticks = 0u;
+        fs->active = 0u;
+    }
+    return fs->active;
+}
+
+void enuma_thermal_apply_domain_failsafe(struct enuma_tsens_domain_failsafe *dfs,
+                                         int has_silver, int has_gp, int has_gpu,
+                                         uint32_t *io_cpu_level,
+                                         uint32_t *io_gpu_level)
+{
+    if (!dfs) return;
+    const uint32_t s_fs = enuma_thermal_step_domain_fs(&dfs->silver, has_silver);
+    const uint32_t gp_fs = enuma_thermal_step_domain_fs(&dfs->gold_prime, has_gp);
+    const uint32_t g_fs = enuma_thermal_step_domain_fs(&dfs->gpu, has_gpu);
+    dfs->active_domains = (s_fs ? 1u : 0u) | (gp_fs ? 2u : 0u) | (g_fs ? 4u : 0u);
+    if (io_cpu_level && (s_fs || gp_fs) && *io_cpu_level < ENUMA_THERMAL_FAILSAFE_LEVEL) {
+        *io_cpu_level = ENUMA_THERMAL_FAILSAFE_LEVEL;
+    }
+    if (io_gpu_level && g_fs && *io_gpu_level < ENUMA_THERMAL_FAILSAFE_LEVEL) {
+        *io_gpu_level = ENUMA_THERMAL_FAILSAFE_LEVEL;
+    }
+}

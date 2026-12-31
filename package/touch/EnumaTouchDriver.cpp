@@ -49,6 +49,7 @@ extern "C" {
 extern "C" IOReturn armcpu_spi_attach(uint32_t intid, bool edge, void (*handler)(void *), void *context,
                                       uint32_t *rb, uint64_t *router) __attribute__((weak_import));
 extern "C" IOReturn armcpu_spi_mask(uint32_t intid, bool masked) __attribute__((weak_import));
+extern "C" volatile uint64_t enuma_last_touch_down_ns __attribute__((weak_import));
 
 static volatile uint32_t g_touch_wake = 0u;
 static volatile uint32_t g_touch_irqs = 0u;
@@ -165,10 +166,16 @@ static void publish_contacts(const struct nvt36523_contact *contacts, unsigned c
         native_touch_xs[i] = contacts[i].x;
         native_touch_ys[i] = contacts[i].y;
     }
+    const uint32_t prev_count = native_touch_count;
     native_touch_count = count;
     __asm__ volatile("dmb ish" ::: "memory");
     native_touch_seq = seq + 2;
-    __atomic_store_n(&enuma_last_touch_ns, touch_now_ns(), __ATOMIC_RELEASE);
+    const uint64_t t_now = touch_now_ns();
+    __atomic_store_n(&enuma_last_touch_ns, t_now, __ATOMIC_RELEASE);
+    if (count > 0u && prev_count == 0u && &enuma_last_touch_down_ns) {
+        /* Separate initial DOWN from MOVE (#75 K90 gentle touch boost). */
+        __atomic_store_n(&enuma_last_touch_down_ns, t_now, __ATOMIC_RELEASE);
+    }
     if (count > 0u) {
         if (&enuma_cpufreq_kick) enuma_cpufreq_kick();
         if (&enuma_gpu_dcvs_kick) enuma_gpu_dcvs_kick();

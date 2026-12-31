@@ -175,9 +175,15 @@ static void test_ibs_wake_sleep_transitions(void) {
     assert(enuma_bt_ibs_check_idle(&ibs, true, t + 2000000000ULL) == ENUMA_BT_IBS_ACT_NONE);
     assert(enuma_bt_ibs_check_idle(&ibs, false, t + 500000000ULL) == ENUMA_BT_IBS_ACT_NONE);
 
-    /* After 1 s idle with empty TX queue -> emits SLEEP_IND (0xFE) and returns to ASLEEP. */
+    /* After 1 s idle with empty TX queue -> emits SLEEP_IND (0xFE).
+     * Stay AWAKE if UART TX fails; commit ASLEEP only when txOk == true (#76 Wave C P2). */
     assert(enuma_bt_ibs_check_idle(&ibs, false, t + 20000000ULL + ENUMA_BT_IBS_TX_IDLE_NS) ==
            ENUMA_BT_IBS_ACT_SEND_SLEEP);
+    enuma_bt_ibs_commit_sleep(&ibs, false);
+    assert(ibs.tx_state == ENUMA_BT_IBS_AWAKE && ibs.sleep_tx_cnt == 0u);
+    assert(enuma_bt_ibs_check_idle(&ibs, false, t + 20000000ULL + ENUMA_BT_IBS_TX_IDLE_NS) ==
+           ENUMA_BT_IBS_ACT_SEND_SLEEP);
+    enuma_bt_ibs_commit_sleep(&ibs, true);
     assert(ibs.tx_state == ENUMA_BT_IBS_ASLEEP && ibs.sleep_tx_cnt == 1u);
 
     /* 2. Peer-initiated wake (0xFD) -> replies WAKE_ACK (0xFC), marks rx_awake; SLEEP_IND clears. */

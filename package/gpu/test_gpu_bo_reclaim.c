@@ -41,6 +41,7 @@ static void test_single_thread_bounds(void)
     for (uint32_t i = 0u; i < 64u; ++i) {
         assert(enuma_bo_reclaim_pop_slot(&r, 4096ULL, &slot));
         assert(slot == i);
+        enuma_bo_reclaim_finish(&r, 4096ULL);
     }
     for (uint32_t i = 0u; i < 64u; ++i) {
         assert(enuma_bo_reclaim_push_slot(&r, 4096ULL, false, &slot) == ENUMA_BO_RECLAIM_OK);
@@ -52,9 +53,10 @@ static void test_single_thread_bounds(void)
     /* Drain everything with underflow guard check. */
     for (uint32_t i = 0u; i < ENUMA_BO_RECLAIM_CAP; ++i) {
         assert(enuma_bo_reclaim_pop_slot(&r, 4096ULL, &slot));
+        enuma_bo_reclaim_finish(&r, 4096ULL);
     }
     assert(r.count == 0u);
-    assert(r.queued_bytes == 0ULL);
+    assert(r.queued_bytes == 0ULL && r.inflight_bytes == 0ULL);
 
     /* Byte cap enforcement (2 x 16 MiB fits, 3rd must fall back). */
     assert(enuma_bo_reclaim_push_slot(&r, 16ULL << 20, false, &slot) == ENUMA_BO_RECLAIM_OK);
@@ -62,8 +64,18 @@ static void test_single_thread_bounds(void)
     assert(enuma_bo_reclaim_push_slot(&r, 4096ULL, false, &slot) == ENUMA_BO_RECLAIM_BYTES_CAP);
     assert(r.max_bytes == ENUMA_BO_RECLAIM_MAX_BYTES);
     assert(enuma_bo_reclaim_pop_slot(&r, 16ULL << 20, &slot));
+    assert(r.inflight_bytes == (16ULL << 20));
+    /* Combined queued (16 MiB) + inflight (16 MiB) == 32 MiB cap, so pushing more must fail. */
+    assert(enuma_bo_reclaim_push_slot(&r, 4096ULL, false, &slot) == ENUMA_BO_RECLAIM_BYTES_CAP);
+    enuma_bo_reclaim_finish(&r, 16ULL << 20);
+    assert(r.inflight_bytes == 0ULL);
+    /* After finish(), 16 MiB fits again. */
+    assert(enuma_bo_reclaim_push_slot(&r, 4096ULL, false, &slot) == ENUMA_BO_RECLAIM_OK);
     assert(enuma_bo_reclaim_pop_slot(&r, 32ULL << 20, &slot)); /* clamp underflow */
-    assert(r.queued_bytes == 0ULL);
+    enuma_bo_reclaim_finish(&r, 64ULL << 20); /* clamp inflight underflow */
+    assert(enuma_bo_reclaim_pop_slot(&r, 4096ULL, &slot));
+    enuma_bo_reclaim_finish(&r, 4096ULL);
+    assert(r.queued_bytes == 0ULL && r.inflight_bytes == 0ULL);
     puts("PASS: test_single_thread_bounds");
 }
 
@@ -142,8 +154,15 @@ static void *consumer_fn(void *arg)
         const bool finished = (g_done && g_ring.count == 0u && n == 0u);
         pthread_mutex_unlock(&g_mu);
         if (finished) break;
+        uint64_t batch_bytes = 0ULL;
         for (uint32_t i = 0u; i < n; ++i) {
+            batch_bytes += batch[i].bytes;
             mark_freed(batch[i].id);
+        }
+        if (batch_bytes != 0ULL) {
+            pthread_mutex_lock(&g_mu);
+            enuma_bo_reclaim_finish(&g_ring, batch_bytes);
+            pthread_mutex_unlock(&g_mu);
         }
     }
     return NULL;
@@ -176,8 +195,10 @@ static void test_mt_stress(void)
 
     assert(g_ring.count == 0u);
     assert(g_ring.queued_bytes == 0ULL);
+    assert(g_ring.inflight_bytes == 0ULL);
     assert(g_ring.max_depth <= ENUMA_BO_RECLAIM_CAP);
     assert(g_ring.max_bytes <= ENUMA_BO_RECLAIM_MAX_BYTES);
+    assert(g_ring.max_total_bytes <= ENUMA_BO_RECLAIM_MAX_BYTES);
     assert(g_ring.enqueued_total == g_ring.drained_total);
     for (uint32_t i = 0u; i < TOTAL_ITEMS; ++i) {
         assert(g_free_counts[i] == 1u);

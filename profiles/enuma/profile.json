@@ -84,12 +84,12 @@
     },
     {
       "path": "package/gpu/EnumaGpuStage1.cpp",
-      "sha256": "cb665557e40d132bc767c500b553d4f9707e938be998989364bfeffacb3b8fca",
+      "sha256": "73b1aab29eefb928aabf17488ff5e6d88099275cc0b6d6f3300d281f0664b5d0",
       "bytes": 121303
     },
     {
       "path": "package/usb/EnumaUsbCdc.cpp",
-      "sha256": "83718d4f955dc6105e42bf0f9dfd5b72d8f589797dfa195edda34f0fc20ca5c2",
+      "sha256": "26655abd5abc9afc592dd01df2a1080d69688d1b1404f9277fc0ea2ae7f75868",
       "bytes": 207520
     },
     {
@@ -699,7 +699,7 @@
         },
         {
           "path": "profiles/enuma/store-ufs.py",
-          "sha256": "7b8517a8acf8b6d9960ab3e8116109b6ae455e219126b1af10df5c88dd2db170",
+          "sha256": "4f6630020b88005411e26f0b1c2715a5b7fde03eb10e54e591701e32608f1203",
           "kind": "source"
         },
         {
@@ -5199,7 +5199,7 @@
         },
         {
           "path": "package/power/EnumaFreqOptPolicy.h",
-          "sha256": "2a3a020396429a5b085c3db53cc8c1f85ea1e7f48b3525ce77d4608d40a2805f",
+          "sha256": "fb141703a1a4a3f9c41ba7b476703fd9a0504ba087ccacff1abd7c87a2cac339",
           "kind": "source"
         },
         {
@@ -5301,7 +5301,7 @@
         {
           "path": "package/power/EnumaCpuFreq.cpp",
           "kind": "source",
-          "sha256": "c5eab22b6ed70f8051b5eca17b54963cc155a0ff5b22fe0d756cd011d7cd886a"
+          "sha256": "5c549e1b6d280d1188e53a1a083ec229bd5dba504a3dceceee9136c9eec7e07e"
         },
         {
           "path": "package/usb/Sm8250Dwc3.h",
@@ -5367,7 +5367,7 @@
         },
         {
           "path": "package/wifi/EnumaWifiDriver.cpp",
-          "sha256": "a83afd36a1d7cf8422bd5b4a53e35b17c38023480c830ba348ca3c5e92d93489",
+          "sha256": "e3f32bd855b949da8448042dc8d7ab7c72579178fc368e6d0789682797fbf1e1",
           "kind": "source"
         },
         {
@@ -5646,17 +5646,17 @@
         {
           "path": "package/power/EnumaThermal.h",
           "kind": "source",
-          "sha256": "17664fab02dcbf3419c4fb3f530597fc5815e63c1b9293c96004bad51083047f"
+          "sha256": "245b60d447173e016335b4f5cfeee066bc1cd9afb7ec3da48b062c038d4a6d9f"
         },
         {
           "path": "package/power/EnumaThermal.cpp",
           "kind": "source",
-          "sha256": "1e0e96db1571aca4462fb933c7e80d13a668f872fb714544a893cb55acfaa44b"
+          "sha256": "c3b4355203133d1dd93df7e7c2495f63be483be53b60aea4c89da8157be453bb"
         },
         {
           "path": "package/power/EnumaThermalCore.c",
           "kind": "source",
-          "sha256": "c7f46d16401fad2e259e46b651168b38495aac56051d4aa20347a9504a88187a"
+          "sha256": "3084a20e24910429e291dffd49c83ae24246236ad96702c9a413c31620d7d6f2"
         },
         {
           "path": "package/baseband/Sdx55QmiLoc.h",
@@ -5690,7 +5690,7 @@
         },
         {
           "path": "package/power/EnumaFreqOptPolicy.h",
-          "sha256": "2a3a020396429a5b085c3db53cc8c1f85ea1e7f48b3525ce77d4608d40a2805f",
+          "sha256": "fb141703a1a4a3f9c41ba7b476703fd9a0504ba087ccacff1abd7c87a2cac339",
           "kind": "source"
         }
       ],

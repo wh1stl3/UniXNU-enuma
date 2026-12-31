@@ -30,7 +30,9 @@ struct enuma_bo_reclaim_ring {
     uint32_t count;
     uint32_t max_depth;
     uint64_t queued_bytes;
+    uint64_t inflight_bytes;
     uint64_t max_bytes;
+    uint64_t max_total_bytes;
     uint64_t enqueued_total;
     uint64_t drained_total;
     uint64_t sync_fallback_full;
@@ -46,7 +48,9 @@ static inline void enuma_bo_reclaim_init(struct enuma_bo_reclaim_ring *r)
     r->count = 0u;
     r->max_depth = 0u;
     r->queued_bytes = 0ULL;
+    r->inflight_bytes = 0ULL;
     r->max_bytes = 0ULL;
+    r->max_total_bytes = 0ULL;
     r->enqueued_total = 0ULL;
     r->drained_total = 0ULL;
     r->sync_fallback_full = 0ULL;
@@ -73,8 +77,11 @@ enuma_bo_reclaim_push_slot(struct enuma_bo_reclaim_ring *r,
         r->sync_fallback_full++;
         return ENUMA_BO_RECLAIM_FULL;
     }
-    if (r->queued_bytes > ENUMA_BO_RECLAIM_MAX_BYTES ||
-        bytes > (ENUMA_BO_RECLAIM_MAX_BYTES - r->queued_bytes)) {
+    const uint64_t total_bytes = (r->queued_bytes > UINT64_MAX - r->inflight_bytes)
+        ? UINT64_MAX
+        : (r->queued_bytes + r->inflight_bytes);
+    if (total_bytes > ENUMA_BO_RECLAIM_MAX_BYTES ||
+        bytes > (ENUMA_BO_RECLAIM_MAX_BYTES - total_bytes)) {
         r->sync_fallback_bytes++;
         return ENUMA_BO_RECLAIM_BYTES_CAP;
     }
@@ -85,6 +92,8 @@ enuma_bo_reclaim_push_slot(struct enuma_bo_reclaim_ring *r,
     r->enqueued_total++;
     if (r->count > r->max_depth) r->max_depth = r->count;
     if (r->queued_bytes > r->max_bytes) r->max_bytes = r->queued_bytes;
+    const uint64_t new_total = total_bytes + bytes;
+    if (new_total > r->max_total_bytes) r->max_total_bytes = new_total;
     *out_slot = slot;
     return ENUMA_BO_RECLAIM_OK;
 }
@@ -103,9 +112,21 @@ enuma_bo_reclaim_pop_slot(struct enuma_bo_reclaim_ring *r,
     } else {
         r->queued_bytes -= item_bytes;
     }
+    r->inflight_bytes += item_bytes;
     r->drained_total++;
     *out_slot = slot;
     return true;
+}
+
+static inline void
+enuma_bo_reclaim_finish(struct enuma_bo_reclaim_ring *r, uint64_t item_bytes)
+{
+    if (!r) return;
+    if (item_bytes >= r->inflight_bytes) {
+        r->inflight_bytes = 0ULL;
+    } else {
+        r->inflight_bytes -= item_bytes;
+    }
 }
 
 #ifdef __cplusplus

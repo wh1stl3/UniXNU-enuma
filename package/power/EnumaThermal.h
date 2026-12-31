@@ -64,6 +64,15 @@ struct enuma_tsens_failsafe {
     uint32_t active;
 };
 
+// Per-domain TSENS failsafe state (#76 Wave C): losing one domain (e.g. GPU sensors)
+// must never be masked by valid readings in another domain (e.g. CPU).
+struct enuma_tsens_domain_failsafe {
+    struct enuma_tsens_failsafe silver;
+    struct enuma_tsens_failsafe gold_prime;
+    struct enuma_tsens_failsafe gpu;
+    uint32_t active_domains; /* bit 0=silver, 1=gold_prime, 2=gpu */
+};
+
 #define ENUMA_THERMAL_FAILSAFE_TICKS 2u
 #define ENUMA_THERMAL_FAILSAFE_LEVEL 3u
 
@@ -87,6 +96,14 @@ uint32_t enuma_thermal_eval_gpu_level(uint32_t cur_gpu_level,
 uint32_t enuma_thermal_apply_failsafe(struct enuma_tsens_failsafe *fs,
                                       uint32_t mask0, uint32_t mask1,
                                       uint32_t level);
+
+// Per-domain sensor-loss fail-safe (#76 Wave C): independently tracks Silver, Gold/Prime,
+// and GPU validity. Updates *io_cpu_level and *io_gpu_level to >= ENUMA_THERMAL_FAILSAFE_LEVEL
+// for any domain whose sensors stay invalid for >= ENUMA_THERMAL_FAILSAFE_TICKS.
+void enuma_thermal_apply_domain_failsafe(struct enuma_tsens_domain_failsafe *dfs,
+                                         int has_silver, int has_gp, int has_gpu,
+                                         uint32_t *io_cpu_level,
+                                         uint32_t *io_gpu_level);
 
 // Return hardware ceilings for a given throttle level (0..5).
 void enuma_thermal_get_ceilings(uint32_t level, struct enuma_thermal_ceilings *out);

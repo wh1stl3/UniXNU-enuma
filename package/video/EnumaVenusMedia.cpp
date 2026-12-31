@@ -8,6 +8,7 @@
 #include "IrisMedia.h"
 #include "EnumaVenus.h"
 #include "EnumaVenusCore.h"
+#include "EnumaVenusLifecycleCore.h"
 
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOLib.h>
@@ -170,12 +171,15 @@ struct MediaSession {
     uint32_t int_count;
 
     /* Sync waiter state (protected by g_media_lock) */
+    struct enuma_venus_ctrl_wait ctrl_wait;
     uint32_t wait_type;
     bool wait_done;
     uint32_t wait_err;
+    uint32_t wait_gen;
     uint8_t prop_buf[1024];
     uint32_t prop_len;
     bool prop_ready;
+    uint32_t quarantined_bufs;
 
     ExtSlot in[kMaxInputs];
     ExtSlot cap[kMaxCaptures];
@@ -275,12 +279,20 @@ static void push_dqbuf(EvtNote *q, unsigned &cnt, uint32_t sid, uint32_t type, u
     n.buffer.plane.m = slot.user;
 }
 
-static void unmap_ext_slot(ExtSlot &slot)
+static bool unmap_ext_slot(ExtSlot &slot, int fw_ack_rc = 0)
 {
+    int unmap_rc = 0;
     if (slot.mapped && slot.iova) {
-        enuma_venus_smmu_unmap(slot.iova, align_up(slot.length, 4096u));
-        slot.iova = 0u;
-        slot.mapped = false;
+        unmap_rc = enuma_venus_smmu_unmap(slot.iova, align_up(slot.length, 4096u));
+        if (unmap_rc == 0) {
+            slot.iova = 0u;
+            slot.mapped = false;
+        }
+    }
+    const enum enuma_venus_buf_owner cur = slot.queued ? ENUMA_VENUS_OWNER_FW : ENUMA_VENUS_OWNER_HOST;
+    if (enuma_venus_decide_release(cur, fw_ack_rc, unmap_rc) == ENUMA_VENUS_OWNER_QUARANTINED) {
+        /* Quarantine: retain IOMemoryDescriptor ref and IOVA so Venus DMA cannot hit freed RAM. */
+        return false;
     }
     if (slot.memory) {
         slot.memory->complete(kIODirectionInOut);
@@ -288,13 +300,21 @@ static void unmap_ext_slot(ExtSlot &slot)
         slot.memory = nullptr;
     }
     slot.queued = false;
+    return true;
 }
 
-static void release_int_buf(IntBuf &ib)
+static bool release_int_buf(IntBuf &ib, int fw_ack_rc = 0)
 {
+    int unmap_rc = 0;
     if (ib.iova && ib.size) {
-        enuma_venus_smmu_unmap(ib.iova, align_up(ib.size, 4096u));
-        ib.iova = 0u;
+        unmap_rc = enuma_venus_smmu_unmap(ib.iova, align_up(ib.size, 4096u));
+        if (unmap_rc == 0) {
+            ib.iova = 0u;
+        }
+    }
+    const enum enuma_venus_buf_owner cur = (ib.bmd != nullptr) ? ENUMA_VENUS_OWNER_FW : ENUMA_VENUS_OWNER_HOST;
+    if (enuma_venus_decide_release(cur, fw_ack_rc, unmap_rc) == ENUMA_VENUS_OWNER_QUARANTINED) {
+        return false;
     }
     if (ib.bmd) {
         ib.bmd->complete(kIODirectionInOut);
@@ -303,13 +323,21 @@ static void release_int_buf(IntBuf &ib)
     }
     ib.type = 0u;
     ib.size = 0u;
+    return true;
 }
 
-static void release_dpb_slot(DpbSlot &ds)
+static bool release_dpb_slot(DpbSlot &ds, int fw_ack_rc = 0)
 {
+    int unmap_rc = 0;
     if (ds.iova && ds.size) {
-        enuma_venus_smmu_unmap(ds.iova, align_up(ds.size, 4096u));
-        ds.iova = 0u;
+        unmap_rc = enuma_venus_smmu_unmap(ds.iova, align_up(ds.size, 4096u));
+        if (unmap_rc == 0) {
+            ds.iova = 0u;
+        }
+    }
+    const enum enuma_venus_buf_owner cur = ds.queued ? ENUMA_VENUS_OWNER_FW : ENUMA_VENUS_OWNER_HOST;
+    if (enuma_venus_decide_release(cur, fw_ack_rc, unmap_rc) == ENUMA_VENUS_OWNER_QUARANTINED) {
+        return false;
     }
     if (ds.bmd) {
         ds.bmd->complete(kIODirectionInOut);
@@ -318,6 +346,7 @@ static void release_dpb_slot(DpbSlot &ds)
     }
     ds.size = 0u;
     ds.queued = false;
+    return true;
 }
 
 static bool alloc_paged_buf(uint32_t size, IOBufferMemoryDescriptor **out_bmd, uint32_t *out_iova)
@@ -346,18 +375,35 @@ static bool alloc_paged_buf(uint32_t size, IOBufferMemoryDescriptor **out_bmd, u
 static int wait_sync_locked(MediaSession *s, uint32_t msg_type, uint32_t timeout_ms,
                             uint32_t *out_err, bool allow_closing = false)
 {
+    /* Serialize concurrent control waits on this session so IOLockSleepDeadline()
+     * never lets another caller clobber wait_type/wait_done/wait_err. */
+    uint64_t deadline = 0ULL;
+    clock_interval_to_deadline(timeout_ms, kMillisecondScale, &deadline);
+    while (s->ctrl_wait.busy && (allow_closing || !s->closing)) {
+        int wr = IOLockSleepDeadline(g_media_lock, &s->ctrl_wait.busy, deadline, THREAD_UNINT);
+        if (wr == THREAD_TIMED_OUT && s->ctrl_wait.busy) return -110;
+    }
+    if (s->ctrl_wait.busy) return -110;
+    if (s->ctrl_wait.next_gen == 0u) enuma_venus_ctrl_init(&s->ctrl_wait);
+    const uint32_t gen = enuma_venus_ctrl_begin(&s->ctrl_wait, msg_type);
+    if (gen == 0u) return -16;
     s->wait_type = msg_type;
     s->wait_done = false;
     s->wait_err = 0u;
-    uint64_t deadline = 0ULL;
-    clock_interval_to_deadline(timeout_ms, kMillisecondScale, &deadline);
-    while (!s->wait_done && (allow_closing || !s->closing)) {
+    s->wait_gen = gen;
+    while (!s->ctrl_wait.done && (allow_closing || !s->closing)) {
         int wr = IOLockSleepDeadline(g_media_lock, &s->wait_done, deadline, THREAD_UNINT);
-        if (wr == THREAD_TIMED_OUT && !s->wait_done) break;
+        if (wr == THREAD_TIMED_OUT && !s->ctrl_wait.done) break;
     }
+    const bool ok = s->ctrl_wait.done;
+    const uint32_t err = s->ctrl_wait.err;
     s->wait_type = 0u;
-    if (!s->wait_done) return -110;
-    if (out_err) *out_err = s->wait_err;
+    s->wait_done = ok;
+    s->wait_err = err;
+    enuma_venus_ctrl_end(&s->ctrl_wait, gen);
+    IOLockWakeup(g_media_lock, &s->ctrl_wait.busy, false);
+    if (!ok) return -110;
+    if (out_err) *out_err = err;
     return 0;
 }
 
@@ -505,11 +551,17 @@ static void finish_capture_reconf_locked(MediaSession *s)
     for (uint32_t i = 0u; i < s->int_count; ++i) {
         IntBuf &ib = s->int_bufs[i];
         if (!ib.bmd || !enuma_venus_reconf_should_release(ib.type)) continue;
+        int rel_rc = 0;
         if (enuma_venus_encode_release_buffer(pkt, sizeof(pkt), s->id, ib.type, ib.size, ib.iova, 1u, &plen) == 0) {
-            (void)enuma_venus_send_cmd(pkt, static_cast<uint32_t>(plen));
-            (void)wait_sync_locked(s, ENUMA_HFI_MSG_SESSION_REL_BUF_DONE, 300u, nullptr);
+            if (enuma_venus_send_cmd(pkt, static_cast<uint32_t>(plen)) == 0) {
+                rel_rc = wait_sync_locked(s, ENUMA_HFI_MSG_SESSION_REL_BUF_DONE, 300u, nullptr);
+            } else {
+                rel_rc = -5;
+            }
         }
-        release_int_buf(ib);
+        if (!release_int_buf(ib, rel_rc)) {
+            s->quarantined_bufs++;
+        }
     }
     (void)alloc_intbufs_from_bufreq(s, true);
 
@@ -613,6 +665,8 @@ static void rx_dispatcher_thread(void *, wait_result_t)
                 for (unsigned i = 0u; i < kMaxSessions; ++i) {
                     MediaSession &sess = g_sessions[i];
                     if (!sess.used) continue;
+                    sess.ctrl_wait.err = err_code;
+                    sess.ctrl_wait.done = true;
                     sess.wait_err = err_code;
                     sess.wait_done = true;
                     IOLockWakeup(g_media_lock, &sess.wait_done, false);
@@ -634,9 +688,12 @@ static void rx_dispatcher_thread(void *, wait_result_t)
                 s->prop_ready = true;
                 IOLockWakeup(g_media_lock, &s->prop_ready, false);
             } else if (mt == s->wait_type && s->wait_type != 0u) {
-                s->wait_err = (rlen >= 16u) ? le32(rx + 12u) : 0u;
-                s->wait_done = true;
-                IOLockWakeup(g_media_lock, &s->wait_done, false);
+                const uint32_t err_w = (rlen >= 16u) ? le32(rx + 12u) : 0u;
+                if (enuma_venus_ctrl_complete(&s->ctrl_wait, mt, s->wait_gen, err_w)) {
+                    s->wait_err = err_w;
+                    s->wait_done = true;
+                    IOLockWakeup(g_media_lock, &s->wait_done, false);
+                }
             } else if (mt == ENUMA_HFI_MSG_SESSION_EBD && rlen >= 28u) {
                 uint32_t err_w = le32(rx + 12u);
                 uint32_t tag = le32(rx + 24u);
@@ -926,28 +983,58 @@ int iris_media_close(unsigned device, uint32_t session)
     s->closing = true;
     IOLockWakeup(g_media_lock, &s->wait_done, false);
     IOLockWakeup(g_media_lock, &s->prop_ready, false);
+    int close_ack_rc = 0;
     if (s->hfi_open) {
         uint8_t pkt[32];
         size_t plen = 0u;
         if (enuma_venus_encode_session_cmd(pkt, sizeof(pkt), ENUMA_HFI_CMD_SESSION_STOP, s->id, &plen) == 0) {
-            (void)enuma_venus_send_cmd(pkt, static_cast<uint32_t>(plen));
-            (void)wait_sync_locked(s, ENUMA_HFI_MSG_SESSION_STOP_DONE, 1000u, nullptr, true);
+            if (enuma_venus_send_cmd(pkt, static_cast<uint32_t>(plen)) == 0) {
+                const int rc = wait_sync_locked(s, ENUMA_HFI_MSG_SESSION_STOP_DONE, 1000u, nullptr, true);
+                if (rc != 0) close_ack_rc = rc;
+            } else {
+                close_ack_rc = -5;
+            }
         }
         if (enuma_venus_encode_session_cmd(pkt, sizeof(pkt), ENUMA_HFI_CMD_SESSION_RELEASE_RES, s->id, &plen) == 0) {
-            (void)enuma_venus_send_cmd(pkt, static_cast<uint32_t>(plen));
-            (void)wait_sync_locked(s, ENUMA_HFI_MSG_SESSION_REL_RES_DONE, 600u, nullptr, true);
+            if (enuma_venus_send_cmd(pkt, static_cast<uint32_t>(plen)) == 0) {
+                const int rc = wait_sync_locked(s, ENUMA_HFI_MSG_SESSION_REL_RES_DONE, 600u, nullptr, true);
+                if (rc != 0 && close_ack_rc == 0) close_ack_rc = rc;
+            } else if (close_ack_rc == 0) {
+                close_ack_rc = -5;
+            }
         }
         if (enuma_venus_encode_session_cmd(pkt, sizeof(pkt), ENUMA_HFI_CMD_SYS_SESSION_END, s->id, &plen) == 0) {
-            (void)enuma_venus_send_cmd(pkt, static_cast<uint32_t>(plen));
-            (void)wait_sync_locked(s, ENUMA_HFI_MSG_SYS_SESSION_END_DONE, 600u, nullptr, true);
+            if (enuma_venus_send_cmd(pkt, static_cast<uint32_t>(plen)) == 0) {
+                const int rc = wait_sync_locked(s, ENUMA_HFI_MSG_SYS_SESSION_END_DONE, 600u, nullptr, true);
+                if (rc != 0 && close_ack_rc == 0) close_ack_rc = rc;
+            } else if (close_ack_rc == 0) {
+                close_ack_rc = -5;
+            }
         }
     }
-    for (unsigned i = 0; i < kMaxInputs; ++i) unmap_ext_slot(s->in[i]);
-    for (unsigned i = 0; i < kMaxCaptures; ++i) unmap_ext_slot(s->cap[i]);
-    for (unsigned i = 0; i < kMaxDpbs; ++i) release_dpb_slot(s->dpb[i]);
-    for (unsigned i = 0; i < s->int_count; ++i) release_int_buf(s->int_bufs[i]);
-    if (s->eos_iova) enuma_venus_smmu_unmap(s->eos_iova, 4096u);
-    if (s->eos_bmd) { s->eos_bmd->complete(kIODirectionInOut); s->eos_bmd->release(); }
+    uint32_t q_cnt = 0u;
+    for (unsigned i = 0; i < kMaxInputs; ++i) {
+        if (!unmap_ext_slot(s->in[i], close_ack_rc)) q_cnt++;
+    }
+    for (unsigned i = 0; i < kMaxCaptures; ++i) {
+        if (!unmap_ext_slot(s->cap[i], close_ack_rc)) q_cnt++;
+    }
+    for (unsigned i = 0; i < kMaxDpbs; ++i) {
+        if (!release_dpb_slot(s->dpb[i], close_ack_rc)) q_cnt++;
+    }
+    for (unsigned i = 0; i < s->int_count; ++i) {
+        if (!release_int_buf(s->int_bufs[i], close_ack_rc)) q_cnt++;
+    }
+    int eos_unmap_rc = 0;
+    if (s->eos_iova) eos_unmap_rc = enuma_venus_smmu_unmap(s->eos_iova, 4096u);
+    if (enuma_venus_decide_release(ENUMA_VENUS_OWNER_HOST, close_ack_rc, eos_unmap_rc) == ENUMA_VENUS_OWNER_HOST) {
+        if (s->eos_bmd) { s->eos_bmd->complete(kIODirectionInOut); s->eos_bmd->release(); }
+    } else {
+        q_cnt++;
+    }
+    if (q_cnt > 0u) {
+        enuma_venus_media_diag[9] = 0xDEADBAFFu;
+    }
     memset(s, 0, sizeof(*s));
     IOLockUnlock(g_media_lock);
     return 0;

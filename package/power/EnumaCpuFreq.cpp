@@ -33,6 +33,8 @@ extern "C" volatile uint32_t enuma_wi_overruns = 0u;
 extern "C" volatile uint32_t enuma_bright_idle_blk_mask = 0u;
 extern "C" volatile uint32_t enuma_bright_idle_drop_now = 0u;
 extern "C" volatile uint32_t enuma_cpufreq_util_diag[4] = {};
+extern "C" volatile uint64_t enuma_last_touch_down_ns = 0ULL;
+extern "C" volatile uint64_t enuma_cpufreq_rush_diag[2] = {}; /* [0]=triggers [1]=cancels */
 extern "C" void enuma_cpufreq_kick(void);
 extern "C" void enuma_gpu_dcvs_kick(void) __attribute__((weak_import));
 extern "C" int enuma_ddr_bw_set_level(uint32_t high) __attribute__((weak_import));
@@ -505,9 +507,13 @@ static void cpufreq_worker(void *, wait_result_t)
             launch_boost_until_ns = now_ns + static_cast<uint64_t>(ENUMA_CPU_LAUNCH_BOOST_MS_DEFAULT) * 1000000ULL;
         }
         const bool launch_boost = thermal_boost_ok && ui_ready && (now_ns < launch_boost_until_ns);
-        const bool burst_touch = thermal_boost_ok && ui_ready && (last_touch_ns != 0ULL) &&
-                                 (now_ns <= last_touch_ns || (now_ns - last_touch_ns) <= static_cast<uint64_t>(ENUMA_CPU_TOUCH_BURST_MS_DEFAULT) * 1000000ULL);
-        const bool full_boost = boot_boost || miss_boost || launch_boost || burst_touch;
+        const uint64_t last_touch_down_ns = __atomic_load_n(&enuma_last_touch_down_ns, __ATOMIC_ACQUIRE);
+        const bool touch_down_start = thermal_boost_ok && ui_ready && (last_touch_down_ns != 0ULL) &&
+                                      (now_ns <= last_touch_down_ns ||
+                                       (now_ns - last_touch_down_ns) <= static_cast<uint64_t>(ENUMA_CPU_TOUCH_DOWN_START_MS) * 1000000ULL);
+        /* #75: Pure touch (DOWN/MOVE) does NOT enter full_boost or wake Prime. */
+        const bool burst_touch = false;
+        const bool full_boost = boot_boost || miss_boost || launch_boost;
         const bool touch_only = thermal_boost_ok && ui_ready && (boost_ms > 0u) && (last_touch_ns != 0ULL) &&
                                 (now_ns <= last_touch_ns || (now_ns - last_touch_ns) <= boost_ns);
         const bool touch_boost = full_boost || touch_only;
@@ -515,10 +521,23 @@ static void cpufreq_worker(void *, wait_result_t)
         const uint32_t cur_gpu_calls = __atomic_load_n(&native_adreno_metal_diag.calls, __ATOMIC_RELAXED);
         const uint32_t cur_flips = (&native_legacy_swapstat)
             ? __atomic_load_n(&native_legacy_swapstat[9], __ATOMIC_RELAXED) : 0u;
-        const bool frame_activity = (cur_gpu_calls != prev_gpu_calls) || (cur_flips != prev_flips);
+        const bool gpu_submitted = (cur_gpu_calls != prev_gpu_calls);
+        const bool flip_completed = (cur_flips != prev_flips);
+        const bool frame_activity = gpu_submitted || flip_completed;
         if (frame_activity) {
             last_frame_ns = now_ns;
         }
+        /* #75: 120 Hz half-frame (4.17 ms) deadline Rush state machine. */
+        static struct enuma_half_frame_rush_state s_rush = {};
+        if (flip_completed) {
+            enuma_half_frame_rush_cancel(&s_rush);
+        } else if (gpu_submitted && !s_rush.armed) {
+            enuma_half_frame_rush_arm(&s_rush, now_ns);
+        }
+        const bool rush_boost = thermal_boost_ok && ui_ready &&
+                                enuma_half_frame_rush_eval(&s_rush, now_ns);
+        __atomic_store_n(&enuma_cpufreq_rush_diag[0], s_rush.triggers, __ATOMIC_RELAXED);
+        __atomic_store_n(&enuma_cpufreq_rush_diag[1], s_rush.cancels, __ATOMIC_RELAXED);
         gpu_win[gpu_win_idx] = frame_activity ? 1u : 0u;
         prev_gpu_calls = cur_gpu_calls;
         prev_flips = cur_flips;
@@ -630,17 +649,16 @@ static void cpufreq_worker(void *, wait_result_t)
         __atomic_store_n(&enuma_cpufreq_util_diag[1], u1_pm, __ATOMIC_RELAXED);
         __atomic_store_n(&enuma_cpufreq_util_diag[2], u2_pm, __ATOMIC_RELAXED);
         __atomic_store_n(&enuma_cpufreq_util_diag[3], max_util_pm, __ATOMIC_RELAXED);
-        /* Dynamic LPDDR5/LLCC (MC0/SH0) 960 ms burst hold: raise during interactive/GPU/launch/compute bursts,
-         * drop to low-power tier when screen is off or desktop is bright-idle. */
+        /* #75: Dynamic LPDDR5/LLCC burst hold: touch scroll stays TIER_MID;
+         * TIER_HIGH is reserved for boot/launch/miss/rush/video/heavy load. */
         if (&enuma_ddr_bw_set_level != nullptr) {
             static uint64_t s_ddr_hold_until_ns = 0ULL;
             static uint32_t s_ddr_last_want = 0xFFFFFFFFu;
-            const bool ddr_burst = !ui_ready || (!screen_off && (boot_boost || full_boost || frame_activity || venus_playing || u1_pm >= 800u || u2_pm >= 800u));
+            const bool ddr_burst = !ui_ready || (!screen_off && (boot_boost || full_boost || rush_boost || venus_playing || u1_pm >= 800u || u2_pm >= 800u));
             const bool ddr_high = enuma_ddr_bw_should_boost(
                 screen_off, bright_idle_drop, ddr_burst, now_ns, &s_ddr_hold_until_ns);
-            const uint32_t ddr_want = (screen_off || (bright_idle_drop && max_util_pm < 200u))
-                ? ENUMA_DDR_TIER_IDLE
-                : (ddr_high ? ENUMA_DDR_TIER_HIGH : ENUMA_DDR_TIER_MID);
+            const uint32_t ddr_want = enuma_cpufreq_ddr_tier(
+                screen_off, bright_idle_drop, max_util_pm, ddr_high);
             if (ddr_want != s_ddr_last_want) {
                 if (enuma_ddr_bw_set_level(ddr_want) == 0) {
                     s_ddr_last_want = ddr_want;
@@ -700,11 +718,15 @@ static void cpufreq_worker(void *, wait_result_t)
         }
         if (full_boost && thermal_boost_ok) {
             want0 = apply_pct_floor(want0, doms[EPSS_DOM_SILVER].rows, 100u);
-        } else if (touch_only && thermal_boost_ok) {
-            // Responsive 120Hz touch/transition floor across Silver/Gold/Prime.
-            want0 = apply_pct_floor(want0, doms[EPSS_DOM_SILVER].rows, 85u);
+        } else if (rush_boost && thermal_boost_ok) {
+            // #75: 4.17 ms half-frame overrun Rush boosts Gold/Prime to recover 120 Hz budget.
+            want0 = apply_pct_floor(want0, doms[EPSS_DOM_SILVER].rows, 80u);
             want1 = apply_pct_floor(want1, doms[EPSS_DOM_GOLD].rows,   92u);
             want2 = apply_pct_floor(want2, doms[EPSS_DOM_PRIME].rows,  92u);
+        } else if (touch_down_start && thermal_boost_ok) {
+            // #75: Gentle 48 ms initial DOWN start (55% Silver/Gold, NO Prime wake).
+            want0 = apply_pct_floor(want0, doms[EPSS_DOM_SILVER].rows, 55u);
+            want1 = apply_pct_floor(want1, doms[EPSS_DOM_GOLD].rows,   55u);
         }
 
         uint32_t out_s = want0, out_g = want1, out_p = want2;
@@ -734,11 +756,11 @@ static void cpufreq_worker(void *, wait_result_t)
             if (out_p > cap_p) out_p = cap_p;
         }
 
-        // #74: Dynamic Prime parking with 200 ms hysteresis during bright-idle / light scroll.
+        // #74/#75: Dynamic Prime parking with 200 ms hysteresis during bright-idle / light scroll.
         static struct enuma_prime_park_state s_prime_park = {};
         if (enuma_prime_park_update(&s_prime_park, now_ns, bright_idle_drop, screen_off,
                                     burst_touch, touch_boost, frame_floor, launch_boost,
-                                    miss_boost, u1_pm, u2_pm)) {
+                                    miss_boost || rush_boost, u1_pm, u2_pm)) {
             out_p = 0u;
         }
 
@@ -753,26 +775,44 @@ static void cpufreq_worker(void *, wait_result_t)
             }
             return (want > max_row) ? max_row : want;
         };
+        auto apply_with_ceiling = [](struct epss_domain &dom, uint32_t dom_id,
+                                     uint32_t want, uint32_t ceil_idx, bool has_ceil) {
+            bool direct_drop = false;
+            want = enuma_cpufreq_ceiling_step(dom.cur_idx, want, ceil_idx, has_ceil, &direct_drop);
+            if (direct_drop) {
+                /* Bypass EPSS_RAMPDOWN_TICKS damping immediately on thermal/BCL ceiling drop. */
+                dom.low_ticks = 0u;
+                epss_set_perf_idx(&dom, dom_id, want);
+                return;
+            }
+            epss_apply_damped(&dom, dom_id, want);
+        };
+        uint32_t ceil_s = (doms[EPSS_DOM_SILVER].rows > 0u) ? (doms[EPSS_DOM_SILVER].rows - 1u) : 0u;
+        uint32_t ceil_g = (doms[EPSS_DOM_GOLD].rows > 0u)   ? (doms[EPSS_DOM_GOLD].rows - 1u)   : 0u;
+        uint32_t ceil_p = (doms[EPSS_DOM_PRIME].rows > 0u)  ? (doms[EPSS_DOM_PRIME].rows - 1u)  : 0u;
+        bool has_ceil = false;
         if (__atomic_load_n(&enuma_thermal_state.active, __ATOMIC_RELAXED) != 0u) {
-            out_s = clamp_khz_exit(doms[EPSS_DOM_SILVER], out_s,
-                                   __atomic_load_n(&enuma_thermal_state.cpu_max_khz[0], __ATOMIC_ACQUIRE));
-            out_g = clamp_khz_exit(doms[EPSS_DOM_GOLD],   out_g,
-                                   __atomic_load_n(&enuma_thermal_state.cpu_max_khz[1], __ATOMIC_ACQUIRE));
-            out_p = clamp_khz_exit(doms[EPSS_DOM_PRIME],  out_p,
-                                   __atomic_load_n(&enuma_thermal_state.cpu_max_khz[2], __ATOMIC_ACQUIRE));
+            ceil_s = clamp_khz_exit(doms[EPSS_DOM_SILVER], ceil_s,
+                                    __atomic_load_n(&enuma_thermal_state.cpu_max_khz[0], __ATOMIC_ACQUIRE));
+            ceil_g = clamp_khz_exit(doms[EPSS_DOM_GOLD],   ceil_g,
+                                    __atomic_load_n(&enuma_thermal_state.cpu_max_khz[1], __ATOMIC_ACQUIRE));
+            ceil_p = clamp_khz_exit(doms[EPSS_DOM_PRIME],  ceil_p,
+                                    __atomic_load_n(&enuma_thermal_state.cpu_max_khz[2], __ATOMIC_ACQUIRE));
+            has_ceil = true;
         }
         if (__atomic_load_n(&enuma_bcl_state.active, __ATOMIC_RELAXED) != 0u) {
-            out_s = clamp_khz_exit(doms[EPSS_DOM_SILVER], out_s,
-                                   __atomic_load_n(&enuma_bcl_state.cpu_max_khz[0], __ATOMIC_ACQUIRE));
-            out_g = clamp_khz_exit(doms[EPSS_DOM_GOLD],   out_g,
-                                   __atomic_load_n(&enuma_bcl_state.cpu_max_khz[1], __ATOMIC_ACQUIRE));
-            out_p = clamp_khz_exit(doms[EPSS_DOM_PRIME],  out_p,
-                                   __atomic_load_n(&enuma_bcl_state.cpu_max_khz[2], __ATOMIC_ACQUIRE));
+            ceil_s = clamp_khz_exit(doms[EPSS_DOM_SILVER], ceil_s,
+                                    __atomic_load_n(&enuma_bcl_state.cpu_max_khz[0], __ATOMIC_ACQUIRE));
+            ceil_g = clamp_khz_exit(doms[EPSS_DOM_GOLD],   ceil_g,
+                                    __atomic_load_n(&enuma_bcl_state.cpu_max_khz[1], __ATOMIC_ACQUIRE));
+            ceil_p = clamp_khz_exit(doms[EPSS_DOM_PRIME],  ceil_p,
+                                    __atomic_load_n(&enuma_bcl_state.cpu_max_khz[2], __ATOMIC_ACQUIRE));
+            has_ceil = true;
         }
 
-        epss_apply_damped(&doms[EPSS_DOM_SILVER], EPSS_DOM_SILVER, out_s);
-        epss_apply_damped(&doms[EPSS_DOM_GOLD],   EPSS_DOM_GOLD,   out_g);
-        epss_apply_damped(&doms[EPSS_DOM_PRIME],  EPSS_DOM_PRIME,  out_p);
+        apply_with_ceiling(doms[EPSS_DOM_SILVER], EPSS_DOM_SILVER, out_s, ceil_s, has_ceil);
+        apply_with_ceiling(doms[EPSS_DOM_GOLD],   EPSS_DOM_GOLD,   out_g, ceil_g, has_ceil);
+        apply_with_ceiling(doms[EPSS_DOM_PRIME],  EPSS_DOM_PRIME,  out_p, ceil_p, has_ceil);
 
         if (doms[EPSS_DOM_L3].base && doms[EPSS_DOM_L3].rows > 0u) {
             if (use_direct_l3) {

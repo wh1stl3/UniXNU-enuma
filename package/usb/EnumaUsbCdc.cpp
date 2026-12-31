@@ -149,7 +149,7 @@ extern "C" int enuma_baseband_get_probe_line(char *out, size_t cap) __attribute_
 extern "C" int enuma_baseband_get_data_line(char *out, size_t cap) __attribute__((weak_import));
 extern "C" int enuma_baseband_get_snap_lines(char *out, size_t cap) __attribute__((weak_import));
 extern "C" void enuma_gpu_get_purge_stats(uint64_t out[5]) __attribute__((weak_import));
-extern "C" void enuma_gpu_bo_reclaim_get_diag(uint64_t out[6]) __attribute__((weak_import));
+extern "C" void enuma_gpu_bo_reclaim_get_diag(uint64_t out[7]) __attribute__((weak_import));
 extern "C" int enuma_baseband_set_online(void) __attribute__((weak_import));
 extern "C" int enuma_baseband_request_op_mode(uint8_t mode) __attribute__((weak_import));
 extern "C" int enuma_gnss_get_diag_line(char *out, size_t cap) __attribute__((weak_import));
@@ -3528,16 +3528,17 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
             tx_enqueue_str(c, line);
         }
         if (&enuma_gpu_bo_reclaim_get_diag) {
-            uint64_t br[6] = {};
+            uint64_t br[7] = {};
             enuma_gpu_bo_reclaim_get_diag(br);
             snprintf(line, sizeof(line),
-                     "BO_RECLAIM enq=%llu drn=%llu sync=%llu cur=%llu maxd=%llu maxkib=%llu\r\n",
+                     "BO_RECLAIM enq=%llu drn=%llu sync=%llu cur=%llu maxd=%llu maxkib=%llu inflightkib=%llu\r\n",
                      static_cast<unsigned long long>(br[0]),
                      static_cast<unsigned long long>(br[1]),
                      static_cast<unsigned long long>(br[2]),
                      static_cast<unsigned long long>(br[3]),
                      static_cast<unsigned long long>(br[4]),
-                     static_cast<unsigned long long>(br[5]));
+                     static_cast<unsigned long long>(br[5]),
+                     static_cast<unsigned long long>(br[6]));
             tx_enqueue_str(c, line);
         }
         if (&native_adreno_pool_state && &native_adreno_pool_views && &native_adreno_pool_fallbacks) {

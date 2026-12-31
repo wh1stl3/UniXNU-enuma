@@ -499,19 +499,22 @@ static void enuma_rpmh_vote_ddr(uint32_t mc0, uint32_t sh0, uint32_t acv) {
     }
     if (!g_ddr_bw_lock) g_ddr_bw_lock = IOLockAlloc();
     if (!g_ddr_bw_lock) return;
-    __atomic_store_n(&g_ddr_mc0_addr, mc0, __ATOMIC_RELEASE);
-    __atomic_store_n(&g_ddr_sh0_addr, sh0, __ATOMIC_RELEASE);
-    __atomic_store_n(&g_ddr_acv_addr, acv, __ATOMIC_RELEASE);
+    IOLockLock(g_ddr_bw_lock);
     unsigned id = 0u, polls = 0u;
     uint32_t status[3] = {0u, 0u, 0u};
-    if (enuma_rpmh_send_ddr_vote(mc0, sh0, acv, true, &id, &polls, status)) {
-        __atomic_store_n(&enuma_ddr_boost_active, 1u, __ATOMIC_RELEASE);
+    const bool ok = enuma_rpmh_send_ddr_vote(mc0, sh0, acv, ENUMA_DDR_TIER_MID, &id, &polls, status);
+    if (ok) {
+        __atomic_store_n(&enuma_ddr_boost_active, ENUMA_DDR_TIER_MID, __ATOMIC_RELEASE);
         __atomic_add_fetch(&enuma_ddr_boost_votes, 1u, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_ddr_mc0_addr, mc0, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_ddr_sh0_addr, sh0, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_ddr_acv_addr, acv, __ATOMIC_RELEASE);
         printf("enuma gpu: ddr vote tcs=%u polls=%u st=%x/%x/%x\n",
                id, polls, status[0], status[1], status[2]);
     } else {
         printf("enuma gpu: ddr vote failed polls=%u\n", polls);
     }
+    IOLockUnlock(g_ddr_bw_lock);
 }
 
 static bool enuma_llcc_activate_slice(const MmioWindow &base, const MmioWindow &bcast,

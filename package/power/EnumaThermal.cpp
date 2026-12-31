@@ -11,6 +11,7 @@
 
 extern "C" {
 extern volatile uint32_t enuma_batt_diag[8] __attribute__((weak));
+extern void enuma_cpufreq_kick(void) __attribute__((weak));
 
 volatile uint32_t enuma_thermal_gpu_cap = 7u;
 volatile uint32_t enuma_thermal_allow_boost = 1u;
@@ -145,6 +146,7 @@ static void thermal_worker(void *, wait_result_t)
 
         const int32_t cpu_max = (t_gold_prime > t_silver) ? t_gold_prime : t_silver;
         static struct enuma_tsens_failsafe g_tsens_fs = { 0u, 0u };
+        static struct enuma_tsens_domain_failsafe g_tsens_dom_fs = {};
         uint32_t next_level = (mask0 == 0u && mask1 == 0u)
             ? cur_level
             : enuma_thermal_eval_level(cur_level, cpu_max, t_gpu, t_soc_max, t_batt_dc);
@@ -158,6 +160,13 @@ static void thermal_worker(void *, wait_result_t)
         if (g_tsens_fs.active && next_gpu_level < ENUMA_THERMAL_FAILSAFE_LEVEL) {
             next_gpu_level = ENUMA_THERMAL_FAILSAFE_LEVEL;
         }
+        /* Per-domain failsafe (#76 Wave C): partial sensor loss still enters conservative clamp. */
+        enuma_thermal_apply_domain_failsafe(&g_tsens_dom_fs,
+                                            has_silver ? 1 : 0,
+                                            has_gp ? 1 : 0,
+                                            has_gpu ? 1 : 0,
+                                            &next_level,
+                                            &next_gpu_level);
         cur_gpu_level = next_gpu_level;
         struct enuma_thermal_ceilings ceil = {};
         struct enuma_thermal_ceilings gpu_ceil = {};
@@ -188,9 +197,13 @@ static void thermal_worker(void *, wait_result_t)
         __atomic_store_n(&enuma_thermal_allow_boost, ceil.allow_boost, __ATOMIC_RELEASE);
 
         if (next_level != cur_level) {
+            const uint32_t prev_level = cur_level;
             cur_level = next_level;
             __atomic_store_n(&enuma_thermal_state.level, cur_level, __ATOMIC_RELEASE);
             __atomic_add_fetch(&enuma_thermal_state.transitions, 1u, __ATOMIC_RELAXED);
+            if (next_level > prev_level && &enuma_cpufreq_kick) {
+                enuma_cpufreq_kick();
+            }
         }
 
         IOSleep(kThermalPollMs);

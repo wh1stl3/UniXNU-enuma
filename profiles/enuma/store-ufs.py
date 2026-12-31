@@ -1168,10 +1168,18 @@ static void enumaUfsAsyncWorkerThread (void *, wait_result_t) {
       }
     }
 
-    if (__atomic_load_n (&gAsyncSubmittedMask, __ATOMIC_ACQUIRE) != 0u) {
+    const bool hadSubmitted = (__atomic_load_n (&gAsyncSubmittedMask, __ATOMIC_ACQUIRE) != 0u);
+    if (hadSubmitted) {
       assert_wait_timeout (const_cast<uint32_t *> (&gAsyncReadyMask), THREAD_UNINT, 200u, NSEC_PER_MSEC);
     } else {
       assert_wait (const_cast<uint32_t *> (&gAsyncReadyMask), THREAD_UNINT);
+      if (__atomic_load_n (&gAsyncSubmittedMask, __ATOMIC_ACQUIRE) != 0u) {
+        clear_wait (current_thread (), THREAD_AWAKENED);
+        if (__atomic_load_n (&gAsyncReadyMask, __ATOMIC_ACQUIRE) != 0u || gHost.poisoned) {
+          continue;
+        }
+        assert_wait_timeout (const_cast<uint32_t *> (&gAsyncReadyMask), THREAD_UNINT, 200u, NSEC_PER_MSEC);
+      }
     }
     if (__atomic_load_n (&gAsyncReadyMask, __ATOMIC_ACQUIRE) != 0u || gHost.poisoned) {
       clear_wait (current_thread (), THREAD_AWAKENED);

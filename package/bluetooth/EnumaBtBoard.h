@@ -428,17 +428,24 @@ static inline void enuma_bt_ibs_on_tx_frame(EnumaBtIbsState *s, uint64_t nowNs) 
     }
 }
 
-/* Release host TX wake after idle timeout when no TX bytes remain. */
+/* Release host TX wake after idle timeout when no TX bytes remain.
+ * Caller commits ASLEEP via enuma_bt_ibs_commit_sleep() only after UART TX succeeds. */
 static inline EnumaBtIbsAction enuma_bt_ibs_check_idle(EnumaBtIbsState *s, bool hasPendingTx,
                                                        uint64_t nowNs) {
     if (!s || !s->enabled || hasPendingTx) return ENUMA_BT_IBS_ACT_NONE;
     if (s->tx_state == ENUMA_BT_IBS_AWAKE && s->tx_idle_at != 0ULL && nowNs >= s->tx_idle_at) {
-        s->tx_state = ENUMA_BT_IBS_ASLEEP;
-        s->tx_idle_at = 0ULL;
-        s->sleep_tx_cnt++;
         return ENUMA_BT_IBS_ACT_SEND_SLEEP;
     }
     return ENUMA_BT_IBS_ACT_NONE;
+}
+
+static inline void enuma_bt_ibs_commit_sleep(EnumaBtIbsState *s, bool txOk) {
+    if (!s || !s->enabled) return;
+    if (txOk) {
+        s->tx_state = ENUMA_BT_IBS_ASLEEP;
+        s->tx_idle_at = 0ULL;
+        s->sleep_tx_cnt++;
+    }
 }
 
 /* Wave 3 (#15): H4 Inquiry / LE / LE Ext Adv / ACL / SCO telemetry & #11 sleep backoff. */
