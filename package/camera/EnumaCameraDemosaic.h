@@ -206,8 +206,13 @@ static inline int enuma_cam_raw10_to_nv12(const uint8_t *raw,
             /* Full-Range ('420f') BT.601 YCbCr conversion */
             yo[x] = enuma_cam_clamp_u8((77 * R + 150 * G + 29 * B + 128) >> 8);
             if (((y & 1u) == 0u) && ((x & 1u) == 0u)) {
-                co[x]      = enuma_cam_clamp_u8(128 + ((-43 * R - 85 * G + 128 * B + 128) >> 8));
-                co[x + 1u] = enuma_cam_clamp_u8(128 + ((128 * R - 107 * G - 21 * B + 128) >> 8));
+                int32_t cb = (-43 * R - 85 * G + 128 * B + 128) >> 8;
+                int32_t cr = (128 * R - 107 * G - 21 * B + 128) >> 8;
+                /* #22: 1.45x (371/256) chroma saturation boost; neutral grey stays exact 128. */
+                cb = (cb * 371 + (cb >= 0 ? 128 : -128)) / 256;
+                cr = (cr * 371 + (cr >= 0 ? 128 : -128)) / 256;
+                co[x]      = enuma_cam_clamp_u8(128 + cb);
+                co[x + 1u] = enuma_cam_clamp_u8(128 + cr);
             }
         }
     }

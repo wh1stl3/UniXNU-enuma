@@ -6328,7 +6328,7 @@
         },
         {
           "path": ".cache/firmware/adreno/gpuaddon-nativemetal.bin",
-          "sha256": "2d129a90c1e10c8479dcba4427a85b70216648fd0f5c26eb1b90dd657b53f5de",
+          "sha256": "65d71880962f4fc9c79660ba958c076e26200f750e120108edefc70ed893bf53",
           "kind": "external"
         }
       ],

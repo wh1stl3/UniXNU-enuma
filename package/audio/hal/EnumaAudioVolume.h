@@ -26,11 +26,11 @@ static const float enuma_volume_db_steps[17] = {
     -31.5f, -27.0f, -22.5f, -18.0f, -13.5f, -9.0f, -4.5f, 0.0f
 };
 
-/* Steeply lifted 17-point hardware dB curve written to CS35L41 (decoupled from CoreAudio):
- * 25% -> -6.2 dB, 50% -> -2.0 dB (was -22.5 dB), 100% -> 0.0 dB (max volume unchanged). */
+/* Softened 17-point hardware dB curve written to CS35L41 (decoupled from CoreAudio):
+ * 25% -> -9.0 dB, 50% -> -4.0 dB, 75% -> -1.6 dB, 100% -> 0.0 dB. */
 static const float enuma_volume_hw_db_steps[17] = {
-    -72.0f, -14.0f, -10.5f, -8.0f, -6.2f, -4.8f, -3.7f, -2.8f, -2.0f,
-    -1.5f, -1.1f, -0.8f, -0.55f, -0.35f, -0.2f, -0.1f, 0.0f
+    -72.0f, -18.0f, -14.5f, -11.5f, -9.0f, -7.2f, -5.8f, -4.8f, -4.0f,
+    -3.3f, -2.7f, -2.1f, -1.6f, -1.1f, -0.7f, -0.35f, 0.0f
 };
 
 /* Precomputed 10^(enuma_volume_db_steps[i] / 20) matching enuma_volume_db_steps exactly (no libm). */
