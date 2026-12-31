@@ -1672,6 +1672,9 @@ static void test_pd_9v_hard_reset_loop_backoff(void)
     assert(enuma_pd_should_allow_9v(1u, 74u, 2u, 0u) == 0);
     assert(enuma_pd_should_allow_9v(0u, 90u, 2u, 0u) == 0);
     assert(enuma_pd_should_allow_9v(0u, 74u, 0u, 0u) == 0);
+    /* Circuit-breaker guard blocks ErrorRecovery drop/replug from re-opening PDPHY after RDO failure. */
+    assert(enuma_pd_should_restart_on_plug(0u) == 1);
+    assert(enuma_pd_should_restart_on_plug(1u) == 0);
     printf("PASS: test_pd_9v_hard_reset_loop_backoff\n");
 }
 

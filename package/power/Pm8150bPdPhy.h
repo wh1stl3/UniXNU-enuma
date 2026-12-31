@@ -224,6 +224,7 @@ struct usbpd_pe {
     int32_t              adapter_temp_c;
     uint8_t              adapter_otp;
     uint8_t              src_caps_updated;
+    uint8_t              last_fail_stage; // 0=none, 1=tx_goodcrc, 2=wait_accept, 3=wait_ps_rdy
 };
 
 struct enuma_pps_pm_input {
@@ -321,6 +322,9 @@ int enuma_pd_should_allow_9v(uint8_t latched_full,
                              uint32_t soc_pct,
                              uint8_t fixed_9v_obj_pos,
                              uint32_t fail_streak);
+
+// #20: Circuit-breaker guard so adapter ErrorRecovery drop/replug cannot re-open PDPHY after RDO failure.
+int enuma_pd_should_restart_on_plug(uint32_t rdo_fail_streak);
 
 // #20: Fast replug FSM (<3s wall adapter unplug/replug resets PD & HVDCP immediately;
 // PC USB keeps 2-tick debounce to protect COM4 from transient VBUS brownouts).

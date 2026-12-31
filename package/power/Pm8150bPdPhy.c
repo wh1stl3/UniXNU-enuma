@@ -156,6 +156,7 @@ void usbpd_pe_reset(struct usbpd_pe *pe)
     pe->adapter_temp_c = 0;
     pe->adapter_otp = 0u;
     pe->src_caps_updated = 0u;
+    pe->last_fail_stage = 0u;
 }
 
 static int usbpd_pe_wait_rx(struct usbpd_pe *pe,
@@ -302,17 +303,20 @@ int usbpd_pe_request_rdo(struct usbpd_pe *pe, uint32_t rdo)
     }
 
     pe->state = PD_PE_SEND_RDO;
+    pe->last_fail_stage = 0u;
     uint8_t mid = pe->tx_msg_id;
     pe->tx_msg_id = (uint8_t)((pe->tx_msg_id + 1u) & 0x07u);
     pe->tx_count++;
 
     int tx_rc = pe->ops.tx_msg(pe->ops.ctx, USBPD_DATA_REQUEST, &rdo, 1u, mid);
     if (tx_rc == USBPD_ERR_HARD_RESET) {
+        pe->last_fail_stage = 1u;
         pe->state = PD_PE_HARD_RESET_RCVD;
         pe->in_pps_contract = 0u;
         return USBPD_ERR_HARD_RESET;
     }
     if (tx_rc != USBPD_OK) {
+        pe->last_fail_stage = 1u;
         pe->in_pps_contract = 0u;
         pe->state = PD_PE_DISABLED;
         return tx_rc;
@@ -323,6 +327,7 @@ int usbpd_pe_request_rdo(struct usbpd_pe *pe, uint32_t rdo)
     memset(&msg, 0, sizeof(msg));
     int rc = usbpd_pe_wait_rx(pe, USBPD_T_ACCEPT_WAIT_MS, &msg, match_accept_or_reject);
     if (rc != USBPD_OK) {
+        pe->last_fail_stage = 2u;
         if (rc != USBPD_ERR_HARD_RESET) {
             pe->state = PD_PE_DISABLED;
         }
@@ -330,6 +335,7 @@ int usbpd_pe_request_rdo(struct usbpd_pe *pe, uint32_t rdo)
         return rc;
     }
     if (msg.msg_type != USBPD_CTRL_ACCEPT) {
+        pe->last_fail_stage = 2u;
         pe->in_pps_contract = 0u;
         pe->state = PD_PE_DISABLED;
         return USBPD_ERR_REJECT;
@@ -339,6 +345,7 @@ int usbpd_pe_request_rdo(struct usbpd_pe *pe, uint32_t rdo)
     memset(&msg, 0, sizeof(msg));
     rc = usbpd_pe_wait_rx(pe, USBPD_T_PS_TRANSITION_MS, &msg, match_ps_rdy);
     if (rc != USBPD_OK) {
+        pe->last_fail_stage = 3u;
         if (rc != USBPD_ERR_HARD_RESET) {
             pe->state = PD_PE_DISABLED;
         }
@@ -346,6 +353,7 @@ int usbpd_pe_request_rdo(struct usbpd_pe *pe, uint32_t rdo)
         return rc;
     }
 
+    pe->last_fail_stage = 0u;
     pe->state = PD_PE_READY;
     pe->active_rdo = rdo;
     pe->last_rdo_tx_ms = pe->ops.get_time_ms(pe->ops.ctx);
@@ -423,6 +431,11 @@ int enuma_pd_should_allow_9v(uint8_t latched_full,
         return 0;
     }
     return 1;
+}
+
+int enuma_pd_should_restart_on_plug(uint32_t rdo_fail_streak)
+{
+    return (rdo_fail_streak == 0u) ? 1 : 0;
 }
 
 void enuma_pd_replug_init(struct enuma_pd_replug_fsm *fsm)

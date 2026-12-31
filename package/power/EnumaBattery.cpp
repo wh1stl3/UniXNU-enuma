@@ -1102,13 +1102,19 @@ void AppleSmartBattery::fastchgThreadLoop()
                     detached_since_ms = 0u;
                     __atomic_fetch_add(&m_hotplugPlugCnt, 1u, __ATOMIC_RELAXED);
                     __atomic_store_n(&m_needApsdRerun, 1u, __ATOMIC_RELEASE);
-                    discover_done = false;
-                    discover_retries = 0u;
-                    next_discover_ms = now_plug_ms + 300u; /* Match cold-attach CC/VBUS settle window */
-                    fault_latched = false;
-                    m_hvdcpConfigured = false;
-                    m_adapterAllowConfigured = false;
-                    __atomic_store_n(&m_pdDiscoveryFinished, 0u, __ATOMIC_RELEASE);
+                    if (enuma_pd_should_restart_on_plug(pd_rdo_fail_streak)) {
+                        discover_done = false;
+                        discover_retries = 0u;
+                        next_discover_ms = now_plug_ms + 300u; /* Match cold-attach CC/VBUS settle window */
+                        fault_latched = false;
+                        m_hvdcpConfigured = false;
+                        m_adapterAllowConfigured = false;
+                        __atomic_store_n(&m_pdDiscoveryFinished, 0u, __ATOMIC_RELEASE);
+                    } else {
+                        // Circuit breaker latched: keep PDPHY off across ErrorRecovery drop/replug.
+                        discover_done = true;
+                        __atomic_store_n(&m_pdDiscoveryFinished, 1u, __ATOMIC_RELEASE);
+                    }
                     if (&enuma_usb_cdc_set_vbus != nullptr) {
                         enuma_usb_cdc_set_vbus(1u);
                     }
@@ -1247,13 +1253,14 @@ void AppleSmartBattery::fastchgThreadLoop()
                         if (m_chgrApid >= 0) {
                             (void)spmiReadByte(m_chgrApid, PMIC_CHGR_STATUS, &post_chgr);
                         }
-                        printf("enuma battery: USB-PD contract rev=%u has_caps=%u pps=%u %u-%umV %umA 9v_pos=%u 9v_ma=%u icl9v=%u allow9v=%d hw5to9=%d fail9v=%u rfail=%u rdo_rc=%d st=%u usbin=0x%02x chgr=0x%02x allow=0x%02x il=0x%02x\n",
+                        printf("enuma battery: USB-PD contract rev=%u has_caps=%u pps=%u %u-%umV %umA 9v_pos=%u 9v_ma=%u icl9v=%u allow9v=%d hw5to9=%d fail9v=%u rfail=%u rdo_rc=%d fstg=%u irq=0x%02x st=%u usbin=0x%02x chgr=0x%02x allow=0x%02x il=0x%02x\n",
                                m_pdPe.spec_rev, m_pdPe.has_src_caps, m_pdPe.pps_cap.valid,
                                m_pdPe.pps_cap.min_mv, m_pdPe.pps_cap.max_mv,
                                m_pdPe.pps_cap.max_ma,
                                m_pdPe.pps_cap.fixed_9v_obj_pos, m_pdPe.pps_cap.fixed_9v_ma,
                                safe_9v_icl, allow_9v, allow_9v_hw ? 1 : 0,
                                pd_9v_fail_streak, pd_rdo_fail_streak, rdo_rc,
+                               m_pdPe.last_fail_stage, m_pdLastIrqSts,
                                static_cast<unsigned>(m_pdPe.state),
                                post_usbin, post_chgr, post_allow, post_il);
                         if (need_disable_pd) {
