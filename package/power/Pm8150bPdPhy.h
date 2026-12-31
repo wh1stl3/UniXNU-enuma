@@ -326,6 +326,10 @@ int enuma_pd_should_allow_9v(uint8_t latched_full,
 // #20: Circuit-breaker guard so adapter ErrorRecovery drop/replug cannot re-open PDPHY after RDO failure.
 int enuma_pd_should_restart_on_plug(uint32_t rdo_fail_streak);
 
+// #20: Return 1 only when unplug happened within <= 1500 ms of a 9V RDO request (adapter OVP/OCP brownout).
+// Normal user unplug after >= 1.5s steady 9V charging must not increment pd_9v_fail_streak.
+int enuma_pd_is_9v_brownout_unplug(uint64_t last_9v_req_ms, uint64_t now_unplug_ms);
+
 // #20: Fast replug FSM (<3s wall adapter unplug/replug resets PD & HVDCP immediately;
 // PC USB keeps 2-tick debounce to protect COM4 from transient VBUS brownouts).
 enum enuma_replug_action {

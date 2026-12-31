@@ -164,6 +164,12 @@ struct enuma_batt_full_diag {
     uint32_t usbin_cmd_il;
     uint32_t usbin_opt1;
     uint32_t icl_settled_ma;
+    int32_t  pd_last_rdo_rc;
+    uint32_t pd_last_fail_stage;
+    uint32_t pd_pe_state;
+    uint32_t pd_rdo_fail_streak;
+    uint32_t pd_9v_fail_streak;
+    uint32_t pd_active_rdo;
 };
 
 static struct enuma_batt_full_diag g_enuma_batt_full_diag = {};
@@ -464,6 +470,9 @@ private:
     bool m_pdphyEnabled = false;
     bool m_ppsActive = false;
     int32_t m_pdLastDiscRc = 0;
+    int32_t m_pdLastRdoRc = 0;
+    uint32_t m_pdRdoFailStreak = 0u;
+    uint32_t m_pd9vFailStreak = 0u;
     uint32_t m_pdLastIrqSts = 0u;
     uint8_t m_pdTxSpecRev = 2u;
     const OSSymbol *m_symAdapterDetails = nullptr;
@@ -534,6 +543,7 @@ private:
     bool initChargePumps();
     bool enablePdphyHw();
     void disablePdphyHw();
+    void syncPdDiag();
     bool ensureSmb5Allow5vTo9v(bool for_pd_contract, uint32_t pre_icl_ma = 0u);
     void shutdownPpsOnThread(bool send_5v_fixed, bool disable_pdphy, uint32_t fault_reason);
     void requestImmediateBuckRestore();
@@ -700,7 +710,14 @@ bool AppleSmartBattery::enablePdphyHw()
     // 4) Clear latched interrupts, then EN_CONTROL (0x46) = 0x01
     // #20: Release any stale RX FIFO token BEFORE enabling EN_CONTROL, and write exact
     // SPEC_REV [1:0] without masking against 0x02 (which corrupted PD 2.0 to PD 1.0).
-    bool ok = spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_MSG_CONFIG_REG,
+    // #20: Soft-reset PDPHY (disable, clear filter/FIFO/IRQs) before re-enabling so 2nd+ plug
+    // starts from the exact same clean hardware state as cold boot 1st plug.
+    bool ok = spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_EN_CONTROL_REG, 0x00u);
+    ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_FRAME_FILTER_REG, 0x00u);
+    ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_RX_ACKNOWLEDGE_REG, 0x00u);
+    ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_INT_EN_CLR, 0xFFu);
+    ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_INT_LATCHED_CLR, 0xFFu);
+    ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_MSG_CONFIG_REG,
                             pm8150b_pdphy_msg_config(m_pdTxSpecRev));
     ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_FRAME_FILTER_REG, PMIC_PDPHY_FRAME_FILTER_SOP_HR);
     ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_RX_ACKNOWLEDGE_REG, 0x00u);
@@ -710,9 +727,29 @@ bool AppleSmartBattery::enablePdphyHw()
     ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_INT_LATCHED_CLR, 0xFFu);
     ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_INT_EN_SET, PMIC_PDPHY_INT_MASK_ALL);
     ok = ok && spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_EN_CONTROL_REG, 0x01u);
-    if (ok)
+    if (ok) {
+        m_pdPe.tx_msg_id = 0u;
         m_pdphyEnabled = true;
+    }
     return ok;
+}
+
+void AppleSmartBattery::syncPdDiag()
+{
+    g_enuma_batt_full_diag.pdphy_enabled = m_pdphyEnabled ? 1u : 0u;
+    g_enuma_batt_full_diag.pps_valid = m_pdPe.pps_cap.valid ? 1u : 0u;
+    g_enuma_batt_full_diag.pd_apid = m_pdphyApid;
+    g_enuma_batt_full_diag.pd_chnl_ok = m_pdphyChnl.va ? 1u : 0u;
+    g_enuma_batt_full_diag.pd_disc_rc = m_pdLastDiscRc;
+    g_enuma_batt_full_diag.pd_tx_cnt = m_pdPe.tx_count;
+    g_enuma_batt_full_diag.pd_rx_cnt = m_pdPe.rx_count;
+    g_enuma_batt_full_diag.pd_irq_sts = m_pdLastIrqSts;
+    g_enuma_batt_full_diag.pd_last_rdo_rc = m_pdLastRdoRc;
+    g_enuma_batt_full_diag.pd_last_fail_stage = m_pdPe.last_fail_stage;
+    g_enuma_batt_full_diag.pd_pe_state = static_cast<uint32_t>(m_pdPe.state);
+    g_enuma_batt_full_diag.pd_rdo_fail_streak = m_pdRdoFailStreak;
+    g_enuma_batt_full_diag.pd_9v_fail_streak = m_pd9vFailStreak;
+    g_enuma_batt_full_diag.pd_active_rdo = m_pdPe.active_rdo;
 }
 
 void AppleSmartBattery::disablePdphyHw()
@@ -1098,14 +1135,23 @@ void AppleSmartBattery::fastchgThreadLoop()
                         pd_9v_fail_streak = 0u;
                         pd_rdo_fail_streak = 0u;
                         last_9v_req_ms = 0u;
+                        m_pd9vFailStreak = 0u;
+                        m_pdRdoFailStreak = 0u;
                     }
                     detached_since_ms = 0u;
+                    __atomic_store_n(&m_needUnplugReset, 0u, __ATOMIC_RELEASE);
                     __atomic_fetch_add(&m_hotplugPlugCnt, 1u, __ATOMIC_RELAXED);
                     __atomic_store_n(&m_needApsdRerun, 1u, __ATOMIC_RELEASE);
+                    if (!edge_pc_usb && m_fastchgLock) {
+                        IOLockLock(m_fastchgLock);
+                        m_fastchgSnap.ext_connected = true;
+                        m_fastchgSnap.pc_usb_host = false;
+                        IOLockUnlock(m_fastchgLock);
+                    }
                     if (enuma_pd_should_restart_on_plug(pd_rdo_fail_streak)) {
                         discover_done = false;
                         discover_retries = 0u;
-                        next_discover_ms = now_plug_ms + 300u; /* Match cold-attach CC/VBUS settle window */
+                        next_discover_ms = now_plug_ms + 50u; /* Catch unsolicited Source_Capabilities quickly */
                         fault_latched = false;
                         m_hvdcpConfigured = false;
                         m_adapterAllowConfigured = false;
@@ -1115,6 +1161,7 @@ void AppleSmartBattery::fastchgThreadLoop()
                         discover_done = true;
                         __atomic_store_n(&m_pdDiscoveryFinished, 1u, __ATOMIC_RELEASE);
                     }
+                    syncPdDiag();
                     if (&enuma_usb_cdc_set_vbus != nullptr) {
                         enuma_usb_cdc_set_vbus(1u);
                     }
@@ -1125,10 +1172,15 @@ void AppleSmartBattery::fastchgThreadLoop()
                     const uint64_t now_unplug_ms = batt_uptime_ms64();
                     if (detached_since_ms == 0u)
                         detached_since_ms = now_unplug_ms;
-                    if (last_9v_req_ms != 0u && now_unplug_ms >= last_9v_req_ms &&
-                        (now_unplug_ms - last_9v_req_ms) <= 5000u) {
+                    if (enuma_pd_is_9v_brownout_unplug(last_9v_req_ms, now_unplug_ms)) {
                         ++pd_9v_fail_streak;
-                        last_9v_req_ms = 0u;
+                        m_pd9vFailStreak = pd_9v_fail_streak;
+                    }
+                    last_9v_req_ms = 0u;
+                    if (m_fastchgLock) {
+                        IOLockLock(m_fastchgLock);
+                        m_fastchgSnap.ext_connected = false;
+                        IOLockUnlock(m_fastchgLock);
                     }
                     __atomic_fetch_add(&m_hotplugUnplugCnt, 1u, __ATOMIC_RELAXED);
                     __atomic_store_n(&m_needUnplugReset, 1u, __ATOMIC_RELEASE);
@@ -1146,6 +1198,7 @@ void AppleSmartBattery::fastchgThreadLoop()
                         (m_pumpSlaveReady && m_pumpSlave.enabled)) {
                         shutdownPpsOnThread(false, true, PPS_FAULT_NONE);
                     }
+                    syncPdDiag();
                     if (m_timer && !m_fastchgStop) {
                         m_timer->setTimeoutMS(50u);
                     }
@@ -1172,13 +1225,17 @@ void AppleSmartBattery::fastchgThreadLoop()
             if (live_pc_usb) {
                 pd_9v_fail_streak = 0u;
                 pd_rdo_fail_streak = 0u;
+                m_pd9vFailStreak = 0u;
+                m_pdRdoFailStreak = 0u;
                 last_9v_req_ms = 0u;
             }
-            discover_done = false;
-            discover_retries = 0u;
-            next_discover_ms = 0u;
-            fault_latched = false;
-            __atomic_store_n(&m_pdDiscoveryFinished, 0u, __ATOMIC_RELEASE);
+            if (live_pc_usb || enuma_pd_should_restart_on_plug(pd_rdo_fail_streak)) {
+                discover_done = false;
+                discover_retries = 0u;
+                next_discover_ms = 0u;
+                fault_latched = false;
+                __atomic_store_n(&m_pdDiscoveryFinished, 0u, __ATOMIC_RELEASE);
+            }
             const bool need_shutdown =
                 snap.pps_active || snap.pps_pumps_switching ||
                 (m_pumpMasterReady && m_pumpMaster.enabled) ||
@@ -1188,7 +1245,8 @@ void AppleSmartBattery::fastchgThreadLoop()
                 // Never send 5V Fixed RDO or Hard Reset on PC USB; only disable PDPHY cleanly.
                 shutdownPpsOnThread(false, true, PPS_FAULT_NONE);
             }
-            IOSleep(ENUMA_FASTCHG_IDLE_MS);
+            syncPdDiag();
+            fastchg_wait_idle(irq_mode, replug_fsm.unplug_streak);
             continue;
         }
 
@@ -1231,12 +1289,16 @@ void AppleSmartBattery::fastchgThreadLoop()
                             if (allow_9v && allow_9v_hw)
                                 last_9v_req_ms = batt_uptime_ms64();
                             rdo_rc = usbpd_pe_request_rdo(&m_pdPe, init_rdo);
+                            m_pdLastRdoRc = rdo_rc;
                             if (rdo_rc == USBPD_OK) {
                                 pd_rdo_fail_streak = 0u;
+                                m_pdRdoFailStreak = 0u;
                             } else {
                                 ++pd_rdo_fail_streak;
+                                m_pdRdoFailStreak = pd_rdo_fail_streak;
                                 if (allow_9v && allow_9v_hw) {
                                     ++pd_9v_fail_streak;
+                                    m_pd9vFailStreak = pd_9v_fail_streak;
                                     last_9v_req_ms = 0u;
                                 }
                                 // Immediate circuit breaker on any RDO failure: disable PDPHY
@@ -1263,16 +1325,20 @@ void AppleSmartBattery::fastchgThreadLoop()
                                m_pdPe.last_fail_stage, m_pdLastIrqSts,
                                static_cast<unsigned>(m_pdPe.state),
                                post_usbin, post_chgr, post_allow, post_il);
+                        syncPdDiag();
                         if (need_disable_pd) {
                             disablePdphyHw();
+                            syncPdDiag();
                         }
                     } else {
                         ++discover_retries;
+                        syncPdDiag();
                         if (discover_retries >= 3u) {
                             disablePdphyHw();
                             discover_done = true;
                             __atomic_store_n(&m_pdDiscoveryFinished, 1u, __ATOMIC_RELEASE);
                             m_pdTxSpecRev = 2u;
+                            syncPdDiag();
                         } else {
                             /* #20: Keep EN_CONTROL=1 across retries so HW auto-GoodCRC stays active. */
                             (void)spmiWriteByte(m_pdphyChnl.va, PMIC_PDPHY_MSG_CONFIG_REG,
@@ -1284,23 +1350,32 @@ void AppleSmartBattery::fastchgThreadLoop()
                     m_pdLastDiscRc = -100;
                     discover_done = true;
                     __atomic_store_n(&m_pdDiscoveryFinished, 1u, __ATOMIC_RELEASE);
+                    syncPdDiag();
                 }
+            } else {
+                IOSleep(50u);
+                continue;
             }
         }
 
         // Service non-blocking PD RX (Get_Sink_Cap, VDM Discover Identity, Xiaomi UVDM temp/OTP)
         // continuously while in PD_PE_READY, even if pumps are unavailable or SOC is 99%.
         if (m_pdphyEnabled && m_pdPe.state == PD_PE_READY) {
+            if (last_9v_req_ms != 0u && !enuma_pd_is_9v_brownout_unplug(last_9v_req_ms, batt_uptime_ms64())) {
+                last_9v_req_ms = 0u;
+            }
             int rx_svc_rc = usbpd_pe_service_rx(&m_pdPe);
             if (rx_svc_rc == USBPD_ERR_HARD_RESET) {
                 if (last_9v_req_ms != 0u) {
                     ++pd_9v_fail_streak;
+                    m_pd9vFailStreak = pd_9v_fail_streak;
                     last_9v_req_ms = 0u;
                 }
                 printf("enuma battery: PD Hard Reset RX (fail9v=%u) -> re-negotiate\n", pd_9v_fail_streak);
                 discover_done = false;
                 m_adapterAllowConfigured = false;
                 shutdownPpsOnThread(false, false, PPS_FAULT_NONE);
+                syncPdDiag();
                 IOSleep(ENUMA_FASTCHG_IDLE_MS);
                 continue;
             }
@@ -2305,6 +2380,12 @@ void AppleSmartBattery::updateFastCharging(bool ext, const struct usbin_spmi_sam
         g_enuma_batt_full_diag.usbin_cmd_il = cmd_il_rb;
         g_enuma_batt_full_diag.usbin_opt1 = opt1_rb;
         g_enuma_batt_full_diag.icl_settled_ma = static_cast<uint32_t>(icl_settled_rb) * 50u;
+        g_enuma_batt_full_diag.pd_last_rdo_rc = m_pdLastRdoRc;
+        g_enuma_batt_full_diag.pd_last_fail_stage = m_pdPe.last_fail_stage;
+        g_enuma_batt_full_diag.pd_pe_state = static_cast<uint32_t>(m_pdPe.state);
+        g_enuma_batt_full_diag.pd_rdo_fail_streak = m_pdRdoFailStreak;
+        g_enuma_batt_full_diag.pd_9v_fail_streak = m_pd9vFailStreak;
+        g_enuma_batt_full_diag.pd_active_rdo = m_pdPe.active_rdo;
     }
     if (out_icl_ma) *out_icl_ma = adapter_icl_ma;
     if (out_volt_mv) *out_volt_mv = adapter_volt_mv;

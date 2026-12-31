@@ -438,6 +438,14 @@ int enuma_pd_should_restart_on_plug(uint32_t rdo_fail_streak)
     return (rdo_fail_streak == 0u) ? 1 : 0;
 }
 
+int enuma_pd_is_9v_brownout_unplug(uint64_t last_9v_req_ms, uint64_t now_unplug_ms)
+{
+    if (last_9v_req_ms == 0u || now_unplug_ms < last_9v_req_ms) {
+        return 0;
+    }
+    return ((now_unplug_ms - last_9v_req_ms) <= 1500u) ? 1 : 0;
+}
+
 void enuma_pd_replug_init(struct enuma_pd_replug_fsm *fsm)
 {
     if (!fsm) return;

@@ -1675,6 +1675,14 @@ static void test_pd_9v_hard_reset_loop_backoff(void)
     /* Circuit-breaker guard blocks ErrorRecovery drop/replug from re-opening PDPHY after RDO failure. */
     assert(enuma_pd_should_restart_on_plug(0u) == 1);
     assert(enuma_pd_should_restart_on_plug(1u) == 0);
+    /* Only unplug within <= 1500 ms of a 9V request counts as brownout; normal unplug after 1.5s does not. */
+    assert(enuma_pd_is_9v_brownout_unplug(0u, 500u) == 0);
+    assert(enuma_pd_is_9v_brownout_unplug(1000u, 1000u) == 1);
+    assert(enuma_pd_is_9v_brownout_unplug(1000u, 1500u) == 1);
+    assert(enuma_pd_is_9v_brownout_unplug(1000u, 2500u) == 1);
+    assert(enuma_pd_is_9v_brownout_unplug(1000u, 2501u) == 0);
+    assert(enuma_pd_is_9v_brownout_unplug(1000u, 4000u) == 0);
+    assert(enuma_pd_is_9v_brownout_unplug(2000u, 1000u) == 0);
     printf("PASS: test_pd_9v_hard_reset_loop_backoff\n");
 }
 
