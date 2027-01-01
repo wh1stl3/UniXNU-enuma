@@ -35,6 +35,13 @@ int enuma_pdp_start_nettest(uint32_t dns_ho);
 int enuma_pdp_get_diag_line(char *out, size_t cap);
 int enuma_cc_get_diag_line(char *out, size_t cap);
 uint32_t enuma_bb_cc_poll(void);
+int enuma_bb_cc_data_ready(void);
+uint32_t enuma_bb_cc_wds_started(void);
+int enuma_bb_cc_pdp0_set_fallback(uint32_t ip_ho, uint32_t gw_ho, uint32_t mask_ho,
+                                  uint32_t dns1_ho, uint32_t dns2_ho, uint32_t mtu);
+int enuma_bb_cc_pdp0_set_fallback_v6(const uint8_t ip6[16], uint8_t prefix_len,
+                                     const uint8_t gw6[16], const uint8_t dns6_1[16],
+                                     const uint8_t dns6_2[16]);
 }
 
 #define ENUMA_BB_BAR0_MAP_SIZE   0x00100000ULL
@@ -103,11 +110,56 @@ static struct sdx55_qrtr_server g_wds_srv = {};
 static struct sdx55_qrtr_server g_wms_srv = {};
 static struct sdx55_wms_state g_wms = {};
 static uint32_t g_data_fsm_step = 0u; /* 0=idle,1=wda_sent,2=bind_sent,3=start_sent,4=cfg_sent,5=dns_sent */
+static uint32_t g_data6_fsm_step = 0u; /* 0=idle,2=bind_sent,3=fam_sent,4=start_sent,5=cfg_sent,6=done */
 static uint64_t g_data_fsm_ts_ms = 0ULL;
+static uint64_t g_wds4_redial_not_before_ms = 0ULL;
+static uint32_t g_wds4_ind_cnt = 0u;
+static uint32_t g_wds4_conn_st = 0u;
+static uint32_t g_wds4_end_rsn = 0u;
+static uint32_t g_wds6_ind_cnt = 0u;
+static uint32_t g_wds6_conn_st = 0u;
+static uint32_t g_wds6_end_rsn = 0u;
+
+static bool bb_decode_wds_srvc_status_ind(const uint8_t *sdu, size_t len,
+                                          uint8_t *out_conn_st, uint16_t *out_end_rsn)
+{
+    if (!sdu || len < 7u || sdu[0] != SDX55_QMI_TYPE_IND) return false;
+    uint16_t msg_id = static_cast<uint16_t>(sdu[3] | (sdu[4] << 8));
+    if (msg_id != 0x0022u /* WDS_PKT_SRVC_STATUS_IND */) return false;
+    uint16_t tlv_len = static_cast<uint16_t>(sdu[5] | (sdu[6] << 8));
+    size_t end = 7u + static_cast<size_t>(tlv_len);
+    if (end > len) end = len;
+    uint8_t conn_st = 0u;
+    uint16_t end_rsn = 0u;
+    bool got_status = false;
+    size_t off = 7u;
+    while (off + 3u <= end) {
+        uint8_t t = sdu[off];
+        uint16_t l = static_cast<uint16_t>(sdu[off + 1u] | (sdu[off + 2u] << 8));
+        off += 3u;
+        if (off + l > end) break;
+        if (t == 0x01u && l >= 1u) {
+            conn_st = sdu[off];
+            got_status = true;
+        } else if (t == 0x10u && l >= 2u) {
+            end_rsn = static_cast<uint16_t>(sdu[off] | (sdu[off + 1u] << 8));
+        }
+        off += l;
+    }
+    if (!got_status) return false;
+    if (out_conn_st) *out_conn_st = conn_st;
+    if (out_end_rsn) *out_end_rsn = end_rsn;
+    return true;
+}
+static uint64_t g_cc_fb_ready_ms = 0ULL;
 static volatile uint32_t g_dns_probe_tx = 0u;
 static volatile uint32_t g_dns_probe_rx_ok = 0u;
 static volatile uint32_t g_dns_probe_ancount = 0u;
 static constexpr uint16_t kDnsProbeTxid = 0x5241u;
+static volatile uint32_t g_dns6_probe_tx = 0u;
+static volatile uint32_t g_dns6_probe_rx_ok = 0u;
+static volatile uint32_t g_dns6_probe_ancount = 0u;
+static constexpr uint16_t kDns6ProbeTxid = 0x5636u;
 static uint16_t g_loc_txn = 1u;
 static uint16_t g_probe_txn = 10u;
 static volatile uint32_t g_bb_qrtr_active = 0u;
@@ -126,7 +178,21 @@ static uint8_t g_bb_rx_buf[8192] = {};
 static uint8_t g_bb_tx_buf[8192] = {};
 static volatile uint32_t g_ipcr_rtx_cnt = 0u;
 static bool g_bb_lte_pref_sent = false;
+static uint64_t g_bb_lte_pref_last_ms = 0ULL;
 static uint32_t g_bb_lte_pref_cnt = 0u, g_bb_lte_pref_resp = 0u, g_bb_lte_pref_err = 0u;
+static uint8_t g_bb_lte_pref_stage = 0u;
+
+static bool bb_force_lte_only(void)
+{
+    uint32_t v = 0u;
+    return PE_parse_boot_argn("enuma-bb-lte-only", &v, sizeof(v)) && v != 0u;
+}
+
+static bool bb_disable_v6_fallback(void)
+{
+    uint32_t v = 0u;
+    return PE_parse_boot_argn("enuma-bb-no-v6", &v, sizeof(v)) && v != 0u;
+}
 static uint8_t g_rmtfs_resp_buf[1024] = {};
 static IOLock *g_ip_hw0_tx_lock = nullptr;
 static IOLock *g_mhi_lock = nullptr; /* Lock order: g_ip_hw0_tx_lock (outer) -> g_mhi_lock (inner) */
@@ -1510,6 +1576,9 @@ static void bb_maybe_latch_err_snap(uint32_t trigger, int last_tx_rc)
     if (__atomic_compare_exchange_n(&g_snap_err_latched, &expected, 1u, false,
                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         bb_capture_snap(&g_snap_err, trigger, last_tx_rc);
+        IOLog("enuma bb: ERR_SNAP trig=%u st=0x%x ltssm=0x%x g_st=%u g_ef=%u last_rc=%d\n",
+              trigger, g_snap_err.bar0_mhi_st, g_snap_err.parf_ltssm,
+              g_snap_err.gpio_mdm_st, g_snap_err.gpio_mdm_err, last_tx_rc);
         __atomic_store_n(&g_snap_err_latched, 2u, __ATOMIC_RELEASE);
     }
 }
@@ -1930,6 +1999,18 @@ static int bb_ip_hw0_on_qmap_ip(void *, uint32_t mux_id, const uint8_t *ip_pkt,
                 }
             }
         }
+    } else if (ip_version == 6u && ip_pkt && ip_len >= 40u + 8u + 12u && ip_pkt[6] == 17u /* UDP */) {
+        const uint8_t *udp = ip_pkt + 40u;
+        const uint16_t sport = static_cast<uint16_t>((udp[0] << 8) | udp[1]);
+        if (sport == 53u) {
+            const uint8_t *dns = udp + 8u;
+            const uint16_t txid = static_cast<uint16_t>((dns[0] << 8) | dns[1]);
+            const uint16_t ancount = static_cast<uint16_t>((dns[6] << 8) | dns[7]);
+            if (txid == kDns6ProbeTxid) {
+                __atomic_store_n(&g_dns6_probe_ancount, ancount, __ATOMIC_RELAXED);
+                __atomic_store_n(&g_dns6_probe_rx_ok, (ancount > 0u) ? 1u : 2u, __ATOMIC_RELEASE);
+            }
+        }
     }
     if (g_modem_data_rx) {
         g_modem_data_rx(mux_id, ip_pkt, ip_len, ip_version);
@@ -2171,6 +2252,7 @@ static void bb_probe_efs_partitions(void)
     }
 }
 
+extern "C" int enuma_bb_get_boot_manifest_hash_hex(char *out, size_t cap);
 extern "C" void enuma_cc_set_mav16_rcs(int r0, int r1, int r2, int r3);
 static void baseband_worker(void *, wait_result_t)
 {
@@ -2656,8 +2738,10 @@ modem_boot_loop:
             }
             did_work = true;
         }
-        /* Stage 4B QMI WMS (0x05): BIND_SUBSCRIPTION(PRIMARY) -> SET_EVENT_REPORT -> LIST_MESSAGES. */
-        if (g_wms_srv.active && g_probe_sum.dms_op_mode_valid &&
+        /* Stage 4B QMI WMS (0x05): BIND_SUBSCRIPTION(PRIMARY) -> SET_EVENT_REPORT -> LIST_MESSAGES.
+         * Skip when CommCenter bridge owns WMS so we do not register a competing MT SMS listener. */
+        if (!coachz_baseband_enabled() &&
+            g_wms_srv.active && g_probe_sum.dms_op_mode_valid &&
             g_probe_sum.dms_op_mode == SDX55_DMS_OP_MODE_ONLINE) {
             if (!g_wms.bind_sent) {
                 uint8_t sdu[24];
@@ -2752,6 +2836,87 @@ modem_boot_loop:
                 did_work = true;
             }
         }
+        /* Kernel WDS fallback owner when CommCenter shows LTE but never sends WDS 0x0020. */
+        if (coachz_baseband_enabled() &&
+            __atomic_load_n(&g_ip_hw0_ready, __ATOMIC_ACQUIRE) != 0u &&
+            g_wds_srv.active &&
+            g_probe_sum.dms_op_mode_valid && g_probe_sum.dms_op_mode == SDX55_DMS_OP_MODE_ONLINE &&
+            g_probe_sum.nas_reg_valid && g_probe_sum.nas_reg_state == 1u &&
+            (g_probe_sum.nas_rat == 8u || g_probe_sum.nas_rat == 12u) &&
+            enuma_bb_cc_data_ready() != 0 && enuma_bb_cc_wds_started() == 0u) {
+            if (g_cc_fb_ready_ms == 0ULL) g_cc_fb_ready_ms = now_ms;
+            if (g_data_fsm_step == 0u && now_ms >= g_cc_fb_ready_ms + 5000ULL &&
+                now_ms >= g_wds4_redial_not_before_ms) {
+                uint8_t sdu[64];
+                size_t slen = 0u;
+                uint16_t txn = g_probe_txn++;
+                if (g_probe_txn == 0u) g_probe_txn = 10u;
+                if (sdx55_data_encode_wds_bind_mux(sdu, sizeof(sdu), &slen, txn,
+                                                   SDX55_EP_TYPE_PCIE, SDX55_EP_IFACE_IP_HW0,
+                                                   SDX55_MUX_ID_DEFAULT) == SDX55_LOC_OK) {
+                    bb_qrtr_send(SDX55_PROBE_PORT_WDS, g_wds_srv.node, g_wds_srv.port,
+                                 sdu, static_cast<uint32_t>(slen));
+                    txn = g_probe_txn++;
+                    if (g_probe_txn == 0u) g_probe_txn = 10u;
+                    if (sdx55_data_encode_wds_set_ip_family(sdu, sizeof(sdu), &slen, txn, 4u) == SDX55_LOC_OK) {
+                        bb_qrtr_send(SDX55_PROBE_PORT_WDS, g_wds_srv.node, g_wds_srv.port,
+                                     sdu, static_cast<uint32_t>(slen));
+                    }
+                    g_data_fsm_step = 2u;
+                    g_data_fsm_ts_ms = now_ms;
+                    did_work = true;
+                }
+            } else if (g_data_fsm_step == 4u && g_probe_sum.wds_cfg_ok &&
+                       g_probe_sum.wds_cfg_err == 0u && g_probe_sum.wds_ipv4 != 0u) {
+                (void)enuma_bb_cc_pdp0_set_fallback(g_probe_sum.wds_ipv4, g_probe_sum.wds_gw4,
+                                                    g_probe_sum.wds_mask4, g_probe_sum.wds_dns1,
+                                                    g_probe_sum.wds_dns2, g_probe_sum.wds_mtu);
+                g_data_fsm_step = 6u;
+                g_data_fsm_ts_ms = now_ms;
+                did_work = true;
+            } else if (g_data_fsm_step == 6u && !bb_disable_v6_fallback()) {
+                if (g_data6_fsm_step == 0u) {
+                    uint8_t sdu[64];
+                    size_t slen = 0u;
+                    uint16_t txn = g_probe_txn++;
+                    if (g_probe_txn == 0u) g_probe_txn = 10u;
+                    if (sdx55_data_encode_wds_bind_mux(sdu, sizeof(sdu), &slen, txn,
+                                                       SDX55_EP_TYPE_PCIE, SDX55_EP_IFACE_IP_HW0,
+                                                       SDX55_MUX_ID_DEFAULT) == SDX55_LOC_OK) {
+                        bb_qrtr_send(SDX55_PROBE_PORT_WDS6, g_wds_srv.node, g_wds_srv.port,
+                                     sdu, static_cast<uint32_t>(slen));
+                        g_data6_fsm_step = 2u;
+                        did_work = true;
+                    }
+                } else if (g_data6_fsm_step == 5u && g_probe_sum.wds6_cfg_ok &&
+                           g_probe_sum.wds6_cfg_err == 0u && g_probe_sum.wds6_has_ip) {
+                    /* Send 1 zero-interference IPv6 UDP DNS probe to verify mux=1. */
+                    if (g_probe_sum.wds6_has_dns1 &&
+                        __atomic_load_n(&g_dns6_probe_tx, __ATOMIC_RELAXED) == 0u) {
+                        uint8_t pkt6[160];
+                        size_t pkt6_len = 0u;
+                        if (sdx55_data_build_dns_probe_ipv6(pkt6, sizeof(pkt6), &pkt6_len,
+                                                            g_probe_sum.wds6_ip,
+                                                            g_probe_sum.wds6_dns1,
+                                                            kDns6ProbeTxid) == SDX55_LOC_OK) {
+                            if (coachz_modem_data_send(SDX55_MUX_ID_DEFAULT, pkt6,
+                                                       static_cast<uint32_t>(pkt6_len)) == 0) {
+                                __atomic_store_n(&g_dns6_probe_tx, 1u, __ATOMIC_RELEASE);
+                                IOLog("enuma bb: IPv6 DNS probe TX (%zu B, mux=%u)\n",
+                                      pkt6_len, SDX55_MUX_ID_DEFAULT);
+                            }
+                        }
+                    }
+                    (void)enuma_bb_cc_pdp0_set_fallback_v6(g_probe_sum.wds6_ip,
+                                                           g_probe_sum.wds6_prefix,
+                                                           g_probe_sum.wds6_gw,
+                                                           g_probe_sum.wds6_dns1,
+                                                           g_probe_sum.wds6_dns2);
+                    g_data6_fsm_step = 6u;
+                    did_work = true;
+                }
+            }
+        }
         // Early 5s DMS_GET_OP_MODE transition timeline (10 polls every 500 ms after DMS discovery).
         if (g_dms_srv.active && g_dms_hist_polls < 10u) {
             if (g_dms_hist_t0_ms == 0ULL) {
@@ -2778,7 +2943,16 @@ modem_boot_loop:
                 __atomic_store_n(&g_first_m2_ms, now_ms, __ATOMIC_RELEASE);
             }
             if (g_mhi.bar0_inaccessible != 0u) {
+                __atomic_store_n(&g_ip_hw0_ready, 0u, __ATOMIC_RELEASE);
                 bb_maybe_latch_err_snap(1u, __atomic_load_n(&g_last_qrtr_tx_rc, __ATOMIC_RELAXED));
+                static uint32_t g_bar0_auto_recov = 0u;
+                static uint64_t g_bar0_recov_ms = 0ULL;
+                if (coachz_baseband_enabled() && g_bar0_auto_recov < 3u &&
+                    (g_bar0_recov_ms == 0ULL || now_ms >= g_bar0_recov_ms + 10000ULL)) {
+                    g_bar0_auto_recov++;
+                    g_bar0_recov_ms = now_ms;
+                    __atomic_store_n(&g_bb_reboot_mdm_req, 1u, __ATOMIC_RELEASE);
+                }
             } else if (g_mhi.mhi_state == SDX55_MHI_STATE_SYS_ERR) {
                 bb_maybe_latch_err_snap(2u, __atomic_load_n(&g_last_qrtr_tx_rc, __ATOMIC_RELAXED));
             }
@@ -2801,6 +2975,33 @@ modem_boot_loop:
             g_uim_srv.active = 0u;
             g_pdc_srv.active = 0u;
             g_loc_srv.active = 0u;
+            g_wda_srv.active = 0u;
+            g_wds_srv.active = 0u;
+            g_data_fsm_step = 0u;
+            g_data6_fsm_step = 0u;
+            g_wds4_redial_not_before_ms = 0ULL;
+            g_wds4_ind_cnt = 0u;
+            g_wds4_conn_st = 0u;
+            g_wds4_end_rsn = 0u;
+            g_wds6_ind_cnt = 0u;
+            g_wds6_conn_st = 0u;
+            g_wds6_end_rsn = 0u;
+            __atomic_store_n(&g_dns6_probe_tx, 0u, __ATOMIC_RELEASE);
+            __atomic_store_n(&g_dns6_probe_rx_ok, 0u, __ATOMIC_RELEASE);
+            __atomic_store_n(&g_dns6_probe_ancount, 0u, __ATOMIC_RELEASE);
+            g_cc_fb_ready_ms = 0ULL;
+            g_bb_lte_pref_sent = false;
+            g_bb_lte_pref_last_ms = 0ULL;
+            g_bb_lte_pref_cnt = 0u;
+            g_bb_lte_pref_resp = 0u;
+            g_bb_lte_pref_err = 0u;
+            g_bb_lte_pref_stage = 0u;
+            sdx55_efs_sync_init(&g_efs_sync);
+            g_efs_sync.sink_fn = bb_efs_ram_sink;
+            g_efs_sync.sink_ctx = nullptr;
+            __atomic_store_n(&g_efs_ram_valid[0], 0u, __ATOMIC_RELEASE);
+            __atomic_store_n(&g_efs_ram_valid[1], 0u, __ATOMIC_RELEASE);
+            __atomic_store_n(&g_efs_ram_valid[2], 0u, __ATOMIC_RELEASE);
             __atomic_store_n(&g_bb_auto_online_done, 0u, __ATOMIC_RELEASE);
             g_bb_online_err52_retries = 0u;
             g_bb_online_err52_next_ms = 0ULL;
@@ -2809,7 +3010,6 @@ modem_boot_loop:
             g_dms_hist_t0_ms = 0ULL;
             __atomic_store_n(&g_dms_op_rx_ms, 0ULL, __ATOMIC_RELEASE);
             __atomic_store_n(&g_snap_ok_latched, 0u, __ATOMIC_RELEASE);
-            __atomic_store_n(&g_snap_err_latched, 0u, __ATOMIC_RELEASE);
             memset(&g_probe_sum, 0, sizeof(g_probe_sum));
             memset(g_sahara_efs_reqs, 0, sizeof(g_sahara_efs_reqs));
             memset(g_sahara_efs_bytes, 0, sizeof(g_sahara_efs_bytes));
@@ -2858,7 +3058,8 @@ modem_boot_loop:
         }
         if (__atomic_exchange_n(&g_bb_probe_req, 0u, __ATOMIC_ACQ_REL) != 0u) {
             if (coachz_baseband_enabled() && g_nas_srv.active &&
-                g_probe_sum.nas_pref_valid && (g_probe_sum.nas_mode_pref & 0x0040u) != 0u) {
+                ((g_probe_sum.nas_pref_valid && (g_probe_sum.nas_mode_pref & 0x0040u) != 0u) ||
+                 (g_probe_sum.nas_reg_valid && g_probe_sum.nas_reg_state == 1u && g_probe_sum.nas_rat == 12u))) {
                 g_bb_lte_pref_sent = false;
             }
             bb_refresh_dms_nas_probe();
@@ -2875,15 +3076,26 @@ modem_boot_loop:
             bb_send_dms_set_online();
             did_work = true;
         }
-        if (coachz_baseband_enabled() && !g_bb_lte_pref_sent && g_nas_srv.active &&
+        if (bb_force_lte_only() && coachz_baseband_enabled() && g_nas_srv.active &&
             g_probe_sum.dms_op_mode_valid && g_probe_sum.dms_op_mode == SDX55_DMS_OP_MODE_ONLINE &&
-            g_probe_sum.nas_reg_valid && g_probe_sum.nas_reg_state == 1u && g_probe_sum.nas_rat == 12u) {
+            g_probe_sum.nas_reg_valid && g_probe_sum.nas_reg_state == 1u && g_probe_sum.nas_rat == 12u &&
+            (!g_bb_lte_pref_sent ||
+             (g_bb_lte_pref_cnt < 10u && now_ms >= g_bb_lte_pref_last_ms + 15000ULL))) {
             g_bb_lte_pref_sent = true;
-            uint8_t psdu[24];
+            g_bb_lte_pref_last_ms = now_ms;
+            uint8_t psdu[32];
             size_t plen = 0u;
-            if (sdx55_probe_encode_nas_set_sys_sel_pref(psdu, sizeof(psdu), &plen, g_probe_txn++,
-                                                        SDX55_NAS_MODE_PREF_LTE_UMTS_GSM,
-                                                        SDX55_NAS_CHG_DUR_POWER_CYCLE) == SDX55_LOC_OK) {
+            int erc = SDX55_LOC_ERR_PARAM;
+            if (g_bb_lte_pref_stage == 0u) {
+                erc = sdx55_probe_encode_nas_set_sys_sel_pref(psdu, sizeof(psdu), &plen, g_probe_txn++,
+                                                              SDX55_NAS_MODE_PREF_LTE_ONLY,
+                                                              SDX55_NAS_CHG_DUR_POWER_CYCLE);
+            } else {
+                erc = sdx55_probe_encode_nas_set_sys_sel_pref(psdu, sizeof(psdu), &plen, g_probe_txn++,
+                                                              SDX55_NAS_MODE_PREF_LTE_UMTS_GSM,
+                                                              SDX55_NAS_CHG_DUR_POWER_CYCLE);
+            }
+            if (erc == SDX55_LOC_OK) {
                 bb_qrtr_send(SDX55_PROBE_PORT_NAS, g_nas_srv.node, g_nas_srv.port,
                              psdu, static_cast<uint32_t>(plen));
                 g_bb_lte_pref_cnt++;
@@ -3217,7 +3429,13 @@ modem_boot_loop:
                         (void)sdx55_loc_parse_result_tlv(pkt.payload, pkt.payload_len, &err);
                         g_bb_lte_pref_resp = 1u;
                         g_bb_lte_pref_err = err;
-                        IOLog("enuma bb: NAS_SET_SYS_SEL_PREF resp err=%u\n", (unsigned)err);
+                        if (err != 0u && g_bb_lte_pref_stage < 2u) {
+                            g_bb_lte_pref_stage++;
+                            g_bb_lte_pref_sent = false;
+                            g_bb_lte_pref_last_ms = 0ULL;
+                        }
+                        IOLog("enuma bb: NAS_SET_SYS_SEL_PREF resp err=%u stage=%u\n",
+                              (unsigned)err, (unsigned)g_bb_lte_pref_stage);
                         bb_refresh_dms_nas_probe();
                     }
                     (void)sdx55_probe_decode_nas_serving_sys(pkt.payload, pkt.payload_len, &g_probe_sum);
@@ -3289,7 +3507,23 @@ modem_boot_loop:
                           g_probe_sum.wda_ok, g_probe_sum.wda_err,
                           g_probe_sum.wda_llp, g_probe_sum.wda_ul_dap, g_probe_sum.wda_dl_dap);
                 } else if (pkt.dst_port == SDX55_PROBE_PORT_WDS) {
-                    if (sdx55_data_decode_wds_bind_mux(pkt.payload, pkt.payload_len, &g_probe_sum) == SDX55_LOC_OK) {
+                    uint8_t ind_conn_st = 0u;
+                    uint16_t ind_end_rsn = 0u;
+                    if (bb_decode_wds_srvc_status_ind(pkt.payload, pkt.payload_len,
+                                                      &ind_conn_st, &ind_end_rsn)) {
+                        g_wds4_ind_cnt++;
+                        g_wds4_conn_st = ind_conn_st;
+                        g_wds4_end_rsn = ind_end_rsn;
+                        IOLog("enuma bb: WDS4 IND st=%u rsn=%u step=%u\n",
+                              (unsigned)ind_conn_st, (unsigned)ind_end_rsn, g_data_fsm_step);
+                        if (ind_conn_st == 1u /* DISCONNECTED */ && g_data_fsm_step >= 4u) {
+                            IOLog("enuma bb: WDS4 disconnected rsn=%u, scheduling redial\n",
+                                  (unsigned)ind_end_rsn);
+                            g_data_fsm_step = 0u;
+                            g_data6_fsm_step = 0u;
+                            g_wds4_redial_not_before_ms = now_ms + 5000ULL;
+                        }
+                    } else if (sdx55_data_decode_wds_bind_mux(pkt.payload, pkt.payload_len, &g_probe_sum) == SDX55_LOC_OK) {
                         IOLog("enuma bb: WDS bind_mux ok=%u err=%u\n",
                               g_probe_sum.wds_bind_ok, g_probe_sum.wds_bind_err);
                         if (g_probe_sum.wds_bind_err == 0u && g_data_fsm_step == 2u && g_wds_srv.active) {
@@ -3297,7 +3531,7 @@ modem_boot_loop:
                             size_t slen = 0u;
                             uint16_t txn = g_probe_txn++;
                             if (g_probe_txn == 0u) g_probe_txn = 10u;
-                            if (sdx55_data_encode_wds_start_net(sdu, sizeof(sdu), &slen, txn) == SDX55_LOC_OK) {
+                            if (sdx55_data_encode_wds_start_net_family(sdu, sizeof(sdu), &slen, txn, 4u) == SDX55_LOC_OK) {
                                 bb_qrtr_send(SDX55_PROBE_PORT_WDS, g_wds_srv.node, g_wds_srv.port,
                                              sdu, static_cast<uint32_t>(slen));
                                 g_data_fsm_step = 3u;
@@ -3324,6 +3558,66 @@ modem_boot_loop:
                               g_probe_sum.wds_cfg_ok, g_probe_sum.wds_cfg_err,
                               g_probe_sum.wds_ipv4 ? 1u : 0u, g_probe_sum.wds_gw4 ? 1u : 0u,
                               g_probe_sum.wds_dns1 ? 1u : 0u, g_probe_sum.wds_mtu);
+                    }
+                } else if (pkt.dst_port == SDX55_PROBE_PORT_WDS6) {
+                    uint8_t ind_conn_st = 0u;
+                    uint16_t ind_end_rsn = 0u;
+                    if (bb_decode_wds_srvc_status_ind(pkt.payload, pkt.payload_len,
+                                                      &ind_conn_st, &ind_end_rsn)) {
+                        g_wds6_ind_cnt++;
+                        g_wds6_conn_st = ind_conn_st;
+                        g_wds6_end_rsn = ind_end_rsn;
+                        IOLog("enuma bb: WDS6 IND st=%u rsn=%u step=%u\n",
+                              (unsigned)ind_conn_st, (unsigned)ind_end_rsn, g_data6_fsm_step);
+                    } else if (pkt.payload_len >= 7u && pkt.payload[0] == SDX55_QMI_TYPE_RESP) {
+                        uint16_t mid = static_cast<uint16_t>(pkt.payload[3] | (pkt.payload[4] << 8));
+                        uint16_t err = 0xFFFFu;
+                        (void)sdx55_loc_parse_result_tlv(pkt.payload, pkt.payload_len, &err);
+                        if (mid == SDX55_WDS_MSG_BIND_MUX_PORT) {
+                            g_probe_sum.wds6_bind_ok = 1u;
+                            g_probe_sum.wds6_bind_err = err;
+                            if (err == 0u && g_data6_fsm_step == 2u && g_wds_srv.active) {
+                                uint8_t sdu[16];
+                                size_t slen = 0u;
+                                uint16_t txn = g_probe_txn++;
+                                if (g_probe_txn == 0u) g_probe_txn = 10u;
+                                if (sdx55_data_encode_wds_set_ip_family(sdu, sizeof(sdu), &slen, txn, 6u) == SDX55_LOC_OK) {
+                                    bb_qrtr_send(SDX55_PROBE_PORT_WDS6, g_wds_srv.node, g_wds_srv.port,
+                                                 sdu, static_cast<uint32_t>(slen));
+                                    g_data6_fsm_step = 3u;
+                                }
+                            }
+                        } else if (mid == SDX55_WDS_MSG_SET_IP_FAMILY) {
+                            g_probe_sum.wds6_fam_ok = 1u;
+                            g_probe_sum.wds6_fam_err = err;
+                            if (err == 0u && g_data6_fsm_step == 3u && g_wds_srv.active) {
+                                uint8_t sdu[16];
+                                size_t slen = 0u;
+                                uint16_t txn = g_probe_txn++;
+                                if (g_probe_txn == 0u) g_probe_txn = 10u;
+                                if (sdx55_data_encode_wds_start_net_family(sdu, sizeof(sdu), &slen, txn, 6u) == SDX55_LOC_OK) {
+                                    bb_qrtr_send(SDX55_PROBE_PORT_WDS6, g_wds_srv.node, g_wds_srv.port,
+                                                 sdu, static_cast<uint32_t>(slen));
+                                    g_data6_fsm_step = 4u;
+                                }
+                            }
+                        } else if (mid == SDX55_WDS_MSG_START_NET_IF) {
+                            g_probe_sum.wds6_start_ok = 1u;
+                            g_probe_sum.wds6_start_err = err;
+                            if (err == 0u && g_data6_fsm_step == 4u && g_wds_srv.active) {
+                                uint8_t sdu[24];
+                                size_t slen = 0u;
+                                uint16_t txn = g_probe_txn++;
+                                if (g_probe_txn == 0u) g_probe_txn = 10u;
+                                if (sdx55_data_encode_wds_get_settings(sdu, sizeof(sdu), &slen, txn) == SDX55_LOC_OK) {
+                                    bb_qrtr_send(SDX55_PROBE_PORT_WDS6, g_wds_srv.node, g_wds_srv.port,
+                                                 sdu, static_cast<uint32_t>(slen));
+                                    g_data6_fsm_step = 5u;
+                                }
+                            }
+                        } else if (mid == SDX55_WDS_MSG_GET_CURR_SETTINGS) {
+                            (void)sdx55_data_decode_wds_get_settings_v6(pkt.payload, pkt.payload_len, &g_probe_sum);
+                        }
                     }
                 } else if (pkt.dst_port == SDX55_PROBE_PORT_WMS) {
                     (void)sdx55_wms_handle_rx(&g_wms, pkt.payload, pkt.payload_len);
@@ -3689,12 +3983,32 @@ modem_boot_loop:
                 if (up_ns >= 25000000000ULL) {
                     mav_probed = true;
                     vfs_context_t vfs = vfs_context_current();
-                    static const char *const kPaths[4] = {
+                    uint32_t bb_mav20 = 0;
+                    (void)PE_parse_boot_argn("enuma-bb-mav20", &bb_mav20, sizeof(bb_mav20));
+                    char pb_hash[97];
+                    char pb_path20[256];
+                    if (enuma_bb_get_boot_manifest_hash_hex(pb_hash, sizeof(pb_hash)) == 0) {
+                        snprintf(pb_path20, sizeof(pb_path20),
+                                 "/private/preboot/%s/usr/local/standalone/firmware/Baseband/Mav20/Info.plist",
+                                 pb_hash);
+                    } else {
+                        strlcpy(pb_path20,
+                                "/private/preboot/656E756D6100000000000000000000000000000000000000000000000000000000000000000000000000000000000000/usr/local/standalone/firmware/Baseband/Mav20/Info.plist",
+                                sizeof(pb_path20));
+                    }
+                    static const char *const kPaths16[4] = {
                         "/private/var/ngpu/baseband/Mav16/Info.plist",
                         "/private/preboot/656E756D6100000000000000000000000000000000000000000000000000000000000000000000000000000000000000/usr/local/standalone/firmware/Baseband/Mav16/Info.plist",
                         "/usr/standalone/firmware/Baseband/Mav16",
                         "/usr/standalone/firmware/Baseband/Mav16/Info.plist",
                     };
+                    const char *const kPaths20[4] = {
+                        "/private/var/ngpu/baseband/Mav20/Info.plist",
+                        pb_path20,
+                        "/usr/standalone/firmware/Baseband/Mav20",
+                        "/usr/standalone/firmware/Baseband/Mav20/Info.plist",
+                    };
+                    const char *const *kPaths = bb_mav20 ? kPaths20 : kPaths16;
                     int rcs[4] = { -1, -1, -1, -1 };
                     for (int pi = 0; pi < 4; ++pi) {
                         vnode_t vp = NULLVP;
@@ -3714,14 +4028,20 @@ modem_boot_loop:
         enuma_baseband_bhi_diag[5] = (qrtr_ok_cnt << 16) | (qrtr_bad_cnt & 0xFFFFu);
         if (qrtr_first_hdr != 0u) enuma_baseband_bhi_diag[7] = qrtr_first_hdr;
 
+        static uint32_t busy_streak = 0u;
         if (!did_work) {
-            if (idle_streak < 200u) ++idle_streak;
+            busy_streak = 0u;
+            if (idle_streak < 250u) ++idle_streak;
             const uint32_t sleep_ms = coachz_baseband_enabled()
-                ? ((idle_streak >= 20u) ? 5u : 2u)
+                ? ((idle_streak >= 200u) ? 15u : ((idle_streak >= 20u) ? 4u : 1u))
                 : ((idle_streak >= 100u) ? 100u : ((idle_streak >= 20u) ? 50u : 10u));
             IOSleep(sleep_ms);
         } else {
             idle_streak = 0u;
+            if (++busy_streak >= 8u) {
+                busy_streak = 0u;
+                IOSleep(1);
+            }
         }
     }
 }
@@ -3730,6 +4050,11 @@ modem_boot_loop:
 
 extern "C" int coachz_modem_data_send(uint32_t mux, const uint8_t *ip, uint32_t length)
 {
+    if (g_mhi.bar0_inaccessible != 0u) {
+        __atomic_store_n(&g_last_data_tx_rc, -ENETDOWN, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&g_data_tx_err, 1u, __ATOMIC_RELAXED);
+        return -ENETDOWN;
+    }
     if (__atomic_load_n(&g_ip_hw0_ready, __ATOMIC_ACQUIRE) == 0u ||
         !ip || length == 0u || length > 3900u || !g_ip_hw0_tx_lock) {
         __atomic_store_n(&g_last_data_tx_rc, -99, __ATOMIC_RELAXED);
@@ -3749,6 +4074,9 @@ extern "C" int coachz_modem_data_send(uint32_t mux, const uint8_t *ip, uint32_t 
         return 0;
     }
     __atomic_store_n(&g_last_data_tx_rc, rc, __ATOMIC_RELAXED);
+    if ((rc == SDX55_ERR_NOMEM || rc == SDX55_ERR_TIMEOUT) && g_mhi.bar0_inaccessible == 0u) {
+        return EBUSY;
+    }
     __atomic_add_fetch(&g_data_tx_err, 1u, __ATOMIC_RELAXED);
     return -1;
 }
@@ -3881,12 +4209,45 @@ extern "C" int enuma_baseband_get_data_line(char *out, size_t cap)
             er2_ev0 = ev_tres[er2->rp_idx].dword1;
         }
     }
+    uint32_t ch101_sw_rp = 0u, ch101_sw_wp = 0u, ch101_hw_rp = 0u, ch101_hw_wp = 0u, ch101_cfg = 0u;
+    uint32_t er8_sw_rp = 0u, er8_sw_wp = 0u, er8_hw_rp = 0u, er8_hw_wp = 0u, er8_nz = 0u, er8_ev0 = 0u;
+    if (g_mhi.initialized && g_mhi.chan_ctxt_buf.cpu && g_mhi.ev_ctxt_buf.cpu) {
+        const struct sdx55_mhi_ring *in_r = &g_mhi.chan_rings[SDX55_MHI_CHAN_IP_HW0_IN];
+        const struct sdx55_mhi_ring *er8 = &g_mhi.ev_rings[8];
+        const struct sdx55_mhi_chan_ctxt *ch_c =
+            reinterpret_cast<const struct sdx55_mhi_chan_ctxt *>(g_mhi.chan_ctxt_buf.cpu);
+        const struct sdx55_mhi_ev_ctxt *ev_c =
+            reinterpret_cast<const struct sdx55_mhi_ev_ctxt *>(g_mhi.ev_ctxt_buf.cpu);
+        if (in_r->configured) {
+            ch101_sw_rp = static_cast<uint32_t>(in_r->rp_idx);
+            ch101_sw_wp = static_cast<uint32_t>(in_r->wp_idx);
+            ch101_cfg = ch_c[SDX55_MHI_CHAN_IP_HW0_IN].chcfg;
+            if (ch_c[SDX55_MHI_CHAN_IP_HW0_IN].rp >= ch_c[SDX55_MHI_CHAN_IP_HW0_IN].rbase)
+                ch101_hw_rp = static_cast<uint32_t>((ch_c[SDX55_MHI_CHAN_IP_HW0_IN].rp - ch_c[SDX55_MHI_CHAN_IP_HW0_IN].rbase) / sizeof(struct sdx55_mhi_tre));
+            if (ch_c[SDX55_MHI_CHAN_IP_HW0_IN].wp >= ch_c[SDX55_MHI_CHAN_IP_HW0_IN].rbase)
+                ch101_hw_wp = static_cast<uint32_t>((ch_c[SDX55_MHI_CHAN_IP_HW0_IN].wp - ch_c[SDX55_MHI_CHAN_IP_HW0_IN].rbase) / sizeof(struct sdx55_mhi_tre));
+        }
+        if (er8->configured && er8->ring_buf.cpu) {
+            er8_sw_rp = static_cast<uint32_t>(er8->rp_idx);
+            er8_sw_wp = static_cast<uint32_t>(er8->wp_idx);
+            if (ev_c[8].rp >= ev_c[8].rbase)
+                er8_hw_rp = static_cast<uint32_t>((ev_c[8].rp - ev_c[8].rbase) / sizeof(struct sdx55_mhi_tre));
+            if (ev_c[8].wp >= ev_c[8].rbase)
+                er8_hw_wp = static_cast<uint32_t>((ev_c[8].wp - ev_c[8].rbase) / sizeof(struct sdx55_mhi_tre));
+            const struct sdx55_mhi_tre *ev_tres = reinterpret_cast<const struct sdx55_mhi_tre *>(er8->ring_buf.cpu);
+            for (size_t i = 0u; i < er8->nelem; ++i) {
+                if (ev_tres[i].dword1 != 0u) er8_nz++;
+            }
+            er8_ev0 = ev_tres[er8->rp_idx].dword1;
+        }
+    }
     uint32_t live_gst = static_cast<uint32_t>(pcie2_gpio_get(nullptr, SM8250_MDM_GPIO_MDM2AP_STATUS) != 0);
     uint32_t live_gef = static_cast<uint32_t>(pcie2_gpio_get(nullptr, SM8250_MDM_GPIO_MDM2AP_ERRFATAL) != 0);
     uint32_t live_ee = (g_mhi.bhi_base != 0u) ? bb_bar0_rd32(nullptr, g_mhi.bhi_base + SDX55_BHI_EXECENV_OFF) : 0xFFFFFFFFu;
     return snprintf(out, cap,
                     "BB_DATA ip_hw0=%u/%d tx=%u/%u rx=%u/%u retry=%u st=0x%x bar0_bad=%u last_tx=%d sw20=%u/%u dms=%u:%u loc=%u:%u dtx_rc=%d sw100=%u/%u\r\n"
-                    "BB_IPCR_ST ch21=%u/%u hw=%u/%u cfg=0x%x er2=%u/%u hw=%u/%u nz=%u ev0=0x%x cc=%u nomem=%u rtx=%u g_st=%u g_ef=%u ee=%u lpref=%u/%u/%u",
+                    "BB_IPCR_ST ch21=%u/%u hw=%u/%u cfg=0x%x er2=%u/%u hw=%u/%u nz=%u ev0=0x%x cc=%u nomem=%u rtx=%u g_st=%u g_ef=%u ee=%u lpref=%u/%u/%u/%u\r\n"
+                    "BB_HW0_ST ch101=%u/%u hw=%u/%u cfg=0x%x er8=%u/%u hw=%u/%u nz=%u ev0=0x%x",
                     __atomic_load_n(&g_ip_hw0_ready, __ATOMIC_RELAXED),
                     __atomic_load_n(&g_ip_hw0_rc, __ATOMIC_RELAXED),
                     __atomic_load_n(&g_data_tx_pkts, __ATOMIC_RELAXED),
@@ -3907,7 +4268,10 @@ extern "C" int enuma_baseband_get_data_line(char *out, size_t cap)
                     g_mhi.last_rx_cc, g_mhi.rx_nomem_cnt,
                     __atomic_load_n(&g_ipcr_rtx_cnt, __ATOMIC_RELAXED),
                     live_gst, live_gef, live_ee,
-                    g_bb_lte_pref_cnt, g_bb_lte_pref_resp, g_bb_lte_pref_err);
+                    g_bb_lte_pref_cnt, g_bb_lte_pref_resp, g_bb_lte_pref_err,
+                    (unsigned)g_bb_lte_pref_stage,
+                    ch101_sw_rp, ch101_sw_wp, ch101_hw_rp, ch101_hw_wp, ch101_cfg,
+                    er8_sw_rp, er8_sw_wp, er8_hw_rp, er8_hw_wp, er8_nz, er8_ev0);
 }
 
 static int bb_fmt_snap(const char *tag, const BbFirstErrSnap *s, char *out, size_t cap)
@@ -3969,7 +4333,7 @@ extern "C" int enuma_baseband_get_snap_lines(char *out, size_t cap)
                       "BB_EFS_LOG1 [%.96s]\r\n"
                       "BB_EFS_LOG2 [%.96s]\r\n"
                       "BB_EFS_LOG3 [%.96s]\r\n"
-                      "BB_WDS wda=%u/%u:%u/%u bind=%u/%u start=%u/%u:0x%x cfg=%u/%u ip=%u gw=%u dns=%u mtu=%u dns_tx=%u dns_rx=%u an=%u\r\n",
+                      "BB_WDS wda=%u/%u:%u/%u bind=%u/%u start=%u/%u:0x%x cfg=%u/%u ip=%u gw=%u dns=%u mtu=%u dns_tx=%u dns_rx=%u an=%u v6=%u/%u:%u/%u:ip%u/d%u ind4=%u:%u:%u ind6=%u:%u:%u dns6=%u/%u/%u\r\n",
                       g_rmtfs_seed_bytes[0], g_rmtfs_seed_bytes[1], g_rmtfs_seed_bytes[2], g_rmtfs_seed_bytes[3],
                       __atomic_load_n(&g_rmtfs.req_count, __ATOMIC_RELAXED),
                       __atomic_load_n(&g_rmtfs.open_cnt, __ATOMIC_RELAXED),
@@ -4077,7 +4441,18 @@ extern "C" int enuma_baseband_get_snap_lines(char *out, size_t cap)
                       g_probe_sum.wds_dns1 ? 1u : 0u, g_probe_sum.wds_mtu,
                       __atomic_load_n(&g_dns_probe_tx, __ATOMIC_RELAXED),
                       __atomic_load_n(&g_dns_probe_rx_ok, __ATOMIC_RELAXED),
-                      __atomic_load_n(&g_dns_probe_ancount, __ATOMIC_RELAXED));
+                      __atomic_load_n(&g_dns_probe_ancount, __ATOMIC_RELAXED),
+                      (unsigned)g_probe_sum.wds6_bind_err,
+                      (unsigned)g_probe_sum.wds6_start_err,
+                      (unsigned)g_probe_sum.wds6_cfg_err,
+                      (unsigned)g_probe_sum.wds6_prefix,
+                      (unsigned)g_probe_sum.wds6_has_ip,
+                      (unsigned)g_probe_sum.wds6_has_dns1,
+                      g_wds4_ind_cnt, g_wds4_conn_st, g_wds4_end_rsn,
+                      g_wds6_ind_cnt, g_wds6_conn_st, g_wds6_end_rsn,
+                      __atomic_load_n(&g_dns6_probe_tx, __ATOMIC_RELAXED),
+                      __atomic_load_n(&g_dns6_probe_rx_ok, __ATOMIC_RELAXED),
+                      __atomic_load_n(&g_dns6_probe_ancount, __ATOMIC_RELAXED));
     if (w3 > 0) {
         if (static_cast<size_t>(n + w3) < cap) n += w3;
         else n = static_cast<int>(cap - 1u);
@@ -4155,15 +4530,6 @@ extern "C" int enuma_baseband_get_snap_lines(char *out, size_t cap)
         int ww = sdx55_wms_format_diag(&g_wms, out + n, cap - static_cast<size_t>(n));
         if (ww > 0 && static_cast<size_t>(n + ww) + 2u < cap) {
             n += ww;
-            out[n++] = '\r';
-            out[n++] = '\n';
-            out[n] = '\0';
-        }
-    }
-    if (static_cast<size_t>(n) + 128u < cap) {
-        int wc = enuma_cc_get_diag_line(out + n, cap - static_cast<size_t>(n));
-        if (wc > 0 && static_cast<size_t>(n + wc) + 2u < cap) {
-            n += wc;
             out[n++] = '\r';
             out[n++] = '\n';
             out[n] = '\0';

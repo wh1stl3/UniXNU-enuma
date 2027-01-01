@@ -63,12 +63,28 @@ static bb_channel bb_ch[CBH_PUBLISHED];
 static bb_tx bb_txq[BB_TX];
 static uint32_t bb_tx_head, bb_tx_count, bb_tx_dropped, bb_cc_qrtr_rx;
 static uint32_t g_cc_nas_reg = 0, g_cc_nas_rat = 0;
+static int32_t g_enuma_bb_rat = 0;
+static uint32_t g_enuma_bb_rat_reads = 0;
+static uint16_t g_cc_plmn_mcc = 0u, g_cc_plmn_mnc = 0u; /* RAM-only, NEVER logged (zero PII) */
 static uint32_t g_cc_nas_4d_lte = 0, g_cc_nas_4d_nr = 0;
 static uint32_t g_cc_nas_4f_lte = 0, g_cc_nas_4f_nr = 0;
 static uint32_t g_cc_wds_start = 0, g_cc_wds_err = 0;
 static uint32_t g_cc_nas_fix_cnt = 0, g_cc_nas_4d_cnt = 0;
 static uint64_t g_cc_nas_4d_tlvs = 0;
 static uint32_t g_cc_wms_tx = 0, g_cc_wms_rx = 0;
+struct cc_qmi_hist_entry { uint8_t type; uint16_t msg; uint16_t err; };
+static cc_qmi_hist_entry g_cc_wds_hist[12], g_cc_wms_hist[12];
+static uint32_t g_cc_wds_hidx = 0, g_cc_wms_hidx = 0;
+static inline void cc_hist_rec(cc_qmi_hist_entry *ring, uint32_t *idx, const uint8_t *sdu, uint32_t n)
+{
+  if (!cbd_sdu_ok(sdu, n)) return;
+  const uint16_t msg = cbd_rd16(sdu + 3);
+  const uint16_t err = (sdu[0] == 2u) ? cbd_error(sdu, n) : 0u;
+  const uint32_t i = (*idx)++ % 12u;
+  ring[i].type = sdu[0];
+  ring[i].msg = msg;
+  ring[i].err = err;
+}
 static void (*bb_send)(uint32_t local_port, uint32_t node, uint32_t port, const void *message, uint32_t length);
 static void (*bb_del_client)(uint32_t local_port);
 static int bb_published;
@@ -131,6 +147,52 @@ extern "C" int coachz_baseband_enabled(void)
     cached = on != 0;
   }
   return cached;
+}
+
+#define ENUMA_MAV20_CHIP_ID 0x000E50E1u
+
+static volatile uint32_t g_bb_bhi_reg_mask = 0;
+static volatile uint32_t g_bb_sah_max_st = 0, g_bb_sah_wlen = 0, g_bb_sah_w0 = 0, g_bb_sah_w1 = 0;
+static volatile uint32_t g_bb_pbl_simg = 0, g_bb_pbl_simg_bytes = 0;
+static volatile uint32_t g_bb_sah_sel_mask = 0, g_bb_sah_rd_calls = 0, g_bb_sah_rd_err = 0, g_bb_iface_unsup = 0;
+
+static int enuma_bb_mav20_enabled(void)
+{
+  static int cached = -1;
+  if (cached < 0) {
+    uint32_t on = 0;
+    (void)PE_parse_boot_argn("enuma-bb-mav20", &on, sizeof(on));
+    cached = on != 0;
+  }
+  return cached;
+}
+
+static inline uint32_t enuma_bb_chip_id(void)
+{
+  return enuma_bb_mav20_enabled() ? ENUMA_MAV20_CHIP_ID : CBS_CHIP_ID;
+}
+
+// 21H461 BBUEUR20Loader @ 0x4ae3463 unfused OEMPkHash (48 bytes)
+static const uint8_t kMav20UnfusedPkHash[48] = {
+  0xd4, 0x0e, 0xee, 0x56, 0xf3, 0x19, 0x46, 0x65, 0x57, 0x41, 0x09, 0xa3, 0x92, 0x67, 0x72, 0x4a,
+  0xe7, 0x94, 0x41, 0x34, 0xcd, 0x53, 0xcb, 0x76, 0x7e, 0x29, 0x3d, 0x3c, 0x40, 0x49, 0x79, 0x55,
+  0xbc, 0x8a, 0x45, 0x19, 0xff, 0x99, 0x2b, 0x03, 0x1f, 0xad, 0xc6, 0x35, 0x50, 0x15, 0xac, 0x87
+};
+
+static void enuma_bb_read_register(uint32_t reg, uint8_t *out, uint32_t size)
+{
+  if (!enuma_bb_mav20_enabled()) {
+    cbs_read_register(reg, out, size);
+    return;
+  }
+  memset(out, 0, size);
+  if (reg == 0u && size >= 4u) {
+    cbs_put32(out, CBS_SERIAL);
+  } else if (reg == 3u && size >= 8u) {
+    cbs_put32(out + 4, ENUMA_MAV20_CHIP_ID);
+  } else if (reg == 4u) {
+    memcpy(out, kMav20UnfusedPkHash, size < sizeof(kMav20UnfusedPkHash) ? size : sizeof(kMav20UnfusedPkHash));
+  }
 }
 
 // ------------------------------------------------------------------ queues (bb_lock held)
@@ -334,8 +396,15 @@ static void bb_sim_request(const struct cbq_result &r, const uint8_t *sdu);
 // A request for the modem, with the data port named as this modem has it.
 static void bb_to_modem(const struct cbq_result &r, const uint8_t *sdu)
 {
-  if (r.service == CBD_SVC_WDS) bb_pdp_note(r.local_port, r.cid, r.channel, sdu, r.len);
-  if (r.service == 0x05u) g_cc_wms_tx++;
+  if (r.service == CBD_SVC_WDS) {
+    bb_pdp_note(r.local_port, r.cid, r.channel, sdu, r.len);
+    if (cbd_sdu_ok(sdu, r.len) && cbd_rd16(sdu + 3) != CBD_VENDOR_REPORTING)
+      cc_hist_rec(g_cc_wds_hist, &g_cc_wds_hidx, sdu, r.len);
+  }
+  if (r.service == 0x05u) {
+    g_cc_wms_tx++;
+    cc_hist_rec(g_cc_wms_hist, &g_cc_wms_hidx, sdu, r.len);
+  }
   bb_sim_request(r, sdu);
   if (r.service == CBE_SVC_UIM && bb_esim.route_failed) {
     const uint32_t n = cbq_private_answer(sdu, r.service, r.cid, CBE_ERR_INTERNAL, nullptr, 0, bb_out, sizeof bb_out);
@@ -498,7 +567,7 @@ static int bb_private_answer(uint32_t channel, const struct cbq_result &r, const
   }
   if (r.service == CBD_SVC_BSP && message == CBD_BSP_CHIP_INFO) {
     uint8_t tlvs[12];
-    const uint32_t t = cbd_bsp_chip_info(CBS_CHIP_ID, CBS_SERIAL, tlvs, sizeof tlvs);
+    const uint32_t t = cbd_bsp_chip_info(enuma_bb_chip_id(), CBS_SERIAL, tlvs, sizeof tlvs);
     const uint32_t n = cbq_private_answer(sdu, r.service, r.cid, 0, tlvs, t, bb_out, sizeof bb_out);
     if (n) bb_push(channel, bb_out, n);
     return 1;
@@ -530,9 +599,19 @@ static void bb_host_write(uint32_t channel, const uint8_t *data, uint32_t len)
   c->bytes_in += len;
   if (channel == CBH_SAHARA) {
     const enum cbs_state before = bb_sahara.state;
+    g_bb_sah_wlen = len;
+    g_bb_sah_w0 = len >= 4 ? cbs_get32(data) : 0u;
+    g_bb_sah_w1 = len >= 8 ? cbs_get32(data + 4) : 0u;
     for (uint32_t at = 0; at < len && bb_sahara.state != CBS_FAILED;) {
       struct cbs_out o;
       const uint32_t used = cbs_receive(&bb_sahara, data + at, len - at, &o);
+      if ((uint32_t)bb_sahara.state > g_bb_sah_max_st) g_bb_sah_max_st = (uint32_t)bb_sahara.state;
+      if (enuma_bb_mav20_enabled() &&
+          bb_sahara.last_command == CBS_EXECUTE_DATA &&
+          bb_sahara.last_execute == CBS_EXEC_HW_ID &&
+          o.count == 1 && o.len[0] == 8) {
+        cbs_put32(o.data[0] + 4, ENUMA_MAV20_CHIP_ID);
+      }
       for (uint32_t i = 0; i < o.count; i++) bb_push(CBH_SAHARA, o.data[i], o.len[i]);
       if (!used) break;
       at += used;
@@ -683,6 +762,7 @@ static void bb_reply(IOExternalMethodArguments *args, IOReturn result, uint32_t 
 
 // ------------------------------------------------------------------ AppleBasebandPCIInterface
 static volatile uint32_t g_bb_iface_cli_mask = 0, g_bb_iface_open_mask = 0;
+static volatile uint32_t g_bb_acipc_ctl_opens = 0, g_bb_acipc_if_opens = 0, g_bb_ppm_opens = 0;
 static volatile uint32_t g_bb_match_calls = 0, g_bb_match_hits = 0;
 static char g_bb_last_match[24] = "-";
 static volatile uint32_t g_bb_sel_hist[8] = { 0 };
@@ -823,12 +903,13 @@ IOReturn AppleBasebandPCIUserClient::readRegister(IOExternalMethodArguments *arg
 {
   if (args->scalarInputCount < 1) return kIOReturnBadArgument;
   const uint32_t reg = (uint32_t)args->scalarInput[0];   // pbl
+  if (reg < 32) __atomic_fetch_or(&g_bb_bhi_reg_mask, 1u << reg, __ATOMIC_RELAXED);
   static uint32_t seen;
   if (reg < 32 && !(__atomic_fetch_or(&seen, 1u << reg, __ATOMIC_RELAXED) & (1u << reg)))
     printf("COACHZ baseband: %s register %u read, %u bytes\n", cbh_published[fChannel], reg,
            args->structureOutputDescriptor ? (uint32_t)args->structureOutputDescriptor->getLength() : args->structureOutputSize);
   if (args->structureOutput && args->structureOutputSize) {
-    cbs_read_register(reg, static_cast<uint8_t *>(args->structureOutput), args->structureOutputSize);
+    enuma_bb_read_register(reg, static_cast<uint8_t *>(args->structureOutput), args->structureOutputSize);
     return kIOReturnSuccess;
   }
   if (IOMemoryDescriptor *memory = args->structureOutputDescriptor) {
@@ -836,7 +917,7 @@ IOReturn AppleBasebandPCIUserClient::readRegister(IOExternalMethodArguments *arg
     if (!size || size > BB_FRAME_MAX) return kIOReturnBadArgument;
     uint8_t *data = static_cast<uint8_t *>(IOMallocData(size));
     if (!data) return kIOReturnNoMemory;
-    cbs_read_register(reg, data, size);
+    enuma_bb_read_register(reg, data, size);
     IOReturn result = memory->prepare();
     if (result == kIOReturnSuccess) {
       memory->writeBytes(0, data, size);
@@ -854,6 +935,8 @@ IOReturn AppleBasebandPCIUserClient::externalMethod(uint32_t selector, IOExterna
                                                     OSObject *, void *)
 {
   if (!args) return kIOReturnBadArgument;
+  if (fChannel == CBH_SAHARA && selector < 32u)
+    __atomic_fetch_or(&g_bb_sah_sel_mask, 1u << selector, __ATOMIC_RELAXED);
   switch (selector) {
   case 0: {   // open
     IOLockLock(bb_lock);
@@ -876,12 +959,21 @@ IOReturn AppleBasebandPCIUserClient::externalMethod(uint32_t selector, IOExterna
     return kIOReturnSuccess;
   case 2:
     return write(args);
-  case 3:
-    return read(args);
+  case 3: {
+    if (fChannel == CBH_SAHARA) __atomic_fetch_add(&g_bb_sah_rd_calls, 1u, __ATOMIC_RELAXED);
+    IOReturn r = read(args);
+    if (fChannel == CBH_SAHARA && r != kIOReturnSuccess)
+      __atomic_store_n(&g_bb_sah_rd_err, (uint32_t)r, __ATOMIC_RELAXED);
+    return r;
+  }
   case 4:     // sendImage (BHI): the modem is already running; the image is accepted and dropped
     printf("COACHZ baseband: %s sendImage %llu bytes dropped\n", cbh_published[fChannel], args->scalarInputCount > 1 ? args->scalarInput[1] : 0ull);
     IOLockLock(bb_lock);
-    if (fChannel == CBH_PBL) bb_boot_image_sent = true;
+    if (fChannel == CBH_PBL) {
+      bb_boot_image_sent = true;
+      g_bb_pbl_simg++;
+      g_bb_pbl_simg_bytes = args->scalarInputCount > 1 ? (uint32_t)args->scalarInput[1] : 0u;
+    }
     IOLockUnlock(bb_lock);
     if (bb_async(args)) bb_reply(args, kIOReturnSuccess, 2, args->scalarInputCount > 1 ? args->scalarInput[1] : 0, 0);
     return kIOReturnSuccess;
@@ -900,6 +992,7 @@ IOReturn AppleBasebandPCIUserClient::externalMethod(uint32_t selector, IOExterna
   case 11:    // register time event: none is ever sent
     return kIOReturnSuccess;
   default:    // 8 time sync: no time base behind this channel
+    __atomic_store_n(&g_bb_iface_unsup, selector, __ATOMIC_RELAXED);
     printf("COACHZ baseband: channel %s selector %u unsupported\n", cbh_published[fChannel], selector);
     return kIOReturnUnsupported;
   }
@@ -1188,6 +1281,204 @@ class AppleBasebandPCIMAVPDPManager : public AppleBasebandPCIPDPManager {
 };
 OSDefineMetaClassAndStructors(AppleBasebandPCIMAVPDPManager, AppleBasebandPCIPDPManager)
 
+// ------------------------------------------------------------------ ACIPC family (Mav20 / 21H461)
+class IOAppleConvergedIPCBBUserClient : public AppleBasebandPCIUserClient {
+  OSDeclareDefaultStructors(IOAppleConvergedIPCBBUserClient)
+};
+OSDefineMetaClassAndStructors(IOAppleConvergedIPCBBUserClient, AppleBasebandPCIUserClient)
+
+class IOAppleConvergedIPCControlUserClient : public AppleBasebandPCIControlUserClient {
+  OSDeclareDefaultStructors(IOAppleConvergedIPCControlUserClient)
+};
+OSDefineMetaClassAndStructors(IOAppleConvergedIPCControlUserClient, AppleBasebandPCIControlUserClient)
+
+class IOAppleConvergedIPCBBControlUserClient : public IOAppleConvergedIPCControlUserClient {
+  OSDeclareDefaultStructors(IOAppleConvergedIPCBBControlUserClient)
+};
+OSDefineMetaClassAndStructors(IOAppleConvergedIPCBBControlUserClient, IOAppleConvergedIPCControlUserClient)
+
+class IOAppleConvergedIPCControl : public IOService {
+  OSDeclareDefaultStructors(IOAppleConvergedIPCControl)
+public:
+  bool init(OSDictionary *dict = nullptr) override
+  {
+    if (!IOService::init(dict)) return false;
+    setProperty("ACIPCControlVariant", "cellular");
+    return true;
+  }
+  bool matchPropertyTable(OSDictionary *table, SInt32 *score) override
+  {
+    return IOService::matchPropertyTable(table, score) && matchVariant(table);
+  }
+  bool matchPropertyTable(OSDictionary *table) override
+  {
+    return IOService::matchPropertyTable(table) && matchVariant(table);
+  }
+  bool matchVariant(OSDictionary *table) const
+  {
+    OSString *wanted = table ? OSDynamicCast(OSString, table->getObject("ACIPCControlVariant")) : nullptr;
+    return !wanted || wanted->isEqualTo("cellular");
+  }
+  IOReturn newUserClient(task_t t, void *s, UInt32 type, OSDictionary *p, IOUserClient **out) override
+  {
+    __atomic_fetch_add(&g_bb_ctl_opens, 1u, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&g_bb_acipc_ctl_opens, 1u, __ATOMIC_RELAXED);
+    static uint32_t seen;
+    if (!__atomic_exchange_n(&seen, 1, __ATOMIC_RELAXED))
+      printf("COACHZ baseband: first user client on IOAppleConvergedIPCControl\n");
+    return bb_open<IOAppleConvergedIPCControlUserClient>(this, t, s, type, p, out);
+  }
+  IOReturn newUserClient(task_t t, void *s, UInt32 type, IOUserClient **out) override
+  {
+    return newUserClient(t, s, type, nullptr, out);
+  }
+};
+OSDefineMetaClassAndStructors(IOAppleConvergedIPCControl, IOService)
+
+class AppleConvergedIPCBBControl : public IOAppleConvergedIPCControl {
+  OSDeclareDefaultStructors(AppleConvergedIPCBBControl)
+public:
+  IOReturn newUserClient(task_t t, void *s, UInt32 type, OSDictionary *p, IOUserClient **out) override
+  {
+    __atomic_fetch_add(&g_bb_ctl_opens, 1u, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&g_bb_acipc_ctl_opens, 1u, __ATOMIC_RELAXED);
+    static uint32_t seen;
+    if (!__atomic_exchange_n(&seen, 1, __ATOMIC_RELAXED))
+      printf("COACHZ baseband: first user client on AppleConvergedIPCBBControl\n");
+    return bb_open<IOAppleConvergedIPCBBControlUserClient>(this, t, s, type, p, out);
+  }
+  IOReturn newUserClient(task_t t, void *s, UInt32 type, IOUserClient **out) override
+  {
+    return newUserClient(t, s, type, nullptr, out);
+  }
+};
+OSDefineMetaClassAndStructors(AppleConvergedIPCBBControl, IOAppleConvergedIPCControl)
+
+class IOAppleConvergedIPCInterface : public IOService {
+  OSDeclareDefaultStructors(IOAppleConvergedIPCInterface)
+  uint32_t fChannel;
+public:
+  bool setup(uint32_t channel)
+  {
+    fChannel = channel;
+    return setProperty("ACIPCInterfaceProtocol", cbh_published[channel]) &&
+           setProperty("ACIPCInterfaceProviderDevice", "cellular");
+  }
+  bool matchPropertyTable(OSDictionary *table, SInt32 *score) override
+  {
+    return IOService::matchPropertyTable(table, score) && matchProtocol(table);
+  }
+  bool matchPropertyTable(OSDictionary *table) override
+  {
+    return IOService::matchPropertyTable(table) && matchProtocol(table);
+  }
+  bool matchProtocol(OSDictionary *table) const
+  {
+    OSString *wanted = OSDynamicCast(OSString, table->getObject("ACIPCInterfaceProtocol"));
+    OSString *dev = OSDynamicCast(OSString, table->getObject("ACIPCInterfaceProviderDevice"));
+    if (dev && !dev->isEqualTo("cellular")) return false;
+    if (wanted) {
+      __atomic_fetch_add(&g_bb_match_calls, 1u, __ATOMIC_RELAXED);
+      const char *ws = wanted->getCStringNoCopy();
+      if (ws) strlcpy(g_bb_last_match, ws, sizeof(g_bb_last_match));
+    }
+    const bool ok = !wanted || wanted->isEqualTo(cbh_published[fChannel]);
+    if (wanted && ok) __atomic_fetch_add(&g_bb_match_hits, 1u, __ATOMIC_RELAXED);
+    return ok;
+  }
+  IOReturn newUserClient(task_t task, void *security, UInt32 type, OSDictionary *properties, IOUserClient **out) override
+  {
+    if (!out) return kIOReturnBadArgument;
+    *out = nullptr;
+    __atomic_fetch_or(&g_bb_iface_cli_mask, 1u << fChannel, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&g_bb_acipc_if_opens, 1u, __ATOMIC_RELAXED);
+    static uint32_t seen;
+    if (!(__atomic_fetch_or(&seen, 1u << fChannel, __ATOMIC_RELAXED) & (1u << fChannel)))
+      printf("COACHZ baseband: first ACIPC user client on %s\n", cbh_published[fChannel]);
+    IOAppleConvergedIPCBBUserClient *client = OSTypeAlloc(IOAppleConvergedIPCBBUserClient);
+    if (!client) return kIOReturnNoMemory;
+    client->setChannel(fChannel);
+    if (!client->initWithTask(task, security, type, properties) || !client->attach(this)) {
+      client->release();
+      return kIOReturnError;
+    }
+    if (!client->start(this)) {
+      client->detach(this);
+      client->release();
+      return kIOReturnError;
+    }
+    *out = client;
+    return kIOReturnSuccess;
+  }
+  IOReturn newUserClient(task_t task, void *security, UInt32 type, IOUserClient **out) override
+  {
+    return newUserClient(task, security, type, nullptr, out);
+  }
+};
+OSDefineMetaClassAndStructors(IOAppleConvergedIPCInterface, IOService)
+
+class AppleConvergedIPCPDPManager : public AppleBasebandPCIMAVPDPManager {
+  OSDeclareDefaultStructors(AppleConvergedIPCPDPManager)
+};
+OSDefineMetaClassAndStructors(AppleConvergedIPCPDPManager, AppleBasebandPCIMAVPDPManager)
+
+// ------------------------------------------------------------------ ApplePPM stub (Mav20 / CPMSAgent)
+class ApplePPMUserClient : public IOUserClient {
+  OSDeclareDefaultStructors(ApplePPMUserClient)
+public:
+  IOReturn clientClose() override
+  {
+    terminate();
+    return kIOReturnSuccess;
+  }
+  IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments *args, IOExternalMethodDispatch *, OSObject *, void *) override
+  {
+    if (!args) return kIOReturnBadArgument;
+    static uint32_t shapes_seen;
+    if (selector < 32 && !(__atomic_fetch_or(&shapes_seen, 1u << selector, __ATOMIC_RELAXED) & (1u << selector)))
+      printf("COACHZ baseband: ApplePPM selector %u scalar-in %u scalar-out %u struct-in %llu struct-out %llu\n",
+             selector, args->scalarInputCount, args->scalarOutputCount,
+             static_cast<unsigned long long>(args->structureInputSize),
+             static_cast<unsigned long long>(args->structureOutputSize));
+    for (uint32_t i = 0; i < args->scalarOutputCount; i++) args->scalarOutput[i] = 0;
+    if (args->structureOutput && args->structureOutputSize) bzero(args->structureOutput, args->structureOutputSize);
+    if (args->structureOutputDescriptor) args->structureOutputDescriptorSize = 0;
+    return kIOReturnSuccess;
+  }
+};
+OSDefineMetaClassAndStructors(ApplePPMUserClient, IOUserClient)
+
+class ApplePPM : public IOService {
+  OSDeclareDefaultStructors(ApplePPM)
+public:
+  bool init(OSDictionary *dict = nullptr) override
+  {
+    if (!IOService::init(dict)) return false;
+    OSNumber *sup = OSNumber::withNumber(0x00000001ULL, 32);
+    if (sup) {
+      setProperty("CPMSSupported", sup);
+      sup->release();
+    }
+    return true;
+  }
+  IOReturn newUserClient(task_t t, void *s, UInt32 type, OSDictionary *p, IOUserClient **out) override
+  {
+    char pname[32] = "";
+    proc_selfname(pname, sizeof(pname));
+    if (strncmp(pname, "CommCenter", 10) != 0) return kIOReturnUnsupported;
+    __atomic_fetch_add(&g_bb_ppm_opens, 1u, __ATOMIC_RELAXED);
+    static uint32_t seen;
+    if (!__atomic_exchange_n(&seen, 1, __ATOMIC_RELAXED))
+      printf("COACHZ baseband: first user client on ApplePPM\n");
+    return bb_open<ApplePPMUserClient>(this, t, s, type, p, out);
+  }
+  IOReturn newUserClient(task_t t, void *s, UInt32 type, IOUserClient **out) override
+  {
+    return newUserClient(t, s, type, nullptr, out);
+  }
+};
+OSDefineMetaClassAndStructors(ApplePPM, IOService)
+
 // ------------------------------------------------------------------ publication and the Wi-Fi thread's entry points
 template <class Service>
 static Service *bb_publish(IOService *provider, uint32_t channel = ~0u)
@@ -1199,6 +1490,22 @@ static Service *bb_publish(IOService *provider, uint32_t channel = ~0u)
     ok = interface && interface->setup(channel);
   }
   ok = ok && service->attach(provider);
+  if (ok && !service->start(provider)) {
+    service->detach(provider);
+    ok = false;
+  }
+  if (!ok) {
+    OSSafeReleaseNULL(service);
+    return nullptr;
+  }
+  service->registerService();
+  return service;
+}
+
+static IOAppleConvergedIPCInterface *bb_publish_acipc_if(IOService *provider, uint32_t channel)
+{
+  IOAppleConvergedIPCInterface *service = OSTypeAlloc(IOAppleConvergedIPCInterface);
+  bool ok = service && service->init() && service->setup(channel) && service->attach(provider);
   if (ok && !service->start(provider)) {
     service->detach(provider);
     ok = false;
@@ -1223,6 +1530,30 @@ extern "C" void coachz_baseband_configure(void (*send)(uint32_t, uint32_t, uint3
   bb_del_client = del_client;
   IOService *provider = IOService::getResourceService();
   int made = 0;
+  if (enuma_bb_mav20_enabled()) {
+    bool attachedDt = false;
+    if (provider) {
+      IORegistryEntry *dtEntry = IORegistryEntry::fromPath("/baseband", gIODTPlane);
+      IOService *dtProvider = OSDynamicCast(IOService, dtEntry);
+      IOService *service = dtProvider ? bb_publish<AppleBaseband>(dtProvider) : nullptr;
+      if (service) attachedDt = true;
+      else service = bb_publish<AppleBaseband>(provider);
+      OSSafeReleaseNULL(dtEntry);
+      made += service != nullptr;
+    }
+    made += provider && bb_publish<AppleBasebandPCIControl>(provider);
+    made += provider && bb_publish<AppleConvergedIPCBBControl>(provider);
+    for (uint32_t c = 0; c < CBH_PUBLISHED; c++) made += provider && bb_publish<AppleBasebandPCIInterface>(provider, c);
+    for (uint32_t c = 0; c < CBH_PUBLISHED; c++) made += provider && bb_publish_acipc_if(provider, c);
+    made += provider && bb_publish<AppleConvergedIPCPDPManager>(provider);
+    made += provider && bb_publish<AppleIPAppender>(provider);
+    made += provider && bb_publish<ApplePPM>(provider);
+    __atomic_store_n(&g_bb_made, made, __ATOMIC_RELEASE);
+    bb_published = 1;
+    printf("COACHZ baseband: %d of %u services published (Mav20 ACIPC+PPM, AppleBaseband@%s, %u PCI + %u ACIPC channels, AppleConvergedIPCPDPManager, AppleIPAppender, ApplePPM)\n",
+           made, 6u + 2u * CBH_PUBLISHED, attachedDt ? "/baseband" : "IOResources", CBH_PUBLISHED, CBH_PUBLISHED);
+    return;
+  }
   made += provider && bb_publish<AppleBaseband>(provider);
   made += provider && bb_publish<AppleBasebandPCIControl>(provider);
   for (uint32_t c = 0; c < CBH_PUBLISHED; c++) made += provider && bb_publish<AppleBasebandPCIInterface>(provider, c);
@@ -1265,8 +1596,16 @@ extern "C" int coachz_baseband_qrtr(uint32_t dst_port, uint32_t src_node, uint32
       cbe_answer(&bb_esim, static_cast<const uint8_t *>(body), size, bb_now_ms());
     } else if (cbd_answer(&bb_data, r.service, static_cast<const uint8_t *>(body), size)) bb_data_step();
   } else if (r.kind == CBQ_TO_HOST) {
-    if (r.service == CBD_SVC_WDS) bb_pdp_note(dst_port, r.cid, r.channel, static_cast<const uint8_t *>(body), size);
-    if (r.service == 0x05u) g_cc_wms_rx++;
+    if (r.service == CBD_SVC_WDS) {
+      bb_pdp_note(dst_port, r.cid, r.channel, static_cast<const uint8_t *>(body), size);
+      const uint8_t *bsdu = static_cast<const uint8_t *>(body);
+      if (cbd_sdu_ok(bsdu, size) && cbd_rd16(bsdu + 3) != CBD_VENDOR_REPORTING)
+        cc_hist_rec(g_cc_wds_hist, &g_cc_wds_hidx, bsdu, size);
+    }
+    if (r.service == 0x05u) {
+      g_cc_wms_rx++;
+      cc_hist_rec(g_cc_wms_hist, &g_cc_wms_hidx, static_cast<const uint8_t *>(body), size);
+    }
     const uint8_t *sdu = static_cast<const uint8_t *>(body);
     uint32_t nas_fixed = 0;
     if (r.service == CBD_SVC_NAS && cbd_sdu_ok(sdu, size)) {
@@ -1277,6 +1616,13 @@ extern "C" int coachz_baseband_qrtr(uint32_t dst_port, uint32_t src_node, uint32
         if (v && tlen >= 5u) {
           g_cc_nas_reg = v[0];
           g_cc_nas_rat = (tlen >= 6u && v[4] > 0u) ? v[5] : 0u;
+          __atomic_store_n(&g_enuma_bb_rat,
+              (g_cc_nas_reg == 1u) ? (int32_t)g_cc_nas_rat : 0, __ATOMIC_RELEASE);
+        }
+        const uint8_t *vp = cbd_find(sdu, size, 0x12u, &tlen);
+        if (vp && tlen >= 4u) {
+          g_cc_plmn_mcc = cbd_rd16(vp);
+          g_cc_plmn_mnc = cbd_rd16(vp + 2u);
         }
       } else if (msg == 0x004du || msg == 0x004eu) {
         g_cc_nas_4d_cnt++;
@@ -1297,10 +1643,13 @@ extern "C" int coachz_baseband_qrtr(uint32_t dst_port, uint32_t src_node, uint32
         if (cbd_find(sdu, size, 0x14u, &tlen)) g_cc_nas_4f_lte = 1u;
         if (cbd_find(sdu, size, 0x17u, &tlen)) g_cc_nas_4f_nr = 1u;
       }
-      nas_fixed = cbd_nas_nr5g_compat_fix(sdu, size,
-          (g_cc_nas_reg == 1u && g_cc_nas_rat == CBD_NAS_RAT_NR5G) ? 1u : 0u,
-          bb_fix, sizeof bb_fix);
-      if (nas_fixed) g_cc_nas_fix_cnt++;
+      if (!enuma_bb_mav20_enabled()) {
+        nas_fixed = cbd_nas_nr5g_compat_fix_ex(sdu, size,
+            (g_cc_nas_reg == 1u && g_cc_nas_rat == CBD_NAS_RAT_NR5G) ? 1u : 0u,
+            g_cc_plmn_mcc, g_cc_plmn_mnc,
+            bb_fix, sizeof bb_fix);
+        if (nas_fixed) g_cc_nas_fix_cnt++;
+      }
     }
     // A temporary eUICC card-status indication is not the restored logical SIM.
     if (bb_esim.freeze && r.service == CBE_SVC_UIM && size >= 7 &&
@@ -1342,8 +1691,7 @@ extern "C" uint32_t enuma_bb_cc_poll(void)
   }
   for (uint32_t i = 0; i < r; i++)
     if (bb_del_client) bb_del_client(released[i]);
-  bb_pdp_poll();
-  return n + r;
+  return n + r + bb_pdp_poll();
 }
 
 extern "C" void coachz_baseband_poll(void)
@@ -1389,8 +1737,12 @@ extern "C" void enuma_bb_publish_dt_node(void)
     __atomic_store_n(&g_bb_dt_published, 0u, __ATOMIC_RELEASE);
     return;
   }
-  static const char kRootCompat[] = "J121AP\0xiaomi,enuma\0qcom,sm8250";
-  root->setProperty("compatible", OSData::withBytes(kRootCompat, sizeof(kRootCompat)));
+  const int is_mav20 = enuma_bb_mav20_enabled();
+  static const char kRootCompat16[] = "J121AP\0xiaomi,enuma\0qcom,sm8250";
+  static const char kRootCompat20[] = "J518AP\0xiaomi,enuma\0qcom,sm8250";
+  root->setProperty("compatible", is_mav20
+      ? OSData::withBytes(kRootCompat20, sizeof(kRootCompat20))
+      : OSData::withBytes(kRootCompat16, sizeof(kRootCompat16)));
   if (OSData *cd = OSDynamicCast(OSData, root->getProperty("compatible"))) {
     const unsigned int clen = cd->getLength();
     const char *cb = static_cast<const char *>(cd->getBytesNoCopy());
@@ -1434,8 +1786,11 @@ extern "C" void enuma_bb_publish_dt_node(void)
   __atomic_store_n(&g_bb_dt_published, 1u, __ATOMIC_RELEASE);
   IORegistryEntry *product = IORegistryEntry::fromPath("/product", gIODTPlane);
   if (product) {
-    static const char kChipset[] = "mav16";
-    product->setProperty("baseband-chipset", OSData::withBytes(kChipset, sizeof(kChipset)));
+    static const char kChipset16[] = "mav16";
+    static const char kChipset20[] = "mav20";
+    product->setProperty("baseband-chipset", is_mav20
+        ? OSData::withBytes(kChipset20, sizeof(kChipset20))
+        : OSData::withBytes(kChipset16, sizeof(kChipset16)));
     product->release();
   }
   IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane);
@@ -1446,7 +1801,7 @@ extern "C" void enuma_bb_publish_dt_node(void)
     }
     chosen->release();
   }
-  printf("ENUMA baseband: published IODeviceTree:/baseband (Mav16)\n");
+  printf("ENUMA baseband: published IODeviceTree:/baseband (%s)\n", is_mav20 ? "Mav20" : "Mav16");
 }
 
 extern "C" boolean_t PEGetModelName(char *name, int maxLength);
@@ -1472,11 +1827,26 @@ extern "C" int enuma_bb_get_boot_manifest_hash_hex(char *out, size_t cap)
   return rc;
 }
 
+extern "C" int enuma_bb_cc_data_ready(void)
+{
+  if (!bb_lock) return 0;
+  IOLockLock(bb_lock);
+  const int rdy = (bb_data.step == CBD_DONE && !bb_data.wda_error && bb_data.llp == CBD_LLP_RAW_IP) ? 1 : 0;
+  IOLockUnlock(bb_lock);
+  return rdy;
+}
+
+extern "C" uint32_t enuma_bb_cc_wds_started(void)
+{
+  return __atomic_load_n(&g_cc_wds_start, __ATOMIC_RELAXED);
+}
+
 extern "C" int enuma_cc_get_diag_line(char *out, size_t cap)
 {
   if (!out || cap == 0u) return -1;
   uint32_t servers = 0, clients = 0;
   uint32_t op_pbl = 0, op_sah = 0, op_qmux1 = 0;
+  uint32_t sah_in = 0, sah_out = 0, sah_q = 0;
   if (bb_lock) {
     IOLockLock(bb_lock);
     for (uint32_t i = 0; i < CBQ_MAX_CLIENTS; i++) clients += bb_qmux.client[i].used;
@@ -1484,59 +1854,145 @@ extern "C" int enuma_cc_get_diag_line(char *out, size_t cap)
     op_pbl = bb_ch[CBH_PBL].opens;
     op_sah = bb_ch[CBH_SAHARA].opens;
     op_qmux1 = bb_ch[CBH_QMUX1].opens;
+    sah_in = bb_ch[CBH_SAHARA].frames_in;
+    sah_out = bb_ch[CBH_SAHARA].frames_out;
+    sah_q = bb_ch[CBH_SAHARA].count;
     IOLockUnlock(bb_lock);
   }
   char pe_model[32] = "?", pe_prod[32] = "?";
   (void)PEGetModelName(pe_model, sizeof(pe_model));
   (void)PEGetProductName(pe_prod, sizeof(pe_prod));
-  return snprintf(out, cap,
-                  "BB_CC en=%d pub=%d(%d) dt=%u srv=%u cli=%u sah=%u data=%u epfix=%u act=%u op=%u/%u/%u icli=0x%x iop=0x%x ctl=%u/%u/%u abp=%d(%s) bcal=%u(0x%x) mav=%d/%d/%d/%d hwm=%s pem=%s pep=%s pdp0=%u/%llu/%llu mt=%u/%u(%s) ms=%llu bs=%llu sh=%u,%u,%u,%u,%u,%u,%u,%u drop=%u/%u qrx=%u sim=%u/%u/%u esim=%u/%u/%u wd=%x/%x:%d/%d/%d nas=%u/%u:%u/%u:%u/%u nfix=%u 4dc=%u:0x%llx wds=%u/%u wms=%u/%u sid=[%s]",
-                  coachz_baseband_enabled(), bb_published,
-                  __atomic_load_n(&g_bb_made, __ATOMIC_ACQUIRE),
-                  __atomic_load_n(&g_bb_dt_published, __ATOMIC_RELAXED),
-                  servers, clients,
-                  (unsigned)bb_sahara.state, (unsigned)bb_data.step,
-                  bb_endpoint_fixes, bb_activations,
-                  op_pbl, op_sah, op_qmux1,
-                  __atomic_load_n(&g_bb_iface_cli_mask, __ATOMIC_RELAXED),
-                  __atomic_load_n(&g_bb_iface_open_mask, __ATOMIC_RELAXED),
-                  __atomic_load_n(&g_bb_ctl_opens, __ATOMIC_RELAXED),
-                  __atomic_load_n(&g_bb_ab_opens, __ATOMIC_RELAXED),
-                  __atomic_load_n(&g_bb_app_opens, __ATOMIC_RELAXED),
-                  __atomic_load_n(&g_bb_ab_pid, __ATOMIC_ACQUIRE),
-                  g_bb_ab_name,
-                  bb_control.calls,
-                  __atomic_load_n(&g_bb_ab_sel_mask, __ATOMIC_RELAXED),
-                  __atomic_load_n(&g_bb_mav16_rc[0], __ATOMIC_ACQUIRE),
-                  __atomic_load_n(&g_bb_mav16_rc[1], __ATOMIC_ACQUIRE),
-                  __atomic_load_n(&g_bb_mav16_rc[2], __ATOMIC_ACQUIRE),
-                  __atomic_load_n(&g_bb_mav16_rc[3], __ATOMIC_ACQUIRE),
-                  g_bb_hwm, pe_model, pe_prod,
-                  bb_pdp_ifaces[0].families,
-                  (unsigned long long)bb_pdp_ifaces[0].tx,
-                  (unsigned long long)bb_pdp_ifaces[0].rx,
-                  __atomic_load_n(&g_bb_match_calls, __ATOMIC_RELAXED),
-                  __atomic_load_n(&g_bb_match_hits, __ATOMIC_RELAXED),
-                  g_bb_last_match,
-                  (unsigned long long)bb_control.manager_state,
-                  (unsigned long long)bb_control.baseband_state,
-                  __atomic_load_n(&g_bb_sel_hist[0], __ATOMIC_RELAXED),
-                  __atomic_load_n(&g_bb_sel_hist[1], __ATOMIC_RELAXED),
-                  __atomic_load_n(&g_bb_sel_hist[2], __ATOMIC_RELAXED),
-                  __atomic_load_n(&g_bb_sel_hist[3], __ATOMIC_RELAXED),
-                  __atomic_load_n(&g_bb_sel_hist[4], __ATOMIC_RELAXED),
-                  __atomic_load_n(&g_bb_sel_hist[5], __ATOMIC_RELAXED),
-                  __atomic_load_n(&g_bb_sel_hist[6], __ATOMIC_RELAXED),
-                  __atomic_load_n(&g_bb_sel_hist[7], __ATOMIC_RELAXED),
-                  bb_qmux.dropped, bb_tx_dropped, bb_cc_qrtr_rx,
-                  (unsigned)bb_iccid_known, (unsigned)bb_imsi_known, (unsigned)bb_act_known,
-                  (unsigned)bb_esim.slots.known, (unsigned)bb_esim.freeze, (unsigned)bb_uim_count,
-                  bb_data.dpm_error, bb_data.wda_error,
-                  (int)bb_data.llp, (int)bb_data.ul_dap, (int)bb_data.dl_dap,
-                  g_cc_nas_reg, g_cc_nas_rat, g_cc_nas_4d_lte, g_cc_nas_4d_nr,
-                  g_cc_nas_4f_lte, g_cc_nas_4f_nr,
-                  g_cc_nas_fix_cnt, g_cc_nas_4d_cnt, (unsigned long long)g_cc_nas_4d_tlvs,
-                  g_cc_wds_start, g_cc_wds_err,
-                  g_cc_wms_tx, g_cc_wms_rx,
-                  g_bb_self_id);
+  int w = snprintf(out, cap,
+                   "BB_CC en=%d m20=%d breg=0x%x ac=%u/%u ppm=%u si=%u/%u/%u:%u/%u/%u/%u/%x/%x pbi=%u/%u ss=0x%x:%u/%x:%u pub=%d(%d) dt=%u srv=%u cli=%u sah=%u data=%u epfix=%u act=%u op=%u/%u/%u icli=0x%x iop=0x%x ctl=%u/%u/%u abp=%d(%s) bcal=%u(0x%x) mav=%d/%d/%d/%d hwm=%s pem=%s pep=%s pdp0=%u/%llu/%llu/%llu/%u mt=%u/%u(%s) ms=%llu bs=%llu sh=%u,%u,%u,%u,%u,%u,%u,%u drop=%u/%u qrx=%u sim=%u/%u/%u esim=%u/%u/%u wd=%x/%x:%d/%d/%d nas=%u/%u:%u/%u:%u/%u nfix=%u 4dc=%u:0x%llx wds=%u/%u wms=%u/%u fb=%u/%d/%d/%d v6=%llu/%llu(u%u:d%u:s%u:b%04x:p%u:t%u) rat=%d/%u sid=[%s]",
+                   coachz_baseband_enabled(),
+                   enuma_bb_mav20_enabled(),
+                   __atomic_load_n(&g_bb_bhi_reg_mask, __ATOMIC_RELAXED),
+                   __atomic_load_n(&g_bb_acipc_ctl_opens, __ATOMIC_RELAXED),
+                   __atomic_load_n(&g_bb_acipc_if_opens, __ATOMIC_RELAXED),
+                   __atomic_load_n(&g_bb_ppm_opens, __ATOMIC_RELAXED),
+                   sah_in, sah_out, sah_q,
+                   __atomic_load_n(&g_bb_sah_max_st, __ATOMIC_RELAXED),
+                   bb_sahara.last_command, bb_sahara.host_mode, bb_sahara.requests,
+                   __atomic_load_n(&g_bb_sah_w0, __ATOMIC_RELAXED),
+                   __atomic_load_n(&g_bb_sah_w1, __ATOMIC_RELAXED),
+                   __atomic_load_n(&g_bb_pbl_simg, __ATOMIC_RELAXED),
+                   __atomic_load_n(&g_bb_pbl_simg_bytes, __ATOMIC_RELAXED),
+                   __atomic_load_n(&g_bb_sah_sel_mask, __ATOMIC_RELAXED),
+                   __atomic_load_n(&g_bb_sah_rd_calls, __ATOMIC_RELAXED),
+                   __atomic_load_n(&g_bb_sah_rd_err, __ATOMIC_RELAXED),
+                   __atomic_load_n(&g_bb_iface_unsup, __ATOMIC_RELAXED),
+                   bb_published,
+                   __atomic_load_n(&g_bb_made, __ATOMIC_ACQUIRE),
+                   __atomic_load_n(&g_bb_dt_published, __ATOMIC_RELAXED),
+                   servers, clients,
+                   (unsigned)bb_sahara.state, (unsigned)bb_data.step,
+                   bb_endpoint_fixes, bb_activations,
+                   op_pbl, op_sah, op_qmux1,
+                   __atomic_load_n(&g_bb_iface_cli_mask, __ATOMIC_RELAXED),
+                   __atomic_load_n(&g_bb_iface_open_mask, __ATOMIC_RELAXED),
+                   __atomic_load_n(&g_bb_ctl_opens, __ATOMIC_RELAXED),
+                   __atomic_load_n(&g_bb_ab_opens, __ATOMIC_RELAXED),
+                   __atomic_load_n(&g_bb_app_opens, __ATOMIC_RELAXED),
+                   __atomic_load_n(&g_bb_ab_pid, __ATOMIC_ACQUIRE),
+                   g_bb_ab_name,
+                   bb_control.calls,
+                   __atomic_load_n(&g_bb_ab_sel_mask, __ATOMIC_RELAXED),
+                   __atomic_load_n(&g_bb_mav16_rc[0], __ATOMIC_ACQUIRE),
+                   __atomic_load_n(&g_bb_mav16_rc[1], __ATOMIC_ACQUIRE),
+                   __atomic_load_n(&g_bb_mav16_rc[2], __ATOMIC_ACQUIRE),
+                   __atomic_load_n(&g_bb_mav16_rc[3], __ATOMIC_ACQUIRE),
+                   g_bb_hwm, pe_model, pe_prod,
+                   bb_pdp_ifaces[0].families,
+                   (unsigned long long)bb_pdp_ifaces[0].tx,
+                   (unsigned long long)bb_pdp_ifaces[0].rx,
+                   (unsigned long long)bb_pdp_ifaces[0].dropped,
+                   bb_pdp_ifaces[0].blocked,
+                   __atomic_load_n(&g_bb_match_calls, __ATOMIC_RELAXED),
+                   __atomic_load_n(&g_bb_match_hits, __ATOMIC_RELAXED),
+                   g_bb_last_match,
+                   (unsigned long long)bb_control.manager_state,
+                   (unsigned long long)bb_control.baseband_state,
+                   __atomic_load_n(&g_bb_sel_hist[0], __ATOMIC_RELAXED),
+                   __atomic_load_n(&g_bb_sel_hist[1], __ATOMIC_RELAXED),
+                   __atomic_load_n(&g_bb_sel_hist[2], __ATOMIC_RELAXED),
+                   __atomic_load_n(&g_bb_sel_hist[3], __ATOMIC_RELAXED),
+                   __atomic_load_n(&g_bb_sel_hist[4], __ATOMIC_RELAXED),
+                   __atomic_load_n(&g_bb_sel_hist[5], __ATOMIC_RELAXED),
+                   __atomic_load_n(&g_bb_sel_hist[6], __ATOMIC_RELAXED),
+                   __atomic_load_n(&g_bb_sel_hist[7], __ATOMIC_ACQUIRE),
+                   bb_qmux.dropped, bb_tx_dropped, bb_cc_qrtr_rx,
+                   (unsigned)bb_iccid_known, (unsigned)bb_imsi_known, (unsigned)bb_act_known,
+                   (unsigned)bb_esim.slots.known, (unsigned)bb_esim.freeze, (unsigned)bb_uim_count,
+                   bb_data.dpm_error, bb_data.wda_error,
+                   (int)bb_data.llp, (int)bb_data.ul_dap, (int)bb_data.dl_dap,
+                   g_cc_nas_reg, g_cc_nas_rat, g_cc_nas_4d_lte, g_cc_nas_4d_nr,
+                   g_cc_nas_4f_lte, g_cc_nas_4f_nr,
+                   g_cc_nas_fix_cnt, g_cc_nas_4d_cnt, (unsigned long long)g_cc_nas_4d_tlvs,
+                   g_cc_wds_start, g_cc_wds_err,
+                   g_cc_wms_tx, g_cc_wms_rx,
+                   g_pdp0_fb_cfg.active,
+                   __atomic_load_n(&g_pdp0_fb_rc, __ATOMIC_RELAXED),
+                   __atomic_load_n(&g_pdp0_fb6_rc, __ATOMIC_RELAXED),
+                   __atomic_load_n(&g_pdp0_agent_st, __ATOMIC_RELAXED),
+                   (unsigned long long)bb_pdp_ifaces[0].tx6,
+                   (unsigned long long)bb_pdp_ifaces[0].rx6,
+                   bb_pdp_ifaces[0].tx6_udp,
+                   bb_pdp_ifaces[0].tx6_dns,
+                   bb_pdp_ifaces[0].tx6_src_eq,
+                   bb_pdp_ifaces[0].tx6_dns_b01,
+                   bb_pdp_ifaces[0].tx6_dns_pfx_eq,
+                   bb_pdp_ifaces[0].tx6_dns_dst_eq,
+                   __atomic_load_n(&g_enuma_bb_rat, __ATOMIC_RELAXED),
+                   __atomic_load_n(&g_enuma_bb_rat_reads, __ATOMIC_RELAXED),
+                   g_bb_self_id);
+  if (w > 0 && static_cast<size_t>(w) < cap) {
+    int n2 = snprintf(out + w, cap - static_cast<size_t>(w), "\r\nBB_CC_WDS");
+    if (n2 > 0 && static_cast<size_t>(w + n2) < cap) w += n2;
+    const uint32_t wcnt = g_cc_wds_hidx < 12u ? g_cc_wds_hidx : 12u;
+    const uint32_t wstart = g_cc_wds_hidx > 12u ? g_cc_wds_hidx - 12u : 0u;
+    for (uint32_t k = 0; k < wcnt && static_cast<size_t>(w) + 20u < cap; k++) {
+      const auto &e = g_cc_wds_hist[(wstart + k) % 12u];
+      int t = snprintf(out + w, cap - static_cast<size_t>(w), " t%u:0x%x/e%u", e.type, e.msg, e.err);
+      if (t > 0 && static_cast<size_t>(w + t) < cap) w += t;
+    }
+    n2 = snprintf(out + w, cap - static_cast<size_t>(w), "\r\nBB_CC_WMS");
+    if (n2 > 0 && static_cast<size_t>(w + n2) < cap) w += n2;
+    const uint32_t scnt = g_cc_wms_hidx < 12u ? g_cc_wms_hidx : 12u;
+    const uint32_t sstart = g_cc_wms_hidx > 12u ? g_cc_wms_hidx - 12u : 0u;
+    for (uint32_t k = 0; k < scnt && static_cast<size_t>(w) + 20u < cap; k++) {
+      const auto &e = g_cc_wms_hist[(sstart + k) % 12u];
+      int t = snprintf(out + w, cap - static_cast<size_t>(w), " t%u:0x%x/e%u", e.type, e.msg, e.err);
+      if (t > 0 && static_cast<size_t>(w + t) < cap) w += t;
+    }
+  }
+  return w;
+}
+
+extern "C" int enuma_cc_get_wms_wds_diag(char *out, size_t cap) {
+  if (!out || cap < 64) {
+    return 0;
+  }
+  int w = snprintf(out, cap, "BB_CC_WDS wds=%u/%u", g_cc_wds_start, g_cc_wds_err);
+  if (w < 0 || static_cast<size_t>(w) >= cap) {
+    return 0;
+  }
+  const uint32_t wcnt = g_cc_wds_hidx < 12u ? g_cc_wds_hidx : 12u;
+  const uint32_t wstart = g_cc_wds_hidx > 12u ? g_cc_wds_hidx - 12u : 0u;
+  for (uint32_t k = 0; k < wcnt && static_cast<size_t>(w) + 24u < cap; k++) {
+    const auto &e = g_cc_wds_hist[(wstart + k) % 12u];
+    int t = snprintf(out + w, cap - static_cast<size_t>(w), " t%u:0x%x/e%u", e.type, e.msg, e.err);
+    if (t > 0 && static_cast<size_t>(w + t) < cap) w += t;
+  }
+  int n2 = snprintf(out + w, cap - static_cast<size_t>(w), "\r\nBB_CC_WMS wms=%u/%u", g_cc_wms_tx, g_cc_wms_rx);
+  if (n2 > 0 && static_cast<size_t>(w + n2) < cap) w += n2;
+  const uint32_t scnt = g_cc_wms_hidx < 12u ? g_cc_wms_hidx : 12u;
+  const uint32_t sstart = g_cc_wms_hidx > 12u ? g_cc_wms_hidx - 12u : 0u;
+  for (uint32_t k = 0; k < scnt && static_cast<size_t>(w) + 24u < cap; k++) {
+    const auto &e = g_cc_wms_hist[(sstart + k) % 12u];
+    int t = snprintf(out + w, cap - static_cast<size_t>(w), " t%u:0x%x/e%u", e.type, e.msg, e.err);
+    if (t > 0 && static_cast<size_t>(w + t) < cap) w += t;
+  }
+  n2 = snprintf(out + w, cap - static_cast<size_t>(w), "\r\n");
+  if (n2 > 0 && static_cast<size_t>(w + n2) < cap) w += n2;
+  return w;
 }

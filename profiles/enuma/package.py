@@ -154,13 +154,14 @@ def context(out, step, source):
     if step == "payload" and "enuma-bb-cc=1" in KERNEL_ARGS:
         adt_cfg = ctx.board.setdefault("adt", {})
         root_str = adt_cfg.setdefault("root", {}).setdefault("string", {})
+        prod_cfg = adt_cfg.setdefault("product", {})
         root_str["target-type"] = "J121"
         root_str["target-sub-type"] = "J121AP"
         root_str["model"] = "iPad7,2"
-        prod_cfg = adt_cfg.setdefault("product", {})
         prod_cfg.setdefault("string", {})["baseband-chipset"] = "mav16"
         prod_cfg["string"]["compatible-device-fallback"] = "iPad6,8"
         prod_cfg.setdefault("u32", {})["personal-hotspot"] = 1
+        prod_cfg["u32"]["sms"] = 1
         prod_cfg["u32"]["gps-capable"] = 1
         prod_cfg.setdefault("bytes", {})["product-id"] = "61792bce3a5be8617c44a83566e6f637ab611a67"
         adt_cfg.setdefault("chosen", {}).setdefault("u32", {})["coachz-baseband"] = 1

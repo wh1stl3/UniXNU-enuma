@@ -11,7 +11,9 @@
     "enuma-gpu=1",
     "sheng-data-persist=2",
     "wallpaper-freeze=1",
-    "ca-free-wakeup=1"
+    "ca-free-wakeup=1",
+    "enuma-baseband=1",
+    "enuma-bb-cc=1"
   ],
   "perf_omit_kernel_args": [
     "enuma-live-banner=1",

@@ -85,12 +85,12 @@
     {
       "path": "package/gpu/EnumaGpuStage1.cpp",
       "sha256": "ff91bd6b0b5eb89eba7069c93064370f89ff373e804dd64c10c88f6f239b34c4",
-      "bytes": 121303
+      "bytes": 128057
     },
     {
       "path": "package/usb/EnumaUsbCdc.cpp",
-      "sha256": "504a79fdc7dbc4e95feafcaeef51281b0f98193da54f996b8207cb3b11a11ad9",
-      "bytes": 220688
+      "sha256": "185f4bd87a97fda0a905fe146e02a672c4e7b7d0751576ff0237f16507ed4302",
+      "bytes": 221578
     },
     {
       "path": "package/usb/EnumaLastHangCore.h",
@@ -1124,7 +1124,7 @@
         },
         {
           "path": "profiles/enuma/arkv-objects.py",
-          "sha256": "bb1e553311a84039ca28a104002ade341f88a78877426f76f791abe34ec88b78",
+          "sha256": "665f6badb516b29c1e8d92d7319110bcf21b866d891b2b5ca3284a2a634dfab8",
           "kind": "source"
         },
         {
@@ -5335,7 +5335,7 @@
         {
           "path": "package/usb/EnumaUsbCdc.cpp",
           "kind": "source",
-          "sha256": "504a79fdc7dbc4e95feafcaeef51281b0f98193da54f996b8207cb3b11a11ad9"
+          "sha256": "185f4bd87a97fda0a905fe146e02a672c4e7b7d0751576ff0237f16507ed4302"
         },
         {
           "path": "package/EnumaBootTiming.h",
@@ -5410,7 +5410,7 @@
         {
           "path": "package/baseband/EnumaBasebandDriver.cpp",
           "kind": "source",
-          "sha256": "a7c00b70145061c9afa9635e80f06a0caedc05cbf417e52e94dd3877ad51557a"
+          "sha256": "d9e5446b1512ebc95731988459bd335c0f47185de0c405643b572ae3999e363d"
         },
         {
           "path": "package/baseband/Sm8250Pcie2Modem.h",
@@ -5428,7 +5428,7 @@
         {
           "path": "package/baseband/Sdx55Mhi.c",
           "kind": "source",
-          "sha256": "b914d78bdc5344a7b1a98274bca891e5b19353bdfe90727878fef49407e7db0e"
+          "sha256": "7e74e94a3ca981f716b744d22825afa653029aaa0cbe086efa8fb47a73f3c121"
         },
         {
           "path": "package/baseband/Sdx55Rmtfs.h",
@@ -5677,12 +5677,12 @@
         {
           "path": "package/baseband/Sdx55QmiLoc.h",
           "kind": "source",
-          "sha256": "9f99cb1cb935b61092f218f5eb9d5860e81dda4f4fe0847b36aaa6ab1ef9f8a9"
+          "sha256": "4370179978d010a0868aabfa55a7dde8e7f29620d079178abacef9634b76123d"
         },
         {
           "path": "package/baseband/Sdx55QmiLoc.c",
           "kind": "source",
-          "sha256": "a5fa81e60e33c54a6aeafdce6aeb7486b17f477163d5f65c6941fad983bb1e4e"
+          "sha256": "172cdbd1c8b0fdaf59553325d90f5cdc6b85e369c059f0e4a46bb0fef4ef1170"
         },
         {
           "path": "package/baseband/Sdx55Tftp.h",
@@ -5712,17 +5712,17 @@
         {
           "path": "package/baseband/EnumaBbData.h",
           "kind": "source",
-          "sha256": "c6442e648449ee7a67eaf5edd2ac1d2d01a74268c227e99a21c1f4369409d0ee"
+          "sha256": "f847083243e9b9c5d288449dbf4322664764fbf4673b6f3dccea17d7644b9860"
         },
         {
           "path": "package/baseband/EnumaCommCenterPdp.cpp",
           "kind": "source",
-          "sha256": "c3657418c0291553581313a9951f4293f4dc7f05f2c9236584f6489d7d305e07"
+          "sha256": "df0993e29c1829bd228c844bb778c3ef7d59d403843a1ab676c16c83ed3a7bec"
         },
         {
           "path": "package/baseband/EnumaCommCenterBridge.cpp",
           "kind": "source",
-          "sha256": "e378cf5bccfdde207e39ac743db7d58926928b98098adfc5c71d42e83e7bcb77"
+          "sha256": "2a0a7bb1940b341afe3b277885cf93149bc24094e654cb32d51ab7ec071aac1f"
         },
         {
           "path": "profiles/enuma/xnu-compile-flags.py",
@@ -6300,7 +6300,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "a92c433b72629be70335edaf1ac2f76266e8ccd62b6cdb471d707fcc4f12aa74"
+          "sha256": "51b8bc340f816ef69b6c5bdb568c9d612de015d621f18fb930536f414d9fda04"
         },
         {
           "path": "profiles/enuma/adt-arkv.toml",
@@ -6375,7 +6375,7 @@
         },
         {
           "path": ".cache/firmware/adreno/gpuaddon-nativemetal.bin",
-          "sha256": "c070b2ec1d9e5dc89dc002dfd11216496f3b09e75b169e629aec9210ae704ec0",
+          "sha256": "9c767cba91f820fc597dbb6f27ccf6a95617897ffbabada77b9aa98f0f96f027",
           "kind": "external"
         }
       ],
@@ -6412,7 +6412,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "a92c433b72629be70335edaf1ac2f76266e8ccd62b6cdb471d707fcc4f12aa74"
+          "sha256": "51b8bc340f816ef69b6c5bdb568c9d612de015d621f18fb930536f414d9fda04"
         },
         {
           "path": "scripts/validate_enuma_adt_gate.py",
@@ -6470,7 +6470,7 @@
         {
           "path": "profiles/enuma/boot_args.json",
           "kind": "source",
-          "sha256": "3c802bde6412e504ae93ee29c29bb98a908644be0f3ef3c6fedcf83dc55a654a"
+          "sha256": "3e5dfea3a9fb2180cba9d15d5c6649e13ca536849c54dc01d37795bed837d492"
         }
       ],
       "outputs": [
@@ -6497,7 +6497,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "a92c433b72629be70335edaf1ac2f76266e8ccd62b6cdb471d707fcc4f12aa74"
+          "sha256": "51b8bc340f816ef69b6c5bdb568c9d612de015d621f18fb930536f414d9fda04"
         }
       ],
       "outputs": [
@@ -6532,7 +6532,7 @@
         {
           "path": "profiles/enuma/package.py",
           "kind": "source",
-          "sha256": "a92c433b72629be70335edaf1ac2f76266e8ccd62b6cdb471d707fcc4f12aa74"
+          "sha256": "51b8bc340f816ef69b6c5bdb568c9d612de015d621f18fb930536f414d9fda04"
         },
         {
           "path": "scripts/validate_enuma_adt_gate.py",
@@ -6590,7 +6590,7 @@
         {
           "path": "profiles/enuma/boot_args.json",
           "kind": "source",
-          "sha256": "3c802bde6412e504ae93ee29c29bb98a908644be0f3ef3c6fedcf83dc55a654a"
+          "sha256": "3e5dfea3a9fb2180cba9d15d5c6649e13ca536849c54dc01d37795bed837d492"
         },
         {
           "path": "../uefi-enuma/BootShim/BootShim.S",

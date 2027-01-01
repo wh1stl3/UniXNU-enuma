@@ -356,16 +356,16 @@ status = "device-verified"
 paths = ["package/baseband/*"]
 components = []
 inputs = ["SDX55M PCIe2", "Sdx55Mhi.c", "Sdx55Rmtfs.c", "Sdx55QmiLoc.c", "Sdx55QmiWms.c", "EnumaBbPdp.cpp", "EnumaCommCenterBridge.cpp", "EnumaCommCenterPdp.cpp"]
-configuration = ["enuma-baseband=0 (opt-in disabled by default)"]
-procedure = ["Bring up SDX55M via PMX55 HARD_RESET + Sahara/MHI/AMSS M0 + TFTP + QRTR v2, run Stage 1/2 DMS/NAS/pdp_ip0 tests, and verify Stage 3A CommCenter live LTE registration + signal bars with enuma-baseband=1 enuma-bb-cc=1."]
-findings = ["Stage 1 closed live (DMS 5->0 ONLINE, 5G NR nas_reg=1/1/12 & LTE nas_reg=1/1/8, 46 QMI services, GNSS zero regression). Stage 2 closed live (4 consecutive pdp_ip0 DNS/HTTP/TLS/burst rounds green, zero SMMU faults, zero physical UFS writes). Stage 3A CommCenter integration closed live (Round 34: op=1/1/1 drop=0/0 qrx=444 sim=1/1/1 esim=1/0/0 wd=0/0:2/5/5 lpref=2/1/0 nas_pref=1/0x001c/0 nas=1/8:2/0:1/1, real carrier name & full signal bars on iPadOS 17.7.11). Stage 4 WMS protocol + CommCenter forwarding counter (wms=tx/rx) verified ready. Default boot restores enuma-baseband=0."]
-completion = ["Opt-in SDX55M Stage 1 (ONLINE + 5G/LTE registration), Stage 2 (IP_HW0 QMAP + pdp_ip0 DNS/HTTP/TLS), Stage 3A (CommCenter live registration, carrier & signal bars), Stage 4 WMS protocol/event reg, and host ASan+UBSan suites (PASS=39 FAIL=0, test_baseband 15/15, test_gnss_loc 10/10) verified."]
-limits = ["Stage 3B Personal Hotspot requires QCA6390 ath11k ap1 SoftAP (WMI_VDEV_TYPE_AP=1u) + pdp_ip0<->ap1 NAT forwarding (not yet implemented). Human verification pending for Wi-Fi-off cellular browsing via CommCenter pdp_ip0 and live SMS send/receive in Messages app."]
-next_action = ["Implement ath11k ap1 SoftAP + NAT forwarding for Personal Hotspot and perform human Wi-Fi-off cellular browsing + Messages SMS acceptance testing with enuma-baseband=1 enuma-bb-cc=1."]
+configuration = ["enuma-baseband=1 enuma-bb-cc=1 (active baseband verification baseline; Mav20 removed)"]
+procedure = ["Bring up SDX55M via PMX55 HARD_RESET + Sahara/MHI/AMSS M0 + TFTP + QRTR v2, run CommCenter Mav16 baseline with OEM IPv4v6 dual-stack fallback and dynamic 5G/4G status bar hook driven by hw.enuma_bb_rat."]
+findings = ["Stage 1 closed live (DMS 5->0 ONLINE, 5G NR SA nas_reg=1/1/12 & LTE nas_reg=1/1/8, 46 QMI services, GNSS zero regression). Stage 2 closed live on both standalone pdp_ip0 and CommCenter OEM IPv4v6 dual-stack (user speedtest: IPv6 318.67 Mbps DL / 25.72 Mbps UL at 55.0 ms / 5.77 ms jitter; IPv4 203.48 Mbps DL / 22.02 Mbps UL at 32.0 ms / 7.70 ms jitter; Safari and Bilibili HD working). Stage 3A CommCenter integration closed live on Mav16 (J121AP / iPad7,2) with dynamic 5G/4G status bar icon via libenuma_bb_sb_hook.dylib + read-only sysctl hw.enuma_bb_rat (rat=12/478, p=10, zero disk I/O, zero SpringBoard crashes; user confirmed 5G icon). Stage 4 WMS initialization verified (COM4 wms: 0x38/0x5c/0x5d/0x43 all e0, product/sms=1 enabled with zero crashes)."]
+completion = ["5G NR SA registration, OEM IPv4v6 dual-stack high-speed data plane (Safari + Bilibili HD), dynamic kernel-RAT-driven 5G/4G status bar icon, COM4 wms diagnostic command, and host ASan+UBSan suites (PASS=39 FAIL=0) verified."]
+limits = ["5G SA SMS requires secondary QMAP mux pdp_ip1 (ims APN) + IPsec ESP + SIP IMS registration for SMS (COM4 wms=9/14 unchanged on incoming MT test SMS). Personal Hotspot requires CarrierBundle entitlement unlock plus QCA6390 ath11k ap1 SoftAP (WMI_VDEV_TYPE_AP) and pdp_ip0<->ap1 NAT forwarding (not yet implemented)."]
+next_action = ["Implement secondary QMAP mux pdp_ip1 IMS registration for 5G SA SMS and QCA6390 ap1 SoftAP + NAT forwarding for Personal Hotspot; restore enuma-baseband=0 once full baseband verification completes."]
 
 [[area.evidence]]
 kind = "device"
-reference = "docs/2026-12-31-4k-baseband-stage1-4-observation.md"
-command = "COM4 bb && COM4 batt && COM4 snap"
+reference = "docs/2027-01-02-4k-baseband-5g-dualstack-statusbar-observation.md"
+command = "COM4 bb && COM4 wms && COM4 status && COM4 batt"
 revision = "a81be1ef97f0c40d770d2184e846fe913609540e"
-result = "Stage 1-3A live on enuma (<serial>, redacted): BB_TFTP req=202 r=12 w=3 blk=170 err=0; BB_PDP up=1 mtu=1420 dns=0/6..11 http=0/200 tls=0/1/512 burst=5/5; BB_WMS srv=1 bind=1/0 ev=1/0; BB_CC op=1/1/1 drop=0/0 qrx=444 sim=1/1/1 esim=1/0/0 wd=0/0:2/5/5 lpref=2/1/0 nas_pref=1/0x001c/0 nas_reg=1/1/8 nas=1/8:2/0:1/1 (real carrier & full signal bars). Default enuma-baseband=0 zero-regression verified."
+result = "Live on enuma (<serial>, zero PII): 5G NR SA nas=1/12, IPv6 318.67/25.72 Mbps & IPv4 203.48/22.02 Mbps (Safari+Bilibili HD OK), dynamic 5G status bar hook rat=12/478 p=10 (user confirmed 5G, SpringBoard 0 crash, GPU lvl=1), COM4 wms 0x38/0x5c/0x5d/0x43 all e0 (wms=9/14)."

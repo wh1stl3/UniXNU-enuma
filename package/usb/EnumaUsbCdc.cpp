@@ -151,6 +151,8 @@ extern "C" volatile uint32_t enuma_baseband_mhi_diag[8] __attribute__((weak_impo
 extern "C" int enuma_baseband_get_probe_line(char *out, size_t cap) __attribute__((weak_import));
 extern "C" int enuma_baseband_get_data_line(char *out, size_t cap) __attribute__((weak_import));
 extern "C" int enuma_baseband_get_snap_lines(char *out, size_t cap) __attribute__((weak_import));
+extern "C" int enuma_cc_get_diag_line(char *out, size_t cap) __attribute__((weak_import));
+extern "C" int enuma_cc_get_wms_wds_diag(char *out, size_t cap) __attribute__((weak_import));
 #include "../video/EnumaVtDirectCore.h"
 extern "C" volatile uint64_t enuma_vt_direct_diag[ENUMA_VT_DIR_COUNT] __attribute__((weak_import));
 extern "C" int enuma_dfps_apply_hz(uint32_t target_hz) __attribute__((weak_import));
@@ -3312,14 +3314,24 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
                          enuma_baseband_mhi_diag[7] & 0xFFFFu);
                 tx_enqueue_str(c, line);
             }
-            if (&enuma_baseband_get_data_line && enuma_baseband_get_data_line(line, sizeof(line)) > 0) {
-                tx_enqueue_str(c, line);
-                tx_enqueue_str(c, "\r\n");
+            if (&enuma_baseband_get_data_line) {
+                char data_line[512];
+                if (enuma_baseband_get_data_line(data_line, sizeof(data_line)) > 0) {
+                    tx_enqueue_str(c, data_line);
+                    tx_enqueue_str(c, "\r\n");
+                }
             }
             if (&enuma_baseband_get_snap_lines) {
                 char snap_buf[3072];
                 if (enuma_baseband_get_snap_lines(snap_buf, sizeof(snap_buf)) > 0) {
                     tx_enqueue_str(c, snap_buf);
+                }
+            }
+            if (&enuma_cc_get_diag_line) {
+                char cc_buf[1280];
+                if (enuma_cc_get_diag_line(cc_buf, sizeof(cc_buf)) > 0) {
+                    tx_enqueue_str(c, cc_buf);
+                    tx_enqueue_str(c, "\r\n");
                 }
             }
             if (&enuma_baseband_get_probe_line) {
@@ -4242,8 +4254,17 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
             }
             tx_enqueue_str(c, "=== END STALL ===\r\n");
         }
+    } else if (strcmp(cmd, "wms") == 0) {
+        if (&enuma_cc_get_wms_wds_diag) {
+            char wbuf[512];
+            if (enuma_cc_get_wms_wds_diag(wbuf, sizeof(wbuf)) > 0) {
+                tx_enqueue_str(c, wbuf);
+            }
+        } else {
+            tx_enqueue_str(c, "BB_CC_WMS unavailable\r\n");
+        }
     } else if (strcmp(cmd, "help") == 0) {
-        tx_enqueue_str(c, "commands: ping | status | batt | torch [0..1000] | bt | psci [0..4] | dpu | fps | fps-reset | gpu | wifi | bb | audio | audio-retry | audio-tone | orient <1..4|auto> | rtc | rtc-set <epoch> | tap | swipe | key | snap [preview|full] | ls | cat | klog | trace-start | trace-stop | trace-dump | fw-open | fw-hex | fw-close | temp | crash | fastboot | reboot-fastboot | reboot | help\r\n");
+        tx_enqueue_str(c, "commands: ping | status | batt | torch [0..1000] | bt | psci [0..4] | dpu | fps | fps-reset | gpu | wifi | bb | wms | audio | audio-retry | audio-tone | orient <1..4|auto> | rtc | rtc-set <epoch> | tap | swipe | key | snap [preview|full] | ls | cat | klog | trace-start | trace-stop | trace-dump | fw-open | fw-hex | fw-close | temp | crash | fastboot | reboot-fastboot | reboot | help\r\n");
     } else if (cmd[0] != '\0') {
         tx_enqueue_str(c, "unknown command (try: ping, status, dpu, fastboot, reboot, help)\r\n");
     }

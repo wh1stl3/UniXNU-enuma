@@ -651,6 +651,42 @@ static void test_wda_wds_data_plane(void) {
     while (csum >> 16) csum = (csum & 0xFFFFu) + (csum >> 16);
     assert((uint16_t)(~csum & 0xFFFFu) == 0u);
 
+    /* DNS IPv6/UDP probe builder + RFC 8200 checksum non-zero verify */
+    uint8_t src6[16] = {0x24, 0x0e, 0x00, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2};
+    uint8_t dst6[16] = {0x24, 0x0e, 0x00, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+    uint8_t pkt6[160];
+    size_t p6len = 0u;
+    assert(sdx55_data_build_dns_probe_ipv6(pkt6, sizeof(pkt6), &p6len, src6, dst6, 0x5636u) == SDX55_LOC_OK);
+    assert(p6len == 40u + 8u + 12u + 19u + 4u);
+    assert((pkt6[0] >> 4) == 6u && pkt6[6] == 17u);
+    assert(pkt6[42] == 0u && pkt6[43] == 53u);
+    assert((pkt6[46] | pkt6[47]) != 0u);
+
+    /* WDS_START_NET_FAMILY(6) encodes TLV 0x19 = 6 */
+    uint8_t s6[24];
+    size_t s6len = 0u;
+    assert(sdx55_data_encode_wds_start_net_family(s6, sizeof(s6), &s6len, 9u, 6u) == SDX55_LOC_OK);
+    assert(s6len == 11u && s6[0] == SDX55_QMI_TYPE_REQ && s6[3] == 0x20u && s6[4] == 0x00u);
+    assert(s6[7] == 0x19u && s6[8] == 1u && s6[9] == 0u && s6[10] == 6u);
+
+    /* WDS_GET_CURRENT_SETTINGS IPv6 decode (TLV 0x25/0x26/0x27/0x28) + zero-PII diag check */
+    uint8_t r6[128];
+    uint8_t ip6[17] = { 0x24u, 0x09u, 0x8Au, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 1u, 64u };
+    uint8_t gw6[17] = { 0xFEu, 0x80u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 2u, 64u };
+    uint8_t d61[16] = { 0x24u, 0x00u, 0x32u, 0x00u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 1u };
+    off = put_tlv(r6, 7u, 0x02u, res_ok, 4u);
+    off = put_tlv(r6, off, 0x25u, ip6, 17u);
+    off = put_tlv(r6, off, 0x26u, gw6, 17u);
+    off = put_tlv(r6, off, 0x27u, d61, 16u);
+    total = finish_sdu(r6, SDX55_QMI_TYPE_RESP, 10u, SDX55_WDS_MSG_GET_CURR_SETTINGS, off);
+    assert(sdx55_data_decode_wds_get_settings_v6(r6, total, &sum) == SDX55_LOC_OK);
+    assert(sum.wds6_cfg_ok == 1u && sum.wds6_cfg_err == 0u && sum.wds6_prefix == 64u &&
+           sum.wds6_has_ip == 1u && sum.wds6_has_gw == 1u && sum.wds6_has_dns1 == 1u &&
+           sum.wds6_has_dns2 == 0u);
+    char dline[512];
+    assert(sdx55_probe_format_diag(&sum, dline, sizeof(dline)) > 0);
+    assert(strstr(dline, "2409") == NULL && strstr(dline, "2400") == NULL && strstr(dline, "fe80") == NULL);
+
     printf("PASS: test_wda_wds_data_plane\n");
 }
 
@@ -902,24 +938,36 @@ static void test_nas_nr5g_compat_fix(void) {
     total = finish_sdu(sdu, 2u, 3u, CBD_NAS_SERVING_SYSTEM, off);
     assert(cbd_nas_nr5g_compat_fix(sdu, (uint32_t)total, 1u, out, sizeof(out)) == 0u);
 
-    /* 4. 0x004D with TLV 0x4A={2,2,1} and no 0x14 -> appends 0x14={2,2,1}, +6 bytes */
+    /* 4. 0x004D with TLV 0x4A={2,2,1} and no 0x14 -> appends 0x14={2,2,1} (+6B) + EN-DC 0x4C/0x4E/0x4F (+13B) */
     uint8_t nr_si[3] = { 2u, 2u, 1u };
     off = put_tlv(sdu, 7u, 0x4Au, nr_si, sizeof(nr_si));
     total = finish_sdu(sdu, 2u, 4u, CBD_NAS_GET_SYS_INFO, off);
     flen = cbd_nas_nr5g_compat_fix(sdu, (uint32_t)total, 0u, out, sizeof(out));
-    assert(flen == (uint32_t)total + 6u);
-    assert(cbd_rd16(out + 5u) == cbd_rd16(sdu + 5u) + 6u);
+    assert(flen == (uint32_t)total + 6u + 13u);
+    assert(cbd_rd16(out + 5u) == cbd_rd16(sdu + 5u) + 19u);
     tv = cbd_find(out, flen, 0x14u, &tl);
     assert(tv && tl == 3u && tv[0] == 2u && tv[1] == 2u && tv[2] == 1u);
+    tv = cbd_find(out, flen, 0x4Cu, &tl);
+    assert(tv && tl == 2u && tv[0] == 1u && tv[1] == 1u);
+    tv = cbd_find(out, flen, 0x4Eu, &tl);
+    assert(tv && tl == 1u && tv[0] == 1u);
+    tv = cbd_find(out, flen, 0x4Fu, &tl);
+    assert(tv && tl == 1u && tv[0] == 0u);
 
-    /* 5. 0x004D with TLV 0x14={0,0,0} and nr5g_registered=1 -> updates in place */
+    /* 5. 0x004D with TLV 0x14={0,0,0} and nr5g_registered=1 -> updates 0x14 in place + appends EN-DC 0x4C/0x4E/0x4F (+13B) */
     uint8_t lte_zero[3] = { 0u, 0u, 0u };
     off = put_tlv(sdu, 7u, 0x14u, lte_zero, sizeof(lte_zero));
     total = finish_sdu(sdu, 2u, 5u, CBD_NAS_GET_SYS_INFO, off);
     flen = cbd_nas_nr5g_compat_fix(sdu, (uint32_t)total, 1u, out, sizeof(out));
-    assert(flen == (uint32_t)total);
+    assert(flen == (uint32_t)total + 13u);
     tv = cbd_find(out, flen, 0x14u, &tl);
     assert(tv && tl == 3u && tv[0] == 2u && tv[1] == 2u && tv[2] == 1u);
+    tv = cbd_find(out, flen, 0x4Cu, &tl);
+    assert(tv && tl == 2u && tv[0] == 1u && tv[1] == 1u);
+    tv = cbd_find(out, flen, 0x4Eu, &tl);
+    assert(tv && tl == 1u && tv[0] == 1u);
+    tv = cbd_find(out, flen, 0x4Fu, &tl);
+    assert(tv && tl == 1u && tv[0] == 0u);
 
     /* 6. 0x004D with nr5g_registered=0 and no 0x4A -> unchanged */
     assert(cbd_nas_nr5g_compat_fix(sdu, (uint32_t)total, 0u, out, sizeof(out)) == 0u);
@@ -934,6 +982,50 @@ static void test_nas_nr5g_compat_fix(void) {
     assert(pref_req[3] == 0x33u && pref_req[4] == 0x00u);
     assert(pref_req[7] == 0x11u && pref_req[8] == 2u && pref_req[10] == 0x1Cu && pref_req[11] == 0x00u);
     assert(pref_req[12] == 0x17u && pref_req[13] == 1u && pref_req[15] == 0x00u);
+
+    /* 8. NAS_SET_SYSTEM_SELECTION_PREFERENCE (0x0033) with TLV 0x22 Disabled Modes (5GNR = 0x0040) */
+    uint8_t pref_ex[32];
+    size_t pref_ex_len = 0u;
+    assert(sdx55_probe_encode_nas_set_sys_sel_pref_ex(pref_ex, sizeof(pref_ex), &pref_ex_len, 21u,
+                                                      SDX55_NAS_MODE_PREF_LTE_UMTS_GSM,
+                                                      SDX55_NAS_CHG_DUR_POWER_CYCLE,
+                                                      SDX55_NAS_MODE_PREF_5GNR) == SDX55_LOC_OK);
+    assert(pref_ex_len == 27u && pref_ex[0] == SDX55_QMI_TYPE_REQ);
+    assert(pref_ex[16] == 0x22u && pref_ex[17] == 8u && pref_ex[18] == 0u);
+    assert(pref_ex[19] == 0x40u && pref_ex[20] == 0u && pref_ex[21] == 0u && pref_ex[22] == 0u);
+    assert(pref_ex[23] == 0u && pref_ex[24] == 0u && pref_ex[25] == 0u && pref_ex[26] == 0u);
+
+    /* 9. 0x004D with TLV 0x4A={2,2,1} and synthetic PLMN (999, 99) -> appends TLV 0x14 (3B) + TLV 0x19 (29B) + EN-DC (+13B) */
+    uint8_t nr_si2[3] = { 2u, 2u, 1u };
+    off = put_tlv(sdu, 7u, 0x4Au, nr_si2, sizeof(nr_si2));
+    total = finish_sdu(sdu, 2u, 9u, CBD_NAS_GET_SYS_INFO, off);
+    flen = cbd_nas_nr5g_compat_fix_ex(sdu, (uint32_t)total, 1u, 999u, 99u, out, sizeof(out));
+    assert(flen == (uint32_t)total + 6u + 32u + 13u);
+    assert(cbd_rd16(out + 5u) == cbd_rd16(sdu + 5u) + 51u);
+    tv = cbd_find(out, flen, 0x14u, &tl);
+    assert(tv && tl == 3u && tv[0] == 2u && tv[1] == 2u && tv[2] == 1u);
+    tv = cbd_find(out, flen, 0x19u, &tl);
+    assert(tv && tl == 29u && tv[0] == 1u && tv[1] == 3u && tv[19] == 1u);
+    assert(tv[20] == '9' && tv[21] == '9' && tv[22] == '9');
+    assert(tv[23] == '9' && tv[24] == '9' && tv[25] == 0xFFu);
+
+    /* 10. 0x004F with TLV 0x17 (rsrp=-85, snr=150) and TLV 0x18 (rsrq=-10) -> appends TLV 0x14 (6B) */
+    uint8_t nr_sig[4];
+    wr_le16(nr_sig + 0u, (uint16_t)(int16_t)-85);
+    wr_le16(nr_sig + 2u, (uint16_t)(int16_t)150);
+    uint8_t nr_rsrq[2];
+    wr_le16(nr_rsrq + 0u, (uint16_t)(int16_t)-10);
+    off = put_tlv(sdu, 7u, 0x17u, nr_sig, sizeof(nr_sig));
+    off = put_tlv(sdu, off, 0x18u, nr_rsrq, sizeof(nr_rsrq));
+    total = finish_sdu(sdu, 2u, 10u, CBD_NAS_GET_SIG_INFO, off);
+    flen = cbd_nas_nr5g_compat_fix_ex(sdu, (uint32_t)total, 1u, 999u, 99u, out, sizeof(out));
+    assert(flen == (uint32_t)total + 9u);
+    assert(cbd_rd16(out + 5u) == cbd_rd16(sdu + 5u) + 9u);
+    tv = cbd_find(out, flen, 0x14u, &tl);
+    assert(tv && tl == 6u);
+    assert((int8_t)tv[0] == -60 && (int8_t)tv[1] == -10);
+    assert((int16_t)cbd_rd16(tv + 2u) == -85);
+    assert((int16_t)cbd_rd16(tv + 4u) == 150);
 
     printf("PASS: test_nas_nr5g_compat_fix\n");
 }

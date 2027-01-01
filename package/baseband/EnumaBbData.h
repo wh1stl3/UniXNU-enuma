@@ -269,6 +269,7 @@ static inline int cbd_answer(struct cbd_setup *s, uint32_t service, const uint8_
 #define CBD_BSP_ACTIVATION_REGISTER 0xb00cu
 #define CBD_ACTIVATED 0u
 #define CBD_PROVISIONED 2u
+#define CBD_CARD_PROVISIONED 3u  /* TLV 0x50/0x51: parseMutableTlvs lut 2->kNotProvisioned, 3->kProvisioned */
 #define CBD_ACCEPTED 1u
 #define CBD_ICCID_BYTES 10u
 #define CBD_IMSI_BYTES 8u
@@ -276,12 +277,12 @@ static inline int cbd_answer(struct cbd_setup *s, uint32_t service, const uint8_
 #define CBD_ACTIVATION_SIM_TLVS (CBD_ACTIVATION_TLVS + 3u + CBD_ICCID_BYTES + 3u + CBD_IMSI_BYTES)
 static inline uint32_t cbd_activation_state(uint8_t *tlvs, uint32_t room, const uint8_t *iccid, const uint8_t *imsi)
 {
-    const uint8_t state = CBD_ACTIVATED, provisioned = CBD_PROVISIONED, accepted = CBD_ACCEPTED;
+    const uint8_t state = CBD_ACTIVATED, provisioned = CBD_PROVISIONED, card_provisioned = CBD_CARD_PROVISIONED, accepted = CBD_ACCEPTED;
     const uint32_t need = CBD_ACTIVATION_TLVS + (iccid ? 3u + CBD_ICCID_BYTES : 0u) + (iccid && imsi ? 3u + CBD_IMSI_BYTES : 0u);
     if (room < need) return 0;
     uint32_t w = cbd_tlv(tlvs, room, 0x01, &state, 1);
     w += cbd_tlv(tlvs + w, room - w, 0x4f, &provisioned, 1);
-    w += cbd_tlv(tlvs + w, room - w, 0x50, &provisioned, 1);
+    w += cbd_tlv(tlvs + w, room - w, 0x50, &card_provisioned, 1);
     w += cbd_tlv(tlvs + w, room - w, 0x56, &accepted, 1);
     w += cbd_tlv(tlvs + w, room - w, 0x57, &accepted, 1);
     if (iccid) w += cbd_tlv(tlvs + w, room - w, 0x42, iccid, CBD_ICCID_BYTES);
@@ -405,19 +406,24 @@ static inline int cbd_imsi_from_ef(const uint8_t *ef, uint32_t n, uint8_t out[CB
 #define CBD_NAS_SERVING_SYSTEM 0x0024u
 #define CBD_NAS_GET_SYS_INFO 0x004du
 #define CBD_NAS_SYS_INFO_IND 0x004eu
+#define CBD_NAS_GET_SIG_INFO 0x004fu
+#define CBD_NAS_SIG_INFO_IND 0x0051u
 #define CBD_NAS_RAT_LTE 8u
 #define CBD_NAS_RAT_NR5G 12u
 
 /*
  * Mav16 (iPad7,2) CommCenter predates QMI_NAS_RADIO_INTERFACE_5GNR (12).
  * When SDX55M is genuinely registered on NR5G (reg_state == 1), map NR5G -> LTE
- * in Serving System (0x0024) and ensure LTE Service Status TLV 0x14 reflects full
- * service in Get Sys Info / Sys Info Ind (0x004D/0x004E). Never fakes service when
- * unregistered. Returns new SDU length in `out`, or 0 if unchanged.
+ * in Serving System (0x0024), ensure LTE Service Status TLV 0x14 (and optional
+ * LTE System Info TLV 0x19 when PLMN is known) in Get Sys Info / Sys Info Ind
+ * (0x004D/0x004E), and map NR5G Signal Strength (TLV 0x17/0x18) -> LTE Signal
+ * Strength (TLV 0x14) in Get Sig Info / Sig Info Ind (0x004F/0x0051).
+ * Never fakes service when unregistered. Returns new SDU length in `out`, or 0 if unchanged.
  */
-static inline uint32_t cbd_nas_nr5g_compat_fix(const uint8_t *sdu, uint32_t n,
-                                               uint32_t nr5g_registered,
-                                               uint8_t *out, uint32_t room)
+static inline uint32_t cbd_nas_nr5g_compat_fix_ex(const uint8_t *sdu, uint32_t n,
+                                                  uint32_t nr5g_registered,
+                                                  uint16_t plmn_mcc, uint16_t plmn_mnc,
+                                                  uint8_t *out, uint32_t room)
 {
     if (!cbd_sdu_ok(sdu, n) || !out || n > room) return 0u;
     if (sdu[0] != 2u && sdu[0] != 4u) return 0u;
@@ -470,8 +476,10 @@ static inline uint32_t cbd_nas_nr5g_compat_fix(const uint8_t *sdu, uint32_t n,
         return n;
     }
     if (msg == CBD_NAS_GET_SYS_INFO || msg == CBD_NAS_SYS_INFO_IND) {
-        int has_lte = 0, lte_full = 0, nr_full = 0;
+        int has_lte = 0, lte_full = 0, nr_full = 0, has_lte_sys = 0;
+        int has_4c = 0, has_4e = 0, has_4f = 0;
         uint32_t lte_val_off = 0u, lte_val_len = 0u;
+        uint32_t off_4c = 0u, len_4c = 0u, off_4e = 0u, len_4e = 0u, off_4f = 0u, len_4f = 0u;
         uint32_t off = 7u;
         while (off + 3u <= n) {
             const uint8_t t = sdu[off];
@@ -483,33 +491,167 @@ static inline uint32_t cbd_nas_nr5g_compat_fix(const uint8_t *sdu, uint32_t n,
                 lte_val_off = off;
                 lte_val_len = l;
                 if (sdu[off] == 2u) lte_full = 1;
+            } else if (t == 0x19u) {
+                has_lte_sys = 1;
             } else if (t == 0x4Au && l >= 1u && sdu[off] == 2u) {
                 nr_full = 1;
+            } else if (t == 0x4Cu) {
+                has_4c = 1;
+                off_4c = off;
+                len_4c = l;
+            } else if (t == 0x4Eu) {
+                has_4e = 1;
+                off_4e = off;
+                len_4e = l;
+            } else if (t == 0x4Fu) {
+                has_4f = 1;
+                off_4f = off;
+                len_4f = l;
             }
             off += l;
         }
-        if (lte_full) return 0u;
         if (!nr_full && !nr5g_registered) return 0u;
-        if (has_lte) {
-            if (lte_val_len < 3u) return 0u;
-            for (uint32_t i = 0u; i < n; ++i) out[i] = sdu[i];
-            out[lte_val_off + 0u] = 2u;
-            out[lte_val_off + 1u] = 2u;
-            out[lte_val_off + 2u] = 1u;
-            return n;
-        }
-        if (n + 6u > room) return 0u;
+        const int need_14 = !lte_full;
+        const int need_19 = (!has_lte_sys && plmn_mcc != 0u);
+        const int need_endc = 1;
+        if (!need_14 && !need_19 && !need_endc) return 0u;
+
+        uint32_t cur_len = n;
         for (uint32_t i = 0u; i < n; ++i) out[i] = sdu[i];
+        int did_change = 0;
+
+        if (need_14) {
+            if (has_lte) {
+                if (lte_val_len >= 3u) {
+                    out[lte_val_off + 0u] = 2u;
+                    out[lte_val_off + 1u] = 2u;
+                    out[lte_val_off + 2u] = 1u;
+                    did_change = 1;
+                }
+            } else if (cur_len + 6u <= room) {
+                out[cur_len + 0u] = 0x14u;
+                out[cur_len + 1u] = 3u;
+                out[cur_len + 2u] = 0u;
+                out[cur_len + 3u] = 2u;
+                out[cur_len + 4u] = 2u;
+                out[cur_len + 5u] = 1u;
+                cur_len += 6u;
+                cbd_wr16(out + 5u, (uint16_t)(cbd_rd16(out + 5u) + 6u));
+                did_change = 1;
+            }
+        }
+        if (need_19 && cur_len + 32u <= room) {
+            uint8_t *t19 = out + cur_len;
+            for (uint32_t i = 0u; i < 32u; ++i) t19[i] = 0u;
+            t19[0] = 0x19u;
+            t19[1] = 29u;
+            t19[2] = 0u;
+            uint8_t *v = t19 + 3u;
+            v[0] = 1u; /* srv_domain_valid */
+            v[1] = 3u; /* srv_domain = CS_PS */
+            v[2] = 1u; /* srv_cap_valid */
+            v[3] = 3u; /* srv_cap = CS_PS */
+            v[4] = 1u; /* roam_status_valid */
+            v[5] = 0u; /* roam_status = off */
+            v[6] = 1u; /* forbidden_valid */
+            v[7] = 0u; /* forbidden = 0 */
+            v[19] = 1u; /* network_id_valid */
+            v[20] = (uint8_t)('0' + (plmn_mcc / 100u) % 10u);
+            v[21] = (uint8_t)('0' + (plmn_mcc / 10u) % 10u);
+            v[22] = (uint8_t)('0' + plmn_mcc % 10u);
+            if (plmn_mnc >= 100u) {
+                v[23] = (uint8_t)('0' + (plmn_mnc / 100u) % 10u);
+                v[24] = (uint8_t)('0' + (plmn_mnc / 10u) % 10u);
+                v[25] = (uint8_t)('0' + plmn_mnc % 10u);
+            } else {
+                v[23] = (uint8_t)('0' + (plmn_mnc / 10u) % 10u);
+                v[24] = (uint8_t)('0' + plmn_mnc % 10u);
+                v[25] = 0xFFu;
+            }
+            cur_len += 32u;
+            cbd_wr16(out + 5u, (uint16_t)(cbd_rd16(out + 5u) + 32u));
+            did_change = 1;
+        }
+        /* Advertise 5G EN-DC (Upper Layer Ind + ENDC Available + DCNR unrestricted) only while genuinely on NR5G. */
+        if (has_4c && len_4c >= 2u) {
+            if (out[off_4c] != 1u || out[off_4c + 1u] != 1u) {
+                out[off_4c] = 1u;
+                out[off_4c + 1u] = 1u;
+                did_change = 1;
+            }
+        } else if (!has_4c && cur_len + 5u <= room) {
+            out[cur_len + 0u] = 0x4Cu;
+            out[cur_len + 1u] = 2u;
+            out[cur_len + 2u] = 0u;
+            out[cur_len + 3u] = 1u;
+            out[cur_len + 4u] = 1u;
+            cur_len += 5u;
+            cbd_wr16(out + 5u, (uint16_t)(cbd_rd16(out + 5u) + 5u));
+            did_change = 1;
+        }
+        if (has_4e && len_4e >= 1u) {
+            if (out[off_4e] != 1u) {
+                out[off_4e] = 1u;
+                did_change = 1;
+            }
+        } else if (!has_4e && cur_len + 4u <= room) {
+            out[cur_len + 0u] = 0x4Eu;
+            out[cur_len + 1u] = 1u;
+            out[cur_len + 2u] = 0u;
+            out[cur_len + 3u] = 1u;
+            cur_len += 4u;
+            cbd_wr16(out + 5u, (uint16_t)(cbd_rd16(out + 5u) + 4u));
+            did_change = 1;
+        }
+        if (has_4f && len_4f >= 1u) {
+            if (out[off_4f] != 0u) {
+                out[off_4f] = 0u;
+                did_change = 1;
+            }
+        } else if (!has_4f && cur_len + 4u <= room) {
+            out[cur_len + 0u] = 0x4Fu;
+            out[cur_len + 1u] = 1u;
+            out[cur_len + 2u] = 0u;
+            out[cur_len + 3u] = 0u;
+            cur_len += 4u;
+            cbd_wr16(out + 5u, (uint16_t)(cbd_rd16(out + 5u) + 4u));
+            did_change = 1;
+        }
+        return did_change ? cur_len : 0u;
+    }
+    if (msg == CBD_NAS_GET_SIG_INFO || msg == CBD_NAS_SIG_INFO_IND) {
+        uint32_t l14 = 0u, l17 = 0u, l18 = 0u;
+        if (cbd_find(sdu, n, 0x14u, &l14)) return 0u;
+        const uint8_t *v17 = cbd_find(sdu, n, 0x17u, &l17);
+        if (!v17 || l17 < 4u || n + 9u > room) return 0u;
+        const uint8_t *v18 = cbd_find(sdu, n, 0x18u, &l18);
+        for (uint32_t i = 0u; i < n; ++i) out[i] = sdu[i];
+        const int16_t rsrp = (int16_t)cbd_rd16(v17);
+        const int16_t snr = (int16_t)cbd_rd16(v17 + 2u);
+        int32_t rssi_i = (int32_t)rsrp + 25;
+        if (rssi_i < -120) rssi_i = -120;
+        if (rssi_i > -40) rssi_i = -40;
+        int32_t rsrq_i = (v18 && l18 >= 2u) ? (int32_t)(int16_t)cbd_rd16(v18) : -9;
+        if (rsrq_i < -20) rsrq_i = -20;
+        if (rsrq_i > -3) rsrq_i = -3;
         out[n + 0u] = 0x14u;
-        out[n + 1u] = 3u;
+        out[n + 1u] = 6u;
         out[n + 2u] = 0u;
-        out[n + 3u] = 2u;
-        out[n + 4u] = 2u;
-        out[n + 5u] = 1u;
-        cbd_wr16(out + 5u, (uint16_t)(cbd_rd16(sdu + 5u) + 6u));
-        return n + 6u;
+        out[n + 3u] = (uint8_t)(int8_t)rssi_i;
+        out[n + 4u] = (uint8_t)(int8_t)rsrq_i;
+        cbd_wr16(out + n + 5u, (uint16_t)rsrp);
+        cbd_wr16(out + n + 7u, (uint16_t)snr);
+        cbd_wr16(out + 5u, (uint16_t)(cbd_rd16(out + 5u) + 9u));
+        return n + 9u;
     }
     return 0u;
+}
+
+static inline uint32_t cbd_nas_nr5g_compat_fix(const uint8_t *sdu, uint32_t n,
+                                               uint32_t nr5g_registered,
+                                               uint8_t *out, uint32_t room)
+{
+    return cbd_nas_nr5g_compat_fix_ex(sdu, n, nr5g_registered, 0u, 0u, out, room);
 }
 
 #endif /* COACHZ_BB_DATA_H */

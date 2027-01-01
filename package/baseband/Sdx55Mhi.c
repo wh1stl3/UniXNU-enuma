@@ -334,7 +334,7 @@ int sdx55_mhi_init(struct sdx55_mhi_modem *dev, const struct sdx55_bus_ops *ops,
 
     struct sdx55_mhi_ev_ctxt *ev_c = (struct sdx55_mhi_ev_ctxt *)dev->ev_ctxt_buf.cpu;
     for (uint32_t i = 0u; i < SDX55_MHI_NUM_EVENT_RINGS; ++i) {
-        size_t nelem = (i == 0u) ? SDX55_MHI_CTRL_RING_ELEMENTS : SDX55_MHI_DATA_RING_ELEMENTS;
+        size_t nelem = (i == 0u) ? SDX55_MHI_CTRL_RING_ELEMENTS : ((i >= 7u) ? 256u : SDX55_MHI_DATA_RING_ELEMENTS);
         rc = alloc_ring(dev, &dev->ev_rings[i], nelem, 0);
         if (rc != SDX55_OK) goto fail;
         dev->ev_rings[i].db_off = dev->erdb_base + i * 8u;
@@ -1138,6 +1138,8 @@ static void reclaim_outbound_tx(struct sdx55_mhi_modem *dev, uint32_t chan) {
 
     struct sdx55_mhi_chan_ctxt *ch_c = (struct sdx55_mhi_chan_ctxt *)dev->chan_ctxt_buf.cpu;
     struct sdx55_mhi_tre *ev_tres = (struct sdx55_mhi_tre *)er->ring_buf.cpu;
+    size_t consumed = 0u;
+    size_t last_next_rp = 0u;
     for (size_t e = 0u; e < er->nelem; ++e) {
         size_t slot = er->rp_idx;
         dma_sync_range(dev, &ev_tres[slot], sizeof(ev_tres[slot]));
@@ -1154,7 +1156,9 @@ static void reclaim_outbound_tx(struct sdx55_mhi_modem *dev, uint32_t chan) {
         }
         ev_tres[slot].dword1 = 0u;
         dma_sync_range(dev, &ev_tres[slot], sizeof(ev_tres[slot]));
-        advance_er_rp(dev, ring->er_index, slot + 1u);
+        last_next_rp = (slot + 1u) % er->nelem;
+        er->rp_idx = last_next_rp;
+        consumed++;
         if (type == SDX55_MHI_TRE_TYPE_TX_COMP && ev_chan < SDX55_MHI_MAX_CHANNELS) {
             struct sdx55_mhi_ring *t_ring = (ev_chan == chan) ? ring : &dev->chan_rings[ev_chan];
             if (t_ring->configured && t_ring->nelem > 0u) {
@@ -1177,6 +1181,9 @@ static void reclaim_outbound_tx(struct sdx55_mhi_modem *dev, uint32_t chan) {
                 }
             }
         }
+    }
+    if (consumed > 0u) {
+        advance_er_rp(dev, ring->er_index, last_next_rp);
     }
 }
 

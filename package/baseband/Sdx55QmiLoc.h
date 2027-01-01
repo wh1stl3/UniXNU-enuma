@@ -55,7 +55,9 @@ extern "C" {
 #define SDX55_NAS_MSG_GET_SERVING_SYSTEM  0x0024u
 #define SDX55_NAS_MSG_GET_SYS_SEL_PREF    0x0034u
 #define SDX55_NAS_MSG_SET_SYS_SEL_PREF    0x0033u
+#define SDX55_NAS_MODE_PREF_LTE_ONLY      0x0010u
 #define SDX55_NAS_MODE_PREF_LTE_UMTS_GSM  0x001Cu
+#define SDX55_NAS_MODE_PREF_5GNR          0x0040ULL
 #define SDX55_NAS_CHG_DUR_POWER_CYCLE     0u
 #define SDX55_NAS_MSG_GET_SYS_INFO        0x004Du
 #define SDX55_QMI_SVC_PDC_ID              0x24u
@@ -108,6 +110,7 @@ extern "C" {
 #define SDX55_PROBE_PORT_SR               0x4026u
 #define SDX55_PROBE_PORT_WDA              0x4027u
 #define SDX55_PROBE_PORT_WDS              0x4028u
+#define SDX55_PROBE_PORT_WDS6             0x4029u
 
 // Parsed GNSS fix snapshot (raw coordinates kept in memory ONLY for locationd IPC;
 // never printed in serial/klog/diag output).
@@ -266,6 +269,25 @@ struct sdx55_probe_summary {
     uint32_t wds_dns1;          // host byte order
     uint32_t wds_dns2;          // host byte order
     uint32_t wds_mtu;
+    /* WDS IPv6 dual-stack (ZERO PII: never formatted directly in diag strings). */
+    uint8_t  wds6_bind_ok;
+    uint16_t wds6_bind_err;
+    uint8_t  wds6_fam_ok;
+    uint16_t wds6_fam_err;
+    uint8_t  wds6_start_ok;
+    uint16_t wds6_start_err;
+    uint32_t wds6_pkt_handle;
+    uint8_t  wds6_cfg_ok;
+    uint16_t wds6_cfg_err;
+    uint8_t  wds6_has_ip;
+    uint8_t  wds6_has_gw;
+    uint8_t  wds6_has_dns1;
+    uint8_t  wds6_has_dns2;
+    uint8_t  wds6_prefix;
+    uint8_t  wds6_ip[16];
+    uint8_t  wds6_gw[16];
+    uint8_t  wds6_dns1[16];
+    uint8_t  wds6_dns2[16];
     uint8_t  dms_imei_valid;    // presence only, NEVER store or log raw IMEI bytes
     uint8_t  dms_imei_len;      // length only
     uint8_t  dms_imei_nz;       // 1 if any digit '1'..'9' present, else 0
@@ -345,6 +367,10 @@ int sdx55_probe_encode_dms_set_op_mode(uint8_t *out, size_t cap, size_t *out_len
 int sdx55_probe_encode_nas_set_sys_sel_pref(uint8_t *out, size_t cap, size_t *out_len,
                                             uint16_t txn, uint16_t mode_pref,
                                             uint8_t change_duration);
+int sdx55_probe_encode_nas_set_sys_sel_pref_ex(uint8_t *out, size_t cap, size_t *out_len,
+                                               uint16_t txn, uint16_t mode_pref,
+                                               uint8_t change_duration,
+                                               uint64_t disabled_modes);
 int sdx55_probe_encode_pdc_get_selected(uint8_t *out, size_t cap, size_t *out_len,
                                         uint16_t txn, uint32_t config_type);
 int sdx55_probe_encode_pdc_list(uint8_t *out, size_t cap, size_t *out_len,
@@ -402,11 +428,16 @@ int sdx55_data_decode_wds_bind_mux(const uint8_t *sdu, size_t len, struct sdx55_
 int sdx55_data_encode_wds_set_ip_family(uint8_t *out, size_t cap, size_t *out_len,
                                         uint16_t txn, uint8_t family);
 int sdx55_data_encode_wds_start_net(uint8_t *out, size_t cap, size_t *out_len, uint16_t txn);
+int sdx55_data_encode_wds_start_net_family(uint8_t *out, size_t cap, size_t *out_len,
+                                           uint16_t txn, uint8_t family);
 int sdx55_data_decode_wds_start_net(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum);
 int sdx55_data_encode_wds_get_settings(uint8_t *out, size_t cap, size_t *out_len, uint16_t txn);
 int sdx55_data_decode_wds_get_settings(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum);
+int sdx55_data_decode_wds_get_settings_v6(const uint8_t *sdu, size_t len, struct sdx55_probe_summary *sum);
 int sdx55_data_build_dns_probe_ipv4(uint8_t *out, size_t cap, size_t *out_len,
                                     uint32_t src_ip_host, uint32_t dst_ip_host, uint16_t txid);
+int sdx55_data_build_dns_probe_ipv6(uint8_t *out, size_t cap, size_t *out_len,
+                                    const uint8_t src_ip6[16], const uint8_t dst_ip6[16], uint16_t txid);
 
 #ifdef __cplusplus
 }

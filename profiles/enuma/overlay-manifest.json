@@ -469,6 +469,23 @@
           "path": "baseband/Mav16/bbcfg.mbn",
           "mode": "0644",
           "required": true
+        },
+        {
+          "path": "wifi-bin/enuma-cellular",
+          "mode": "0755",
+          "required": true,
+          "expect_macho": true
+        },
+        {
+          "path": "daemons/org.unixnu.enuma-cellular.plist",
+          "mode": "0644",
+          "required": true
+        },
+        {
+          "path": "baseband/lib/libenuma_bb_sb_hook.dylib",
+          "mode": "0755",
+          "required": true,
+          "expect_macho": true
         }
       ]
     }
