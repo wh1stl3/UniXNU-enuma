@@ -176,7 +176,7 @@ def _inject_baseband_adt_node(adt_bytes: bytes) -> bytes:
         ("compatible", b"baseband,n41\0"),
         ("class", _st.pack("<I", 3)),
         ("euicc-chip-id", _st.pack("<I", 2)),
-        ("imeisv", b"<\0"),
+        ("imeisv", _st.pack("<I", 60)),
     ]
     def _enc(k: str, v: bytes) -> bytes:
         return _st.pack("<32sI", k.encode("ascii"), len(v)) + v + (b"\0" * (-len(v) % 4))

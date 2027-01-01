@@ -41,3 +41,10 @@ __attribute__((noreturn)) void enuma_boot_timing_mark_now(unsigned id)
     (void)id;
     __builtin_trap();
 }
+
+__attribute__((noreturn)) int enuma_bb_get_boot_manifest_hash_hex(char *out, unsigned long cap)
+{
+    (void)out;
+    (void)cap;
+    __builtin_trap();
+}

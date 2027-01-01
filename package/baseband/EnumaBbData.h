@@ -401,4 +401,115 @@ static inline int cbd_imsi_from_ef(const uint8_t *ef, uint32_t n, uint8_t out[CB
     return 1;
 }
 
+#define CBD_SVC_NAS 0x03u
+#define CBD_NAS_SERVING_SYSTEM 0x0024u
+#define CBD_NAS_GET_SYS_INFO 0x004du
+#define CBD_NAS_SYS_INFO_IND 0x004eu
+#define CBD_NAS_RAT_LTE 8u
+#define CBD_NAS_RAT_NR5G 12u
+
+/*
+ * Mav16 (iPad7,2) CommCenter predates QMI_NAS_RADIO_INTERFACE_5GNR (12).
+ * When SDX55M is genuinely registered on NR5G (reg_state == 1), map NR5G -> LTE
+ * in Serving System (0x0024) and ensure LTE Service Status TLV 0x14 reflects full
+ * service in Get Sys Info / Sys Info Ind (0x004D/0x004E). Never fakes service when
+ * unregistered. Returns new SDU length in `out`, or 0 if unchanged.
+ */
+static inline uint32_t cbd_nas_nr5g_compat_fix(const uint8_t *sdu, uint32_t n,
+                                               uint32_t nr5g_registered,
+                                               uint8_t *out, uint32_t room)
+{
+    if (!cbd_sdu_ok(sdu, n) || !out || n > room) return 0u;
+    if (sdu[0] != 2u && sdu[0] != 4u) return 0u;
+    const uint16_t msg = cbd_rd16(sdu + 3);
+    if (msg == CBD_NAS_SERVING_SYSTEM) {
+        int changed = 0;
+        uint32_t off = 7u;
+        uint32_t ss_reg = 0u;
+        while (off + 3u <= n) {
+            const uint8_t t = sdu[off];
+            const uint16_t l = cbd_rd16(sdu + off + 1u);
+            off += 3u;
+            if (off + l > n) return 0u;
+            if (t == 0x01u && l >= 6u) {
+                ss_reg = sdu[off];
+                if (ss_reg == 1u) {
+                    const uint8_t nrat = sdu[off + 4u];
+                    for (uint8_t k = 0u; k < nrat && (uint32_t)(5u + k) < l; ++k) {
+                        if (sdu[off + 5u + k] == CBD_NAS_RAT_NR5G) changed = 1;
+                    }
+                }
+            } else if (t == 0x11u && l >= 1u) {
+                const uint8_t cnt = sdu[off];
+                for (uint8_t k = 0u; k < cnt && (uint32_t)(1u + k) < l; ++k) {
+                    if (sdu[off + 1u + k] == 0x0Du) changed = 1;
+                }
+            }
+            off += l;
+        }
+        if (!changed || ss_reg != 1u) return 0u;
+        for (uint32_t i = 0u; i < n; ++i) out[i] = sdu[i];
+        off = 7u;
+        while (off + 3u <= n) {
+            const uint8_t t = out[off];
+            const uint16_t l = cbd_rd16(out + off + 1u);
+            off += 3u;
+            if (t == 0x01u && l >= 6u && out[off] == 1u) {
+                const uint8_t nrat = out[off + 4u];
+                for (uint8_t k = 0u; k < nrat && (uint32_t)(5u + k) < l; ++k) {
+                    if (out[off + 5u + k] == CBD_NAS_RAT_NR5G) out[off + 5u + k] = CBD_NAS_RAT_LTE;
+                }
+            } else if (t == 0x11u && l >= 1u) {
+                const uint8_t cnt = out[off];
+                for (uint8_t k = 0u; k < cnt && (uint32_t)(1u + k) < l; ++k) {
+                    if (out[off + 1u + k] == 0x0Du) out[off + 1u + k] = 0x0Bu;
+                }
+            }
+            off += l;
+        }
+        return n;
+    }
+    if (msg == CBD_NAS_GET_SYS_INFO || msg == CBD_NAS_SYS_INFO_IND) {
+        int has_lte = 0, lte_full = 0, nr_full = 0;
+        uint32_t lte_val_off = 0u, lte_val_len = 0u;
+        uint32_t off = 7u;
+        while (off + 3u <= n) {
+            const uint8_t t = sdu[off];
+            const uint16_t l = cbd_rd16(sdu + off + 1u);
+            off += 3u;
+            if (off + l > n) return 0u;
+            if (t == 0x14u && l >= 1u) {
+                has_lte = 1;
+                lte_val_off = off;
+                lte_val_len = l;
+                if (sdu[off] == 2u) lte_full = 1;
+            } else if (t == 0x4Au && l >= 1u && sdu[off] == 2u) {
+                nr_full = 1;
+            }
+            off += l;
+        }
+        if (lte_full) return 0u;
+        if (!nr_full && !nr5g_registered) return 0u;
+        if (has_lte) {
+            if (lte_val_len < 3u) return 0u;
+            for (uint32_t i = 0u; i < n; ++i) out[i] = sdu[i];
+            out[lte_val_off + 0u] = 2u;
+            out[lte_val_off + 1u] = 2u;
+            out[lte_val_off + 2u] = 1u;
+            return n;
+        }
+        if (n + 6u > room) return 0u;
+        for (uint32_t i = 0u; i < n; ++i) out[i] = sdu[i];
+        out[n + 0u] = 0x14u;
+        out[n + 1u] = 3u;
+        out[n + 2u] = 0u;
+        out[n + 3u] = 2u;
+        out[n + 4u] = 2u;
+        out[n + 5u] = 1u;
+        cbd_wr16(out + 5u, (uint16_t)(cbd_rd16(sdu + 5u) + 6u));
+        return n + 6u;
+    }
+    return 0u;
+}
+
 #endif /* COACHZ_BB_DATA_H */

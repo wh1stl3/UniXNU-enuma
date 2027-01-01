@@ -54,6 +54,9 @@ extern "C" {
 #define SDX55_NAS_MSG_GET_SIGNAL_STRENGTH 0x0020u
 #define SDX55_NAS_MSG_GET_SERVING_SYSTEM  0x0024u
 #define SDX55_NAS_MSG_GET_SYS_SEL_PREF    0x0034u
+#define SDX55_NAS_MSG_SET_SYS_SEL_PREF    0x0033u
+#define SDX55_NAS_MODE_PREF_LTE_UMTS_GSM  0x001Cu
+#define SDX55_NAS_CHG_DUR_POWER_CYCLE     0u
 #define SDX55_NAS_MSG_GET_SYS_INFO        0x004Du
 #define SDX55_QMI_SVC_PDC_ID              0x24u
 #define SDX55_PDC_MSG_GET_SELECTED_CONFIG 0x0022u
@@ -339,6 +342,9 @@ int sdx55_probe_encode_empty_req(uint8_t *out, size_t cap, size_t *out_len,
                                  uint16_t txn, uint16_t msg_id);
 int sdx55_probe_encode_dms_set_op_mode(uint8_t *out, size_t cap, size_t *out_len,
                                        uint16_t txn, uint8_t mode);
+int sdx55_probe_encode_nas_set_sys_sel_pref(uint8_t *out, size_t cap, size_t *out_len,
+                                            uint16_t txn, uint16_t mode_pref,
+                                            uint8_t change_duration);
 int sdx55_probe_encode_pdc_get_selected(uint8_t *out, size_t cap, size_t *out_len,
                                         uint16_t txn, uint32_t config_type);
 int sdx55_probe_encode_pdc_list(uint8_t *out, size_t cap, size_t *out_len,

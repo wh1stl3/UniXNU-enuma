@@ -873,6 +873,71 @@ static void test_wms_pdu_and_qmi(void) {
     printf("PASS: test_wms_pdu_and_qmi\n");
 }
 
+static void test_nas_nr5g_compat_fix(void) {
+    uint8_t sdu[64], out[96];
+    /* 1. 0x0024 reg=1, rat=12 -> rewritten to rat=8, data cap 0x0D -> 0x0B */
+    uint8_t ss_nr[6] = { 1u, 1u, 1u, 2u, 1u, CBD_NAS_RAT_NR5G };
+    uint8_t cap_nr[2] = { 1u, 0x0Du };
+    size_t off = put_tlv(sdu, 7u, 0x01u, ss_nr, sizeof(ss_nr));
+    off = put_tlv(sdu, off, 0x11u, cap_nr, sizeof(cap_nr));
+    size_t total = finish_sdu(sdu, 2u, 1u, CBD_NAS_SERVING_SYSTEM, off);
+    uint32_t flen = cbd_nas_nr5g_compat_fix(sdu, (uint32_t)total, 1u, out, sizeof(out));
+    assert(flen == (uint32_t)total);
+    uint32_t tl = 0u;
+    const uint8_t *tv = cbd_find(out, flen, 0x01u, &tl);
+    assert(tv && tl == 6u && tv[5] == CBD_NAS_RAT_LTE);
+    tv = cbd_find(out, flen, 0x11u, &tl);
+    assert(tv && tl == 2u && tv[1] == 0x0Bu);
+
+    /* 2. 0x0024 reg=0, rat=12 -> unchanged (never fake unregistered) */
+    ss_nr[0] = 0u;
+    off = put_tlv(sdu, 7u, 0x01u, ss_nr, sizeof(ss_nr));
+    total = finish_sdu(sdu, 2u, 2u, CBD_NAS_SERVING_SYSTEM, off);
+    assert(cbd_nas_nr5g_compat_fix(sdu, (uint32_t)total, 0u, out, sizeof(out)) == 0u);
+
+    /* 3. 0x0024 reg=1, rat=8 -> unchanged (already LTE) */
+    ss_nr[0] = 1u;
+    ss_nr[5] = CBD_NAS_RAT_LTE;
+    off = put_tlv(sdu, 7u, 0x01u, ss_nr, sizeof(ss_nr));
+    total = finish_sdu(sdu, 2u, 3u, CBD_NAS_SERVING_SYSTEM, off);
+    assert(cbd_nas_nr5g_compat_fix(sdu, (uint32_t)total, 1u, out, sizeof(out)) == 0u);
+
+    /* 4. 0x004D with TLV 0x4A={2,2,1} and no 0x14 -> appends 0x14={2,2,1}, +6 bytes */
+    uint8_t nr_si[3] = { 2u, 2u, 1u };
+    off = put_tlv(sdu, 7u, 0x4Au, nr_si, sizeof(nr_si));
+    total = finish_sdu(sdu, 2u, 4u, CBD_NAS_GET_SYS_INFO, off);
+    flen = cbd_nas_nr5g_compat_fix(sdu, (uint32_t)total, 0u, out, sizeof(out));
+    assert(flen == (uint32_t)total + 6u);
+    assert(cbd_rd16(out + 5u) == cbd_rd16(sdu + 5u) + 6u);
+    tv = cbd_find(out, flen, 0x14u, &tl);
+    assert(tv && tl == 3u && tv[0] == 2u && tv[1] == 2u && tv[2] == 1u);
+
+    /* 5. 0x004D with TLV 0x14={0,0,0} and nr5g_registered=1 -> updates in place */
+    uint8_t lte_zero[3] = { 0u, 0u, 0u };
+    off = put_tlv(sdu, 7u, 0x14u, lte_zero, sizeof(lte_zero));
+    total = finish_sdu(sdu, 2u, 5u, CBD_NAS_GET_SYS_INFO, off);
+    flen = cbd_nas_nr5g_compat_fix(sdu, (uint32_t)total, 1u, out, sizeof(out));
+    assert(flen == (uint32_t)total);
+    tv = cbd_find(out, flen, 0x14u, &tl);
+    assert(tv && tl == 3u && tv[0] == 2u && tv[1] == 2u && tv[2] == 1u);
+
+    /* 6. 0x004D with nr5g_registered=0 and no 0x4A -> unchanged */
+    assert(cbd_nas_nr5g_compat_fix(sdu, (uint32_t)total, 0u, out, sizeof(out)) == 0u);
+
+    /* 7. NAS_SET_SYSTEM_SELECTION_PREFERENCE (0x0033): volatile POWER_CYCLE LTE|UMTS|GSM */
+    uint8_t pref_req[24];
+    size_t pref_len = 0u;
+    assert(sdx55_probe_encode_nas_set_sys_sel_pref(pref_req, sizeof(pref_req), &pref_len, 20u,
+                                                   SDX55_NAS_MODE_PREF_LTE_UMTS_GSM,
+                                                   SDX55_NAS_CHG_DUR_POWER_CYCLE) == SDX55_LOC_OK);
+    assert(pref_len == 16u && pref_req[0] == SDX55_QMI_TYPE_REQ);
+    assert(pref_req[3] == 0x33u && pref_req[4] == 0x00u);
+    assert(pref_req[7] == 0x11u && pref_req[8] == 2u && pref_req[10] == 0x1Cu && pref_req[11] == 0x00u);
+    assert(pref_req[12] == 0x17u && pref_req[13] == 1u && pref_req[15] == 0x00u);
+
+    printf("PASS: test_nas_nr5g_compat_fix\n");
+}
+
 int main(void) {
     test_loc_encoders();
     test_loc_position_and_redaction();
@@ -883,6 +948,7 @@ int main(void) {
     test_wda_wds_data_plane();
     test_pdp_core();
     test_wms_pdu_and_qmi();
-    printf("test_gnss_loc: ALL 9 SUITES PASSED\n");
+    test_nas_nr5g_compat_fix();
+    printf("test_gnss_loc: ALL 10 SUITES PASSED\n");
     return 0;
 }

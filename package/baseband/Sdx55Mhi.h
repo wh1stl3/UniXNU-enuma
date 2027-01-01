@@ -388,6 +388,8 @@ struct sdx55_mhi_modem {
     uint32_t last_bhi_errcode;
     uint32_t rx_packets;
     uint32_t tx_packets;
+    uint32_t last_rx_cc;
+    uint32_t rx_nomem_cnt;
     uint32_t qmap_rx_packets;
     uint32_t qmap_tx_packets;
     uint32_t bar0_inaccessible;

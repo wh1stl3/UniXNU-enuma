@@ -657,6 +657,23 @@ int sdx55_probe_encode_dms_set_op_mode(uint8_t *out, size_t cap, size_t *out_len
     return finalize_qmi(out, off, SDX55_QMI_TYPE_REQ, txn, SDX55_DMS_MSG_SET_OP_MODE, out_len);
 }
 
+int sdx55_probe_encode_nas_set_sys_sel_pref(uint8_t *out, size_t cap, size_t *out_len,
+                                            uint16_t txn, uint16_t mode_pref,
+                                            uint8_t change_duration)
+{
+    if (!out || cap < 16u) return SDX55_LOC_ERR_PARAM;
+    uint8_t mp[2] = {
+        (uint8_t)(mode_pref & 0xFFu),
+        (uint8_t)((mode_pref >> 8) & 0xFFu)
+    };
+    /* TLV 0x11: mode_pref (uint16 LE); TLV 0x17: change_duration (0 = POWER_CYCLE, volatile). */
+    size_t off = append_tlv(out, 7u, cap, 0x11u, mp, 2u);
+    if (off == 0u) return SDX55_LOC_ERR_TRUNC;
+    off = append_tlv(out, off, cap, 0x17u, &change_duration, 1u);
+    if (off == 0u) return SDX55_LOC_ERR_TRUNC;
+    return finalize_qmi(out, off, SDX55_QMI_TYPE_REQ, txn, SDX55_NAS_MSG_SET_SYS_SEL_PREF, out_len);
+}
+
 int sdx55_probe_encode_pdc_get_selected(uint8_t *out, size_t cap, size_t *out_len,
                                         uint16_t txn, uint32_t config_type)
 {

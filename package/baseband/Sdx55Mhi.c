@@ -5,7 +5,7 @@
 
 #define SDX55_MHI_POLL_LIMIT    500u
 #define SDX55_SAHARA_MAX_BUF    32768u /* fdt-live.dts mhi,buffer-len = 0x8000; fits TRE dword0[15:0] */
-#define SDX55_IPCR_BUF_SIZE     4096u
+#define SDX55_IPCR_BUF_SIZE     8192u
 #define SDX55_IP_HW0_BUF_SIZE   32768u
 
 static void dma_zero(void *dst, size_t n) {
@@ -1278,6 +1278,7 @@ int sdx55_mhi_poll_chan_rx(struct sdx55_mhi_modem *dev, uint32_t chan, uint32_t 
         if (type == 0u) break;
 
         if (type == SDX55_MHI_TRE_TYPE_TX_COMP && ev_chan == chan) {
+            dev->last_rx_cc = (ev_tres[slot].dword0 >> 24) & 0xFFu;
             size_t len = (size_t)(ev_tres[slot].dword0 & 0xFFFFu);
             uint64_t tre_iova = ev_tres[slot].ptr;
             size_t pkt_idx = in_ring->rp_idx;
@@ -1287,6 +1288,7 @@ int sdx55_mhi_poll_chan_rx(struct sdx55_mhi_modem *dev, uint32_t chan, uint32_t 
                 if (candidate < in_ring->nelem) pkt_idx = candidate;
             }
             if (len > cap || len > in_ring->pkt_bufs[pkt_idx].size) {
+                dev->rx_nomem_cnt++;
                 ev_tres[slot].dword1 = 0u;
                 dma_sync_range(dev, &ev_tres[slot], sizeof(ev_tres[slot]));
                 advance_er_rp(dev, er_idx, slot + 1u);

@@ -40,13 +40,15 @@ sysctl_vmm_present(__unused struct sysctl_oid *oidp,
         raise ValueError("hvg_sysctl.c sysctl_vmm_present anchor differs")
     replacement = """#include <pexpert/pexpert.h>
 volatile uint32_t native_vmm_hide_hits = 0u;
-static char native_vmm_hide_list[512] =
+static char native_vmm_hide_list[1024] =
     "adid,fairplayd,fairplayd.H2,fairplaydeviceidentityd,akd,absd,mobileactivationd,"
     "bluetoothd,BlueTool,bluetoothuserd,Preferences,AppStore,appstored,itunesstored,"
     "storekitd,amsaccountsd,appleaccountd,audiomxd,coreaudiod,hapticd,mediaplaybackd,"
     "mediaserverd,AudioConverterService,cameracaptured,wifip2pd,sharingd,rapportd,"
     "audioaccessoryd,SharingViewService,SharingUIService,BluetoothUIService,"
-    "AirDrop,AirDropUI,mDNSResponder,MobileGestaltHelper";
+    "AirDrop,AirDropUI,mDNSResponder,MobileGestaltHelper,"
+    "CommCenter,CommCenterMobile,CommCenterMobileHelper,abm-helper,locationd,"
+    "MobileSMS,imagent,WirelessRadioManagerd,CellularPlanDaemon";
 static int native_vmm_hide_inited = 0;
 
 static boolean_t
@@ -99,7 +101,7 @@ sysctl_vmm_present(__unused struct sysctl_oid *oidp,
 \tvmm_present = !!vmm_present;
 \tif (vmm_present && req != NULL && req->p != NULL) {
 \t\tif (!__atomic_load_n(&native_vmm_hide_inited, __ATOMIC_ACQUIRE)) {
-\t\t\tchar arg_buf[512] = {0};
+\t\t\tchar arg_buf[1024] = {0};
 \t\t\tif (PE_parse_boot_argn("vmm-hide", arg_buf, sizeof(arg_buf) - 1) && arg_buf[0] != '\\0') {
 \t\t\t\tstrlcpy(native_vmm_hide_list, arg_buf, sizeof(native_vmm_hide_list));
 \t\t\t}

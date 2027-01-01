@@ -33,7 +33,7 @@
 // NAS frames left the SIM and registration state stale until the SIM was reinserted. A dropped frame is a lost answer: keep room.
 #define BB_QUEUE 1024u
 #define BB_READS 8u                      // asynchronous reads waiting for a frame, per channel
-#define BB_TX 64u                        // QMI messages waiting for the Wi-Fi thread
+#define BB_TX 256u                       // QMI messages waiting for the baseband thread
 #define BB_SYNC_READ_SECONDS 30u
 
 // Which SAHARA images the device end asks for. SBL1 (Qualcomm image id 0x15) is the first image a boot loader requests; the rest of
@@ -61,7 +61,14 @@ static struct cbs_device bb_sahara;
 static struct cbc_state bb_control;
 static bb_channel bb_ch[CBH_PUBLISHED];
 static bb_tx bb_txq[BB_TX];
-static uint32_t bb_tx_head, bb_tx_count, bb_tx_dropped;
+static uint32_t bb_tx_head, bb_tx_count, bb_tx_dropped, bb_cc_qrtr_rx;
+static uint32_t g_cc_nas_reg = 0, g_cc_nas_rat = 0;
+static uint32_t g_cc_nas_4d_lte = 0, g_cc_nas_4d_nr = 0;
+static uint32_t g_cc_nas_4f_lte = 0, g_cc_nas_4f_nr = 0;
+static uint32_t g_cc_wds_start = 0, g_cc_wds_err = 0;
+static uint32_t g_cc_nas_fix_cnt = 0, g_cc_nas_4d_cnt = 0;
+static uint64_t g_cc_nas_4d_tlvs = 0;
+static uint32_t g_cc_wms_tx = 0, g_cc_wms_rx = 0;
 static void (*bb_send)(uint32_t local_port, uint32_t node, uint32_t port, const void *message, uint32_t length);
 static void (*bb_del_client)(uint32_t local_port);
 static int bb_published;
@@ -96,6 +103,7 @@ void coachz_baseband_new_server(uint32_t service, uint32_t version_instance, uin
 void coachz_baseband_del_server(uint32_t service, uint32_t node, uint32_t port);
 int coachz_baseband_qrtr(uint32_t dst_port, uint32_t src_node, uint32_t src_port, const void *body, uint32_t size);
 void coachz_baseband_poll(void);
+uint32_t enuma_bb_cc_poll(void);
 void coachz_baseband_report(unsigned second);
 }
 
@@ -301,6 +309,8 @@ static void bb_pdp_note(uint32_t local_port, uint32_t cid, uint32_t channel, con
     bb_pdp_owners[slot] = owner;
   }
   cbp_client &c = bb_pdp_clients[slot];
+  if (sdu[0] == 0 && cbd_rd16(sdu + 3) == CBP_START) g_cc_wds_start++;
+  if (sdu[0] == 2 && cbd_rd16(sdu + 3) == CBP_START) g_cc_wds_err = cbd_error(sdu, n);
   if (cbp_observe(&c, sdu, n))
     printf("COACHZ pdp: WDS type %u message 0x%x txn %u mux %u family %u active %u error %u address-fields %u\n",
       sdu[0], cbd_rd16(sdu + 3), cbd_rd16(sdu + 1), c.mux, c.family, c.active,
@@ -325,6 +335,7 @@ static void bb_sim_request(const struct cbq_result &r, const uint8_t *sdu);
 static void bb_to_modem(const struct cbq_result &r, const uint8_t *sdu)
 {
   if (r.service == CBD_SVC_WDS) bb_pdp_note(r.local_port, r.cid, r.channel, sdu, r.len);
+  if (r.service == 0x05u) g_cc_wms_tx++;
   bb_sim_request(r, sdu);
   if (r.service == CBE_SVC_UIM && bb_esim.route_failed) {
     const uint32_t n = cbq_private_answer(sdu, r.service, r.cid, CBE_ERR_INTERNAL, nullptr, 0, bb_out, sizeof bb_out);
@@ -671,6 +682,13 @@ static void bb_reply(IOExternalMethodArguments *args, IOReturn result, uint32_t 
 }
 
 // ------------------------------------------------------------------ AppleBasebandPCIInterface
+static volatile uint32_t g_bb_iface_cli_mask = 0, g_bb_iface_open_mask = 0;
+static volatile uint32_t g_bb_match_calls = 0, g_bb_match_hits = 0;
+static char g_bb_last_match[24] = "-";
+static volatile uint32_t g_bb_sel_hist[8] = { 0 };
+static volatile uint32_t g_bb_sel_idx = 0;
+static char g_bb_self_id[48] = "-";
+
 class AppleBasebandPCIUserClient : public IOUserClient {
   OSDeclareDefaultStructors(AppleBasebandPCIUserClient)
   task_t fTask;
@@ -843,6 +861,7 @@ IOReturn AppleBasebandPCIUserClient::externalMethod(uint32_t selector, IOExterna
     const bool free_channel = !ch->owner || ch->owner == this;
     if (free_channel) {
       ch->owner = this;
+      __atomic_fetch_or(&g_bb_iface_open_mask, 1u << fChannel, __ATOMIC_RELAXED);
       if (!ch->opens++) printf("COACHZ baseband: %s opened\n", cbh_published[fChannel]);
       if (fChannel == CBH_SAHARA && bb_boot_image_sent) {
         bb_boot_image_sent = false;
@@ -908,12 +927,20 @@ public:
   bool matchProtocol(OSDictionary *table) const
   {
     OSString *wanted = OSDynamicCast(OSString, table->getObject(CBH_PROTOCOL_KEY));
-    return !wanted || wanted->isEqualTo(cbh_published[fChannel]);
+    if (wanted) {
+      __atomic_fetch_add(&g_bb_match_calls, 1u, __ATOMIC_RELAXED);
+      const char *ws = wanted->getCStringNoCopy();
+      if (ws) strlcpy(g_bb_last_match, ws, sizeof(g_bb_last_match));
+    }
+    const bool ok = !wanted || wanted->isEqualTo(cbh_published[fChannel]);
+    if (wanted && ok) __atomic_fetch_add(&g_bb_match_hits, 1u, __ATOMIC_RELAXED);
+    return ok;
   }
   IOReturn newUserClient(task_t task, void *security, UInt32 type, OSDictionary *properties, IOUserClient **out) override
   {
     if (!out) return kIOReturnBadArgument;
     *out = nullptr;
+    __atomic_fetch_or(&g_bb_iface_cli_mask, 1u << fChannel, __ATOMIC_RELAXED);
     static uint32_t seen;
     if (!(__atomic_fetch_or(&seen, 1u << fChannel, __ATOMIC_RELAXED) & (1u << fChannel)))
       printf("COACHZ baseband: first user client on %s\n", cbh_published[fChannel]);
@@ -1003,8 +1030,11 @@ static IOReturn bb_open(IOService *service, task_t task, void *security, UInt32 
 }
 
 extern "C" int proc_selfpid(void);
+extern "C" void proc_selfname(char *buf, int size);
 static volatile uint32_t g_bb_ctl_opens = 0, g_bb_ab_opens = 0, g_bb_app_opens = 0;
 static volatile int g_bb_ab_pid = 0;
+static char g_bb_ab_name[32] = "-";
+static volatile uint32_t g_bb_ab_sel_mask = 0;
 static volatile int g_bb_mav16_rc[4] = { -1, -1, -1, -1 };
 static char g_bb_hwm[25] = "?";
 
@@ -1042,6 +1072,20 @@ public:
   IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments *args, IOExternalMethodDispatch *, OSObject *, void *) override
   {
     if (!args) return kIOReturnBadArgument;
+    if (selector < 32u) __atomic_fetch_or(&g_bb_ab_sel_mask, 1u << selector, __ATOMIC_RELAXED);
+    const uint32_t sidx = __atomic_fetch_add(&g_bb_sel_idx, 1u, __ATOMIC_RELAXED) & 7u;
+    __atomic_store_n(&g_bb_sel_hist[sidx], selector, __ATOMIC_RELAXED);
+    if (selector == CBC_SELF_IDENTIFY && args->structureInput && args->structureInputSize > 0u) {
+      const uint8_t *raw = static_cast<const uint8_t *>(args->structureInput);
+      uint32_t n = args->structureInputSize < (sizeof(g_bb_self_id) - 1u) ? args->structureInputSize : (uint32_t)(sizeof(g_bb_self_id) - 1u);
+      uint32_t out_n = 0u;
+      for (uint32_t i = 0; i < n; i++) {
+        uint8_t ch = raw[i];
+        if (ch == 0u) break;
+        g_bb_self_id[out_n++] = (ch >= 0x20u && ch <= 0x7eu) ? (char)ch : '.';
+      }
+      g_bb_self_id[out_n] = '\0';
+    }
     uint64_t out[4] = { 0 };
     uint32_t nout = args->scalarOutputCount < 4 ? args->scalarOutputCount : 4;
     IOLockLock(bb_lock);
@@ -1067,6 +1111,7 @@ public:
   {
     __atomic_fetch_add(&g_bb_ab_opens, 1u, __ATOMIC_RELAXED);
     __atomic_store_n(&g_bb_ab_pid, proc_selfpid(), __ATOMIC_RELEASE);
+    proc_selfname(g_bb_ab_name, sizeof(g_bb_ab_name));
     return bb_open<AppleBasebandUserClient>(this, t, s, type, p, out);
   }
   IOReturn newUserClient(task_t t, void *s, UInt32 type, IOUserClient **out) override { return newUserClient(t, s, type, nullptr, out); }
@@ -1166,6 +1211,8 @@ static Service *bb_publish(IOService *provider, uint32_t channel = ~0u)
   return service;
 }
 
+static volatile int g_bb_made = 0;
+
 // The modem's QRTR is up (GLINK started): publish the services ABM looks for. `send` and `del_client` run on the Wi-Fi thread only.
 extern "C" void coachz_baseband_configure(void (*send)(uint32_t, uint32_t, uint32_t, const void *, uint32_t), void (*del_client)(uint32_t))
 {
@@ -1181,6 +1228,7 @@ extern "C" void coachz_baseband_configure(void (*send)(uint32_t, uint32_t, uint3
   for (uint32_t c = 0; c < CBH_PUBLISHED; c++) made += provider && bb_publish<AppleBasebandPCIInterface>(provider, c);
   made += provider && bb_publish<AppleBasebandPCIMAVPDPManager>(provider);
   made += provider && bb_publish<AppleIPAppender>(provider);
+  __atomic_store_n(&g_bb_made, made, __ATOMIC_RELEASE);
   bb_published = 1;
   printf("COACHZ baseband: %d of %u services published (AppleBaseband, AppleBasebandPCIControl, %u channels, the PDP manager, AppleIPAppender)\n", made, 4u + CBH_PUBLISHED, CBH_PUBLISHED);
 }
@@ -1209,6 +1257,7 @@ extern "C" int coachz_baseband_qrtr(uint32_t dst_port, uint32_t src_node, uint32
   if (dst_port < CBQ_PORT_BASE || dst_port >= CBQ_PORT_BASE + CBQ_MAX_CLIENTS) return 0;
   if (!bb_lock) return 1;
   IOLockLock(bb_lock);
+  bb_cc_qrtr_rx++;
   const struct cbq_result r = cbq_from_modem(&bb_qmux, dst_port, src_node, static_cast<const uint8_t *>(body), size, bb_out, sizeof bb_out);
   if (r.kind == CBQ_TO_HOST && r.channel == CBQ_INTERNAL) {
     bb_trace("int-rx", 0, r.service, r.cid, static_cast<const uint8_t *>(body), size);
@@ -1217,15 +1266,50 @@ extern "C" int coachz_baseband_qrtr(uint32_t dst_port, uint32_t src_node, uint32
     } else if (cbd_answer(&bb_data, r.service, static_cast<const uint8_t *>(body), size)) bb_data_step();
   } else if (r.kind == CBQ_TO_HOST) {
     if (r.service == CBD_SVC_WDS) bb_pdp_note(dst_port, r.cid, r.channel, static_cast<const uint8_t *>(body), size);
-    // A temporary eUICC card-status indication is not the restored logical SIM.
+    if (r.service == 0x05u) g_cc_wms_rx++;
     const uint8_t *sdu = static_cast<const uint8_t *>(body);
+    uint32_t nas_fixed = 0;
+    if (r.service == CBD_SVC_NAS && cbd_sdu_ok(sdu, size)) {
+      const uint16_t msg = cbd_rd16(sdu + 3);
+      uint32_t tlen = 0;
+      if (msg == 0x0024u) {
+        const uint8_t *v = cbd_find(sdu, size, 0x01u, &tlen);
+        if (v && tlen >= 5u) {
+          g_cc_nas_reg = v[0];
+          g_cc_nas_rat = (tlen >= 6u && v[4] > 0u) ? v[5] : 0u;
+        }
+      } else if (msg == 0x004du || msg == 0x004eu) {
+        g_cc_nas_4d_cnt++;
+        for (uint32_t off = 7u; off + 3u <= size; ) {
+          const uint8_t t = sdu[off];
+          const uint16_t l = cbd_rd16(sdu + off + 1u);
+          off += 3u;
+          if (off + l > size) break;
+          if (t < 0x20u) g_cc_nas_4d_tlvs |= (1ULL << t);
+          else if (t >= 0x40u && t < 0x60u) g_cc_nas_4d_tlvs |= (1ULL << (32u + (t - 0x40u)));
+          off += l;
+        }
+        const uint8_t *vl = cbd_find(sdu, size, 0x14u, &tlen);
+        if (vl && tlen >= 1u) g_cc_nas_4d_lte = vl[0];
+        const uint8_t *vn = cbd_find(sdu, size, 0x4au, &tlen);
+        if (vn && tlen >= 1u) g_cc_nas_4d_nr = vn[0];
+      } else if (msg == 0x004fu || msg == 0x0051u) {
+        if (cbd_find(sdu, size, 0x14u, &tlen)) g_cc_nas_4f_lte = 1u;
+        if (cbd_find(sdu, size, 0x17u, &tlen)) g_cc_nas_4f_nr = 1u;
+      }
+      nas_fixed = cbd_nas_nr5g_compat_fix(sdu, size,
+          (g_cc_nas_reg == 1u && g_cc_nas_rat == CBD_NAS_RAT_NR5G) ? 1u : 0u,
+          bb_fix, sizeof bb_fix);
+      if (nas_fixed) g_cc_nas_fix_cnt++;
+    }
+    // A temporary eUICC card-status indication is not the restored logical SIM.
     if (bb_esim.freeze && r.service == CBE_SVC_UIM && size >= 7 &&
         sdu[0] == CBQ_QMI_INDICATION && cbd_rd16(sdu + 3) == 0x32u) {
       IOLockUnlock(bb_lock);
       return 1;
     }
-    const uint32_t fixed = cbe_card_status_fix(&bb_esim, r.service,
-      static_cast<const uint8_t *>(body), size, bb_fix, sizeof bb_fix);
+    const uint32_t fixed = nas_fixed ? nas_fixed :
+      cbe_card_status_fix(&bb_esim, r.service, sdu, size, bb_fix, sizeof bb_fix);
     if (fixed) {
       cbq_frame_header(bb_out, fixed, r.service, r.cid);
       memcpy(bb_out + CBQ_HDR, bb_fix, fixed);
@@ -1237,20 +1321,20 @@ extern "C" int coachz_baseband_qrtr(uint32_t dst_port, uint32_t src_node, uint32
   return 1;
 }
 
-// On the Wi-Fi thread: QMI requests for the modem, then DEL_CLIENT for released clients.
-extern "C" void coachz_baseband_poll(void)
+// On the baseband thread: QMI requests for the modem, then DEL_CLIENT for released clients.
+extern "C" uint32_t enuma_bb_cc_poll(void)
 {
-  if (!bb_lock || !bb_send) return;
-  bb_tx batch[16];
-  uint32_t n = 0, released[16], r = 0, port;
+  if (!bb_lock || !bb_send) return 0u;
+  bb_tx batch[32];
+  uint32_t n = 0, released[32], r = 0, port;
   IOLockLock(bb_lock);
   bb_esim_step();
-  while (bb_tx_count && n < 16) {
+  while (bb_tx_count && n < 32) {
     batch[n++] = bb_txq[bb_tx_head];
     bb_tx_head = (bb_tx_head + 1) % BB_TX;
     bb_tx_count--;
   }
-  while (r < 16 && (port = cbq_next_release(&bb_qmux))) released[r++] = port;
+  while (r < 32 && (port = cbq_next_release(&bb_qmux))) released[r++] = port;
   IOLockUnlock(bb_lock);
   for (uint32_t i = 0; i < n; i++) {
     bb_send(batch[i].local_port, batch[i].node, batch[i].port, batch[i].data, batch[i].len);
@@ -1259,6 +1343,12 @@ extern "C" void coachz_baseband_poll(void)
   for (uint32_t i = 0; i < r; i++)
     if (bb_del_client) bb_del_client(released[i]);
   bb_pdp_poll();
+  return n + r;
+}
+
+extern "C" void coachz_baseband_poll(void)
+{
+  (void)enuma_bb_cc_poll();
 }
 
 extern "C" void coachz_baseband_report(unsigned second)
@@ -1359,6 +1449,29 @@ extern "C" void enuma_bb_publish_dt_node(void)
   printf("ENUMA baseband: published IODeviceTree:/baseband (Mav16)\n");
 }
 
+extern "C" boolean_t PEGetModelName(char *name, int maxLength);
+extern "C" boolean_t PEGetProductName(char *name, int maxLength);
+
+extern "C" int enuma_bb_get_boot_manifest_hash_hex(char *out, size_t cap)
+{
+  if (!out || cap < 3u) return -1;
+  IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane);
+  if (!chosen) return -1;
+  OSData *d = OSDynamicCast(OSData, chosen->getProperty("boot-manifest-hash"));
+  int rc = -1;
+  if (d && d->getLength() > 0u && d->getLength() <= 48u && cap > d->getLength() * 2u) {
+    const uint8_t *b = static_cast<const uint8_t *>(d->getBytesNoCopy());
+    const unsigned int len = d->getLength();
+    for (unsigned int i = 0; i < len; i++) {
+      snprintf(out + 2u * i, 3u, "%02X", b[i]);
+    }
+    out[2u * len] = '\0';
+    rc = 0;
+  }
+  chosen->release();
+  return rc;
+}
+
 extern "C" int enuma_cc_get_diag_line(char *out, size_t cap)
 {
   if (!out || cap == 0u) return -1;
@@ -1373,25 +1486,57 @@ extern "C" int enuma_cc_get_diag_line(char *out, size_t cap)
     op_qmux1 = bb_ch[CBH_QMUX1].opens;
     IOLockUnlock(bb_lock);
   }
+  char pe_model[32] = "?", pe_prod[32] = "?";
+  (void)PEGetModelName(pe_model, sizeof(pe_model));
+  (void)PEGetProductName(pe_prod, sizeof(pe_prod));
   return snprintf(out, cap,
-                  "BB_CC en=%d pub=%d dt=%u srv=%u cli=%u sah=%u data=%u epfix=%u act=%u op=%u/%u/%u ctl=%u/%u/%u abp=%d bcal=%u mav=%d/%d/%d/%d hwm=%s pdp0=%u/%llu/%llu",
+                  "BB_CC en=%d pub=%d(%d) dt=%u srv=%u cli=%u sah=%u data=%u epfix=%u act=%u op=%u/%u/%u icli=0x%x iop=0x%x ctl=%u/%u/%u abp=%d(%s) bcal=%u(0x%x) mav=%d/%d/%d/%d hwm=%s pem=%s pep=%s pdp0=%u/%llu/%llu mt=%u/%u(%s) ms=%llu bs=%llu sh=%u,%u,%u,%u,%u,%u,%u,%u drop=%u/%u qrx=%u sim=%u/%u/%u esim=%u/%u/%u wd=%x/%x:%d/%d/%d nas=%u/%u:%u/%u:%u/%u nfix=%u 4dc=%u:0x%llx wds=%u/%u wms=%u/%u sid=[%s]",
                   coachz_baseband_enabled(), bb_published,
+                  __atomic_load_n(&g_bb_made, __ATOMIC_ACQUIRE),
                   __atomic_load_n(&g_bb_dt_published, __ATOMIC_RELAXED),
                   servers, clients,
                   (unsigned)bb_sahara.state, (unsigned)bb_data.step,
                   bb_endpoint_fixes, bb_activations,
                   op_pbl, op_sah, op_qmux1,
+                  __atomic_load_n(&g_bb_iface_cli_mask, __ATOMIC_RELAXED),
+                  __atomic_load_n(&g_bb_iface_open_mask, __ATOMIC_RELAXED),
                   __atomic_load_n(&g_bb_ctl_opens, __ATOMIC_RELAXED),
                   __atomic_load_n(&g_bb_ab_opens, __ATOMIC_RELAXED),
                   __atomic_load_n(&g_bb_app_opens, __ATOMIC_RELAXED),
                   __atomic_load_n(&g_bb_ab_pid, __ATOMIC_ACQUIRE),
+                  g_bb_ab_name,
                   bb_control.calls,
+                  __atomic_load_n(&g_bb_ab_sel_mask, __ATOMIC_RELAXED),
                   __atomic_load_n(&g_bb_mav16_rc[0], __ATOMIC_ACQUIRE),
                   __atomic_load_n(&g_bb_mav16_rc[1], __ATOMIC_ACQUIRE),
                   __atomic_load_n(&g_bb_mav16_rc[2], __ATOMIC_ACQUIRE),
                   __atomic_load_n(&g_bb_mav16_rc[3], __ATOMIC_ACQUIRE),
-                  g_bb_hwm,
+                  g_bb_hwm, pe_model, pe_prod,
                   bb_pdp_ifaces[0].families,
                   (unsigned long long)bb_pdp_ifaces[0].tx,
-                  (unsigned long long)bb_pdp_ifaces[0].rx);
+                  (unsigned long long)bb_pdp_ifaces[0].rx,
+                  __atomic_load_n(&g_bb_match_calls, __ATOMIC_RELAXED),
+                  __atomic_load_n(&g_bb_match_hits, __ATOMIC_RELAXED),
+                  g_bb_last_match,
+                  (unsigned long long)bb_control.manager_state,
+                  (unsigned long long)bb_control.baseband_state,
+                  __atomic_load_n(&g_bb_sel_hist[0], __ATOMIC_RELAXED),
+                  __atomic_load_n(&g_bb_sel_hist[1], __ATOMIC_RELAXED),
+                  __atomic_load_n(&g_bb_sel_hist[2], __ATOMIC_RELAXED),
+                  __atomic_load_n(&g_bb_sel_hist[3], __ATOMIC_RELAXED),
+                  __atomic_load_n(&g_bb_sel_hist[4], __ATOMIC_RELAXED),
+                  __atomic_load_n(&g_bb_sel_hist[5], __ATOMIC_RELAXED),
+                  __atomic_load_n(&g_bb_sel_hist[6], __ATOMIC_RELAXED),
+                  __atomic_load_n(&g_bb_sel_hist[7], __ATOMIC_RELAXED),
+                  bb_qmux.dropped, bb_tx_dropped, bb_cc_qrtr_rx,
+                  (unsigned)bb_iccid_known, (unsigned)bb_imsi_known, (unsigned)bb_act_known,
+                  (unsigned)bb_esim.slots.known, (unsigned)bb_esim.freeze, (unsigned)bb_uim_count,
+                  bb_data.dpm_error, bb_data.wda_error,
+                  (int)bb_data.llp, (int)bb_data.ul_dap, (int)bb_data.dl_dap,
+                  g_cc_nas_reg, g_cc_nas_rat, g_cc_nas_4d_lte, g_cc_nas_4d_nr,
+                  g_cc_nas_4f_lte, g_cc_nas_4f_nr,
+                  g_cc_nas_fix_cnt, g_cc_nas_4d_cnt, (unsigned long long)g_cc_nas_4d_tlvs,
+                  g_cc_wds_start, g_cc_wds_err,
+                  g_cc_wms_tx, g_cc_wms_rx,
+                  g_bb_self_id);
 }

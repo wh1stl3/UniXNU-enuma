@@ -34,6 +34,7 @@ int enuma_pdp_configure_ipv4(uint32_t ip_ho, uint32_t gw_ho, uint32_t mask_ho, u
 int enuma_pdp_start_nettest(uint32_t dns_ho);
 int enuma_pdp_get_diag_line(char *out, size_t cap);
 int enuma_cc_get_diag_line(char *out, size_t cap);
+uint32_t enuma_bb_cc_poll(void);
 }
 
 #define ENUMA_BB_BAR0_MAP_SIZE   0x00100000ULL
@@ -121,8 +122,11 @@ static volatile uint32_t g_loc_pending_req_mask = 0u; /* bit0=acquire, bit1=rele
 static volatile int g_loc_pending_disp = -1; /* 0=off, 1=on, -1=none */
 static struct sdx55_dma_buf g_rmtfs_shared = {};
 static uint8_t *g_rmtfs_ram_parts[SDX55_RMTFS_PART_COUNT] = {};
-static uint8_t g_bb_rx_buf[4096] = {};
-static uint8_t g_bb_tx_buf[4096] = {};
+static uint8_t g_bb_rx_buf[8192] = {};
+static uint8_t g_bb_tx_buf[8192] = {};
+static volatile uint32_t g_ipcr_rtx_cnt = 0u;
+static bool g_bb_lte_pref_sent = false;
+static uint32_t g_bb_lte_pref_cnt = 0u, g_bb_lte_pref_resp = 0u, g_bb_lte_pref_err = 0u;
 static uint8_t g_rmtfs_resp_buf[1024] = {};
 static IOLock *g_ip_hw0_tx_lock = nullptr;
 static IOLock *g_mhi_lock = nullptr; /* Lock order: g_ip_hw0_tx_lock (outer) -> g_mhi_lock (inner) */
@@ -1510,6 +1514,38 @@ static void bb_maybe_latch_err_snap(uint32_t trigger, int last_tx_rc)
     }
 }
 
+struct BbQrtrTrace {
+    uint32_t seq;
+    uint16_t port;      // local_port (TX) or dst_port (RX)
+    uint16_t peer_port; // dst_port (TX) or src_port (RX)
+    uint16_t qmi_msg;   // SDU bytes [3..4] if DATA && len>=5, else 0
+    uint16_t len;
+    uint8_t  qrtr_type;
+    uint8_t  qmi_type;  // SDU byte [0] if DATA && len>=1, else 0
+    uint8_t  flags;     // confirm_rx (RX) or rc!=0 (TX)
+};
+static BbQrtrTrace g_qrtr_tx_log[12] = {};
+static BbQrtrTrace g_qrtr_rx_log[12] = {};
+static volatile uint32_t g_qrtr_tx_seq = 0u;
+static volatile uint32_t g_qrtr_rx_seq = 0u;
+
+static void bb_trace_qrtr(BbQrtrTrace *ring, volatile uint32_t *seqp,
+                          uint8_t qtype, uint32_t port, uint32_t peer_port,
+                          const uint8_t *payload, uint32_t len, uint8_t flags)
+{
+    uint32_t s = __atomic_add_fetch(seqp, 1u, __ATOMIC_RELAXED);
+    BbQrtrTrace *e = &ring[(s - 1u) % 12u];
+    e->seq = s;
+    e->port = static_cast<uint16_t>(port & 0xFFFFu);
+    e->peer_port = static_cast<uint16_t>(peer_port & 0xFFFFu);
+    e->len = static_cast<uint16_t>(len > 0xFFFFu ? 0xFFFFu : len);
+    e->qrtr_type = qtype;
+    e->qmi_type = (qtype == SDX55_QRTR_TYPE_DATA && payload && len >= 1u) ? payload[0] : 0u;
+    e->qmi_msg = (qtype == SDX55_QRTR_TYPE_DATA && payload && len >= 5u)
+        ? static_cast<uint16_t>(payload[3] | (payload[4] << 8)) : 0u;
+    e->flags = flags;
+}
+
 static int bb_qrtr_send_rc(uint32_t local_port, uint32_t node, uint32_t port,
                            const void *message, uint32_t length)
 {
@@ -1521,6 +1557,9 @@ static int bb_qrtr_send_rc(uint32_t local_port, uint32_t node, uint32_t port,
     if (rc == SDX55_OK) {
         rc = bb_mhi_send_locked(SDX55_MHI_CHAN_IPCR_OUT, g_bb_tx_buf, pkt_len);
     }
+    bb_trace_qrtr(g_qrtr_tx_log, &g_qrtr_tx_seq, SDX55_QRTR_TYPE_DATA,
+                  local_port, port, static_cast<const uint8_t *>(message), length,
+                  static_cast<uint8_t>(rc != SDX55_OK ? 1u : 0u));
     __atomic_store_n(&g_last_qrtr_tx_rc, rc, __ATOMIC_RELEASE);
     if (rc != SDX55_OK) {
         bb_maybe_latch_err_snap(g_mhi.bar0_inaccessible ? 1u : 3u, rc);
@@ -1549,7 +1588,10 @@ static void bb_qrtr_del_client(uint32_t local_port)
                              ENUMA_BB_QRTR_LOCAL_NODE, local_port,
                              0xFFFFFFFFu, SDX55_QRTR_PORT_CTRL,
                              ctrl, SDX55_QRTR_CTRL_PKT_SIZE) == SDX55_OK) {
-        (void)bb_mhi_send_locked(SDX55_MHI_CHAN_IPCR_OUT, g_bb_tx_buf, pkt_len);
+        int rc = bb_mhi_send_locked(SDX55_MHI_CHAN_IPCR_OUT, g_bb_tx_buf, pkt_len);
+        bb_trace_qrtr(g_qrtr_tx_log, &g_qrtr_tx_seq, SDX55_QRTR_TYPE_DEL_CLIENT,
+                      local_port, SDX55_QRTR_PORT_CTRL, nullptr, SDX55_QRTR_CTRL_PKT_SIZE,
+                      static_cast<uint8_t>(rc != SDX55_OK ? 1u : 0u));
     }
 }
 
@@ -2815,6 +2857,10 @@ modem_boot_loop:
             did_work = true;
         }
         if (__atomic_exchange_n(&g_bb_probe_req, 0u, __ATOMIC_ACQ_REL) != 0u) {
+            if (coachz_baseband_enabled() && g_nas_srv.active &&
+                g_probe_sum.nas_pref_valid && (g_probe_sum.nas_mode_pref & 0x0040u) != 0u) {
+                g_bb_lte_pref_sent = false;
+            }
             bb_refresh_dms_nas_probe();
             bb_refresh_uim_status();
             bb_refresh_pdc_selected();
@@ -2829,6 +2875,21 @@ modem_boot_loop:
             bb_send_dms_set_online();
             did_work = true;
         }
+        if (coachz_baseband_enabled() && !g_bb_lte_pref_sent && g_nas_srv.active &&
+            g_probe_sum.dms_op_mode_valid && g_probe_sum.dms_op_mode == SDX55_DMS_OP_MODE_ONLINE &&
+            g_probe_sum.nas_reg_valid && g_probe_sum.nas_reg_state == 1u && g_probe_sum.nas_rat == 12u) {
+            g_bb_lte_pref_sent = true;
+            uint8_t psdu[24];
+            size_t plen = 0u;
+            if (sdx55_probe_encode_nas_set_sys_sel_pref(psdu, sizeof(psdu), &plen, g_probe_txn++,
+                                                        SDX55_NAS_MODE_PREF_LTE_UMTS_GSM,
+                                                        SDX55_NAS_CHG_DUR_POWER_CYCLE) == SDX55_LOC_OK) {
+                bb_qrtr_send(SDX55_PROBE_PORT_NAS, g_nas_srv.node, g_nas_srv.port,
+                             psdu, static_cast<uint32_t>(plen));
+                g_bb_lte_pref_cnt++;
+            }
+            did_work = true;
+        }
         // Re-announce QRTR HELLO + RMTFS + lookups every 5s (up to 6x) until services appear.
         if (g_mhi.discovered_svc_mask == 0u && rehello_cnt < 6u && (now_ms - last_rehello_ms) >= 5000u) {
             last_rehello_ms = now_ms;
@@ -2836,7 +2897,7 @@ modem_boot_loop:
             bb_qrtr_send_hello_and_sync();
         }
 
-        for (unsigned burst = 0u; burst < 16u; ++burst) {
+        for (unsigned burst = 0u; burst < 32u; ++burst) {
             size_t rx_len = 0u;
             int rx_rc = bb_mhi_poll_rx_locked(SDX55_MHI_CHAN_IPCR_IN, 2u,
                                               g_bb_rx_buf, sizeof(g_bb_rx_buf), &rx_len);
@@ -2855,6 +2916,9 @@ modem_boot_loop:
                 continue;
             }
             qrtr_ok_cnt++;
+            bb_trace_qrtr(g_qrtr_rx_log, &g_qrtr_rx_seq, pkt.type,
+                          pkt.dst_port, pkt.src_port, pkt.payload, pkt.payload_len,
+                          static_cast<uint8_t>(pkt.confirm_rx != 0u ? 1u : 0u));
             if (qrtr_first_hdr == 0u && rx_len >= 8u) {
                 qrtr_first_hdr = ((1u << 16) | (pkt.type & 0xFFFFu));
             }
@@ -2872,7 +2936,11 @@ modem_boot_loop:
                                          ENUMA_BB_QRTR_LOCAL_NODE, SDX55_QRTR_PORT_CTRL,
                                          pkt.src_node, SDX55_QRTR_PORT_CTRL,
                                          ctrl, SDX55_QRTR_CTRL_PKT_SIZE) == SDX55_OK) {
-                    (void)bb_mhi_send_locked(SDX55_MHI_CHAN_IPCR_OUT, g_bb_tx_buf, rtx_len);
+                    int rc = bb_mhi_send_locked(SDX55_MHI_CHAN_IPCR_OUT, g_bb_tx_buf, rtx_len);
+                    bb_trace_qrtr(g_qrtr_tx_log, &g_qrtr_tx_seq, SDX55_QRTR_TYPE_RESUME_TX,
+                                  SDX55_QRTR_PORT_CTRL, SDX55_QRTR_PORT_CTRL, nullptr, SDX55_QRTR_CTRL_PKT_SIZE,
+                                  static_cast<uint8_t>(rc != SDX55_OK ? 1u : 0u));
+                    __atomic_add_fetch(&g_ipcr_rtx_cnt, 1u, __ATOMIC_RELAXED);
                 }
             }
 
@@ -3143,6 +3211,15 @@ modem_boot_loop:
                         IOLog("enuma bb: %s\n", line);
                     }
                 } else if (pkt.dst_port == SDX55_PROBE_PORT_NAS) {
+                    if (pkt.payload_len >= 7u && pkt.payload[0] == SDX55_QMI_TYPE_RESP &&
+                        static_cast<uint16_t>(pkt.payload[3] | (pkt.payload[4] << 8)) == SDX55_NAS_MSG_SET_SYS_SEL_PREF) {
+                        uint16_t err = 0xFFFFu;
+                        (void)sdx55_loc_parse_result_tlv(pkt.payload, pkt.payload_len, &err);
+                        g_bb_lte_pref_resp = 1u;
+                        g_bb_lte_pref_err = err;
+                        IOLog("enuma bb: NAS_SET_SYS_SEL_PREF resp err=%u\n", (unsigned)err);
+                        bb_refresh_dms_nas_probe();
+                    }
                     (void)sdx55_probe_decode_nas_serving_sys(pkt.payload, pkt.payload_len, &g_probe_sum);
                     (void)sdx55_probe_decode_nas_signal(pkt.payload, pkt.payload_len, &g_probe_sum);
                     (void)sdx55_probe_decode_nas_sys_sel_pref(pkt.payload, pkt.payload_len, &g_probe_sum);
@@ -3602,7 +3679,7 @@ modem_boot_loop:
             }
         }
 
-        coachz_baseband_poll();
+        if (enuma_bb_cc_poll() != 0u) did_work = true;
         {
             static bool mav_probed = false;
             if (!mav_probed && coachz_baseband_enabled()) {
@@ -3639,7 +3716,9 @@ modem_boot_loop:
 
         if (!did_work) {
             if (idle_streak < 200u) ++idle_streak;
-            const uint32_t sleep_ms = (idle_streak >= 100u) ? 100u : ((idle_streak >= 20u) ? 50u : 10u);
+            const uint32_t sleep_ms = coachz_baseband_enabled()
+                ? ((idle_streak >= 20u) ? 5u : 2u)
+                : ((idle_streak >= 100u) ? 100u : ((idle_streak >= 20u) ? 50u : 10u));
             IOSleep(sleep_ms);
         } else {
             idle_streak = 0u;
@@ -3770,7 +3849,44 @@ extern "C" int enuma_baseband_get_data_line(char *out, size_t cap)
         hw_rp = static_cast<uint32_t>(g_mhi.chan_rings[SDX55_MHI_CHAN_IP_HW0_OUT].rp_idx);
         hw_wp = static_cast<uint32_t>(g_mhi.chan_rings[SDX55_MHI_CHAN_IP_HW0_OUT].wp_idx);
     }
-    return snprintf(out, cap, "BB_DATA ip_hw0=%u/%d tx=%u/%u rx=%u/%u retry=%u st=0x%x bar0_bad=%u last_tx=%d sw20=%u/%u dms=%u:%u loc=%u:%u dtx_rc=%d sw100=%u/%u",
+    uint32_t ch21_sw_rp = 0u, ch21_sw_wp = 0u, ch21_hw_rp = 0u, ch21_hw_wp = 0u, ch21_cfg = 0u;
+    uint32_t er2_sw_rp = 0u, er2_sw_wp = 0u, er2_hw_rp = 0u, er2_hw_wp = 0u, er2_nz = 0u, er2_ev0 = 0u;
+    if (g_mhi.initialized && g_mhi.chan_ctxt_buf.cpu && g_mhi.ev_ctxt_buf.cpu) {
+        const struct sdx55_mhi_ring *in_r = &g_mhi.chan_rings[SDX55_MHI_CHAN_IPCR_IN];
+        const struct sdx55_mhi_ring *er2 = &g_mhi.ev_rings[2];
+        const struct sdx55_mhi_chan_ctxt *ch_c =
+            reinterpret_cast<const struct sdx55_mhi_chan_ctxt *>(g_mhi.chan_ctxt_buf.cpu);
+        const struct sdx55_mhi_ev_ctxt *ev_c =
+            reinterpret_cast<const struct sdx55_mhi_ev_ctxt *>(g_mhi.ev_ctxt_buf.cpu);
+        if (in_r->configured) {
+            ch21_sw_rp = static_cast<uint32_t>(in_r->rp_idx);
+            ch21_sw_wp = static_cast<uint32_t>(in_r->wp_idx);
+            ch21_cfg = ch_c[SDX55_MHI_CHAN_IPCR_IN].chcfg;
+            if (ch_c[SDX55_MHI_CHAN_IPCR_IN].rp >= ch_c[SDX55_MHI_CHAN_IPCR_IN].rbase)
+                ch21_hw_rp = static_cast<uint32_t>((ch_c[SDX55_MHI_CHAN_IPCR_IN].rp - ch_c[SDX55_MHI_CHAN_IPCR_IN].rbase) / sizeof(struct sdx55_mhi_tre));
+            if (ch_c[SDX55_MHI_CHAN_IPCR_IN].wp >= ch_c[SDX55_MHI_CHAN_IPCR_IN].rbase)
+                ch21_hw_wp = static_cast<uint32_t>((ch_c[SDX55_MHI_CHAN_IPCR_IN].wp - ch_c[SDX55_MHI_CHAN_IPCR_IN].rbase) / sizeof(struct sdx55_mhi_tre));
+        }
+        if (er2->configured && er2->ring_buf.cpu) {
+            er2_sw_rp = static_cast<uint32_t>(er2->rp_idx);
+            er2_sw_wp = static_cast<uint32_t>(er2->wp_idx);
+            if (ev_c[2].rp >= ev_c[2].rbase)
+                er2_hw_rp = static_cast<uint32_t>((ev_c[2].rp - ev_c[2].rbase) / sizeof(struct sdx55_mhi_tre));
+            if (ev_c[2].wp >= ev_c[2].rbase)
+                er2_hw_wp = static_cast<uint32_t>((ev_c[2].wp - ev_c[2].rbase) / sizeof(struct sdx55_mhi_tre));
+            const struct sdx55_mhi_tre *ev_tres = reinterpret_cast<const struct sdx55_mhi_tre *>(er2->ring_buf.cpu);
+            for (size_t i = 0u; i < er2->nelem; ++i) {
+                if (ev_tres[i].dword1 != 0u) er2_nz++;
+            }
+            er2_ev0 = ev_tres[er2->rp_idx].dword1;
+        }
+    }
+    uint32_t live_gst = static_cast<uint32_t>(pcie2_gpio_get(nullptr, SM8250_MDM_GPIO_MDM2AP_STATUS) != 0);
+    uint32_t live_gef = static_cast<uint32_t>(pcie2_gpio_get(nullptr, SM8250_MDM_GPIO_MDM2AP_ERRFATAL) != 0);
+    uint32_t live_ee = (g_mhi.bhi_base != 0u) ? bb_bar0_rd32(nullptr, g_mhi.bhi_base + SDX55_BHI_EXECENV_OFF) : 0xFFFFFFFFu;
+    return snprintf(out, cap,
+                    "BB_DATA ip_hw0=%u/%d tx=%u/%u rx=%u/%u retry=%u st=0x%x bar0_bad=%u last_tx=%d sw20=%u/%u dms=%u:%u loc=%u:%u dtx_rc=%d sw100=%u/%u\r\n"
+                    "BB_IPCR_ST ch21=%u/%u hw=%u/%u cfg=0x%x er2=%u/%u hw=%u/%u nz=%u ev0=0x%x cc=%u nomem=%u rtx=%u g_st=%u g_ef=%u ee=%u lpref=%u/%u/%u",
                     __atomic_load_n(&g_ip_hw0_ready, __ATOMIC_RELAXED),
                     __atomic_load_n(&g_ip_hw0_rc, __ATOMIC_RELAXED),
                     __atomic_load_n(&g_data_tx_pkts, __ATOMIC_RELAXED),
@@ -3785,7 +3901,13 @@ extern "C" int enuma_baseband_get_data_line(char *out, size_t cap)
                     g_dms_srv.active ? g_dms_srv.node : 0u, g_dms_srv.active ? g_dms_srv.port : 0u,
                     g_loc_srv.active ? g_loc_srv.node : 0u, g_loc_srv.active ? g_loc_srv.port : 0u,
                     __atomic_load_n(&g_last_data_tx_rc, __ATOMIC_RELAXED),
-                    hw_rp, hw_wp);
+                    hw_rp, hw_wp,
+                    ch21_sw_rp, ch21_sw_wp, ch21_hw_rp, ch21_hw_wp, ch21_cfg,
+                    er2_sw_rp, er2_sw_wp, er2_hw_rp, er2_hw_wp, er2_nz, er2_ev0,
+                    g_mhi.last_rx_cc, g_mhi.rx_nomem_cnt,
+                    __atomic_load_n(&g_ipcr_rtx_cnt, __ATOMIC_RELAXED),
+                    live_gst, live_gef, live_ee,
+                    g_bb_lte_pref_cnt, g_bb_lte_pref_resp, g_bb_lte_pref_err);
 }
 
 static int bb_fmt_snap(const char *tag, const BbFirstErrSnap *s, char *out, size_t cap)
@@ -4046,6 +4168,34 @@ extern "C" int enuma_baseband_get_snap_lines(char *out, size_t cap)
             out[n++] = '\n';
             out[n] = '\0';
         }
+    }
+    if (static_cast<size_t>(n) + 64u < cap) {
+        auto fmt_qrtr_ring = [&](const char *tag, const char *arrow,
+                                 const BbQrtrTrace *ring, uint32_t seq) {
+            if (static_cast<size_t>(n) + 32u >= cap) return;
+            int w = snprintf(out + n, cap - static_cast<size_t>(n), "%s", tag);
+            if (w <= 0 || static_cast<size_t>(n + w) >= cap) return;
+            n += w;
+            uint32_t cnt = (seq < 8u) ? seq : 8u;
+            uint32_t start = seq - cnt;
+            for (uint32_t i = 0u; i < cnt; ++i) {
+                const BbQrtrTrace &e = ring[(start + i) % 12u];
+                w = snprintf(out + n, cap - static_cast<size_t>(n),
+                             " #%u:t%u:p%x%s%x:q%u/%x:l%u:f%u",
+                             e.seq, (unsigned)e.qrtr_type, (unsigned)e.port, arrow,
+                             (unsigned)e.peer_port, (unsigned)e.qmi_type, (unsigned)e.qmi_msg,
+                             (unsigned)e.len, (unsigned)e.flags);
+                if (w <= 0 || static_cast<size_t>(n + w) + 2u >= cap) break;
+                n += w;
+            }
+            if (static_cast<size_t>(n) + 2u < cap) {
+                out[n++] = '\r';
+                out[n++] = '\n';
+                out[n] = '\0';
+            }
+        };
+        fmt_qrtr_ring("BB_QRTR_RX", "<-", g_qrtr_rx_log, __atomic_load_n(&g_qrtr_rx_seq, __ATOMIC_ACQUIRE));
+        fmt_qrtr_ring("BB_QRTR_TX", "->", g_qrtr_tx_log, __atomic_load_n(&g_qrtr_tx_seq, __ATOMIC_ACQUIRE));
     }
     return n;
 }
