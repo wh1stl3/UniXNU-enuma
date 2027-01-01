@@ -54,19 +54,23 @@ static void test_bg_iso_and_hint_override(void)
     assert(!enuma_prime_should_override_hint(7u, 97u, true, false, true)); /* RT untouched */
 
     /* AST_QUANTUM upmigrate Gold (4..6) -> idle Prime (7) */
-    assert(enuma_prime_should_upmigrate(4u, 31u, false, true, true, true));
-    assert(enuma_prime_should_upmigrate(6u, 50u, false, true, true, true));
-    assert(enuma_prime_should_upmigrate(5u, 79u, false, true, true, true));
-    assert(!enuma_prime_should_upmigrate(5u, 80u, false, true, true, true)); /* kernel housekeeping */
-    assert(!enuma_prime_should_upmigrate(5u, 97u, false, true, true, true)); /* RT */
-    assert(enuma_prime_should_upmigrate(5u, 20u, false, true, true, true));  /* burst UT borrowed */
-    assert(enuma_prime_should_upmigrate(5u, 11u, false, true, true, true));  /* burst UT floor */
-    assert(!enuma_prime_should_upmigrate(5u, 10u, false, true, true, true)); /* BG <= 10 stays isolated */
-    assert(!enuma_prime_should_upmigrate(3u, 31u, false, true, true, true)); /* E cluster */
-    assert(!enuma_prime_should_upmigrate(7u, 50u, false, true, true, true)); /* already Prime */
-    assert(!enuma_prime_should_upmigrate(5u, 31u, true, true, true, true));  /* dark */
-    assert(!enuma_prime_should_upmigrate(5u, 31u, false, false, true, true));/* no burst */
-    assert(!enuma_prime_should_upmigrate(5u, 31u, false, true, false, true));/* busy */
+    assert(enuma_prime_should_upmigrate(4u, 31u, false, true, true, true, false));
+    assert(enuma_prime_should_upmigrate(6u, 50u, false, true, true, true, false));
+    assert(enuma_prime_should_upmigrate(5u, 79u, false, true, true, true, false));
+    assert(!enuma_prime_should_upmigrate(5u, 80u, false, true, true, true, true));  /* kernel housekeeping */
+    assert(!enuma_prime_should_upmigrate(5u, 97u, false, true, true, true, true));  /* RT */
+    assert(enuma_prime_should_upmigrate(5u, 20u, false, true, true, true, false));  /* burst UT borrowed */
+    assert(enuma_prime_should_upmigrate(5u, 11u, false, true, true, true, false));  /* burst UT floor */
+    assert(!enuma_prime_should_upmigrate(5u, 10u, false, true, true, true, true));  /* BG <= 10 stays isolated */
+    assert(!enuma_prime_should_upmigrate(3u, 31u, false, true, true, true, true));  /* E cluster */
+    assert(!enuma_prime_should_upmigrate(7u, 50u, false, true, true, true, true));  /* already Prime */
+    assert(!enuma_prime_should_upmigrate(5u, 31u, true, true, true, true, true));   /* dark */
+    assert(!enuma_prime_should_upmigrate(5u, 31u, false, false, true, true, false));/* no burst */
+    assert(!enuma_prime_should_upmigrate(5u, 31u, false, true, false, true, true)); /* busy */
+    /* Wave 6: Interactive boost promotes FG (>=37) immediately without 40ms compute_burst */
+    assert(!enuma_prime_should_upmigrate(5u, 31u, false, false, true, true, true));
+    assert(enuma_prime_should_upmigrate(5u, 37u, false, false, true, true, true));
+    assert(enuma_prime_should_upmigrate(4u, 47u, false, false, true, true, true));
 
     printf("PASS: test_bg_iso_and_hint_override\n");
 }
@@ -195,7 +199,15 @@ static void test_heavy_framing_and_conn_tg(void)
     assert(enuma_conn_tg_match_name("mDNSResponder"));
     assert(enuma_conn_tg_match_name("configd"));
     assert(enuma_conn_tg_match_name("coreaudiod"));
+    assert(enuma_conn_tg_match_name("trustd"));
+    assert(enuma_conn_tg_match_name("cloudd"));
+    assert(enuma_conn_tg_match_name("accountsd"));
+    assert(enuma_conn_tg_match_name("dasd"));
+    assert(enuma_conn_tg_match_name("rtcreportingd"));
+    assert(enuma_conn_tg_match_name("logd_helper"));
     assert(!enuma_conn_tg_match_name("SpringBoard"));
+    assert(!enuma_conn_tg_match_name("backboardd"));
+    assert(!enuma_conn_tg_match_name("videocodecd"));
     assert(!enuma_conn_tg_match_name("WindowServer"));
     assert(!enuma_conn_tg_match_name(""));
     assert(!enuma_conn_tg_match_name(NULL));

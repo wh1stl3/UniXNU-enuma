@@ -5305,7 +5305,7 @@
         {
           "path": "package/power/EnumaCpuFreq.cpp",
           "kind": "source",
-          "sha256": "30be384142d5dcd17ed23de638f2a2a6e07651637a8f30a10b0c0f1d65d0a3c4"
+          "sha256": "cc56193d579c62cde90e126b14d30074883c575031430f330fe522450bb67c39"
         },
         {
           "path": "package/usb/Sm8250Dwc3.h",
@@ -5410,7 +5410,7 @@
         {
           "path": "package/baseband/EnumaBasebandDriver.cpp",
           "kind": "source",
-          "sha256": "d9e5446b1512ebc95731988459bd335c0f47185de0c405643b572ae3999e363d"
+          "sha256": "6ffde1792c338cc2f526ddc2ec42c728e75471079fc38a1e32280858de4b979c"
         },
         {
           "path": "package/baseband/Sm8250Pcie2Modem.h",
@@ -5428,7 +5428,7 @@
         {
           "path": "package/baseband/Sdx55Mhi.c",
           "kind": "source",
-          "sha256": "7e74e94a3ca981f716b744d22825afa653029aaa0cbe086efa8fb47a73f3c121"
+          "sha256": "3d70c1e180bd418bd9c36d4b9e77fb9e6e40fd13be904b4bc2ed774efebe160f"
         },
         {
           "path": "package/baseband/Sdx55Rmtfs.h",
@@ -5657,7 +5657,7 @@
         {
           "path": "package/power/EnumaSchedPolicy.h",
           "kind": "source",
-          "sha256": "c3c98ba650e9e6afc51f07409a4102a04dda1e0ced4932d1d2313d500dea5349"
+          "sha256": "1bcaa524febfc1e217d18259e556dc53f1af06a2385b597da3f6df65b996bcce"
         },
         {
           "path": "package/power/EnumaThermal.h",
@@ -6152,7 +6152,7 @@
         {
           "path": "profiles/enuma/sched-prim-object.py",
           "kind": "source",
-          "sha256": "85be4a6f7d94a187efd17069743020ab8bc3fc40b540598fb7eeeec558278e9c"
+          "sha256": "fa91e1a2de43b5cf8cc617833e897f6b00c95bdf2dbb16d0f4d32b05a903cf2c"
         },
         {
           "path": "profiles/enuma/ipc-object.py",
@@ -6166,7 +6166,7 @@
         {
           "path": "package/power/EnumaSchedPolicy.h",
           "kind": "source",
-          "sha256": "c3c98ba650e9e6afc51f07409a4102a04dda1e0ced4932d1d2313d500dea5349"
+          "sha256": "1bcaa524febfc1e217d18259e556dc53f1af06a2385b597da3f6df65b996bcce"
         },
         {
           "tree": "xnu",
@@ -6197,7 +6197,7 @@
         {
           "path": "profiles/enuma/tg-iso-objects.py",
           "kind": "source",
-          "sha256": "cc4c75b1e3039a74803678a2a99d6408d912b47e5a1dab987856cbb2081ffbbf"
+          "sha256": "5f81245435e22ec0e7cf04a590faee254aeca1bee4a8bd59b6df7f664a5ef671"
         },
         {
           "path": "profiles/enuma/ipc-object.py",

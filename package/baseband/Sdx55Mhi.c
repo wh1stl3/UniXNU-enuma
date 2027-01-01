@@ -338,7 +338,7 @@ int sdx55_mhi_init(struct sdx55_mhi_modem *dev, const struct sdx55_bus_ops *ops,
         rc = alloc_ring(dev, &dev->ev_rings[i], nelem, 0);
         if (rc != SDX55_OK) goto fail;
         dev->ev_rings[i].db_off = dev->erdb_base + i * 8u;
-        ev_c[i].intmod = 0u;
+        ev_c[i].intmod = (i == 7u || i == 8u) ? 1u : 0u; /* 1 ms coalescing for IP_HW0 data rings; 0 ms for ctrl/QMI */
         ev_c[i].ertype = SDX55_MHI_ER_TYPE_VALID;
         ev_c[i].msivec = i + 1u;
         ev_c[i].rbase = dev->ev_rings[i].ring_buf.iova;

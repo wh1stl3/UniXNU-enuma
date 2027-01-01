@@ -47,6 +47,8 @@ extern "C" volatile uint64_t cs_native4k_bytes __attribute__((weak_import));
 static struct enuma_wi_frame_tracker g_enuma_wi_tracker = {};
 static volatile uint32_t g_ui_quantum_expiries = 0u;
 static volatile uint32_t g_wi_boost_enabled = 1u;
+static volatile uint32_t g_cpufreq_kick_seq = 0u;
+static volatile uint32_t g_cpufreq_sleeping = 0u;
 
 static void enuma_perfctl_wi_notify(perfcontrol_state_t /*unused*/,
                                     perfcontrol_work_interval_t wi)
@@ -879,14 +881,24 @@ static void cpufreq_worker(void *, wait_result_t)
         }
 
         const uint32_t poll_ms = screen_off ? 5000u : (bright_idle_drop ? 32u : EPSS_POLL_MS);
+        const uint32_t seen_kick = __atomic_load_n(&g_cpufreq_kick_seq, __ATOMIC_ACQUIRE);
+        __atomic_store_n(&g_cpufreq_sleeping, 1u, __ATOMIC_SEQ_CST);
         assert_wait_timeout((event_t)&g_cpufreq_wait_evt, THREAD_UNINT, poll_ms, kMillisecondScale);
-        thread_block(THREAD_CONTINUE_NULL);
+        if (__atomic_load_n(&g_cpufreq_kick_seq, __ATOMIC_SEQ_CST) != seen_kick) {
+            clear_wait(current_thread(), THREAD_AWAKENED);
+        } else {
+            thread_block(THREAD_CONTINUE_NULL);
+        }
+        __atomic_store_n(&g_cpufreq_sleeping, 0u, __ATOMIC_RELEASE);
     }
 }
 
 extern "C" void enuma_cpufreq_kick(void)
 {
-    thread_wakeup_one((event_t)&g_cpufreq_wait_evt);
+    __atomic_fetch_add(&g_cpufreq_kick_seq, 1u, __ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&g_cpufreq_sleeping, __ATOMIC_SEQ_CST) != 0u) {
+        thread_wakeup_one((event_t)&g_cpufreq_wait_evt);
+    }
 }
 
 extern "C" void enuma_power_control_start(void) __attribute__((weak_import));

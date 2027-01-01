@@ -36,7 +36,7 @@ extern "C" {
 #define ENUMA_SCHED_RT_PRI            97u          /* never block RT threads */
 #define ENUMA_SCHED_DEFAULT_PRI       31u          /* BASEPRI_DEFAULT */
 #define ENUMA_SCHED_FG_PRI            37u          /* UI/foreground threshold */
-#define ENUMA_SCHED_CONN_TG_SLOTS     32u
+#define ENUMA_SCHED_CONN_TG_SLOTS     64u
 
 struct enuma_gpu_lease_slot {
     uint32_t seq;         /* odd = writer active */
@@ -149,13 +149,20 @@ static inline bool enuma_prime_should_upmigrate(uint32_t cur_cpu,
                                                 bool panel_dark,
                                                 bool compute_burst,
                                                 bool prime_idle,
-                                                bool bg_iso_en)
+                                                bool bg_iso_en,
+                                                bool interactive_boost)
 {
-    if (panel_dark || !compute_burst || !prime_idle) return false;
+    if (panel_dark || !prime_idle) return false;
+    if (!compute_burst && !interactive_boost) return false;
     if (cur_cpu < ENUMA_SCHED_GOLD_FIRST_CPU || cur_cpu > ENUMA_SCHED_GOLD_LAST_CPU) return false;
     if (enuma_prime_bg_blocked(pri, bg_iso_en, true)) return false;
-    /* Keep UI/app/compute + burst UT threads (11..79); skip BG (<=10), kernel housekeeping (80..96) & RT (>=97). */
-    return pri > ENUMA_SCHED_BG_BURST_ISO_PRI && pri < 80u;
+    /* Keep kernel housekeeping (80..96) & RT (>=97) off Prime upmigrate. */
+    if (pri >= 80u) return false;
+    if (compute_burst) {
+        return pri > ENUMA_SCHED_BG_BURST_ISO_PRI;
+    }
+    /* Wave 6: Interactive boost (touch/GPU lease) promotes FG/UI immediately without 40ms wait. */
+    return pri >= ENUMA_SCHED_FG_PRI;
 }
 
 /* ---------- Work Interval interactive classification & frame tracking ---------- */
@@ -326,6 +333,30 @@ static inline bool enuma_conn_tg_match_name(const char *comm)
         "logd",
         "diagnosticd",
         "symptomsd",
+        /* Wave 6: noisy background daemons observed under 5-App residency */
+        "trustd",
+        "cloudd",
+        "accountsd",
+        "swcd",
+        "rtcreportingd",
+        "dasd",
+        "biomed",
+        "contextstored",
+        "analyticsd",
+        "homed",
+        "bird",
+        "accessoryupdater",
+        "amsengagementd",
+        "fmflocatord",
+        "findmydeviced",
+        "studentd",
+        "routined",
+        "suggestd",
+        "logd_helper",
+        "CacheDeleteAppCo",
+        "wifianalyticsd",
+        "searchpartyd",
+        "spotlightknowledged",
     };
     const size_t n = sizeof(kNames) / sizeof(kNames[0]);
     for (size_t i = 0u; i < n; ++i) {

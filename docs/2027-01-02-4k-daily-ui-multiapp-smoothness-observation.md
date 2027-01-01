@@ -76,3 +76,34 @@
 - **剩余待办（待人工协同终验 / 后续专题）**：
   1. 人工解锁复测 **Safari / 设置 / B站 HD / 抖音 / 微信** 并行驻留及 Wave 5 `BO_RECLAIM 64 MiB` 体感流畅度（含 B站视频播放期下拉控制中心与 180° 旋转）；
   2. 后续专题排查 `scripts/icloud/src/inject_store26.m` 中 `akd_gsa_diag.log` 沙盒拒写重试（`EPERM/EACCES` 熔断）与 `disk1s1` purgeable `80000` 刷屏，以及抖音 `Aweme` 单进程 `thr=144` 高 CPU 与 `B3/B4` 尾帧优化。
+
+---
+
+## 5. Wave 6（调度与热路径唤醒/同步优化）& Wave 7（SDX55M 硬件 GICv3 MBI MSI 中断改造）
+
+### 5.1 改动清单
+- **Wave 6（零功耗回归调度优化）**：
+  - `package/power/EnumaSchedPolicy.h` + `profiles/enuma/tg-iso-objects.py`：`NATIVE_MAX_ISOLATED_TGS` `32 → 64`，将 5-App 实测抓到的 23 个高噪后台守护进程（`trustd`、`cloudd`、`accountsd`、`swcd`、`rtcreportingd`、`dasd`、`biomed`、`contextstored`、`analyticsd`、`homed`、`bird`、`accessoryupdater`、`amsengagementd`、`fmflocatord`、`findmydeviced`、`studentd`、`routined`、`suggestd`、`logd_helper`、`CacheDeleteAppCo`、`wifianalyticsd`、`searchpartyd`、`spotlightknowledged`）纳入 E 簇隔离（保留优先级继承 IPC 走 P 核，不隔离 `coreaudiod`/`SpringBoard`/`backboardd`/`videocodecd`）。
+  - `package/power/EnumaSchedPolicy.h` + `profiles/enuma/sched-prim-object.py`：交互态（`touch_boost || gpu_lease`）允许前台 UI（`pri >= 37`）在 `AST_QUANTUM` 时立即从 Gold 升迁空闲 Prime 7（免 40 ms 等待）。
+  - `profiles/enuma/binding_gpu.py`：`BoFree` 仅在队列从空变非空时 `IOLockWakeup`，消除批量释放冗余唤醒。
+  - `package/power/EnumaCpuFreq.cpp`：`enuma_cpufreq_kick()` 增加无锁 `g_cpufreq_kick_seq` + `g_cpufreq_sleeping` 守卫，消除运行态无效唤醒与睡前丢唤醒。
+- **Wave 7（SDX55M 5G 基带硬件 GICv3 MBI MSI 中断驱动，彻底去轮询）**：
+  - `package/baseband/EnumaBasebandDriver.cpp`：SMMU CB7 最后 1 页 `kBbMsiSinkIova` 映射至 `SM8250_PCIE2_MSI_DOORBELL_PHYS`（`0x17A10040`, Device-nGnRnE, `MAIR0 attr2=0x00`），MSI Data 设为 GICv3 INTID `0x360`（`864`），通过 `armcpu_spi_attach` 挂载 16 路边沿触发 GICv3 SPI（`864..879`）；保留 `enuma-bb-poll=1` 应急回退。
+  - `bb_poll_thread` 空闲期由 `67–1000 Hz`（`IOSleep(1..15)`）改造为事件驱动 `bb_msi_wait(500u)`（`2 Hz` 安全看门狗，硬件 MSI 到达 `< 10 µs` 瞬时唤醒）；发包后立即唤醒；忙碌 `busy_streak` `8 → 64`。
+  - `package/baseband/Sdx55Mhi.c`：`IP_HW0` 数据事件环（`i == 7 || i == 8`）开启 `intmod = 1u`（1 ms 中断聚合，防高速 5G 中断风暴）；控制/QMI 环保持 `intmod = 0u`。
+  - `COM4 bb` 新增脱敏 `BB_MSI att/amask/irqs/mask/wakes/wto/data` 遥测。
+
+### 5.2 实机验真结果（`Wave 6` / `Wave 7` vs `Wave 4`）
+- **硬件 MSI 实证（Wave 7）**：
+  - `BB_MSI att=1 amask=0xffff irqs=7123 mask=0x3ff wakes=5482 wto=533 data=0x360`（10 路事件环全命中，**`91.1%` 唤醒为真实硬件 MSI**）
+  - 14 s 纯静置：`irqs 3068 → 3087 (+19, ~1.3 Hz)`、`wto 104 → 132 (+28, 精确 2.0 Hz 看门狗)`、空闲线程唤醒较改造前 `67–1000 Hz` 下降 **97%+**
+  - `BB st=8 rc=0`、`bar0_bad=0`、`ip_hw0=1/0 tx=63/0 rx=30/0`、`sah=6`、`data=3`
+- **功耗、发热与 5-App 流畅度**：
+  - **`C0_idle_5app`**：`T=68/55/33°C th=0`（优于 R3 `73°C` 与 Wave 4 `69°C`），**`PROF_IDLE u=0/0/0 max=0`**，`gpu_lvl=1`，`m_ma=-13 mA`（优于 Wave 4 `-47 mA`）
+  - **`A1_home_5app`**：Wave 6 **`100.2 fps`** / Wave 7 **`99.3 fps`**（`p50=8.41ms, p99=18.94ms, jank33=0`）
+  - **`A2_cc_5app`**：Wave 7 **`92.5 fps`**（`p50=8.62ms, p99=19.98ms, jank33=0`）
+  - **`A3_spotlight_5app`**：Wave 7 **`85.8 fps`**, **`p99=26.86ms`**（vs R3 `42.36ms -36.6%`, vs Wave 4 `31.33ms -14.3%`）, **`jank33=0`**（vs R3 `15`）
+  - **`B3_douyin_swipe`**：Wave 6 **`72.6 fps (+53.2%)`, `jank33=3 (-91.7%)`, `T=68°C th=0`（降 8°C 零降频）**；Wave 7 `T=69°C th=0`
+  - **零回归**：`GPU_SMMU fsr=0x0`、`GPU_REC n=0`、`BO_RECLAIM sync=0`、`UFS sense=0x0`、`USB rec=0/0`
+- **工程门禁**：`run_host_c_tests.sh` **`PASS=39 FAIL=0`**；`bk check inputs --deny-history` **`541 unique files, 0 failures`**；`porting-record.py check` PASS；`bootimg-0.bin = 182,534,144 B (174.08 MiB <= 176 MiB)`；`-Wno-*` 新增 `0`；零 PII。
+

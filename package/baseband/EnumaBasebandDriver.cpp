@@ -28,6 +28,8 @@ extern "C" {
 #include "QcomBaseband.h"
 int native_ufs_part_find(const char *name, uint32_t *lun, uint64_t *first, uint64_t *blocks) __attribute__((weak_import));
 int native_ufs_part_read(uint32_t lun, uint64_t lba, uint32_t blocks, void *dst) __attribute__((weak_import));
+IOReturn armcpu_spi_attach(uint32_t intid, bool edge, void (*handler)(void *),
+                           void *arg, uint32_t *out_a, uint32_t *out_b) __attribute__((weak_import));
 void enuma_pdp_init(void);
 void enuma_pdp_poll(void);
 int enuma_pdp_configure_ipv4(uint32_t ip_ho, uint32_t gw_ho, uint32_t mask_ho, uint32_t mtu);
@@ -645,6 +647,86 @@ static constexpr uint32_t kBbArenaChunks = 16u;        // 16 x 1 MiB = 16 MiB
 static constexpr size_t   kBbChunkBytes  = 0x100000u;  // 1 MiB
 static constexpr uint32_t kBbL3Pages     = (kBbArenaChunks * kBbChunkBytes) / 0x200000u; // 8 L3 pages (2 MiB each)
 static constexpr uint64_t kBbMsiSinkIova = kBbIovaBase + (kBbArenaChunks * kBbChunkBytes) - 4096ULL;
+static constexpr uint32_t kBbMsiVecCount = 16u; /* BHI vec 0 + MHI ev_ring 0..8 (vec 1..9) + spare */
+static constexpr uint32_t kBbMsiIntidBase = 32u + SM8250_PCIE2_MSI_SPI_BASE; /* GICv3 INTID 864 */
+
+static uint64_t g_bb_msi_doorbell_iova = kBbMsiSinkIova;
+static uint16_t g_bb_msi_data_base = SM8250_PCIE2_MSI_SPI_BASE;
+static bool g_bb_msi_enabled = false;
+static bool g_bb_msi_attached = false;
+static uint32_t g_bb_msi_attached_mask = 0u;
+static volatile uint32_t g_bb_msi_irq_cnt = 0u;
+static volatile uint32_t g_bb_msi_vec_mask = 0u;
+static volatile uint32_t g_bb_msi_wake = 0u;
+static volatile uint32_t g_bb_msi_sleeping = 0u;
+static volatile uint32_t g_bb_msi_wakes = 0u;
+static volatile uint32_t g_bb_msi_timeouts = 0u;
+
+static void bb_msi_irq(void *arg)
+{
+    const uint32_t vec = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(arg)) & 31u;
+    __atomic_fetch_add(&g_bb_msi_irq_cnt, 1u, __ATOMIC_RELAXED);
+    __atomic_fetch_or(&g_bb_msi_vec_mask, 1u << vec, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_bb_msi_wake, 1u, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&g_bb_msi_sleeping, __ATOMIC_ACQUIRE) != 0u) {
+        thread_wakeup_one(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_bb_msi_wake)));
+    }
+}
+
+static void bb_wake_poll_thread(void)
+{
+    __atomic_store_n(&g_bb_msi_wake, 1u, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&g_bb_msi_sleeping, __ATOMIC_ACQUIRE) != 0u) {
+        thread_wakeup_one(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_bb_msi_wake)));
+    }
+}
+
+static void bb_msi_attach(void)
+{
+    if (!g_bb_msi_enabled || g_bb_msi_attached || !&armcpu_spi_attach) {
+        return;
+    }
+    uint32_t ok_mask = 0u;
+    for (uint32_t v = 0u; v < kBbMsiVecCount; ++v) {
+        const IOReturn rc = armcpu_spi_attach(kBbMsiIntidBase + v, true /* edge */, bb_msi_irq,
+                                              reinterpret_cast<void *>(static_cast<uintptr_t>(v)),
+                                              nullptr, nullptr);
+        if (rc == kIOReturnSuccess) {
+            ok_mask |= (1u << v);
+        }
+    }
+    g_bb_msi_attached_mask = ok_mask;
+    g_bb_msi_attached = (ok_mask != 0u);
+    IOLog("enuma bb: GICv3 MBI MSI attach mask=0x%x intid=%u..%u doorbell=0x%llx\n",
+          ok_mask, kBbMsiIntidBase, kBbMsiIntidBase + kBbMsiVecCount - 1u,
+          static_cast<unsigned long long>(g_bb_msi_doorbell_iova));
+}
+
+static void bb_msi_wait(uint32_t timeout_ms)
+{
+    __atomic_store_n(&g_bb_msi_sleeping, 1u, __ATOMIC_SEQ_CST);
+    if (__atomic_exchange_n(&g_bb_msi_wake, 0u, __ATOMIC_ACQ_REL) != 0u) {
+        __atomic_store_n(&g_bb_msi_sleeping, 0u, __ATOMIC_RELEASE);
+        __atomic_fetch_add(&g_bb_msi_wakes, 1u, __ATOMIC_RELAXED);
+        return;
+    }
+    assert_wait_timeout(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_bb_msi_wake)),
+                        THREAD_UNINT, timeout_ms, NSEC_PER_MSEC);
+    if (__atomic_exchange_n(&g_bb_msi_wake, 0u, __ATOMIC_ACQ_REL) != 0u) {
+        clear_wait(current_thread(), THREAD_AWAKENED);
+        __atomic_store_n(&g_bb_msi_sleeping, 0u, __ATOMIC_RELEASE);
+        __atomic_fetch_add(&g_bb_msi_wakes, 1u, __ATOMIC_RELAXED);
+        return;
+    }
+    const wait_result_t wr = thread_block(THREAD_CONTINUE_NULL);
+    __atomic_store_n(&g_bb_msi_sleeping, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_bb_msi_wake, 0u, __ATOMIC_RELEASE);
+    if (wr == THREAD_TIMED_OUT) {
+        __atomic_fetch_add(&g_bb_msi_timeouts, 1u, __ATOMIC_RELAXED);
+    } else {
+        __atomic_fetch_add(&g_bb_msi_wakes, 1u, __ATOMIC_RELAXED);
+    }
+}
 
 struct BbSmmuArena {
     uint32_t cb;
@@ -743,6 +825,22 @@ static int bb_smmu_cb7_init(uint32_t cb)
             l3_base[c * (kBbChunkBytes / 4096u) + p] = (page_pa & kPaMask) | kDescLeaf;
         }
     }
+    uint32_t force_bb_poll = 0u;
+    (void)PE_parse_boot_argn("enuma-bb-poll", &force_bb_poll, sizeof(force_bb_poll));
+    if (force_bb_poll == 0u && &armcpu_spi_attach != nullptr) {
+        // Map last 4 KiB arena page (kBbMsiSinkIova) to GICv3 MBI GICD_SETSPI_NSR (0x17A10000)
+        // as Device-nGnRnE (MAIR0 attr2 = 0x00, SH=00) so SDX55M hardware MSIs raise GIC SPI 0x340..0x35f.
+        constexpr uint64_t kDescDevice = 0x0060000000000C4BULL;
+        const uint32_t last_l3 = (kBbArenaChunks * kBbChunkBytes) / 4096u - 1u;
+        l3_base[last_l3] = (SM8250_PCIE2_MSI_DOORBELL_PHYS & kPaMask) | kDescDevice;
+        g_bb_msi_doorbell_iova = kBbMsiSinkIova + (SM8250_PCIE2_MSI_DOORBELL_PHYS & 0xFFFULL);
+        g_bb_msi_data_base = static_cast<uint16_t>(kBbMsiIntidBase);
+        g_bb_msi_enabled = true;
+    } else {
+        g_bb_msi_doorbell_iova = kBbMsiSinkIova;
+        g_bb_msi_data_base = SM8250_PCIE2_MSI_SPI_BASE;
+        g_bb_msi_enabled = false;
+    }
     dma_cache_clean_inval(pt_va, kPtBytes);
 
     // Program CB registers ONLY (never touch GR0 from EL1).
@@ -758,7 +856,7 @@ static int bb_smmu_cb7_init(uint32_t cb)
     cb_wr32(0x24u, static_cast<uint32_t>(((pt_pa & kPaMask) | asid_hi) >> 32));
     cb_wr32(0x28u, 0u);
     cb_wr32(0x2Cu, static_cast<uint32_t>(asid_hi >> 32));
-    cb_wr32(0x38u, 0x000044FFu); // MAIR0: attr0=WB-WA (0xFF), attr1=NC (0x44)
+    cb_wr32(0x38u, 0x000044FFu); // MAIR0: attr0=WB-WA (0xFF), attr1=NC (0x44), attr2=Device-nGnRnE (0x00)
     cb_wr32(0x3Cu, 0u);
     cb_wr32(0x58u, 0xFFFFFFFFu); // Clear stale FSR
     __asm__ volatile("dsb sy" ::: "memory");
@@ -2436,10 +2534,11 @@ static void baseband_worker(void *, wait_result_t)
     }
 
     enuma_baseband_diag[0] = 5u;
+    bb_msi_attach();
     rc = sm8250_pcie2_enable_ep_bar0_and_msi(&g_pcie, SDX55_DEFAULT_BDF,
                                              SM8250_PCIE2_MEM_PHYS,
-                                             kBbMsiSinkIova,
-                                             SM8250_PCIE2_MSI_SPI_BASE);
+                                             g_bb_msi_doorbell_iova,
+                                             g_bb_msi_data_base);
     enuma_baseband_diag[1] = static_cast<uint32_t>(rc);
     enuma_baseband_diag[3] = g_pcie.ep_bar0_size;
     if (rc != SM8250_PCIE2_OK) {
@@ -2571,8 +2670,8 @@ modem_boot_loop:
             fail_step = "bar0";
             rc = sm8250_pcie2_enable_ep_bar0_and_msi(&g_pcie, SDX55_DEFAULT_BDF,
                                                      SM8250_PCIE2_MEM_PHYS,
-                                                     kBbMsiSinkIova,
-                                                     SM8250_PCIE2_MSI_SPI_BASE);
+                                                     g_bb_msi_doorbell_iova,
+                                                     g_bb_msi_data_base);
         }
         if (rc != SM8250_PCIE2_OK) {
             enuma_baseband_diag[1] = static_cast<uint32_t>(rc);
@@ -3027,8 +3126,8 @@ modem_boot_loop:
             if (rrc == SM8250_PCIE2_OK) {
                 rrc = sm8250_pcie2_enable_ep_bar0_and_msi(&g_pcie, SDX55_DEFAULT_BDF,
                                                           SM8250_PCIE2_MEM_PHYS,
-                                                          kBbMsiSinkIova,
-                                                          SM8250_PCIE2_MSI_SPI_BASE);
+                                                          g_bb_msi_doorbell_iova,
+                                                          g_bb_msi_data_base);
             }
             if (rrc != SM8250_PCIE2_OK) {
                 enuma_baseband_diag[1] = static_cast<uint32_t>(rrc);
@@ -4032,13 +4131,22 @@ modem_boot_loop:
         if (!did_work) {
             busy_streak = 0u;
             if (idle_streak < 250u) ++idle_streak;
-            const uint32_t sleep_ms = coachz_baseband_enabled()
-                ? ((idle_streak >= 200u) ? 15u : ((idle_streak >= 20u) ? 4u : 1u))
-                : ((idle_streak >= 100u) ? 100u : ((idle_streak >= 20u) ? 50u : 10u));
-            IOSleep(sleep_ms);
+            if (g_bb_msi_attached && __atomic_load_n(&g_bb_msi_irq_cnt, __ATOMIC_RELAXED) > 0u) {
+                // Hardware GICv3 MBI MSI confirmed active: sleep event-driven with 500 ms (2 Hz) watchdog.
+                bb_msi_wait(500u);
+            } else {
+                const uint32_t sleep_ms = coachz_baseband_enabled()
+                    ? ((idle_streak >= 200u) ? 50u : ((idle_streak >= 20u) ? 20u : 2u))
+                    : ((idle_streak >= 100u) ? 100u : ((idle_streak >= 20u) ? 50u : 10u));
+                if (g_bb_msi_attached) {
+                    bb_msi_wait(sleep_ms);
+                } else {
+                    IOSleep(sleep_ms);
+                }
+            }
         } else {
             idle_streak = 0u;
-            if (++busy_streak >= 8u) {
+            if (++busy_streak >= 64u) {
                 busy_streak = 0u;
                 IOSleep(1);
             }
@@ -4071,6 +4179,7 @@ extern "C" int coachz_modem_data_send(uint32_t mux, const uint8_t *ip, uint32_t 
     if (rc == SDX55_OK) {
         __atomic_store_n(&g_last_data_tx_rc, 0, __ATOMIC_RELAXED);
         __atomic_add_fetch(&g_data_tx_pkts, 1u, __ATOMIC_RELAXED);
+        bb_wake_poll_thread();
         return 0;
     }
     __atomic_store_n(&g_last_data_tx_rc, rc, __ATOMIC_RELAXED);
@@ -4247,7 +4356,8 @@ extern "C" int enuma_baseband_get_data_line(char *out, size_t cap)
     return snprintf(out, cap,
                     "BB_DATA ip_hw0=%u/%d tx=%u/%u rx=%u/%u retry=%u st=0x%x bar0_bad=%u last_tx=%d sw20=%u/%u dms=%u:%u loc=%u:%u dtx_rc=%d sw100=%u/%u\r\n"
                     "BB_IPCR_ST ch21=%u/%u hw=%u/%u cfg=0x%x er2=%u/%u hw=%u/%u nz=%u ev0=0x%x cc=%u nomem=%u rtx=%u g_st=%u g_ef=%u ee=%u lpref=%u/%u/%u/%u\r\n"
-                    "BB_HW0_ST ch101=%u/%u hw=%u/%u cfg=0x%x er8=%u/%u hw=%u/%u nz=%u ev0=0x%x",
+                    "BB_HW0_ST ch101=%u/%u hw=%u/%u cfg=0x%x er8=%u/%u hw=%u/%u nz=%u ev0=0x%x\r\n"
+                    "BB_MSI att=%u amask=0x%x irqs=%u mask=0x%x wakes=%u wto=%u data=0x%x",
                     __atomic_load_n(&g_ip_hw0_ready, __ATOMIC_RELAXED),
                     __atomic_load_n(&g_ip_hw0_rc, __ATOMIC_RELAXED),
                     __atomic_load_n(&g_data_tx_pkts, __ATOMIC_RELAXED),
@@ -4271,7 +4381,13 @@ extern "C" int enuma_baseband_get_data_line(char *out, size_t cap)
                     g_bb_lte_pref_cnt, g_bb_lte_pref_resp, g_bb_lte_pref_err,
                     (unsigned)g_bb_lte_pref_stage,
                     ch101_sw_rp, ch101_sw_wp, ch101_hw_rp, ch101_hw_wp, ch101_cfg,
-                    er8_sw_rp, er8_sw_wp, er8_hw_rp, er8_hw_wp, er8_nz, er8_ev0);
+                    er8_sw_rp, er8_sw_wp, er8_hw_rp, er8_hw_wp, er8_nz, er8_ev0,
+                    g_bb_msi_attached ? 1u : 0u, g_bb_msi_attached_mask,
+                    __atomic_load_n(&g_bb_msi_irq_cnt, __ATOMIC_RELAXED),
+                    __atomic_load_n(&g_bb_msi_vec_mask, __ATOMIC_RELAXED),
+                    __atomic_load_n(&g_bb_msi_wakes, __ATOMIC_RELAXED),
+                    __atomic_load_n(&g_bb_msi_timeouts, __ATOMIC_RELAXED),
+                    static_cast<uint32_t>(g_bb_msi_data_base));
 }
 
 static int bb_fmt_snap(const char *tag, const BbFirstErrSnap *s, char *out, size_t cap)

@@ -91,7 +91,7 @@ def apply_series(stage_tree, rel, output):
 
 TG_ISO_IMPL = r"""
 #if CONFIG_THREAD_GROUPS
-#define NATIVE_MAX_ISOLATED_TGS 32
+#define NATIVE_MAX_ISOLATED_TGS 64
 
 TUNABLE_WRITEABLE(int, enuma_conn_tg_en, "enuma-conn-tg", 1);
 TUNABLE_WRITEABLE(int, enuma_conn_tg_e_only, "enuma-conn-tg-e-only", 1);
