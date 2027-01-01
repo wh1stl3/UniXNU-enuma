@@ -82,6 +82,7 @@ extern "C" volatile uint64_t enuma_fp_cs_us __attribute__((weak_import));
 extern "C" volatile uint64_t enuma_fp_dec_pages __attribute__((weak_import));
 extern "C" volatile uint64_t enuma_fp_dec_us __attribute__((weak_import));
 extern "C" int enuma_dump_proc_threads(const char *match, char *out, size_t cap) __attribute__((weak_import));
+extern "C" int enuma_dump_top_procs(char *out, size_t cap) __attribute__((weak_import));
 extern "C" volatile uint64_t enuma_venus_civac_calls __attribute__((weak_import));
 extern "C" volatile uint64_t enuma_venus_civac_bytes __attribute__((weak_import));
 extern "C" volatile uint64_t enuma_venus_civac_us __attribute__((weak_import));
@@ -4254,6 +4255,17 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
             }
             tx_enqueue_str(c, "=== END STALL ===\r\n");
         }
+    } else if (strcmp(cmd, "top") == 0) {
+        if (!&enuma_dump_top_procs) {
+            tx_enqueue_str(c, "ERR_TOP_NOT_LINKED\r\n");
+        } else {
+            static char s_top_buf[2048];
+            const int n = enuma_dump_top_procs(s_top_buf, sizeof(s_top_buf));
+            if (n > 0) {
+                tx_enqueue_str(c, s_top_buf);
+            }
+            tx_enqueue_str(c, "=== END TOP ===\r\n");
+        }
     } else if (strcmp(cmd, "wms") == 0) {
         if (&enuma_cc_get_wms_wds_diag) {
             char wbuf[512];
@@ -4264,7 +4276,7 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
             tx_enqueue_str(c, "BB_CC_WMS unavailable\r\n");
         }
     } else if (strcmp(cmd, "help") == 0) {
-        tx_enqueue_str(c, "commands: ping | status | batt | torch [0..1000] | bt | psci [0..4] | dpu | fps | fps-reset | gpu | wifi | bb | wms | audio | audio-retry | audio-tone | orient <1..4|auto> | rtc | rtc-set <epoch> | tap | swipe | key | snap [preview|full] | ls | cat | klog | trace-start | trace-stop | trace-dump | fw-open | fw-hex | fw-close | temp | crash | fastboot | reboot-fastboot | reboot | help\r\n");
+        tx_enqueue_str(c, "commands: ping | status | batt | top | torch [0..1000] | bt | psci [0..4] | dpu | fps | fps-reset | gpu | wifi | bb | wms | audio | audio-retry | audio-tone | orient <1..4|auto> | rtc | rtc-set <epoch> | tap | swipe | key | snap [preview|full] | ls | cat | klog | trace-start | trace-stop | trace-dump | fw-open | fw-hex | fw-close | temp | crash | fastboot | reboot-fastboot | reboot | help\r\n");
     } else if (cmd[0] != '\0') {
         tx_enqueue_str(c, "unknown command (try: ping, status, dpu, fastboot, reboot, help)\r\n");
     }

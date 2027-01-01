@@ -37,10 +37,11 @@ static void test_gpu_dcvs_span_and_idle(void) {
     assert(enuma_gpu_dcvs_eval_target(&st, &in) == 5u);
     assert(enuma_gpu_dcvs_eval_target(&st, &in) == 7u);
 
-    /* Thermal cap always clamps L7 down; pure touch_boost starts gently at L4 (#75). */
+    /* Thermal cap always clamps L7 down; pure touch_boost starts at L5 (Wave 3). */
     in.touch_boost = true;
     in.cur_perf = 1u;
     assert(enuma_gpu_dcvs_eval_target(&st, &in) == ENUMA_GPU_DCVS_TOUCH_START_PERF);
+    assert(ENUMA_GPU_DCVS_TOUCH_START_PERF == 5u);
     in.thermal_cap = 3u;
     assert(enuma_gpu_dcvs_eval_target(&st, &in) == 3u);
     in.thermal_cap = 0u;
@@ -170,14 +171,16 @@ static void test_half_frame_rush_and_ddr_ceiling(void) {
     assert(enuma_cpufreq_ceiling_step(6u, 15u, 8u, true, &direct) == 8u && !direct);
     assert(enuma_cpufreq_ceiling_step(10u, 4u, 8u, false, &direct) == 4u && !direct);
 
-    /* #66 Wave 2: cold-launch Prime/Gold renewal & idle release. */
+    /* #66 Wave 2 / 2027-01-02 Wave 3: cold-launch Prime/Gold renewal & stray-bg-read rejection. */
+    assert(ENUMA_CPU_TOUCH_DOWN_START_MS == 120u);
     assert(enuma_cpufreq_should_renew_launch(false, 0u, 1u, 0u, 0u, false));
     assert(enuma_cpufreq_should_renew_launch(false, 0u, 0u, 131072u, 0u, false));
-    assert(enuma_cpufreq_should_renew_launch(true, 4u, 0u, 0u, 0u, false));
-    assert(enuma_cpufreq_should_renew_launch(false, 4u, 0u, 0u, 800u, false));
-    assert(enuma_cpufreq_should_renew_launch(false, 4u, 0u, 0u, 0u, true));
+    assert(!enuma_cpufreq_should_renew_launch(true, 8u, 0u, 0u, 0u, false));
+    assert(enuma_cpufreq_should_renew_launch(true, 32u, 0u, 0u, 0u, false));
+    assert(enuma_cpufreq_should_renew_launch(false, 32u, 0u, 0u, 800u, false));
+    assert(enuma_cpufreq_should_renew_launch(false, 32u, 0u, 0u, 0u, true));
     assert(!enuma_cpufreq_should_renew_launch(false, 2u, 0u, 0u, 200u, false));
-    assert(!enuma_cpufreq_should_renew_launch(false, 4u, 0u, 0u, 200u, false));
+    assert(!enuma_cpufreq_should_renew_launch(false, 32u, 0u, 0u, 200u, false));
     /* Wave 3: CPU-bound single-threaded cold init keeps Prime/L3 boosted without idle regression. */
     assert(enuma_cpufreq_should_renew_launch(false, 0u, 0u, 0u, 850u, true));
     assert(!enuma_cpufreq_should_renew_launch(false, 0u, 0u, 0u, 849u, true));

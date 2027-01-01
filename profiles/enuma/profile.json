@@ -89,8 +89,8 @@
     },
     {
       "path": "package/usb/EnumaUsbCdc.cpp",
-      "sha256": "185f4bd87a97fda0a905fe146e02a672c4e7b7d0751576ff0237f16507ed4302",
-      "bytes": 221578
+      "sha256": "a27469b559ef494c3b75cc2f1c821330f7697a144de1fafccdfee68a56afd294",
+      "bytes": 222095
     },
     {
       "path": "package/usb/EnumaLastHangCore.h",
@@ -5203,7 +5203,7 @@
         },
         {
           "path": "package/power/EnumaFreqOptPolicy.h",
-          "sha256": "50b49d5deee207e7681cdf0abc25a59c91b1489bb252702b7e7cdb8940ae5fb2",
+          "sha256": "ad4d76d36e9bcddcc1a763360e7e4aa7f488bad09530021848c48c3b2d6d1797",
           "kind": "source"
         },
         {
@@ -5305,7 +5305,7 @@
         {
           "path": "package/power/EnumaCpuFreq.cpp",
           "kind": "source",
-          "sha256": "524d11cf3b21b9fb73932fbdafb146849ef54f52ce1d0d6b193fce80c7e37438"
+          "sha256": "4fe66daf66ee03ae3530c52d667556a5ec8e3abe538cf5690b55ddf8790b04f0"
         },
         {
           "path": "package/usb/Sm8250Dwc3.h",
@@ -5335,7 +5335,7 @@
         {
           "path": "package/usb/EnumaUsbCdc.cpp",
           "kind": "source",
-          "sha256": "185f4bd87a97fda0a905fe146e02a672c4e7b7d0751576ff0237f16507ed4302"
+          "sha256": "a27469b559ef494c3b75cc2f1c821330f7697a144de1fafccdfee68a56afd294"
         },
         {
           "path": "package/EnumaBootTiming.h",
@@ -5722,7 +5722,7 @@
         {
           "path": "package/baseband/EnumaCommCenterBridge.cpp",
           "kind": "source",
-          "sha256": "2a0a7bb1940b341afe3b277885cf93149bc24094e654cb32d51ab7ec071aac1f"
+          "sha256": "971303f41a4f14d5ad806f982aa6661e0a8ef8a23c43f4516a79ebf27273a1db"
         },
         {
           "path": "profiles/enuma/xnu-compile-flags.py",
@@ -5741,7 +5741,7 @@
         },
         {
           "path": "package/power/EnumaFreqOptPolicy.h",
-          "sha256": "50b49d5deee207e7681cdf0abc25a59c91b1489bb252702b7e7cdb8940ae5fb2",
+          "sha256": "ad4d76d36e9bcddcc1a763360e7e4aa7f488bad09530021848c48c3b2d6d1797",
           "kind": "source"
         }
       ],
@@ -6470,7 +6470,7 @@
         {
           "path": "profiles/enuma/boot_args.json",
           "kind": "source",
-          "sha256": "3e5dfea3a9fb2180cba9d15d5c6649e13ca536849c54dc01d37795bed837d492"
+          "sha256": "d0ad6a133a6d431b4b0ecd1b7e1d806623aeea52840ba73a1564c079f24ad479"
         }
       ],
       "outputs": [
@@ -6590,7 +6590,7 @@
         {
           "path": "profiles/enuma/boot_args.json",
           "kind": "source",
-          "sha256": "3e5dfea3a9fb2180cba9d15d5c6649e13ca536849c54dc01d37795bed837d492"
+          "sha256": "d0ad6a133a6d431b4b0ecd1b7e1d806623aeea52840ba73a1564c079f24ad479"
         },
         {
           "path": "../uefi-enuma/BootShim/BootShim.S",

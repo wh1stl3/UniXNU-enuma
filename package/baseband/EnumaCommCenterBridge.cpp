@@ -239,6 +239,12 @@ static void bb_trace(const char *dir, uint32_t channel, uint32_t service, uint32
   }
   const bool always = service == CBE_SVC_UIM || service == CBE_SVC_VINYL || service == CBD_SVC_WDS;
   if (!always && count > 6u && (count & (count - 1u))) return;
+  static int bb_trace_on = -1;
+  if (bb_trace_on < 0) {
+    uint32_t v = 0u;
+    bb_trace_on = (PE_parse_boot_argn("enuma-bb-trace", &v, sizeof(v)) && v != 0u) ? 1 : 0;
+  }
+  if (bb_trace_on == 0) { bb_trace_held++; return; }
   if (bb_trace_lines >= BB_TRACE_BUDGET) { bb_trace_held++; return; }
   bb_trace_lines++;
   printf("COACHZ qmi: %s ch %u svc 0x%x cid %u type %u msg 0x%x txn %u len %u err 0x%x n %u t %u\n",

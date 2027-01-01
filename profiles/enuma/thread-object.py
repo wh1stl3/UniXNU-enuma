@@ -153,6 +153,183 @@ enuma_dump_proc_threads(const char *match, char *out, size_t cap)
 \tout[pos] = '\\0';
 \treturn found_procs;
 }
+
+int
+enuma_dump_top_procs(char *out, size_t cap)
+{
+\tif (out == NULL || cap < 128u) {
+\t\treturn -1;
+\t}
+\tstruct enuma_top_ent {
+\t\tint pid;
+\t\tint thr;
+\t\tint run;
+\t\tuint64_t tot_ticks;
+\t\tuint64_t d_ticks;
+\t\tchar name[24];
+\t};
+\tstruct enuma_top_prev {
+\t\tint pid;
+\t\tuint64_t ticks;
+\t};
+\tstruct enuma_kthr_ent {
+\t\tuint64_t tid;
+\t\tint pri;
+\t\tunsigned int st;
+\t\tuint64_t tot_ticks;
+\t\tuint64_t d_ticks;
+\t\tuint64_t cont;
+\t};
+\tstruct enuma_kthr_prev {
+\t\tuint64_t tid;
+\t\tuint64_t ticks;
+\t};
+\tstatic struct enuma_top_prev s_prev[128];
+\tstatic int s_prev_n = 0;
+\tstatic struct enuma_kthr_prev s_kprev[128];
+\tstatic int s_kprev_n = 0;
+\tstruct enuma_top_ent ents[128];
+\tstruct enuma_kthr_ent kents[128];
+\tint nent = 0;
+\tint nkent = 0;
+\tuint64_t now_ns = 0ULL;
+\tabsolutetime_to_nanoseconds(mach_absolute_time(), &now_ns);
+\tlck_mtx_lock(&tasks_threads_lock);
+\ttask_t t;
+\tqueue_iterate(&tasks, t, task_t, tasks) {
+\t\tif (t == TASK_NULL || !t->active || nent >= 128) {
+\t\t\tcontinue;
+\t\t}
+\t\tstruct enuma_top_ent *e = &ents[nent];
+\t\tbool is_kern = (t == kernel_task);
+\t\tvoid *bi = get_bsdtask_info(t);
+\t\tif (bi != NULL) {
+\t\t\te->pid = task_pid(t);
+\t\t\tconst char *pn = proc_name_address(bi);
+\t\t\tstrlcpy(e->name, pn ? pn : "?", sizeof(e->name));
+\t\t} else {
+\t\t\te->pid = 0;
+\t\t\tstrlcpy(e->name, is_kern ? "kernel_task" : "task", sizeof(e->name));
+\t\t}
+\t\te->thr = t->thread_count;
+\t\te->run = 0;
+\t\tuint64_t ticks = 0ULL;
+\t\tthread_t th;
+\t\tqueue_iterate(&t->threads, th, thread_t, task_threads) {
+\t\t\tif ((th->options & TH_OPT_IDLE_THREAD) || (th->state & TH_IDLE)) {
+\t\t\t\tcontinue;
+\t\t\t}
+\t\t\tif (th->state & TH_RUN) {
+\t\t\t\te->run++;
+\t\t\t}
+\t\t\tuint64_t tt = recount_thread_time_mach(th);
+\t\t\tticks += tt;
+\t\t\tif (is_kern && nkent < 128) {
+\t\t\t\tstruct enuma_kthr_ent *ke = &kents[nkent];
+\t\t\t\tke->tid = (uint64_t)th->thread_id;
+\t\t\t\tke->pri = (int)th->sched_pri;
+\t\t\t\tke->st = (unsigned int)th->state;
+\t\t\t\tke->tot_ticks = tt;
+\t\t\t\tke->d_ticks = 0ULL;
+\t\t\t\tke->cont = (uint64_t)(uintptr_t)th->continuation;
+\t\t\t\tfor (int kp = 0; kp < s_kprev_n; ++kp) {
+\t\t\t\t\tif (s_kprev[kp].tid == ke->tid) {
+\t\t\t\t\t\tif (tt >= s_kprev[kp].ticks) {
+\t\t\t\t\t\t\tke->d_ticks = tt - s_kprev[kp].ticks;
+\t\t\t\t\t\t}
+\t\t\t\t\t\tbreak;
+\t\t\t\t\t}
+\t\t\t\t}
+\t\t\t\tnkent++;
+\t\t\t}
+\t\t}
+\t\te->tot_ticks = ticks;
+\t\te->d_ticks = 0ULL;
+\t\tfor (int p = 0; p < s_prev_n; ++p) {
+\t\t\tif (s_prev[p].pid == e->pid) {
+\t\t\t\tif (ticks >= s_prev[p].ticks) {
+\t\t\t\t\te->d_ticks = ticks - s_prev[p].ticks;
+\t\t\t\t}
+\t\t\t\tbreak;
+\t\t\t}
+\t\t}
+\t\tnent++;
+\t}
+\tlck_mtx_unlock(&tasks_threads_lock);
+\tfor (int i = 0; i < nent; ++i) {
+\t\ts_prev[i].pid = ents[i].pid;
+\t\ts_prev[i].ticks = ents[i].tot_ticks;
+\t}
+\ts_prev_n = nent;
+\tfor (int i = 0; i < nkent; ++i) {
+\t\ts_kprev[i].tid = kents[i].tid;
+\t\ts_kprev[i].ticks = kents[i].tot_ticks;
+\t}
+\ts_kprev_n = nkent;
+\tbool any_delta = false;
+\tfor (int i = 0; i < nent; ++i) {
+\t\tif (ents[i].d_ticks != 0ULL) { any_delta = true; break; }
+\t}
+\tfor (int i = 1; i < nent; ++i) {
+\t\tstruct enuma_top_ent key = ents[i];
+\t\tuint64_t kv = any_delta ? key.d_ticks : key.tot_ticks;
+\t\tint j = i;
+\t\twhile (j > 0) {
+\t\t\tuint64_t jv = any_delta ? ents[j - 1].d_ticks : ents[j - 1].tot_ticks;
+\t\t\tif (jv >= kv) break;
+\t\t\tents[j] = ents[j - 1];
+\t\t\t--j;
+\t\t}
+\t\tents[j] = key;
+\t}
+\tbool any_kdelta = false;
+\tfor (int i = 0; i < nkent; ++i) {
+\t\tif (kents[i].d_ticks != 0ULL) { any_kdelta = true; break; }
+\t}
+\tfor (int i = 1; i < nkent; ++i) {
+\t\tstruct enuma_kthr_ent key = kents[i];
+\t\tuint64_t kv = any_kdelta ? key.d_ticks : key.tot_ticks;
+\t\tint j = i;
+\t\twhile (j > 0) {
+\t\t\tuint64_t jv = any_kdelta ? kents[j - 1].d_ticks : kents[j - 1].tot_ticks;
+\t\t\tif (jv >= kv) break;
+\t\t\tkents[j] = kents[j - 1];
+\t\t\t--j;
+\t\t}
+\t\tkents[j] = key;
+\t}
+\tsize_t pos = 0u;
+\tint hn = snprintf(out + pos, cap - pos, "TOP_HDR n=%d t_ms=%llu mode=%s\\r\\n",
+\t    nent, (unsigned long long)(now_ns / 1000000ULL), any_delta ? "delta" : "total");
+\tif (hn > 0 && (size_t)hn < cap - pos) pos += (size_t)hn;
+\tint show = (nent < 15) ? nent : 15;
+\tfor (int i = 0; i < show && pos + 80u < cap; ++i) {
+\t\tuint64_t dns = 0ULL, tns = 0ULL;
+\t\tabsolutetime_to_nanoseconds(ents[i].d_ticks, &dns);
+\t\tabsolutetime_to_nanoseconds(ents[i].tot_ticks, &tns);
+\t\tint ln = snprintf(out + pos, cap - pos,
+\t\t    "TOP pid=%d name=%.20s thr=%d run=%d d_ms=%llu tot_ms=%llu\\r\\n",
+\t\t    ents[i].pid, ents[i].name, ents[i].thr, ents[i].run,
+\t\t    (unsigned long long)(dns / 1000000ULL),
+\t\t    (unsigned long long)(tns / 1000000ULL));
+\t\tif (ln > 0 && (size_t)ln < cap - pos) pos += (size_t)ln;
+\t}
+\tint kshow = (nkent < 5) ? nkent : 5;
+\tfor (int i = 0; i < kshow && pos + 96u < cap; ++i) {
+\t\tuint64_t dns = 0ULL, tns = 0ULL;
+\t\tabsolutetime_to_nanoseconds(kents[i].d_ticks, &dns);
+\t\tabsolutetime_to_nanoseconds(kents[i].tot_ticks, &tns);
+\t\tint ln = snprintf(out + pos, cap - pos,
+\t\t    "KTHR tid=%llu pri=%d st=0x%x d_ms=%llu tot_ms=%llu cont=0x%llx\\r\\n",
+\t\t    (unsigned long long)kents[i].tid, kents[i].pri, kents[i].st,
+\t\t    (unsigned long long)(dns / 1000000ULL),
+\t\t    (unsigned long long)(tns / 1000000ULL),
+\t\t    (unsigned long long)kents[i].cont);
+\t\tif (ln > 0 && (size_t)ln < cap - pos) pos += (size_t)ln;
+\t}
+\tout[pos] = '\\0';
+\treturn show;
+}
 """
     return text + helper_code
 

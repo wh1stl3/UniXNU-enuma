@@ -72,7 +72,7 @@ static inline uint32_t enuma_gpu_dcvs_eval_target(struct enuma_gpu_dcvs_state *s
         (in->busy_pm < 20u) && in->idle_drop_enabled &&
         (in->idle_elapsed_ns >= in->idle_drop_ns);
 
-#define ENUMA_GPU_DCVS_TOUCH_START_PERF     4u     /* #75: gentle L4 start on touch (not L7) */
+#define ENUMA_GPU_DCVS_TOUCH_START_PERF     5u     /* #75/Wave3: crisp L5 start on touch (not L7); idle still drops to L1 */
 
     if (gpu_deep_idle) {
         st->high_streak = 0u;
@@ -171,7 +171,7 @@ static inline void enuma_ddr_bcm_encode_votes(uint32_t tier,
 
 /* ---------- #74.3: Touch/launch hold & bright-idle OPP 0 ---------- */
 
-#define ENUMA_CPU_TOUCH_DOWN_START_MS     48u    /* #75: gentle 32-64ms DOWN start (no Prime wake) */
+#define ENUMA_CPU_TOUCH_DOWN_START_MS     120u   /* #75/Wave3: cover full swipe start & initial accel (no idle hold) */
 #define ENUMA_CPU_TOUCH_BURST_MS_DEFAULT  450u   /* covers swipe + initial fling deceleration */
 #define ENUMA_CPU_TOUCH_BOOST_MS_DEFAULT  750u   /* bridges consecutive scroll swipes */
 #define ENUMA_CPU_LAUNCH_BOOST_MS_DEFAULT 900u   /* down from 1500 ms */
@@ -188,7 +188,7 @@ static inline bool enuma_cpufreq_should_renew_launch(bool recent_touch_3s,
     if (fp_dec_delta > 0ULL || cs4k_delta >= 131072ULL) {
         return true;
     }
-    if (ufs_read_delta >= 4ULL && (recent_touch_3s || launch_active || u2_pm >= 750u)) {
+    if (ufs_read_delta >= 32ULL && (recent_touch_3s || launch_active || u2_pm >= 750u)) {
         return true;
     }
     /* Keep Prime/L3 boosted during CPU-bound single-threaded dyld/ObjC/UIKit cold init. */

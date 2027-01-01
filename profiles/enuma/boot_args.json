@@ -1,7 +1,5 @@
 {
   "kernel_args": [
-    "-v",
-    "serial=3",
     "native-ufs-root=1",
     "sheng-pmgr=2",
     "amfi_get_out_of_my_way=1",

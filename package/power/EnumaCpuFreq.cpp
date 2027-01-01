@@ -750,9 +750,10 @@ static void cpufreq_worker(void *, wait_result_t)
             want1 = apply_pct_floor(want1, doms[EPSS_DOM_GOLD].rows,   92u);
             want2 = apply_pct_floor(want2, doms[EPSS_DOM_PRIME].rows,  92u);
         } else if (touch_down_start && thermal_boost_ok) {
-            // #75: Gentle 48 ms initial DOWN start (55% Silver/Gold, NO Prime wake).
-            want0 = apply_pct_floor(want0, doms[EPSS_DOM_SILVER].rows, 55u);
-            want1 = apply_pct_floor(want1, doms[EPSS_DOM_GOLD].rows,   55u);
+            // #75/Wave3: Crisp 120 ms initial DOWN start (65% Silver / 75% Gold / 45% Prime warm-up).
+            want0 = apply_pct_floor(want0, doms[EPSS_DOM_SILVER].rows, 65u);
+            want1 = apply_pct_floor(want1, doms[EPSS_DOM_GOLD].rows,   75u);
+            want2 = apply_pct_floor(want2, doms[EPSS_DOM_PRIME].rows,  45u);
         }
 
         uint32_t out_s = want0, out_g = want1, out_p = want2;
