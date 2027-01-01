@@ -2585,18 +2585,28 @@ void pumpHidDeliver() {
 
 extern "C" volatile uint32_t enuma_bl_diag[8] __attribute__((weak_import));
 extern "C" IOReturn armcpu_spi_share(uint32_t intid, void (*handler)(void *), void *context) __attribute__((weak_import));
+extern "C" void enuma_ipcc_notify_lpass_irq(void) __attribute__((weak_import));
 
 static volatile uint32_t g_slpi_rx_wake = 0u;
 static volatile uint32_t g_slpi_ipcc_irqs = 0u;
 static constexpr uint32_t kIpccGicIntid = 261u; // SPI 229 -> INTID 261 (level-high)
+static constexpr uint32_t kIpccClientLpass = 3u;
+static constexpr uint32_t kIpccSigGlink = 0u;
 static constexpr uint32_t kIpccRecvIdOff = 0x10u;
 static constexpr uint32_t kIpccRecvEnableOff = 0x14u;
 static constexpr uint32_t kIpccRecvClearOff = 0x1Cu;
 
+extern "C" void enuma_ipcc_notify_slpi_irq(void) {
+    __atomic_fetch_add(&g_slpi_ipcc_irqs, 1u, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_slpi_rx_wake, 1u, __ATOMIC_RELEASE);
+    thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_slpi_rx_wake)));
+}
+
 static void ipccSlpiIsr(void *) {
     volatile uint32_t *ipcc = reinterpret_cast<volatile uint32_t *>(g.ipccW.va);
     if (!ipcc) return;
-    uint32_t drained = 0u;
+    uint32_t slpi_drained = 0u;
+    uint32_t lpass_drained = 0u;
     for (unsigned i = 0u; i < 32u; ++i) {
         const uint32_t id = ipcc[kIpccRecvIdOff / 4u];
         if (id == 0xFFFFFFFFu) break;
@@ -2606,13 +2616,17 @@ static void ipccSlpiIsr(void *) {
         __asm__ volatile("dsb sy" ::: "memory");
         if (client == ENUMA_SLPI_IPCC_CLIENT_SLPI &&
             (sig == ENUMA_SLPI_IPCC_SIGNAL_GLINK || sig == ENUMA_SLPI_IPCC_SIGNAL_SMP2P)) {
-            ++drained;
+            ++slpi_drained;
+        } else if (client == kIpccClientLpass && sig == kIpccSigGlink) {
+            ++lpass_drained;
         }
     }
-    if (drained) {
-        __atomic_fetch_add(&g_slpi_ipcc_irqs, drained, __ATOMIC_RELAXED);
-        __atomic_store_n(&g_slpi_rx_wake, 1u, __ATOMIC_RELEASE);
-        thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_slpi_rx_wake)));
+    if (slpi_drained) {
+        __atomic_fetch_add(&g_slpi_ipcc_irqs, slpi_drained - 1u, __ATOMIC_RELAXED);
+        enuma_ipcc_notify_slpi_irq();
+    }
+    if (lpass_drained && &enuma_ipcc_notify_lpass_irq) {
+        enuma_ipcc_notify_lpass_irq();
     }
 }
 

@@ -41,6 +41,9 @@ extern "C" {
 #include "J716fFat16.h"
 #include "Sm8250LpassAudio.h"
 extern volatile uint32_t enuma_slpi_audio_orient __attribute__((weak_import));
+extern IOReturn armcpu_spi_share(uint32_t intid, void (*handler)(void *), void *context) __attribute__((weak_import));
+extern void enuma_ipcc_notify_slpi_irq(void) __attribute__((weak_import));
+volatile uint32_t enuma_audio_ipcc_diag[4] = {0u, 0u, 0u, 0u};
 int native_ufs_part_find(const char *name, uint32_t *lun, uint64_t *first, uint64_t *blocks) __attribute__((weak_import));
 int native_ufs_part_read(uint32_t lun, uint64_t lba, uint32_t blocks, void *dst) __attribute__((weak_import));
 }
@@ -1049,6 +1052,89 @@ static void lpass_ring_ipcc_cb(void *ctx, uint32_t client_id, uint32_t signal_id
     sm8250_ipcc_ring_doorbell(hw->ipcc_base, client_id, signal_id);
 }
 
+static volatile uint32_t g_audio_ipcc_wake = 0u;
+static volatile uint32_t *g_audio_ipcc_va = nullptr;
+static bool g_audio_ipcc_attached = false;
+
+static uint64_t audioNowNs()
+{
+    uint64_t ns = 0ULL;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    return ns;
+}
+
+extern "C" void enuma_ipcc_notify_lpass_irq(void)
+{
+    __atomic_fetch_add(&enuma_audio_ipcc_diag[1], 1u, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_audio_ipcc_wake, 1u, __ATOMIC_RELEASE);
+    thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_audio_ipcc_wake)));
+}
+
+static void ipccAudioIsr(void *)
+{
+    volatile uint32_t *ipcc = g_audio_ipcc_va;
+    if (!ipcc) return;
+    uint32_t lpass_drained = 0u;
+    uint32_t slpi_drained = 0u;
+    for (unsigned i = 0u; i < 32u; ++i) {
+        const uint32_t id = ipcc[SM8250_IPCC_REG_RECV_ID / 4u];
+        if (id == 0xFFFFFFFFu) break;
+        const uint32_t client = id >> 16;
+        const uint32_t sig = id & 0xFFFFu;
+        ipcc[SM8250_IPCC_REG_RECV_CLEAR / 4u] = id;
+        __asm__ volatile("dsb sy" ::: "memory");
+        if (client == SM8250_IPCC_CLIENT_LPASS && sig == SM8250_IPCC_SIGNAL_GLINK) {
+            ++lpass_drained;
+        } else if (client == 4u && (sig == 0u || sig == 2u)) {
+            ++slpi_drained;
+        }
+    }
+    if (lpass_drained) {
+        __atomic_fetch_add(&enuma_audio_ipcc_diag[1], lpass_drained - 1u, __ATOMIC_RELAXED);
+        enuma_ipcc_notify_lpass_irq();
+    }
+    if (slpi_drained && &enuma_ipcc_notify_slpi_irq) {
+        enuma_ipcc_notify_slpi_irq();
+    }
+}
+
+static void attachAudioIpccIrq(volatile uint32_t *ipcc_base)
+{
+    if (g_audio_ipcc_attached || !ipcc_base || !&armcpu_spi_share) return;
+    uint32_t force_poll = 0u;
+    if (PE_parse_boot_argn("enuma-audio-poll", &force_poll, sizeof(force_poll)) && force_poll != 0u) {
+        return;
+    }
+    g_audio_ipcc_va = ipcc_base;
+    __asm__ volatile("dmb ishst" ::: "memory");
+    if (armcpu_spi_share(SM8250_IPCC_GIC_INTID, ipccAudioIsr, nullptr) == kIOReturnSuccess) {
+        const uint32_t glink_id = (SM8250_IPCC_CLIENT_LPASS << 16) | SM8250_IPCC_SIGNAL_GLINK;
+        ipcc_base[SM8250_IPCC_REG_RECV_ENABLE / 4u] = glink_id;
+        __asm__ volatile("dsb sy" ::: "memory");
+        g_audio_ipcc_attached = true;
+        __atomic_store_n(&enuma_audio_ipcc_diag[0], 1u, __ATOMIC_RELEASE);
+        IOLog("[enuma audio] IPCC IRQ enabled intid=%u\n", SM8250_IPCC_GIC_INTID);
+    }
+}
+
+static void audioWaitIpcc(uint32_t timeout_ms)
+{
+    assert_wait_timeout(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_audio_ipcc_wake)),
+                        THREAD_UNINT, timeout_ms, NSEC_PER_MSEC);
+    if (__atomic_exchange_n(&g_audio_ipcc_wake, 0u, __ATOMIC_ACQ_REL) != 0u) {
+        clear_wait(current_thread(), THREAD_AWAKENED);
+        __atomic_fetch_add(&enuma_audio_ipcc_diag[2], 1u, __ATOMIC_RELAXED);
+    } else {
+        const wait_result_t wr = thread_block(THREAD_CONTINUE_NULL);
+        __atomic_store_n(&g_audio_ipcc_wake, 0u, __ATOMIC_RELEASE);
+        if (wr == THREAD_TIMED_OUT) {
+            __atomic_fetch_add(&enuma_audio_ipcc_diag[3], 1u, __ATOMIC_RELAXED);
+        } else {
+            __atomic_fetch_add(&enuma_audio_ipcc_diag[2], 1u, __ATOMIC_RELAXED);
+        }
+    }
+}
+
 class EnumaAudioDriver : public IOService {
     OSDeclareDefaultStructors(EnumaAudioDriver)
 
@@ -1437,8 +1523,10 @@ bool EnumaAudioDriver::initHardwareAndSmem()
         return false;
     if (!mapMmio(ENUMA_AUDIO_I2C_NORTH_PHYS, ENUMA_AUDIO_I2C_SIZE, &m_northDesc, &m_northMap, &northVa))
         return false;
-    if (mapMmio(SM8250_IPCC_PHYS, SM8250_IPCC_SIZE, &m_ipccDesc, &m_ipccMap, &ipccVa))
+    if (mapMmio(SM8250_IPCC_PHYS, SM8250_IPCC_SIZE, &m_ipccDesc, &m_ipccMap, &ipccVa)) {
         m_hw.ipcc_base = static_cast<volatile uint32_t *>(ipccVa);
+        attachAudioIpccIrq(m_hw.ipcc_base);
+    }
 
     // Configure I2C SE1 (gpio4/5 qup1) and SE3 (gpio119/120 qup3) pinmux via dynamic TLMM tile probe.
     static const uint32_t i2c_pins[4] = {4u, 5u, 119u, 120u};
@@ -1777,8 +1865,9 @@ void EnumaAudioDriver::runPacingLoop()
         // Hardware-clock pacing via Q6ASM WRITE_DONE_V2 (J716f/Pdx203 pattern):
         // adaptive 2..4 periods (~20..40 ms) in flight inside the 16-slot DMA ring
         // (#72 M9: zero change to Wave 4h pre-TDM pad or CS35L41 analog gain).
-        uint32_t wait_ms = 0u;
-        while (!m_pacingStop && wait_ms < 50u) {
+        const uint64_t wait_start_ns = audioNowNs();
+        uint64_t elapsed_ms = 0u;
+        while (!m_pacingStop && elapsed_ms < 50u) {
             IOLockLock(m_lock);
             drainGlinkResponses(8u);
             const uint64_t in_flight = (m_lpass.frames_submitted >= m_lpass.frames_completed)
@@ -1788,8 +1877,12 @@ void EnumaAudioDriver::runPacingLoop()
             if (in_flight < target_in_flight) {
                 break;
             }
-            IOSleep(1u);
-            ++wait_ms;
+            if (g_audio_ipcc_attached) {
+                audioWaitIpcc(10u);
+            } else {
+                IOSleep(1u);
+            }
+            elapsed_ms = (audioNowNs() - wait_start_ns) / 1000000ULL;
         }
         const uint64_t now = mach_absolute_time();
         if (m_ioActiveCount == 0u && m_ampIdleDeadline != 0u && now >= m_ampIdleDeadline) {
@@ -1811,7 +1904,7 @@ void EnumaAudioDriver::runPacingLoop()
             }
             IOLockUnlock(m_lock);
         }
-        if (wait_ms >= 50u) {
+        if (elapsed_ms >= 50u) {
             m_ctrl->out_late = m_ctrl->out_late + 1u;
         }
     }
@@ -2924,14 +3017,19 @@ void EnumaAudioDriver::runInputLoop()
             bool got = false;
             IOLockUnlock(m_lock);
             if (src == LPASS_OK) {
-                for (unsigned poll = 0u; poll < 100u &&
-                                          __atomic_load_n(&m_inRunning, __ATOMIC_ACQUIRE); ++poll) {
+                const uint64_t tx_wait_start_ns = audioNowNs();
+                while (__atomic_load_n(&m_inRunning, __ATOMIC_ACQUIRE) &&
+                       (audioNowNs() - tx_wait_start_ns) < 200000000ULL) {
                     IOLockLock(m_lock);
                     pollGlinkResponses(8u);
                     got = (m_lpass.tx_frames_completed != before);
                     IOLockUnlock(m_lock);
                     if (got) break;
-                    IOSleep(2u); // sleep OUTSIDE m_lock so RX 10 ms pacing thread is never stalled
+                    if (g_audio_ipcc_attached) {
+                        audioWaitIpcc(10u);
+                    } else {
+                        IOSleep(2u); // sleep OUTSIDE m_lock so RX 10 ms pacing thread is never stalled
+                    }
                 }
             }
             if (!got) break;

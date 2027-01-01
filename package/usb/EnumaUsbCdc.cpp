@@ -270,7 +270,12 @@ extern "C" int enuma_torch_set(int level) __attribute__((weak_import));
 extern "C" int enuma_torch_probe_only(void) __attribute__((weak_import));
 extern "C" volatile int32_t enuma_torch_stats[10] __attribute__((weak_import));
 extern "C" volatile int32_t enuma_bt_diag[10] __attribute__((weak_import));
+extern "C" volatile uint32_t enuma_bt_irq_diag[4] __attribute__((weak_import));
+extern "C" volatile uint32_t enuma_audio_ipcc_diag[4] __attribute__((weak_import));
 extern "C" volatile uint64_t enuma_bt_ext_diag[10] __attribute__((weak_import));
+extern "C" IOReturn armcpu_spi_attach(uint32_t intid, bool edge, void (*handler)(void *),
+                                      void *context, uint32_t *out_rb, uint64_t *out_router) __attribute__((weak_import));
+extern "C" volatile uint32_t enuma_usb_irq_diag[4] = {0u, 0u, 0u, 0u};
 extern "C" volatile uint32_t native_vmm_hide_hits __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_gpu_mem_diag[4] __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_cpumon_diag[2] __attribute__((weak_import));
@@ -1300,6 +1305,39 @@ static void trigger_psci_reboot(bool to_fastboot, uint32_t lh_reason = 0u)
         __asm__ volatile("wfe");
 }
 
+static volatile uint32_t g_dwc3_wake = 0u;
+static bool g_dwc3_irq_attached = false;
+
+static void dwc3_irq_isr(void *)
+{
+    if (g_ctx.dwc3.base) {
+        *reinterpret_cast<volatile uint32_t *>(g_ctx.dwc3.base + DWC3_GEVNTSIZ0) =
+            SM8250_DWC3_EVTBUF_SIZE | DWC3_GEVNTSIZ_INTMASK;
+        __asm__ volatile("dsb sy" ::: "memory");
+    }
+    __atomic_fetch_add(&enuma_usb_irq_diag[1], 1u, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_dwc3_wake, 1u, __ATOMIC_RELEASE);
+    thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_dwc3_wake)));
+}
+
+static void dwc3_wait_ms(uint32_t timeout_ms)
+{
+    assert_wait_timeout(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_dwc3_wake)),
+                        THREAD_UNINT, timeout_ms, NSEC_PER_MSEC);
+    if (__atomic_exchange_n(&g_dwc3_wake, 0u, __ATOMIC_ACQ_REL) != 0u) {
+        clear_wait(current_thread(), THREAD_AWAKENED);
+        __atomic_fetch_add(&enuma_usb_irq_diag[2], 1u, __ATOMIC_RELAXED);
+    } else {
+        const wait_result_t wr = thread_block(THREAD_CONTINUE_NULL);
+        __atomic_store_n(&g_dwc3_wake, 0u, __ATOMIC_RELEASE);
+        if (wr == THREAD_TIMED_OUT) {
+            __atomic_fetch_add(&enuma_usb_irq_diag[3], 1u, __ATOMIC_RELAXED);
+        } else {
+            __atomic_fetch_add(&enuma_usb_irq_diag[2], 1u, __ATOMIC_RELAXED);
+        }
+    }
+}
+
 static void emit_status_line(UsbCdcContext *c)
 {
     uint64_t ticks = 0ULL, ns = 0ULL;
@@ -1379,6 +1417,22 @@ static void emit_status_line(UsbCdcContext *c)
                  (&native_ufs_peak_busy) ? native_ufs_peak_busy : 0u,
                  (&native_ufs_write_zc_ops) ? native_ufs_write_zc_ops : 0u,
                  (&native_ufs_bounce_ops) ? native_ufs_bounce_ops : 0u);
+        tx_enqueue_str(c, line);
+    }
+    {
+        const uint32_t ai0 = (&enuma_audio_ipcc_diag) ? enuma_audio_ipcc_diag[0] : 0u;
+        const uint32_t ai1 = (&enuma_audio_ipcc_diag) ? enuma_audio_ipcc_diag[1] : 0u;
+        const uint32_t ai2 = (&enuma_audio_ipcc_diag) ? enuma_audio_ipcc_diag[2] : 0u;
+        const uint32_t ai3 = (&enuma_audio_ipcc_diag) ? enuma_audio_ipcc_diag[3] : 0u;
+        const uint32_t bi0 = (&enuma_bt_irq_diag) ? enuma_bt_irq_diag[0] : 0u;
+        const uint32_t bi1 = (&enuma_bt_irq_diag) ? enuma_bt_irq_diag[1] : 0u;
+        const uint32_t bi2 = (&enuma_bt_irq_diag) ? enuma_bt_irq_diag[2] : 0u;
+        const uint32_t bi3 = (&enuma_bt_irq_diag) ? enuma_bt_irq_diag[3] : 0u;
+        snprintf(line, sizeof(line),
+                 "IRQ usb=%u/%u/%u/%u aud=%u/%u/%u/%u bt=%u/%u/%u/%u\r\n",
+                 enuma_usb_irq_diag[0], enuma_usb_irq_diag[1],
+                 enuma_usb_irq_diag[2], enuma_usb_irq_diag[3],
+                 ai0, ai1, ai2, ai3, bi0, bi1, bi2, bi3);
         tx_enqueue_str(c, line);
     }
 }
@@ -1558,6 +1612,22 @@ static void emit_dpu_probe(UsbCdcContext *c)
                  "BATT_WAKE ext=%u chg=%u adp=%u t=%ums\r\n",
                  enuma_batt_wake_diag[0], enuma_batt_wake_diag[1],
                  enuma_batt_wake_diag[2], enuma_batt_wake_diag[3]);
+        tx_enqueue_str(c, line);
+    }
+    {
+        const uint32_t ai0 = (&enuma_audio_ipcc_diag) ? enuma_audio_ipcc_diag[0] : 0u;
+        const uint32_t ai1 = (&enuma_audio_ipcc_diag) ? enuma_audio_ipcc_diag[1] : 0u;
+        const uint32_t ai2 = (&enuma_audio_ipcc_diag) ? enuma_audio_ipcc_diag[2] : 0u;
+        const uint32_t ai3 = (&enuma_audio_ipcc_diag) ? enuma_audio_ipcc_diag[3] : 0u;
+        const uint32_t bi0 = (&enuma_bt_irq_diag) ? enuma_bt_irq_diag[0] : 0u;
+        const uint32_t bi1 = (&enuma_bt_irq_diag) ? enuma_bt_irq_diag[1] : 0u;
+        const uint32_t bi2 = (&enuma_bt_irq_diag) ? enuma_bt_irq_diag[2] : 0u;
+        const uint32_t bi3 = (&enuma_bt_irq_diag) ? enuma_bt_irq_diag[3] : 0u;
+        snprintf(line, sizeof(line),
+                 "IRQ usb=%u/%u/%u/%u aud=%u/%u/%u/%u bt=%u/%u/%u/%u\r\n",
+                 enuma_usb_irq_diag[0], enuma_usb_irq_diag[1],
+                 enuma_usb_irq_diag[2], enuma_usb_irq_diag[3],
+                 ai0, ai1, ai2, ai3, bi0, bi1, bi2, bi3);
         tx_enqueue_str(c, line);
     }
 }
@@ -4382,7 +4452,26 @@ static void usb_cdc_worker(void *, wait_result_t)
     printf("enuma usb: cdc-acm ready gsnpsid=0x%x smmu_slot=%u\n",
            g_ctx.dev.gsnpsid, g_ctx.dev.smmu_slot);
 
-    uint32_t tick = 0u;
+    {
+        uint32_t force_poll = 0u;
+        const bool poll_only = PE_parse_boot_argn("enuma-usb-poll", &force_poll, sizeof(force_poll)) && force_poll != 0u;
+        if (!poll_only && &armcpu_spi_attach) {
+            uint32_t rb = 0u;
+            uint64_t router = ~0ULL;
+            const IOReturn irc = armcpu_spi_attach(SM8250_USB0_DWC3_INTID, false, dwc3_irq_isr,
+                                                   nullptr, &rb, &router);
+            if (irc == kIOReturnSuccess) {
+                g_dwc3_irq_attached = true;
+                __atomic_store_n(&enuma_usb_irq_diag[0], 1u, __ATOMIC_RELEASE);
+                printf("enuma usb: dwc3 irq attached intid=%u rb=0x%x router=0x%llx\n",
+                       SM8250_USB0_DWC3_INTID, rb, static_cast<unsigned long long>(router));
+            } else {
+                printf("enuma usb: dwc3 irq attach failed rc=0x%x (polling)\n", static_cast<unsigned>(irc));
+            }
+        }
+    }
+
+    uint64_t last_status_ns = 0ULL;
     bool greeted = false;
     for (;;) {
         const uint32_t vbus_want = __atomic_load_n(&g_vbus_target, __ATOMIC_ACQUIRE);
@@ -4391,7 +4480,7 @@ static void usb_cdc_worker(void *, wait_result_t)
             sm8250_dwc3_set_vbus_valid(&g_ctx.dev, vbus_want);
             if (vbus_want == 0u) {
                 greeted = false;
-                tick = 0u;
+                last_status_ns = 0ULL;
             }
         }
         (void)sm8250_dwc3_poll(&g_ctx.dev);
@@ -4420,17 +4509,19 @@ static void usb_cdc_worker(void *, wait_result_t)
                 process_rx_bytes(&g_ctx, rx_chunk, got);
         }
         if (g_ctx.dev.configuration && g_ctx.dev.dtr) {
+            const uint64_t now_ns = usb_now_ns();
             if (!greeted) {
                 greeted = true;
+                last_status_ns = now_ns;
                 tx_enqueue_str(&g_ctx, "UniXNU enuma USB CDC-ACM ready (commands: status, fastboot, reboot, help)\r\n");
                 emit_status_line(&g_ctx);
-            } else if (++tick >= 500u) { // ~1s periodic status
-                tick = 0u;
+            } else if ((now_ns - last_status_ns) >= 1000000000ULL) { // ~1s periodic status
+                last_status_ns = now_ns;
                 emit_status_line(&g_ctx);
             }
         } else {
             greeted = false;
-            tick = 0u;
+            last_status_ns = 0ULL;
         }
         tx_flush_step(&g_ctx);
 
@@ -4467,9 +4558,26 @@ static void usb_cdc_worker(void *, wait_result_t)
         enuma_usb_diag[5] = g_ctx.dev.rx_bytes;
 
         __atomic_fetch_add(&enuma_usb_cdc_hb, 1u, __ATOMIC_RELAXED);
-        const uint32_t poll_ms = (g_vbus_applied == 0u) ? 50u
-            : ((g_ctx.dev.configuration && g_ctx.dev.dtr) ? 2u : 20u);
-        IOSleep(poll_ms);
+        const bool tx_pending = (g_ctx.tx_head != g_ctx.tx_tail) && (g_ctx.dev.configuration != 0u);
+        if (g_dwc3_irq_attached) {
+            if (tx_pending) {
+                dwc3_wait_ms(2u);
+            } else {
+                sm8250_dwc3_set_irq_mask(&g_ctx.dev, 0);
+                if (sm8250_dwc3_pending_events(&g_ctx.dev) == 0u &&
+                    __atomic_load_n(&g_dwc3_wake, __ATOMIC_ACQUIRE) == 0u) {
+                    const uint32_t wait_ms = (g_vbus_applied == 0u) ? 500u
+                        : ((g_ctx.dev.configuration && g_ctx.dev.dtr) ? 500u : 250u);
+                    dwc3_wait_ms(wait_ms);
+                } else {
+                    __atomic_store_n(&g_dwc3_wake, 0u, __ATOMIC_RELEASE);
+                }
+            }
+        } else {
+            const uint32_t poll_ms = (g_vbus_applied == 0u) ? 50u
+                : ((g_ctx.dev.configuration && g_ctx.dev.dtr) ? 2u : 20u);
+            IOSleep(poll_ms);
+        }
     }
 }
 
@@ -4485,6 +4593,8 @@ extern "C" void enuma_usb_cdc_set_vbus(uint32_t present)
             __atomic_store_n(&enuma_usb_diag[0], 3u, __ATOMIC_RELEASE);
         }
     }
+    __atomic_store_n(&g_dwc3_wake, 1u, __ATOMIC_RELEASE);
+    thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_dwc3_wake)));
 }
 
 extern "C" void enuma_usb_cdc_start(void)

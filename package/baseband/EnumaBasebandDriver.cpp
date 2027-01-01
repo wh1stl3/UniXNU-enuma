@@ -30,6 +30,7 @@ int native_ufs_part_find(const char *name, uint32_t *lun, uint64_t *first, uint6
 int native_ufs_part_read(uint32_t lun, uint64_t lba, uint32_t blocks, void *dst) __attribute__((weak_import));
 IOReturn armcpu_spi_attach(uint32_t intid, bool edge, void (*handler)(void *),
                            void *arg, uint32_t *out_a, uint32_t *out_b) __attribute__((weak_import));
+void thread_yield_to_preemption(void);
 void enuma_pdp_init(void);
 void enuma_pdp_poll(void);
 int enuma_pdp_configure_ipv4(uint32_t ip_ho, uint32_t gw_ho, uint32_t mask_ho, uint32_t mtu);
@@ -1366,7 +1367,8 @@ static int bb_sahara_mhi_send(void *, const void *buf, size_t len)
         }
         int rc = sdx55_mhi_send_chan(&g_mhi, SDX55_MHI_CHAN_SAHARA_OUT, buf, len);
         if (rc != SDX55_ERR_NOMEM) return rc;
-        IOSleep(1u);
+        if (g_bb_msi_attached) bb_msi_wait(2u);
+        else IOSleep(1u);
     }
     IOLog("enuma bb: Sahara TX timeout mhi_st=0x%08x mhi_ctrl=0x%08x tx=%u rx=%u\n",
           bb_bar0_rd32(nullptr, SDX55_DEFAULT_MHI_BASE + SDX55_MHI_STATUS_OFF),
@@ -3733,7 +3735,8 @@ modem_boot_loop:
                     if (sdx55_mhi_is_syserr(&g_mhi)) return SDX55_ERR_IO;
                     int src = bb_mhi_send_locked(SDX55_MHI_CHAN_EFS_OUT, buf, len);
                     if (src != SDX55_ERR_NOMEM) return src;
-                    IOSleep(1u);
+                    if (g_bb_msi_attached) bb_msi_wait(2u);
+                    else IOSleep(1u);
                 }
                 return SDX55_ERR_TIMEOUT;
             };
@@ -4148,7 +4151,7 @@ modem_boot_loop:
             idle_streak = 0u;
             if (++busy_streak >= 64u) {
                 busy_streak = 0u;
-                IOSleep(1);
+                thread_yield_to_preemption();
             }
         }
     }

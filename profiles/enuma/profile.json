@@ -84,13 +84,13 @@
     },
     {
       "path": "package/gpu/EnumaGpuStage1.cpp",
-      "sha256": "ff91bd6b0b5eb89eba7069c93064370f89ff373e804dd64c10c88f6f239b34c4",
-      "bytes": 128057
+      "sha256": "90fbd19484fdf9051578fbce223da1c13ae5997936fea991de7bdb529a6d6464",
+      "bytes": 128886
     },
     {
       "path": "package/usb/EnumaUsbCdc.cpp",
-      "sha256": "a27469b559ef494c3b75cc2f1c821330f7697a144de1fafccdfee68a56afd294",
-      "bytes": 222095
+      "sha256": "ff001d65a684245a5492dc0eed2e2be1b755ad756e8a24f5f0a19967df96f19c",
+      "bytes": 227958
     },
     {
       "path": "package/usb/EnumaLastHangCore.h",
@@ -5335,7 +5335,7 @@
         {
           "path": "package/usb/EnumaUsbCdc.cpp",
           "kind": "source",
-          "sha256": "a27469b559ef494c3b75cc2f1c821330f7697a144de1fafccdfee68a56afd294"
+          "sha256": "ff001d65a684245a5492dc0eed2e2be1b755ad756e8a24f5f0a19967df96f19c"
         },
         {
           "path": "package/EnumaBootTiming.h",
@@ -5372,7 +5372,7 @@
         {
           "path": "package/audio/EnumaAudioDriver.cpp",
           "kind": "source",
-          "sha256": "369f4a11fecaddf3027bfed4499bf2946fab5cb2ff0a2eb2e325014405b0e7ba"
+          "sha256": "7c80c725fe2be64e50b8bdbbc97b323fca043a7b2c65ed6902b2554e4722a9f9"
         },
         {
           "path": "package/wifi/EnumaWifiDriver.cpp",
@@ -5410,7 +5410,7 @@
         {
           "path": "package/baseband/EnumaBasebandDriver.cpp",
           "kind": "source",
-          "sha256": "6ffde1792c338cc2f526ddc2ec42c728e75471079fc38a1e32280858de4b979c"
+          "sha256": "2afe88c54685761956bb96d94d7be59b090d4d8be715f9ba1a394251f9e59e75"
         },
         {
           "path": "package/baseband/Sm8250Pcie2Modem.h",

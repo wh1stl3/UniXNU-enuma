@@ -204,6 +204,7 @@ namespace {
 
 volatile bool g_gpu_irq_attached = false;
 volatile uint32_t g_gpu_irq_count = 0u;
+uint32_t g_gpu_idle_timeout_us = 500u;
 volatile uint32_t g_gpu_irq_seen = 0u;
 volatile uint32_t g_gpu_irq_last = 0u;
 volatile uint32_t g_gpu_irq_repeat = 0u;
@@ -1560,10 +1561,15 @@ void gpu_stage1_thread(void *, wait_result_t) {
                         .idle = [](void *) -> int {
                             if (g_gpu_irq_attached && ml_get_interrupts_enabled() &&
                                 !ml_at_interrupt_context() && get_preemption_level() == 0) {
+                                const uint32_t before = __atomic_load_n(&g_gpu_irq_count, __ATOMIC_ACQUIRE);
                                 assert_wait_timeout(
                                     reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_gpu_irq_count)),
-                                    THREAD_UNINT, 50u, NSEC_PER_USEC);
-                                thread_block(THREAD_CONTINUE_NULL);
+                                    THREAD_UNINT, g_gpu_idle_timeout_us, NSEC_PER_USEC);
+                                if (__atomic_load_n(&g_gpu_irq_count, __ATOMIC_ACQUIRE) != before) {
+                                    clear_wait(current_thread(), THREAD_AWAKENED);
+                                } else {
+                                    thread_block(THREAD_CONTINUE_NULL);
+                                }
                             } else {
                                 IODelay(20u);
                             }
@@ -1744,6 +1750,12 @@ void gpu_stage1_thread(void *, wait_result_t) {
                         }
                         // Keep GMU OOB GPU_SET asserted (no IFPC runtime PM wake path yet, matching SM8250 reference).
                         if (rc == kIOReturnSuccess) {
+                            uint32_t idle_us = 0u;
+                            if (PE_parse_boot_argn("enuma-gpu-idle-us", &idle_us, sizeof(idle_us)) && idle_us > 0u) {
+                                if (idle_us < 50u) idle_us = 50u;
+                                if (idle_us > 2000u) idle_us = 2000u;
+                                g_gpu_idle_timeout_us = idle_us;
+                            }
                             uint32_t irq_rb = 0u;
                             uint64_t irq_router = ~0ULL;
                             const IOReturn irq_rc = armcpu_spi_attach(

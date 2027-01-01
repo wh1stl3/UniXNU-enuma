@@ -18,6 +18,8 @@ extern "C" {
 #define SM8250_USB0_QSCRATCH_SIZE      0x00000400ULL
 #define SM8250_USB0_HSPHY_PHYS         0x088E3000ULL  // qcom,usb-hsphy-snps-femto (HS-only)
 #define SM8250_USB0_HSPHY_SIZE         0x00001000ULL
+#define SM8250_USB0_DWC3_SPI           133u
+#define SM8250_USB0_DWC3_INTID         165u
 #define SM8250_APPS_SMMU_PHYS          0x15000000ULL
 #define SM8250_APPS_SMMU_SIZE          0x00100000ULL
 #define SM8250_USB0_SMMU_SID           0x0000u
@@ -323,6 +325,12 @@ int sm8250_dwc3_ep_cmd(struct sm8250_dwc3 *dev, uint8_t dep, uint32_t cmd,
 // Drain all pending DWC3 events from Event Buffer 0 and advance EP0 / Bulk state machines.
 // Returns number of 32-bit events processed, or negative error code.
 int sm8250_dwc3_poll(struct sm8250_dwc3 *dev);
+
+// Mask or unmask DWC3 Event Buffer 0 interrupt (DWC3_GEVNTSIZ_INTMASK).
+void sm8250_dwc3_set_irq_mask(struct sm8250_dwc3 *dev, int masked);
+
+// Return pending Event Buffer 0 byte count (DWC3_GEVNTCOUNT0 & mask).
+uint32_t sm8250_dwc3_pending_events(struct sm8250_dwc3 *dev);
 
 // Queue a Bulk IN (EP1 IN) transfer. Returns SM8250_DWC3_OK, SM8250_DWC3_ERR_BUSY, or SM8250_DWC3_ERR_STATE.
 int sm8250_dwc3_bulk_tx(struct sm8250_dwc3 *dev, const uint8_t *data, size_t len);

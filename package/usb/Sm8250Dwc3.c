@@ -868,6 +868,22 @@ int sm8250_dwc3_poll(struct sm8250_dwc3 *dev)
     return (int)n_evts;
 }
 
+void sm8250_dwc3_set_irq_mask(struct sm8250_dwc3 *dev, int masked)
+{
+    if (!dev || !dev->initialized)
+        return;
+    const uint32_t val = SM8250_DWC3_EVTBUF_SIZE | (masked ? DWC3_GEVNTSIZ_INTMASK : 0u);
+    wr32(dev, SM8250_DWC3_SPACE_DWC3, DWC3_GEVNTSIZ0, val);
+    mb(dev);
+}
+
+uint32_t sm8250_dwc3_pending_events(struct sm8250_dwc3 *dev)
+{
+    if (!dev || !dev->initialized)
+        return 0u;
+    return rd32(dev, SM8250_DWC3_SPACE_DWC3, DWC3_GEVNTCOUNT0) & DWC3_GEVNTCOUNT_MASK;
+}
+
 int sm8250_dwc3_bulk_tx(struct sm8250_dwc3 *dev, const uint8_t *data, size_t len)
 {
     if (!dev || !data || len == 0u)

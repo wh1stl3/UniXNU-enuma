@@ -45,9 +45,13 @@ extern const uint8_t g_qca6390_bt_nv_end[];
 //   [8] (ibs_sleep_rx << 16) | (ibs_ack_rx & 0xFFFF)
 //   [9] (active << 31) | (ibs_tx_state << 24) | (pwr_reqs << 16) | (ctl_conn << 8) | chan_reqs
 volatile int32_t enuma_bt_diag[10] = {};
+/* [0]attached [1]irq_cnt [2]wake_cnt [3]timeout_cnt */
+volatile uint32_t enuma_bt_irq_diag[4] = {0u, 0u, 0u, 0u};
 /* [0]inq [1]le [2]lext [3]acl_tx [4]acl_tx_bytes [5]acl_rx [6]sco_tx [7]sco_rx [8]drops [9]sleep_backoff */
 volatile uint64_t enuma_bt_ext_diag[10] = {};
 extern "C" volatile uint32_t enuma_bl_diag[8] __attribute__((weak_import));
+extern "C" IOReturn armcpu_spi_attach(uint32_t intid, bool edge, void (*handler)(void *),
+                                      void *context, uint32_t *out_rb, uint64_t *out_router) __attribute__((weak_import));
 }
 
 namespace {
@@ -70,6 +74,7 @@ IOService *gBtRadioSvc = nullptr;
 
 volatile uint32_t gBtWake = 0u;
 volatile uint32_t gBtPowerReq = 0u;
+bool gBtIrqAttached = false;
 
 struct Uart6RxRing {
     uint8_t buf[4096];
@@ -129,6 +134,40 @@ inline uint32_t rd32(const MmioRegion &r, uint32_t off) {
 inline void wr32(const MmioRegion &r, uint32_t off, uint32_t val) {
     r.va[off / 4u] = val;
     __asm__ volatile("dsb sy" ::: "memory");
+}
+
+static void btUart6Isr(void *) {
+    if (gUart6.va) {
+        const uint32_t st = rd32(gUart6, ENUMA_GENI_S_IRQ_STATUS);
+        wr32(gUart6, ENUMA_GENI_S_IRQ_EN, 0u);
+        if (st) wr32(gUart6, ENUMA_GENI_S_IRQ_CLEAR, st);
+        __asm__ volatile("dsb sy" ::: "memory");
+    }
+    __atomic_fetch_add(&enuma_bt_irq_diag[1], 1u, __ATOMIC_RELAXED);
+    __atomic_store_n(&gBtWake, 1u, __ATOMIC_RELEASE);
+    thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&gBtWake)));
+}
+
+static void attachBtUart6Irq() {
+    if (gBtIrqAttached || !gUart6.va || !&armcpu_spi_attach) return;
+    uint32_t force_poll = 0u;
+    if (PE_parse_boot_argn("enuma-bt-poll", &force_poll, sizeof(force_poll)) && force_poll != 0u) {
+        return;
+    }
+    uint32_t rb = 0u;
+    uint64_t router = ~0ULL;
+    const IOReturn irc = armcpu_spi_attach(ENUMA_BT_UART6_INTID, false, btUart6Isr,
+                                           nullptr, &rb, &router);
+    if (irc == kIOReturnSuccess) {
+        wr32(gUart6, ENUMA_GENI_IRQ_EN, (1u << 3)); /* GENI_S_IRQ_EN */
+        gBtIrqAttached = true;
+        __atomic_store_n(&enuma_bt_irq_diag[0], 1u, __ATOMIC_RELEASE);
+        IOLog("[ENUMA bt] UART6 irq attached intid=%u rb=0x%x router=0x%llx\n",
+              ENUMA_BT_UART6_INTID, rb, static_cast<unsigned long long>(router));
+    } else {
+        IOLog("[ENUMA bt] UART6 irq attach failed rc=0x%x (polling)\n",
+              static_cast<unsigned>(irc));
+    }
 }
 
 uint64_t btNowNs() {
@@ -955,6 +994,9 @@ void btWorker(void *, wait_result_t) {
     int32_t state = 1;
     int err = btBootPatchedHardware();
     state = (err == 0) ? 2 : -1;
+    if (err == 0) {
+        attachBtUart6Irq();
+    }
     updateDiag(state, err == 0 ? 10 : enuma_bt_diag[1], err);
     enuma_bt_transport_power_result(err == 0, err < 0 ? -err : err,
                                     "qca6390-htbtfw20", ENUMA_BT_OPER_BAUD_HZ);
@@ -1072,22 +1114,39 @@ void btWorker(void *, wait_result_t) {
 
         if (!busy) {
             if (!__atomic_exchange_n(&gBtWake, 0u, __ATOMIC_ACQ_REL)) {
+                if (gBtIrqAttached && state == 2 && gUart6.va) {
+                    wr32(gUart6, ENUMA_GENI_S_IRQ_EN, (1u << 26) | (1u << 27));
+                    __asm__ volatile("dsb sy" ::: "memory");
+                    if (rd32(gUart6, ENUMA_GENI_RX_FIFO_STATUS) != 0u) {
+                        continue;
+                    }
+                }
                 const bool screenOff = (&enuma_bl_diag != nullptr) &&
                     (__atomic_load_n(&enuma_bl_diag[3], __ATOMIC_RELAXED) == 0u) &&
                     (__atomic_load_n(&enuma_bl_diag[5], __ATOMIC_RELAXED) == 0u);
-                const uint32_t sleepMs = enuma_bt_idle_sleep_ms(
+                uint32_t sleepMs = enuma_bt_idle_sleep_ms(
                     active, screenOff, txLen > 0u,
                     gIbs.tx_state != ENUMA_BT_IBS_ASLEEP,
                     gIbs.rx_awake,
                     nowNs, gBtLastActivityNs);
+                if (gBtIrqAttached && __atomic_load_n(&enuma_bt_irq_diag[1], __ATOMIC_RELAXED) > 0u &&
+                    txLen == 0u && gIbs.tx_state == ENUMA_BT_IBS_ASLEEP && sleepMs < 500u) {
+                    sleepMs = 500u;
+                }
                 if (sleepMs >= 50u) gBtSleepBackoffCnt++;
                 assert_wait_timeout(
                     reinterpret_cast<event_t>(const_cast<uint32_t *>(&gBtWake)),
                     THREAD_UNINT, sleepMs, NSEC_PER_MSEC);
                 if (!__atomic_exchange_n(&gBtWake, 0u, __ATOMIC_ACQ_REL)) {
-                    thread_block(THREAD_CONTINUE_NULL);
+                    const wait_result_t wr = thread_block(THREAD_CONTINUE_NULL);
+                    if (wr == THREAD_TIMED_OUT) {
+                        __atomic_fetch_add(&enuma_bt_irq_diag[3], 1u, __ATOMIC_RELAXED);
+                    } else {
+                        __atomic_fetch_add(&enuma_bt_irq_diag[2], 1u, __ATOMIC_RELAXED);
+                    }
                 } else {
                     clear_wait(current_thread(), THREAD_AWAKENED);
+                    __atomic_fetch_add(&enuma_bt_irq_diag[2], 1u, __ATOMIC_RELAXED);
                 }
             }
         }

@@ -37,7 +37,11 @@ extern "C" {
 #define SM8250_IPCC_CLIENT_LPASS        3u
 #define SM8250_IPCC_SIGNAL_GLINK        0u
 #define SM8250_IPCC_SIGNAL_SMP2P        2u
+#define SM8250_IPCC_GIC_INTID           261u
 #define SM8250_IPCC_REG_SEND_ID         0x000Cu
+#define SM8250_IPCC_REG_RECV_ID         0x0010u
+#define SM8250_IPCC_REG_RECV_ENABLE     0x0014u
+#define SM8250_IPCC_REG_RECV_CLEAR      0x001Cu
 
 // AOSS QMP mailbox (from fdt-live.dts aoss_qmp@c300000, Linux qcom_aoss.c)
 #define SM8250_AOSS_QMP_PHYS            0x0C300000ULL
