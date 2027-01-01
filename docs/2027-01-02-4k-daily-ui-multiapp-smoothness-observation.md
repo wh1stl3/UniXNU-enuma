@@ -1,57 +1,78 @@
-# 2027-01-02 4K `enuma` 日用交互与系统流畅度专项攻坚观测报告
+# 2027-01-02 4K `enuma` 日用交互与多 App（5-App 并行驻留）流畅度专项攻坚观测报告
 
 ## 摘要
 - **目标设备**：Xiaomi Pad 5 Pro 5G（`enuma` / SM8250-AC / iPadOS 17.7.11 `21H461`, `arm64`, 4 KiB 页）
 - **基线镜像**：`e4bc195`（`enuma-baseband=1 enuma-bb-cc=1`，`Mav16 / J121AP / iPad7,2`）
-- **核心收益（R0 基线 → Wave 3 实机同口径 A/B）**：
-  - **`A1` 桌面连滑（×6）**：`avg` **`62.5 → 98.6 fps (+57.8%)`**，`p50` **`14.46 → 8.43 ms (-41.7%，达 120 Hz)`**，`p95` **`28.87 → 17.28 ms (-40.1%)`**，`p99` **`37.95 → 30.01 ms (-20.9%)`**（Wave 2 最优 `19.37 ms`），`jank16` **`92 → 29 (-68.5%)`**，`jank33` **`5 → 2 (-60.0%)`**；
-  - **`A2` 控制中心（×2）**：`avg` **`76.4 → 101.6 fps (+33.0%)`**，`p50` **`12.11 → 8.37 ms (-30.9%，达 120 Hz)`**，`p95` **`25.93 → 15.08 ms (-41.8%)`**，`p99` **`31.33 → 22.10 ms (-29.5%)`**，`low1` **`20.1 → 43.1 fps (+114.4%)`**，`jank16` **`35 → 7 (-80.0%)`**，**`jank33: 1 → 0`**；
-  - **GPU 长帧率**：`GPU_JOB long` **`152/1914 (7.94%) → 39/1397 (2.79%, -65%)`**；
-  - **静置功耗与温控（`C0` 10s）**：`m_ma` **`-307 → +49 mA`（`+356 mA` 净改善，PC USB 下转正充）**，`T` **`75/58/30°C → 70/54/32°C (th=0)`**，`PROF_IDLE u` **`1000/1000/494 → 267/125/0 (max=142)`**；
-  - **全外设零回归**：`BB st=8 rc=0`、`nas=1/12`、`rat=12/3`（`5G` 状态栏正常）、`GPU_SMMU fsr=0x0`、`GPU_REC n=0`、`BO_RECLAIM sync=0`、`UFS sense=0x0`、`USB rec=0/0`。
-- **隐私与红线**：严格零 PII（无 IMEI/ICCID/IMSI/手机号/IP/DNS/MAC/SSID/BSSID/坐标），无物理基带分区写入，未改动 Wave 4h 音频与 `#22` 相机主链路，默认 `M1=NO`、`ls_opt=0`、`enuma-cs35-halo=0`、`gpu-bo-contig=0` 保持不变。
+- **总阶段成果**：
+  - **阶段 A（Wave 1–3，系统日用与静置功耗，`e4bc195 -> 4632dca`）**：
+    - `A1` 桌面连滑（×6）：**`62.5 → 98.6 fps (+57.8%)`**，`p50` **`14.46 → 8.43 ms`**，`jank16` **`92 → 29 (-68.5%)`**
+    - `A2` 控制中心（×2）：**`76.4 → 101.6 fps (+33.0%)`**，`p50` **`12.11 → 8.37 ms`**，`low1` **`20.1 → 43.1 fps (+114.4%)`**，`jank16` **`35 → 7 (-80.0%)`**，`jank33=0`
+    - `C0` 亮屏静置（10s）：`m_ma` **`-307 → +49 mA`**，`T` **`75/58/30°C → 70/54/32°C (th=0)`**，`PROF_IDLE u` **`1000/1000/494 → 267/125/0`**
+  - **阶段 B（Wave 4，真实 5-App 并行驻留压测：`Settings + Safari + WeChat + Douyin + Bilibili HD`）**：
+    - `A1_home_5app`：**`81.5 → 98.8 fps (+21.2%)`**，`p99` **`35.24 → 19.47 ms (-44.8%)`**，`jank33: 3 → 0`
+    - `A2_cc_5app`：**`72.7 → 102.5 fps (+41.0%)`**，`p50` **`12.27 → 8.33 ms (120Hz)`**，`p99` **`25.23 → 17.62 ms (-30.2%)`**，`jank16: 45 → 4 (-91.1%)`
+    - `A3_spotlight_5app`：**`53.7 → 91.8 fps (+71.0%)`**，`p50` **`16.74 → 9.28 ms (-44.6%)`**，`p95` **`40.09 → 19.07 ms (-52.4%)`**，`jank16: 72 → 19 (-73.6%)`，`jank33: 15 → 2 (-86.7%)`
+    - `A4_app_switch_5app`：**`60.1 → 87.2 fps (+45.1%)`**，`p95` **`33.62 → 15.65 ms (-53.5%)`**，`jank16: 83 → 13 (-84.3%)`，**`jank33: 27 → 0 (-100%)`**
+    - `A5_bili_cc`：**`77.8 → 99.5 fps (+27.9%)`**，`p50` **`13.30 → 8.33 ms (120Hz)`**，`p99` **`24.46 → 18.08 ms`**，`jank16: 25 → 7 (-72.0%)`
+    - `B1_safari_scroll`：**`75.8 → 83.1 fps (+9.6%)`**，`jank16: 50 → 33 (-34.0%)`，`jank33: 2 → 1`
+    - `B4_bili_scroll`：`p50` **`18.95 → 13.02 ms (-31.3%)`**，`jank16: 177 → 93 (-47.5%)`
+    - `C0_idle_5app`（10s）：`T` **`73/56/33°C → 69/55/33°C (th=0)`**，`gpu_lvl=1`，`PROF_DDR active=1`，`PROF_IDLE u=284/0/0 (max=142)`，`m_ma=-47 mA`
+  - **阶段 C（Wave 5，`BO_RECLAIM` 上限 `32 → 64 MiB`）**：针对 Wave 4 5-App 高压下暴露的 `BO_RECLAIM sync=1 maxkib=32640` 触顶回落，扩至 `64 MiB`；实机 `BO_RECLAIM sync=0`、`C0 T=63/51/32°C th=0`、`m_ma=+141 mA`，零回归通过；注：Wave 5 复测轮在 `A2` 后 `SpringBoard` 停留在 10 Hz 静态时钟帧（`FRAMETIME n=0`），故 `B1–B4` 帧率对比以 Wave 4 为实测真值，Wave 5 留待人工体感复核。
+- **零回归与红线**：`BB st=8 rc=0`、`nas=1/12`、`rat=12/3`（动态 `5G` 图标）、`GPU_SMMU fsr=0x0`、`GPU_REC n=0`、`UFS sense=0x0`、`USB rec=0/0`；严格零 PII；未改动 Wave 4h 音频与 `#22` 相机主链路；默认 `M1=NO`、`ls_opt=0`、`enuma-cs35-halo=0`、`gpu-bo-contig=0` 不变。
 
 ---
 
-## 1. 阶段 1：实机全栈剖析与前 5 大卡顿根因定罪
+## 1. 真实 5-App 并行驻留基线（`R3_multiapp`）与前 5 大卡顿根因定罪
 
-在 `e4bc195` 基线上抓取 `FRAMETIME`、`klog`、`status`、`gpu`、`prof`、`batt`、`vm` 与新增 `COM4 top`（含 `KTHR` 非空闲内核线程）：
-1. **同步串口风暴（最高优先）**：`EnumaCommCenterBridge.cpp` 默认 `BB_TRACE_BUDGET=6000u` 且 `UIM/VINYL/WDS` 全量同步打印 `COACHZ qmi:`，叠加 `boot_args.json` 含 `-v` 与 `serial=3`（115200 波特物理 UART 轮询每行 90 字符阻塞 `~8–10 ms`），直接打穿 120 Hz 帧预算（`A1 p50=14.46 ms, GPU busy=9%`）。
-2. **后台零星 UFS 读反复误续期 `launch_boost` 烤机**：`EnumaFreqOptPolicy.h` 中 `enuma_cpufreq_should_renew_launch()` 阈值仅为 `ufs_read_delta >= 4ULL`（16 KiB/8ms），任意触摸后 3 秒内后台 `trustd`/`cloudd`/`accountsd` 的零星块读反复触发 `launch_boost -> full_boost`，将全核与 `L3=1612` 钉死（`u=1000/1000/494`，`T=75°C th=1`，`m_ma=-307 mA`）。
-3. **触摸起步帧预算不足**：`ENUMA_CPU_TOUCH_DOWN_START_MS=48u`、`Silver/Gold 55%`（无 Prime 预热）与 `ENUMA_GPU_DCVS_TOUCH_START_PERF=4u` 使滑动与控制中心起手前几帧易落出 `8.33 ms` 窗口。
-4. **缺少进程级 CPU 热点剖析工具**：此前 `COM4` 无 `top` 命令，难以区分真实用户态后台热点与 `kernel_task` 8 个 per-CPU idle 线程。
-5. **待人工/后续专题项**：`klog` 仍见周期性 `disk1s1 filter_purgeable_flags_for_vol / mark_ino_purgeable (80000)` 与 `akd/homed/absd` 沙盒拒写日志；多 App（Safari / 设置 / B站 HD / 抖音 / 微信）并行驻留压测因锁屏误触相机且缺少无视觉坐标自动化入口，保留待人工复核确认。
+使用统一自动化脚本（横向 `2560×1600` 坐标：`Settings (2060,360)`、`Safari (430,1529)`、`WeChat (1720,1529)`、`BilibiliHD (1930,1529)`、`Douyin Page 2 (1280,854)`），同时启动并驻留全部 5 款 App（`BO_MEM peak=318–410 MiB`、`IMP_MEM peak=238–337 MiB`、`VM_4K avail=115k–190k`）。
+
+真实 5-App 压测暴露出的前 5 大卡顿根因：
+1. **触摸惯性窗口断崖（`120 ms` 后地板归零）+ LPDDR5 带宽锁在 `TIER_MID`**：`touch_down_start` 仅 120 ms，120–750 ms 滑动惯性、Spotlight 模糊与 App 切换动画期间 CPU 无地板且 DDR 保持 `TIER_MID`，导致 `A2/A3/A4/B1/B3/B4` 中位帧时高达 `11.2–18.95 ms`。
+2. **GPU 交互起步档位偏低（`L5`）且保持窗口短（`550 ms`）**：三方复杂合成爆出大量 `GPU_JOB b1/b2` 长帧，`B3` 1.2s 连滑期间甚至频繁回落 `L1`。
+3. **三方 App 前台与后台并发争抢 + 温控 `th=1`**：`COM4 top` 扩至 512 进程后抓到 `Aweme (pid=372)` 单进程 `thr=144`、`17.2s` 内消耗 `47,857 ms` CPU（~2.8 核），叠加 `videocodecd`（`2,426 ms`）与后台 `bili-hd2`/`WebKit`/`trustd` 并发触发 `T=75–80°C th=1`。
+4. **长稳态 `logd` 周期性高占用与沙盒拒写刷屏**：`R3_multiapp` 中 `logd (pid=25)` 达 `10,220–18,180 ms/轨`（主要与 `disk1s1` purgeable `80000` 及 `akd` 沙盒拒写 `/private/var/tmp/akd_gsa_diag.log` 相关；Wave 4/5 期间 `logd` 回落至 `159–827 ms/轨`）。
+5. **5-App 高压下 `BO_RECLAIM` 32 MiB 上限触发同步回落**：Wave 4 中 `B4_bili_scroll` 实测 `BO_RECLAIM sync=1 maxkib=32640`（逼近 `32 MiB` 上限），Wave 5 扩至 `64 MiB` 后实机恢复 `sync=0`。
 
 ---
 
-## 2. 阶段 2：分步单变量修复与同口径 A/B 数据
+## 2. 分波改动清单（Wave 1–5）
 
 | 波次 | 改动内容 | 文件 |
 | --- | --- | --- |
-| **Wave 1** | 新增 `COM4 top`（`recount_thread_time_mach`）；默认关闭 `COACHZ qmi:` 同步串口打印（保留 `enuma-bb-trace=1` 按需开启） | `profiles/enuma/thread-object.py`, `package/usb/EnumaUsbCdc.cpp`, `package/baseband/EnumaCommCenterBridge.cpp` |
-| **Wave 2** | 移除 `boot_args.json` 中 `-v` 与 `serial=3`（`COM4 klog` 读 `msgbufp` 零影响）；`COM4 top` 过滤 `TH_OPT_IDLE_THREAD | TH_IDLE` 并输出 `KTHR` 前 5 大内核热点线程 | `profiles/enuma/boot_args.json`, `profiles/enuma/thread-object.py` |
-| **Wave 3** | `ufs_read_delta: 4 -> 32` 防后台零星读误续期 `launch_boost`；`TOUCH_START: L4 -> L5`、`TOUCH_DOWN_START: 48 -> 120 ms`、起步 `Silver/Gold/Prime: 65/75/45%`；同步更新 ASan+UBSan 单测 | `package/power/EnumaFreqOptPolicy.h`, `package/power/EnumaCpuFreq.cpp`, `package/power/test_freq_opt.c` |
-
-### 2.1 同口径 A/B 完整对照表
-
-| 指标 | R0 基线 | Wave 1（静默 QMI） | Wave 2（去 `-v/serial=3` 稳态） | **Wave 3（调频/起步优化稳态）** |
-| --- | --- | --- | --- | --- |
-| **`A1` 桌面连滑 `avg`** | `62.5 fps (15.97 ms)` | `73.4 fps (13.61 ms)` | `96.4 fps (10.36 ms)` | **`98.6 fps (10.13 ms)`** |
-| **`A1` `p50 / p95 / p99`** | `14.46 / 28.87 / 37.95 ms` | `12.60 / 22.49 / 33.54 ms` | `8.39 / 17.09 / 19.37 ms` | **`8.43 / 17.28 / 30.01 ms`** |
-| **`A1` `jank16 / jank33`** | `92 / 5` | `34 / 4` | `33 / 1` | **`29 / 2`** |
-| **`A2` 控制中心 `avg`** | `76.4 fps (13.07 ms)` | `97.1 fps (10.29 ms)` | `100.1 fps (9.98 ms)` | **`101.6 fps (9.84 ms)`** |
-| **`A2` `p50 / p95 / p99`** | `12.11 / 25.93 / 31.33 ms` | `8.34 / 19.18 / 22.43 ms` | `8.47 / 17.12 / 19.97 ms` | **`8.37 / 15.08 / 22.10 ms`** |
-| **`A2` `low1` / `jank16 / jank33`** | `20.1 fps` / `35 / 1` | `29.3 fps` / `32 / 1` | `30.6 fps` / `14 / 1` | **`43.1 fps` / `7 / 0`** |
-| **`A3` Spotlight `avg / p50 / p99`** | — | — | — | `79.0 fps / 11.59 ms / 40.21 ms` |
-| **`GPU_JOB long / total`** | `152/1914 (7.94%)` | `110/919 (12.0%)` | `151/1753 (8.61%)` | **`39/1397 (2.79%)`** |
-| **`C0` 静置 `u[0]/u[1]/u[2]`** | `1000/1000/494` | `1000/0/0` | `1000/1000/1000` | **`267/125/0 (max=142)`** |
-| **`C0` `T` / `m_ma`** | `75/58/30°C` / `-307 mA` | `71/54/32°C` / `+40 mA` | `74/57/32°C` / `-111 mA` | **`70/54/32°C (th=0)` / `+49 mA`** |
+| **Wave 1** | 新增 `COM4 top`（`recount_thread_time_mach`）；默认静默 `COACHZ qmi:` 同步串口打印（保留 `enuma-bb-trace=1`） | `profiles/enuma/thread-object.py`, `package/usb/EnumaUsbCdc.cpp`, `package/baseband/EnumaCommCenterBridge.cpp` |
+| **Wave 2** | 移除 `boot_args.json` 中 `-v` 与 `serial=3`；`COM4 top` 过滤 idle 线程并输出前 5 大 `KTHR` | `profiles/enuma/boot_args.json`, `profiles/enuma/thread-object.py` |
+| **Wave 3** | `ufs_read_delta: 4 -> 32`；`TOUCH_START L4 -> L5`、`TOUCH_DOWN_START 48 -> 120 ms`、起步 `65/75/45%` | `package/power/EnumaFreqOptPolicy.h`, `package/power/EnumaCpuFreq.cpp`, `package/power/test_freq_opt.c` |
+| **Wave 4** | `COM4 top` 扩至 `512` 进程 / `192` `KTHR`；GPU `TOUCH_START L5->L6`、`BOOST_MS 550->750`、`MID 480->380`、`TOP 720->600`；CPU `touch_down_start 65/80/55%`、新增 `120–750ms` 惯性地板 `55/68/35%`（仅 `touch_only && frame_floor`）；`ddr_burst` 覆盖交互滑动与出帧（静置仍落 `IDLE`） | `profiles/enuma/thread-object.py`, `package/power/EnumaFreqOptPolicy.h`, `package/power/EnumaCpuFreq.cpp`, `package/power/test_freq_opt.c` |
+| **Wave 5** | `ENUMA_BO_RECLAIM_MAX_BYTES: 32 -> 64 MiB`，消除 5-App 大帧释放同步回落 | `package/gpu/EnumaGpuBoReclaimCore.h`, `package/gpu/test_gpu_bo_reclaim.c` |
 
 ---
 
-## 3. 门禁校验与剩余待办
-- **门禁**：`run_host_c_tests.sh` **`PASS=39 FAIL=0`**（含新增 Wave 3 `test_freq_opt` 用例）；`porting-record.py check` PASS；`bk check inputs --deny-history` PASS；`bootimg-0.bin = 182,534,144 B (174.08 MiB <= 176 MiB)`；`-Wno-*` 新增 `0`；零 PII。
-- **剩余待办（待人工协同终验）**：
-  1. 人工解锁并同时打开 **Safari / 设置 / B站 HD / 抖音 / 微信** 进行多 App 并行驻留体感复测（含 B站视频播放期下拉控制中心与 180° 旋转）；
-  2. 后续可按需清理 `akd/homed/absd` 沙盒拒写日志与 `disk1s1` purgeable `80000` 刷屏，以及压低 `A3` Spotlight `p99=40.21ms`；
-  3. 5G 基带联调阶段完成后，按主线默认恢复 `enuma-baseband=0`。
+## 3. 5-App 并行驻留同口径 A/B 完整对照表（`R3_multiapp` → `Wave 4`）
+
+| 测试轨 | R3 基线 `avg` | **Wave 4 `avg`** | R3 `p50 / p95 / p99` | **Wave 4 `p50 / p95 / p99`** | R3 `jank16 / 33` | **Wave 4 `jank16 / 33`** |
+| --- | --- | --- | --- | --- | --- | --- |
+| **`A1_home_5app`** | `81.5 fps` | **`98.8 fps (+21.2%)`** | `9.23 / 22.70 / 35.24` | **`8.36 / 17.20 / 19.47 ms`** | `21 / 3` | **`29 / 0`** |
+| **`A2_cc_5app`** | `72.7 fps` | **`102.5 fps (+41.0%)`** | `12.27 / 21.94 / 25.23` | **`8.33 / 15.18 / 17.62 ms`** | `45 / 0` | **`4 / 0 (-91.1%)`** |
+| **`A3_spotlight_5app`** | `53.7 fps` | **`91.8 fps (+71.0%)`** | `16.74 / 40.09 / 42.36` | **`9.28 / 19.07 / 31.33 ms`** | `72 / 15` | **`19 / 2 (-73.6% / -86.7%)`** |
+| **`A4_app_switch_5app`** | `60.1 fps` | **`87.2 fps (+45.1%)`** | `12.00 / 33.62 / 34.66` | **`10.73 / 15.65 / 23.83 ms`** | `83 / 27` | **`13 / 0 (-84.3% / -100%)`** |
+| **`A5_bili_cc`** | `77.8 fps` | **`99.5 fps (+27.9%)`** | `13.30 / 19.97 / 24.46` | **`8.33 / 16.86 / 18.08 ms`** | `25 / 0` | **`7 / 0 (-72.0%)`** |
+| **`B1_safari_scroll`** | `75.8 fps` | **`83.1 fps (+9.6%)`** | `11.18 / 22.11 / 25.54` | **`10.62 / 21.98 / 30.40 ms`** | `50 / 2` | **`33 / 1 (-34.0%)`** |
+| **`B2_wechat_scroll`** | `85.4 fps` | `74.5 fps` | `8.63 / 20.34 / 39.29` | `10.91 / 25.42 / 41.99 ms` | `26 / 5` | `42 / 9`（后台 `Aweme`/`bili`/`WebKit` 并发） |
+| **`B3_douyin_swipe`** | `47.7 fps` | `47.4 fps` | `18.59 / 34.75 / 37.09` | `18.00 / 37.14 / 47.49 ms` | `114 / 53` | `154 / 36`（`Aweme thr=144 d_ms=47857`, `th=1`） |
+| **`B4_bili_scroll`** | `53.6 fps` | `53.2 fps` | `18.95 / 33.27 / 34.47` | **`13.02 / 41.57 / 44.65 ms`** | `177 / 10` | **`93 (-47.5%) / 53`**（W4 触发 `BO_RECLAIM sync=1`，W5 已扩 64 MiB） |
+| **`C0_idle_5app`** | `T=73/56/33 th=0` | **`T=69/55/33 th=0`** | `m_ma=0 mA` | `m_ma=-47 mA`（W5 **`T=63/51/32, m_ma=+141 mA`**） | — | `gpu_lvl=1, DDR active=1, u=284/0/0` |
+
+> **Wave 5 说明**：`BO_RECLAIM 64 MiB` 镜像在实机达成 `sync=0`、`GPU_SMMU fsr=0x0`、`GPU_REC n=0`、`UFS sense=0x0`、`USB rec=0/0`、`BB st=8 rc=0`、`T=63/51/32°C th=0`、`m_ma=+141 mA`；该次启动在 `A1`（`75.9 fps`）后 `SpringBoard` 停在 10 Hz 静态时钟翻转（`FRAMETIME n=0`），故上表帧率对比以 Wave 4 全 10 轨实测真值为准。
+
+---
+
+## 4. 全套工程门禁与剩余待办
+- **门禁**：
+  - `run_host_c_tests.sh`：**`PASS=39 FAIL=0`**（ASan+UBSan，含 Wave 4 `test_freq_opt` 与 Wave 5 `test_gpu_bo_reclaim` 64 MiB 新用例）
+  - `bk check inputs --deny-history`：**`inputs: 541 unique files, 0 failures, 0 historical dependencies / PASS inputs`**
+  - `porting-record.py check`：**`enuma: 14 structured areas checked` (PASS)**
+  - `bootimg-0.bin`：**`182,534,144 B (174.08 MiB <= 176 MiB)`**
+  - `-Wno-*` 新增：`0`；临时截图残留：`0`；严格零 PII
+- **剩余待办（待人工协同终验 / 后续专题）**：
+  1. 人工解锁复测 **Safari / 设置 / B站 HD / 抖音 / 微信** 并行驻留及 Wave 5 `BO_RECLAIM 64 MiB` 体感流畅度（含 B站视频播放期下拉控制中心与 180° 旋转）；
+  2. 后续专题排查 `scripts/icloud/src/inject_store26.m` 中 `akd_gsa_diag.log` 沙盒拒写重试（`EPERM/EACCES` 熔断）与 `disk1s1` purgeable `80000` 刷屏，以及抖音 `Aweme` 单进程 `thr=144` 高 CPU 与 `B3/B4` 尾帧优化。

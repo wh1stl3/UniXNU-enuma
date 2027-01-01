@@ -184,12 +184,12 @@ enuma_dump_top_procs(char *out, size_t cap)
 \t\tuint64_t tid;
 \t\tuint64_t ticks;
 \t};
-\tstatic struct enuma_top_prev s_prev[128];
+\tstatic struct enuma_top_prev s_prev[512];
 \tstatic int s_prev_n = 0;
-\tstatic struct enuma_kthr_prev s_kprev[128];
+\tstatic struct enuma_kthr_prev s_kprev[192];
 \tstatic int s_kprev_n = 0;
-\tstruct enuma_top_ent ents[128];
-\tstruct enuma_kthr_ent kents[128];
+\tstatic struct enuma_top_ent ents[512];
+\tstatic struct enuma_kthr_ent kents[192];
 \tint nent = 0;
 \tint nkent = 0;
 \tuint64_t now_ns = 0ULL;
@@ -197,7 +197,7 @@ enuma_dump_top_procs(char *out, size_t cap)
 \tlck_mtx_lock(&tasks_threads_lock);
 \ttask_t t;
 \tqueue_iterate(&tasks, t, task_t, tasks) {
-\t\tif (t == TASK_NULL || !t->active || nent >= 128) {
+\t\tif (t == TASK_NULL || !t->active || nent >= 512) {
 \t\t\tcontinue;
 \t\t}
 \t\tstruct enuma_top_ent *e = &ents[nent];
@@ -224,7 +224,7 @@ enuma_dump_top_procs(char *out, size_t cap)
 \t\t\t}
 \t\t\tuint64_t tt = recount_thread_time_mach(th);
 \t\t\tticks += tt;
-\t\t\tif (is_kern && nkent < 128) {
+\t\t\tif (is_kern && nkent < 192) {
 \t\t\t\tstruct enuma_kthr_ent *ke = &kents[nkent];
 \t\t\t\tke->tid = (uint64_t)th->thread_id;
 \t\t\t\tke->pri = (int)th->sched_pri;

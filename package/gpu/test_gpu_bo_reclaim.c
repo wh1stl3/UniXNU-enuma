@@ -58,21 +58,21 @@ static void test_single_thread_bounds(void)
     assert(r.count == 0u);
     assert(r.queued_bytes == 0ULL && r.inflight_bytes == 0ULL);
 
-    /* Byte cap enforcement (2 x 16 MiB fits, 3rd must fall back). */
-    assert(enuma_bo_reclaim_push_slot(&r, 16ULL << 20, false, &slot) == ENUMA_BO_RECLAIM_OK);
-    assert(enuma_bo_reclaim_push_slot(&r, 16ULL << 20, false, &slot) == ENUMA_BO_RECLAIM_OK);
+    /* Byte cap enforcement (2 x 32 MiB fits, 3rd must fall back). */
+    assert(enuma_bo_reclaim_push_slot(&r, 32ULL << 20, false, &slot) == ENUMA_BO_RECLAIM_OK);
+    assert(enuma_bo_reclaim_push_slot(&r, 32ULL << 20, false, &slot) == ENUMA_BO_RECLAIM_OK);
     assert(enuma_bo_reclaim_push_slot(&r, 4096ULL, false, &slot) == ENUMA_BO_RECLAIM_BYTES_CAP);
     assert(r.max_bytes == ENUMA_BO_RECLAIM_MAX_BYTES);
-    assert(enuma_bo_reclaim_pop_slot(&r, 16ULL << 20, &slot));
-    assert(r.inflight_bytes == (16ULL << 20));
-    /* Combined queued (16 MiB) + inflight (16 MiB) == 32 MiB cap, so pushing more must fail. */
+    assert(enuma_bo_reclaim_pop_slot(&r, 32ULL << 20, &slot));
+    assert(r.inflight_bytes == (32ULL << 20));
+    /* Combined queued (32 MiB) + inflight (32 MiB) == 64 MiB cap, so pushing more must fail. */
     assert(enuma_bo_reclaim_push_slot(&r, 4096ULL, false, &slot) == ENUMA_BO_RECLAIM_BYTES_CAP);
-    enuma_bo_reclaim_finish(&r, 16ULL << 20);
+    enuma_bo_reclaim_finish(&r, 32ULL << 20);
     assert(r.inflight_bytes == 0ULL);
-    /* After finish(), 16 MiB fits again. */
+    /* After finish(), 32 MiB fits again. */
     assert(enuma_bo_reclaim_push_slot(&r, 4096ULL, false, &slot) == ENUMA_BO_RECLAIM_OK);
-    assert(enuma_bo_reclaim_pop_slot(&r, 32ULL << 20, &slot)); /* clamp underflow */
-    enuma_bo_reclaim_finish(&r, 64ULL << 20); /* clamp inflight underflow */
+    assert(enuma_bo_reclaim_pop_slot(&r, 64ULL << 20, &slot)); /* clamp underflow */
+    enuma_bo_reclaim_finish(&r, 128ULL << 20); /* clamp inflight underflow */
     assert(enuma_bo_reclaim_pop_slot(&r, 4096ULL, &slot));
     enuma_bo_reclaim_finish(&r, 4096ULL);
     assert(r.queued_bytes == 0ULL && r.inflight_bytes == 0ULL);

@@ -21,27 +21,28 @@ static void test_gpu_dcvs_span_and_idle(void) {
     in.ui_ready = true;
     in.idle_drop_enabled = true;
 
-    /* #77: 40% GPU load (1080p video) must NOT ramp to L7. */
-    in.busy_pm = 400u;
-    assert(enuma_gpu_dcvs_eval_target(&st, &in) == 2u);
-    assert(enuma_gpu_dcvs_eval_target(&st, &in) == 2u);
-
-    /* Mid-high load (50%) steps up gradually (+1 per span). */
+    /* Wave 4: 40% GPU load ramps gently (+1 per span) to assist heavy UI layers;
+     * steady video playback is separately capped to <= L4 by suppress_video_boost. */
     in.busy_pm = ENUMA_GPU_DCVS_MID_BUSY_PM;
     assert(enuma_gpu_dcvs_eval_target(&st, &in) == 2u);
     assert(enuma_gpu_dcvs_eval_target(&st, &in) == 3u);
 
-    /* Sustained >= 80% busy ramps to L7. */
+    /* Sustained >= 60% busy ramps +2 per span; >= 80% ramps directly to L7. */
+    in.cur_perf = 4u;
+    in.busy_pm = ENUMA_GPU_DCVS_TOP_BUSY_PM;
+    assert(enuma_gpu_dcvs_eval_target(&st, &in) == 4u);
+    assert(enuma_gpu_dcvs_eval_target(&st, &in) == 6u);
     in.cur_perf = 5u;
     in.busy_pm = 800u;
     assert(enuma_gpu_dcvs_eval_target(&st, &in) == 5u);
     assert(enuma_gpu_dcvs_eval_target(&st, &in) == 7u);
 
-    /* Thermal cap always clamps L7 down; pure touch_boost starts at L5 (Wave 3). */
+    /* Thermal cap always clamps L7 down; pure touch_boost starts at L6 (Wave 4). */
     in.touch_boost = true;
     in.cur_perf = 1u;
     assert(enuma_gpu_dcvs_eval_target(&st, &in) == ENUMA_GPU_DCVS_TOUCH_START_PERF);
-    assert(ENUMA_GPU_DCVS_TOUCH_START_PERF == 5u);
+    assert(ENUMA_GPU_DCVS_TOUCH_START_PERF == 6u);
+    assert(ENUMA_GPU_DCVS_BOOST_MS_DEFAULT == 750u);
     in.thermal_cap = 3u;
     assert(enuma_gpu_dcvs_eval_target(&st, &in) == 3u);
     in.thermal_cap = 0u;

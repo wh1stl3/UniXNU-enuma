@@ -16,11 +16,11 @@ extern "C" {
 
 /* ---------- #74.1: GPU DCVS tightening ---------- */
 
-#define ENUMA_GPU_DCVS_BOOST_MS_DEFAULT     550u   /* keeps L7 across 500ms-spaced swipes; idle still drops */
+#define ENUMA_GPU_DCVS_BOOST_MS_DEFAULT     750u   /* Wave 4: aligned with CPU touch boost for fling/Spotlight/CC */
 #define ENUMA_GPU_DCVS_DEEP_IDLE_MS_DEFAULT 500u   /* down from 2000 ms */
 #define ENUMA_GPU_DCVS_UP_SPAN_DEFAULT      2u     /* 2-frame debounce (was 3) */
-#define ENUMA_GPU_DCVS_TOP_BUSY_PM          720u   /* #77: avoid locking L7 on ~40% video load */
-#define ENUMA_GPU_DCVS_MID_BUSY_PM          480u   /* #77: proportional mid ramp */
+#define ENUMA_GPU_DCVS_TOP_BUSY_PM          600u   /* Wave 4: ramp complex 3rd-party compositing to L7 faster */
+#define ENUMA_GPU_DCVS_MID_BUSY_PM          380u   /* Wave 4: proactive mid ramp for heavy UI layers */
 #define ENUMA_GPU_DCVS_DOWN_BUSY_PM         260u
 
 struct enuma_gpu_dcvs_state {
@@ -72,7 +72,7 @@ static inline uint32_t enuma_gpu_dcvs_eval_target(struct enuma_gpu_dcvs_state *s
         (in->busy_pm < 20u) && in->idle_drop_enabled &&
         (in->idle_elapsed_ns >= in->idle_drop_ns);
 
-#define ENUMA_GPU_DCVS_TOUCH_START_PERF     5u     /* #75/Wave3: crisp L5 start on touch (not L7); idle still drops to L1 */
+#define ENUMA_GPU_DCVS_TOUCH_START_PERF     6u     /* #75/Wave4: L6 start on touch for heavy 3rd-party compositing; idle still drops to L1 */
 
     if (gpu_deep_idle) {
         st->high_streak = 0u;

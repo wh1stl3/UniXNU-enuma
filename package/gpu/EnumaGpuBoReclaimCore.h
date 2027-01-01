@@ -14,7 +14,7 @@ extern "C" {
 #endif
 
 #define ENUMA_BO_RECLAIM_CAP        128u
-#define ENUMA_BO_RECLAIM_MAX_BYTES  (32ULL << 20) /* 32 MiB backlog cap */
+#define ENUMA_BO_RECLAIM_MAX_BYTES  (64ULL << 20) /* Wave 5: 64 MiB backlog cap for 5-App residency */
 #define ENUMA_BO_RECLAIM_BATCH      16u
 
 enum enuma_bo_reclaim_rc {

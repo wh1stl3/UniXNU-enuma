@@ -676,7 +676,10 @@ static void cpufreq_worker(void *, wait_result_t)
             static uint32_t s_ddr_last_want = 0xFFFFFFFFu;
             const bool venus_high_bw = venus_playing && (&enuma_venus_get_cur_opp != nullptr) &&
                                        (enuma_venus_get_cur_opp() >= 2u);
-            const bool ddr_burst = !ui_ready || (!screen_off && (boot_boost || full_boost || rush_boost || venus_high_bw || u1_pm >= 800u || u2_pm >= 800u));
+            const bool ddr_burst = !ui_ready || (!screen_off && !bright_idle_drop &&
+                (boot_boost || full_boost || rush_boost || touch_down_start ||
+                 (touch_only && frame_floor) || venus_high_bw ||
+                 u1_pm >= 800u || u2_pm >= 800u));
             const bool ddr_high = enuma_ddr_bw_should_boost(
                 screen_off, bright_idle_drop, ddr_burst, now_ns, &s_ddr_hold_until_ns);
             const uint32_t ddr_want = enuma_cpufreq_ddr_tier(
@@ -750,10 +753,15 @@ static void cpufreq_worker(void *, wait_result_t)
             want1 = apply_pct_floor(want1, doms[EPSS_DOM_GOLD].rows,   92u);
             want2 = apply_pct_floor(want2, doms[EPSS_DOM_PRIME].rows,  92u);
         } else if (touch_down_start && thermal_boost_ok) {
-            // #75/Wave3: Crisp 120 ms initial DOWN start (65% Silver / 75% Gold / 45% Prime warm-up).
+            // #75/Wave4: Crisp 120 ms initial DOWN start (65% Silver / 80% Gold / 55% Prime warm-up).
             want0 = apply_pct_floor(want0, doms[EPSS_DOM_SILVER].rows, 65u);
-            want1 = apply_pct_floor(want1, doms[EPSS_DOM_GOLD].rows,   75u);
-            want2 = apply_pct_floor(want2, doms[EPSS_DOM_PRIME].rows,  45u);
+            want1 = apply_pct_floor(want1, doms[EPSS_DOM_GOLD].rows,   80u);
+            want2 = apply_pct_floor(want2, doms[EPSS_DOM_PRIME].rows,  55u);
+        } else if (touch_only && frame_floor && thermal_boost_ok) {
+            // Wave 4: Bridge 120-750 ms scroll/fling/Spotlight/app-switch inertia without raising idle floor.
+            want0 = apply_pct_floor(want0, doms[EPSS_DOM_SILVER].rows, 55u);
+            want1 = apply_pct_floor(want1, doms[EPSS_DOM_GOLD].rows,   68u);
+            want2 = apply_pct_floor(want2, doms[EPSS_DOM_PRIME].rows,  35u);
         }
 
         uint32_t out_s = want0, out_g = want1, out_p = want2;
