@@ -2130,12 +2130,13 @@ void gpu_stage1_thread(void *, wait_result_t) {
                                 const bool touch_boost_active =
                                     gpu_thermal_boost_ok && ui_ready && (gpu_boost_ms > 0u) && (last_touch_ns != 0ULL) &&
                                     (cur_ns <= last_touch_ns || (cur_ns - last_touch_ns) <= gpu_boost_ns);
-                                const bool touch_grace_1s =
+                                const bool touch_grace_3s =
                                     gpu_thermal_boost_ok && ui_ready && (last_touch_ns != 0ULL) &&
-                                    (cur_ns <= last_touch_ns || (cur_ns - last_touch_ns) <= 1000ULL * 1000000ULL);
-                                /* #77: Suppress 120 Hz miss/disp_wait/wake/hurry boosts during steady video playback. */
-                                const bool suppress_video_boost = gpu_venus_playing && !touch_grace_1s;
-                                const bool miss_boost_active = !suppress_video_boost && (
+                                    (cur_ns <= last_touch_ns || (cur_ns - last_touch_ns) <= 3000ULL * 1000000ULL);
+                                /* #77/Wave9: Keep 3s scroll inertia unthrottled; only suppress untouched steady video. */
+                                const bool suppress_video_boost = gpu_venus_playing && !touch_grace_3s;
+                                const bool allow_heavy_video_boost = (busy_permille >= 650u);
+                                const bool miss_boost_active = (!suppress_video_boost || allow_heavy_video_boost) && (
                                     wi_overrun_active ||
                                     (gpu_thermal_boost_ok && ui_ready && (last_miss_ns != 0ULL) &&
                                     (busy_permille >= 100u || inflight > 0u) &&
@@ -2168,10 +2169,10 @@ void gpu_stage1_thread(void *, wait_result_t) {
 
                                 if (last_miss_ns != 0ULL && last_miss_ns != last_seen_miss_ns) {
                                     last_seen_miss_ns = last_miss_ns;
-                                    if (!suppress_video_boost)
+                                    if (!suppress_video_boost || allow_heavy_video_boost)
                                         (void)enuma_gpu_hurry_note_frame(&hurry_st, cur_ns, 0ULL, true);
                                 }
-                                const bool hurry_boost_active = !suppress_video_boost &&
+                                const bool hurry_boost_active = (!suppress_video_boost || allow_heavy_video_boost) &&
                                     enuma_gpu_hurry_active(&hurry_st, cur_ns, gpu_thermal_boost_ok);
 
                                 const uint64_t gpu_idle_drop_ns = static_cast<uint64_t>(gpu_idle_drop_ms) * 1000000ULL;
@@ -2203,9 +2204,9 @@ void gpu_stage1_thread(void *, wait_result_t) {
                                 dcvs_in.bcl_cap = (&enuma_bcl_gpu_cap)
                                     ? __atomic_load_n(&enuma_bcl_gpu_cap, __ATOMIC_ACQUIRE) : 0u;
                                 unsigned target_perf = enuma_gpu_dcvs_eval_target(&dcvs_policy_st, &dcvs_in);
-                                /* #77: Cap steady video playback GPU to L4 (490 MHz) to avoid L7 power cliff. */
-                                if (suppress_video_boost && target_perf > 4u) {
-                                    target_perf = 4u;
+                                /* #77/Wave9: Cap untouched steady video playback GPU to L6 (587 MHz) to avoid L7 cliff while keeping danmaku/1080p smooth. */
+                                if (suppress_video_boost && target_perf > 6u) {
+                                    target_perf = 6u;
                                 }
                                 if (target_perf != cur_perf && cur_ns >= dcvs_backoff_until_ns) {
                                     A650GmuGxResult dcvs_res;

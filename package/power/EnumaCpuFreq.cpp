@@ -536,8 +536,9 @@ static void cpufreq_worker(void *, wait_result_t)
         const bool touch_only = thermal_boost_ok && ui_ready && (boost_ms > 0u) && (last_touch_ns != 0ULL) &&
                                 (now_ns <= last_touch_ns || (now_ns - last_touch_ns) <= boost_ns);
         const bool venus_playing = venus_active_now && !touch_only && !launch_boost;
-        /* #77: 60 fps video (16.67 ms) must NOT trigger 120 Hz wi_boost/miss_boost -> full_boost! */
-        const bool full_boost = boot_boost || launch_boost || (miss_boost && (!venus_playing || touch_only));
+        const bool video_steady = venus_playing && !recent_touch_3s;
+        /* #77/Wave9: Keep 3s scroll inertia/danmaku responsive; only gate untouched steady video. */
+        const bool full_boost = boot_boost || launch_boost || (miss_boost && !video_steady);
         const bool touch_boost = full_boost || touch_only;
 
         const uint32_t cur_gpu_calls = __atomic_load_n(&native_adreno_metal_diag.calls, __ATOMIC_RELAXED);
@@ -549,14 +550,14 @@ static void cpufreq_worker(void *, wait_result_t)
         if (frame_activity) {
             last_frame_ns = now_ns;
         }
-        /* #75/#77: 120 Hz half-frame (4.17 ms) deadline Rush only during interactive/non-video work. */
+        /* #75/#77/Wave9: 120 Hz half-frame (4.17 ms) deadline Rush active during interactive + 3s inertia window. */
         static struct enuma_half_frame_rush_state s_rush = {};
-        if (flip_completed || (venus_playing && !touch_only)) {
+        if (flip_completed || video_steady) {
             enuma_half_frame_rush_cancel(&s_rush);
-        } else if (gpu_submitted && !s_rush.armed && (!venus_playing || touch_only)) {
+        } else if (gpu_submitted && !s_rush.armed && !video_steady) {
             enuma_half_frame_rush_arm(&s_rush, now_ns);
         }
-        const bool rush_boost = thermal_boost_ok && ui_ready && (!venus_playing || touch_only) &&
+        const bool rush_boost = thermal_boost_ok && ui_ready && !video_steady &&
                                 enuma_half_frame_rush_eval(&s_rush, now_ns);
         __atomic_store_n(&enuma_cpufreq_rush_diag[0], s_rush.triggers, __ATOMIC_RELAXED);
         __atomic_store_n(&enuma_cpufreq_rush_diag[1], s_rush.cancels, __ATOMIC_RELAXED);

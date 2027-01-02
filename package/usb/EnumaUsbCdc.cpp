@@ -1320,6 +1320,23 @@ static void dwc3_irq_isr(void *)
     thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_dwc3_wake)));
 }
 
+static void dwc3_try_attach_irq(bool poll_only)
+{
+    if (g_dwc3_irq_attached || poll_only || !&armcpu_spi_attach) return;
+    uint32_t rb = 0u;
+    uint64_t router = ~0ULL;
+    const IOReturn irc = armcpu_spi_attach(SM8250_USB0_DWC3_INTID, false, dwc3_irq_isr,
+                                           nullptr, &rb, &router);
+    if (irc == kIOReturnSuccess) {
+        g_dwc3_irq_attached = true;
+        __atomic_store_n(&enuma_usb_irq_diag[0], 1u, __ATOMIC_RELEASE);
+        printf("enuma usb: dwc3 irq attached intid=%u rb=0x%x router=0x%llx\n",
+               SM8250_USB0_DWC3_INTID, rb, static_cast<unsigned long long>(router));
+    } else {
+        printf("enuma usb: dwc3 irq attach failed rc=0x%x (polling)\n", static_cast<unsigned>(irc));
+    }
+}
+
 static void dwc3_wait_ms(uint32_t timeout_ms)
 {
     assert_wait_timeout(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_dwc3_wake)),
@@ -4452,28 +4469,24 @@ static void usb_cdc_worker(void *, wait_result_t)
     printf("enuma usb: cdc-acm ready gsnpsid=0x%x smmu_slot=%u\n",
            g_ctx.dev.gsnpsid, g_ctx.dev.smmu_slot);
 
-    {
-        uint32_t force_poll = 0u;
-        const bool poll_only = PE_parse_boot_argn("enuma-usb-poll", &force_poll, sizeof(force_poll)) && force_poll != 0u;
-        if (!poll_only && &armcpu_spi_attach) {
-            uint32_t rb = 0u;
-            uint64_t router = ~0ULL;
-            const IOReturn irc = armcpu_spi_attach(SM8250_USB0_DWC3_INTID, false, dwc3_irq_isr,
-                                                   nullptr, &rb, &router);
-            if (irc == kIOReturnSuccess) {
-                g_dwc3_irq_attached = true;
-                __atomic_store_n(&enuma_usb_irq_diag[0], 1u, __ATOMIC_RELEASE);
-                printf("enuma usb: dwc3 irq attached intid=%u rb=0x%x router=0x%llx\n",
-                       SM8250_USB0_DWC3_INTID, rb, static_cast<unsigned long long>(router));
-            } else {
-                printf("enuma usb: dwc3 irq attach failed rc=0x%x (polling)\n", static_cast<unsigned>(irc));
-            }
-        }
-    }
+    uint32_t usb_force_poll = 0u;
+    const bool usb_poll_only =
+        PE_parse_boot_argn("enuma-usb-poll", &usb_force_poll, sizeof(usb_force_poll)) && usb_force_poll != 0u;
+    dwc3_try_attach_irq(usb_poll_only);
+    uint32_t irq_attach_retries = 0u;
+    uint64_t next_irq_retry_ns = usb_now_ns() + 1000000000ULL;
 
     uint64_t last_status_ns = 0ULL;
     bool greeted = false;
     for (;;) {
+        if (!g_dwc3_irq_attached && !usb_poll_only && irq_attach_retries < 10u) {
+            const uint64_t now_retry_ns = usb_now_ns();
+            if (now_retry_ns >= next_irq_retry_ns) {
+                ++irq_attach_retries;
+                next_irq_retry_ns = now_retry_ns + 1000000000ULL;
+                dwc3_try_attach_irq(false);
+            }
+        }
         const uint32_t vbus_want = __atomic_load_n(&g_vbus_target, __ATOMIC_ACQUIRE);
         if (vbus_want != g_vbus_applied) {
             g_vbus_applied = vbus_want;

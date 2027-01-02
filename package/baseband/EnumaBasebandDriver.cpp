@@ -2133,6 +2133,9 @@ static void bb_send_dms_set_op_mode(uint8_t mode)
     }
 }
 
+static uint32_t g_bb_offline_recov_cnt = 0u;
+static uint64_t g_bb_offline_recov_next_ms = 0ULL;
+
 static void bb_send_dms_set_online(void)
 {
     bb_send_dms_set_op_mode(SDX55_DMS_OP_MODE_ONLINE);
@@ -3100,12 +3103,12 @@ modem_boot_loop:
             sdx55_efs_sync_init(&g_efs_sync);
             g_efs_sync.sink_fn = bb_efs_ram_sink;
             g_efs_sync.sink_ctx = nullptr;
-            __atomic_store_n(&g_efs_ram_valid[0], 0u, __ATOMIC_RELEASE);
-            __atomic_store_n(&g_efs_ram_valid[1], 0u, __ATOMIC_RELEASE);
-            __atomic_store_n(&g_efs_ram_valid[2], 0u, __ATOMIC_RELEASE);
+            /* Preserve RAM-synced EFS cache (g_efs_ram_valid[0..2]) across modem warm reboot. */
             __atomic_store_n(&g_bb_auto_online_done, 0u, __ATOMIC_RELEASE);
             g_bb_online_err52_retries = 0u;
             g_bb_online_err52_next_ms = 0ULL;
+            g_bb_offline_recov_cnt = 0u;
+            g_bb_offline_recov_next_ms = 0ULL;
             __atomic_store_n(&g_dms_hist_cnt, 0u, __ATOMIC_RELEASE);
             g_dms_hist_polls = 0u;
             g_dms_hist_t0_ms = 0ULL;
@@ -3176,6 +3179,24 @@ modem_boot_loop:
             bb_refresh_uim_status();
             bb_send_dms_set_online();
             did_work = true;
+        }
+        if (g_probe_sum.dms_op_mode_valid && g_probe_sum.dms_op_mode == SDX55_DMS_OP_MODE_ONLINE) {
+            g_bb_offline_recov_cnt = 0u;
+            g_bb_offline_recov_next_ms = 0ULL;
+        } else if (g_dms_srv.active && g_probe_sum.dms_op_mode_valid &&
+                   g_probe_sum.dms_op_mode == 3u && g_bb_offline_recov_cnt < 10u) {
+            if (g_bb_offline_recov_next_ms == 0ULL) {
+                g_bb_offline_recov_next_ms = now_ms + 5000ULL;
+            } else if (now_ms >= g_bb_offline_recov_next_ms) {
+                g_bb_offline_recov_cnt++;
+                g_bb_offline_recov_next_ms = now_ms + 5000ULL;
+                bb_refresh_uim_status();
+                if ((g_bb_offline_recov_cnt & 1u) != 0u) {
+                    bb_send_pdc_activate(1u /* SW */);
+                }
+                bb_send_dms_set_online();
+                did_work = true;
+            }
         }
         if (bb_force_lte_only() && coachz_baseband_enabled() && g_nas_srv.active &&
             g_probe_sum.dms_op_mode_valid && g_probe_sum.dms_op_mode == SDX55_DMS_OP_MODE_ONLINE &&
