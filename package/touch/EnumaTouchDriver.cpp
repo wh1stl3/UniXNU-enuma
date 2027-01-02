@@ -11,6 +11,7 @@
 
 extern "C" {
 #include "EnumaFrameTrace.h"
+#include "../power/EnumaFreqOptPolicy.h"
 #include "EnumaGeniI2c.h"
 #include "EnumaTouchGuard.h"
 #include "GeniSpi.h"
@@ -50,6 +51,13 @@ extern "C" IOReturn armcpu_spi_attach(uint32_t intid, bool edge, void (*handler)
                                       uint32_t *rb, uint64_t *router) __attribute__((weak_import));
 extern "C" IOReturn armcpu_spi_mask(uint32_t intid, bool masked) __attribute__((weak_import));
 extern "C" volatile uint64_t enuma_last_touch_down_ns __attribute__((weak_import));
+extern "C" volatile uint64_t enuma_last_scroll_ns __attribute__((weak_import));
+extern "C" volatile uint64_t enuma_last_drag_ns __attribute__((weak_import));
+
+static int g_touch_down_x = 0;
+static int g_touch_down_y = 0;
+static bool g_touch_down_valid = false;
+static bool g_touch_kicked_gpu_for_stroke = false;
 
 static volatile uint32_t g_touch_wake = 0u;
 static volatile uint32_t g_touch_irqs = 0u;
@@ -172,13 +180,36 @@ static void publish_contacts(const struct nvt36523_contact *contacts, unsigned c
     native_touch_seq = seq + 2;
     const uint64_t t_now = touch_now_ns();
     __atomic_store_n(&enuma_last_touch_ns, t_now, __ATOMIC_RELEASE);
-    if (count > 0u && prev_count == 0u && &enuma_last_touch_down_ns) {
-        /* Separate initial DOWN from MOVE (#75 K90 gentle touch boost). */
-        __atomic_store_n(&enuma_last_touch_down_ns, t_now, __ATOMIC_RELEASE);
-    }
     if (count > 0u) {
-        if (&enuma_cpufreq_kick) enuma_cpufreq_kick();
-        if (&enuma_gpu_dcvs_kick) enuma_gpu_dcvs_kick();
+        if (prev_count == 0u) {
+            g_touch_down_x = contacts[0].x;
+            g_touch_down_y = contacts[0].y;
+            g_touch_down_valid = true;
+            g_touch_kicked_gpu_for_stroke = false;
+            if (&enuma_last_touch_down_ns) {
+                /* HyperOS OS1.0.3.0: short tap lifts Little only (1344 MHz x 120 ms). */
+                __atomic_store_n(&enuma_last_touch_down_ns, t_now, __ATOMIC_RELEASE);
+            }
+            if (&enuma_cpufreq_kick) enuma_cpufreq_kick();
+        } else if (g_touch_down_valid) {
+            const int32_t dx = static_cast<int32_t>(contacts[0].x) - static_cast<int32_t>(g_touch_down_x);
+            const int32_t dy = static_cast<int32_t>(contacts[0].y) - static_cast<int32_t>(g_touch_down_y);
+            const enum enuma_touch_gesture g = enuma_touch_classify_gesture(dx, dy);
+            if (g >= ENUMA_GESTURE_SCROLL) {
+                if (&enuma_last_scroll_ns)
+                    __atomic_store_n(&enuma_last_scroll_ns, t_now, __ATOMIC_RELEASE);
+                if (g == ENUMA_GESTURE_DRAG && &enuma_last_drag_ns)
+                    __atomic_store_n(&enuma_last_drag_ns, t_now, __ATOMIC_RELEASE);
+                if (!g_touch_kicked_gpu_for_stroke) {
+                    g_touch_kicked_gpu_for_stroke = true;
+                    if (&enuma_cpufreq_kick) enuma_cpufreq_kick();
+                    if (&enuma_gpu_dcvs_kick) enuma_gpu_dcvs_kick();
+                }
+            }
+        }
+    } else {
+        g_touch_down_valid = false;
+        g_touch_kicked_gpu_for_stroke = false;
     }
     enuma_touch_diag[4] = enuma_touch_diag[4] + 1u;
     enuma_touch_diag[5] = count > 0
@@ -215,10 +246,36 @@ extern "C" int enuma_touch_inject_point(int x_px, int y_px, int down)
     __asm__ volatile("dmb ish" ::: "memory");
     native_touch_seq = seq + 2u;
 
-    __atomic_store_n(&enuma_last_touch_ns, touch_now_ns(), __ATOMIC_RELEASE);
+    const uint64_t t_now = touch_now_ns();
+    __atomic_store_n(&enuma_last_touch_ns, t_now, __ATOMIC_RELEASE);
     if (down) {
-        if (&enuma_cpufreq_kick) enuma_cpufreq_kick();
-        if (&enuma_gpu_dcvs_kick) enuma_gpu_dcvs_kick();
+        if (!g_touch_down_valid) {
+            g_touch_down_x = hid_x;
+            g_touch_down_y = hid_y;
+            g_touch_down_valid = true;
+            g_touch_kicked_gpu_for_stroke = false;
+            if (&enuma_last_touch_down_ns)
+                __atomic_store_n(&enuma_last_touch_down_ns, t_now, __ATOMIC_RELEASE);
+            if (&enuma_cpufreq_kick) enuma_cpufreq_kick();
+        } else {
+            const int32_t dx = static_cast<int32_t>(hid_x) - static_cast<int32_t>(g_touch_down_x);
+            const int32_t dy = static_cast<int32_t>(hid_y) - static_cast<int32_t>(g_touch_down_y);
+            const enum enuma_touch_gesture g = enuma_touch_classify_gesture(dx, dy);
+            if (g >= ENUMA_GESTURE_SCROLL) {
+                if (&enuma_last_scroll_ns)
+                    __atomic_store_n(&enuma_last_scroll_ns, t_now, __ATOMIC_RELEASE);
+                if (g == ENUMA_GESTURE_DRAG && &enuma_last_drag_ns)
+                    __atomic_store_n(&enuma_last_drag_ns, t_now, __ATOMIC_RELEASE);
+                if (!g_touch_kicked_gpu_for_stroke) {
+                    g_touch_kicked_gpu_for_stroke = true;
+                    if (&enuma_cpufreq_kick) enuma_cpufreq_kick();
+                    if (&enuma_gpu_dcvs_kick) enuma_gpu_dcvs_kick();
+                }
+            }
+        }
+    } else {
+        g_touch_down_valid = false;
+        g_touch_kicked_gpu_for_stroke = false;
     }
     enuma_touch_diag[4] = enuma_touch_diag[4] + 1u;
     enuma_touch_diag[5] = down

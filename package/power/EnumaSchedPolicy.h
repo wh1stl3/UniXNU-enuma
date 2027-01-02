@@ -38,6 +38,15 @@ extern "C" {
 #define ENUMA_SCHED_FG_PRI            37u          /* UI/foreground threshold */
 #define ENUMA_SCHED_CONN_TG_SLOTS     64u
 
+/* Factory HyperOS OS1.0.3.0 (SM8250-AC) migration & core_ctl reference values */
+#define ENUMA_SCHED_UPMIGRATE_PCT     95u
+#define ENUMA_SCHED_DOWNMIGRATE_PCT   85u
+#define ENUMA_SCHED_GROUP_UP_PCT      100u
+#define ENUMA_SCHED_GROUP_DOWN_PCT    85u
+#define ENUMA_SCHED_COLOC_DOWN_MS     400u
+#define ENUMA_SCHED_GOLD_MIN_CORES    2u
+#define ENUMA_SCHED_PRIME_MIN_CORES   0u
+
 struct enuma_gpu_lease_slot {
     uint32_t seq;         /* odd = writer active */
     uint32_t pad;

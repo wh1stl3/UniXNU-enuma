@@ -794,6 +794,8 @@ extern "C" void enuma_display_early_wake_vblank(void) {
 // EnumaBacklight::workerLoop and NativeLegacyDisplay can call this concurrently.
 extern "C" void enuma_touch_wake(void) __attribute__((weak_import));
 extern "C" void enuma_slpi_standby_notify(bool standby) __attribute__((weak_import));
+extern "C" volatile uint64_t enuma_last_powerkey_ns __attribute__((weak_import));
+extern "C" void enuma_cpufreq_kick(void) __attribute__((weak_import));
 extern "C" void sheng_display_standby_notify(bool standby) {
     if (!g_vb.registered) return;
     IOLock *lock = get_standby_lock();
@@ -834,6 +836,14 @@ extern "C" void sheng_display_standby_notify(bool standby) {
             int rc1 = dsi_send_dcs_short0_hs(g_dsi1, 0x29u);
             IOSleep(20u);
             enuma_standby_diag[6] = static_cast<uint32_t>((rc0 | rc1) ? 2u : 0u);
+        }
+        if (&enuma_last_powerkey_ns) {
+            uint64_t wake_ns = 0ULL;
+            absolutetime_to_nanoseconds(mach_absolute_time(), &wake_ns);
+            __atomic_store_n(&enuma_last_powerkey_ns, wake_ns, __ATOMIC_RELEASE);
+        }
+        if (&enuma_cpufreq_kick) {
+            enuma_cpufreq_kick();
         }
         if (&enuma_touch_wake) {
             enuma_touch_wake();
@@ -995,6 +1005,10 @@ extern "C" int enuma_dfps_auto_tick(uint64_t now_ns,
     const int rc = dfps_apply_hz_locked(target_hz);
     IOLockUnlock(g_dfps.lock);
     return rc;
+}
+
+extern "C" uint32_t enuma_dfps_get_hz(void) {
+    return __atomic_load_n(&enuma_dfps_diag[0], __ATOMIC_RELAXED);
 }
 
 extern "C" void enuma_dfps_get_diag(uint32_t out[8]) {

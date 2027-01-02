@@ -163,6 +163,9 @@ extern "C" bool sheng_sched_has_active_gpu_render(void) {
 extern "C" volatile uint32_t enuma_gpu_coherent_diag = 0u;
 extern "C" volatile uint32_t native_gpu_dcvs[15];
 extern "C" volatile uint64_t enuma_last_touch_ns;
+extern "C" volatile uint64_t enuma_last_scroll_ns __attribute__((weak_import));
+extern "C" volatile uint64_t enuma_last_drag_ns __attribute__((weak_import));
+extern "C" volatile uint64_t enuma_launch_boost_until_ns __attribute__((weak_import));
 extern "C" volatile uint64_t enuma_last_frame_miss_ns __attribute__((weak_import));
 extern "C" volatile uint64_t enuma_wi_overrun_until_ns __attribute__((weak_import));
 extern "C" volatile uint32_t native_legacy_swapstat[16] __attribute__((weak_import));
@@ -1996,6 +1999,9 @@ void gpu_stage1_thread(void *, wait_result_t) {
                         PE_parse_boot_argn("enuma-gpu-deep-idle-ms", &gpu_idle_drop_ms, sizeof(gpu_idle_drop_ms));
                         unsigned gpu_up_span = ENUMA_GPU_DCVS_UP_SPAN_DEFAULT;
                         PE_parse_boot_argn("enuma-gpu-dcvs-span", &gpu_up_span, sizeof(gpu_up_span));
+                        unsigned gpu_legacy_touch_l6 = 0u;
+                        PE_parse_boot_argn("enuma-gpu-touch-l6", &gpu_legacy_touch_l6, sizeof(gpu_legacy_touch_l6));
+                        const bool legacy_touch_l6 = (gpu_legacy_touch_l6 != 0u);
                         struct enuma_gpu_dcvs_state dcvs_policy_st = {};
                         struct enuma_gpu_hurry_state hurry_st = {};
                         uint64_t last_seen_miss_ns = 0ULL;
@@ -2106,6 +2112,12 @@ void gpu_stage1_thread(void *, wait_result_t) {
                             if (!fixed_perf && !dcvs_faulted) {
                                 const uint64_t last_touch_ns =
                                     __atomic_load_n(&enuma_last_touch_ns, __ATOMIC_ACQUIRE);
+                                const uint64_t last_scroll_ns = (&enuma_last_scroll_ns != nullptr)
+                                    ? __atomic_load_n(&enuma_last_scroll_ns, __ATOMIC_ACQUIRE) : 0ULL;
+                                const uint64_t last_drag_ns = (&enuma_last_drag_ns != nullptr)
+                                    ? __atomic_load_n(&enuma_last_drag_ns, __ATOMIC_ACQUIRE) : 0ULL;
+                                const uint64_t launch_until_ns = (&enuma_launch_boost_until_ns != nullptr)
+                                    ? __atomic_load_n(&enuma_launch_boost_until_ns, __ATOMIC_ACQUIRE) : 0ULL;
                                 const uint64_t last_miss_ns = (&enuma_last_frame_miss_ns)
                                     ? __atomic_load_n(&enuma_last_frame_miss_ns, __ATOMIC_ACQUIRE) : 0ULL;
                                 const bool ui_ready =
@@ -2120,6 +2132,8 @@ void gpu_stage1_thread(void *, wait_result_t) {
                                     gpu_bcl_boost_ok;
                                 const bool boot_boost_active = gpu_thermal_boost_ok &&
                                     (cur_ns >= dcvs_start_ns && (cur_ns - dcvs_start_ns) < 45000000000ULL);
+                                const bool launch_keep_awake = gpu_thermal_boost_ok && ui_ready &&
+                                    (launch_until_ns != 0ULL) && (cur_ns < launch_until_ns);
                                 const uint64_t wi_ovr_ns = (&enuma_wi_overrun_until_ns)
                                     ? __atomic_load_n(&enuma_wi_overrun_until_ns, __ATOMIC_ACQUIRE) : 0ULL;
                                 const bool wi_overrun_active =
@@ -2130,6 +2144,13 @@ void gpu_stage1_thread(void *, wait_result_t) {
                                 const bool touch_boost_active =
                                     gpu_thermal_boost_ok && ui_ready && (gpu_boost_ms > 0u) && (last_touch_ns != 0ULL) &&
                                     (cur_ns <= last_touch_ns || (cur_ns - last_touch_ns) <= gpu_boost_ns);
+                                const bool scroll_active =
+                                    gpu_thermal_boost_ok && ui_ready && (gpu_boost_ms > 0u) && (last_scroll_ns != 0ULL) &&
+                                    (cur_ns <= last_scroll_ns || (cur_ns - last_scroll_ns) <= gpu_boost_ns);
+                                const bool drag_boost_active =
+                                    gpu_thermal_boost_ok && ui_ready && (last_drag_ns != 0ULL) &&
+                                    (cur_ns <= last_drag_ns ||
+                                     (cur_ns - last_drag_ns) <= static_cast<uint64_t>(ENUMA_HYPEROS_DRAG_MS) * 1000000ULL);
                                 const bool touch_grace_3s =
                                     gpu_thermal_boost_ok && ui_ready && (last_touch_ns != 0ULL) &&
                                     (cur_ns <= last_touch_ns || (cur_ns - last_touch_ns) <= 3000ULL * 1000000ULL);
@@ -2150,8 +2171,8 @@ void gpu_stage1_thread(void *, wait_result_t) {
                                     __atomic_load_n(&enuma_gpu_disp_wait_ns, __ATOMIC_ACQUIRE);
                                 const bool disp_wait_boost = !suppress_video_boost &&
                                     gpu_thermal_boost_ok && (disp_wait_until_ns != 0ULL) && (cur_ns < disp_wait_until_ns);
-                                if (boot_boost_active || touch_boost_active || miss_boost_active ||
-                                    disp_wait_boost) {
+                                if (boot_boost_active || (legacy_touch_l6 ? touch_boost_active : (scroll_active || drag_boost_active)) ||
+                                    launch_keep_awake || miss_boost_active || disp_wait_boost) {
                                     last_active_ns = cur_ns;
                                 }
                                 const bool active_window =
@@ -2199,6 +2220,10 @@ void gpu_stage1_thread(void *, wait_result_t) {
                                 dcvs_in.hurry_boost = hurry_boost_active;
                                 dcvs_in.flip_active = flip_active;
                                 dcvs_in.idle_drop_enabled = (gpu_idle_drop_ms > 0u);
+                                dcvs_in.scroll_active = scroll_active;
+                                dcvs_in.drag_boost = drag_boost_active;
+                                dcvs_in.launch_keep_awake = launch_keep_awake;
+                                dcvs_in.legacy_touch_l6 = legacy_touch_l6;
                                 dcvs_in.thermal_cap = (&enuma_thermal_gpu_cap)
                                     ? __atomic_load_n(&enuma_thermal_gpu_cap, __ATOMIC_ACQUIRE) : 0u;
                                 dcvs_in.bcl_cap = (&enuma_bcl_gpu_cap)

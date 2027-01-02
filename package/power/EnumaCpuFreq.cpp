@@ -34,6 +34,11 @@ extern "C" volatile uint32_t enuma_bright_idle_blk_mask = 0u;
 extern "C" volatile uint32_t enuma_bright_idle_drop_now = 0u;
 extern "C" volatile uint32_t enuma_cpufreq_util_diag[4] = {};
 extern "C" volatile uint64_t enuma_last_touch_down_ns = 0ULL;
+extern "C" volatile uint64_t enuma_last_scroll_ns = 0ULL;
+extern "C" volatile uint64_t enuma_last_drag_ns = 0ULL;
+extern "C" volatile uint64_t enuma_last_powerkey_ns = 0ULL;
+extern "C" volatile uint64_t enuma_launch_boost_until_ns = 0ULL;
+extern "C" uint32_t enuma_dfps_get_hz(void) __attribute__((weak_import));
 extern "C" volatile uint64_t enuma_cpufreq_rush_diag[2] = {}; /* [0]=triggers [1]=cancels */
 extern "C" uint32_t enuma_venus_get_cur_opp(void) __attribute__((weak_import));
 extern "C" void enuma_cpufreq_kick(void);
@@ -525,20 +530,34 @@ static void cpufreq_worker(void *, wait_result_t)
                 recent_touch_3s, ufs_read_delta, fp_dec_delta, cs4k_delta, prev_u2_pm, launch_was_active);
         if (thermal_boost_ok && ui_ready && heavy_cold_load) {
             launch_boost_until_ns = now_ns + static_cast<uint64_t>(ENUMA_CPU_LAUNCH_BOOST_MS_DEFAULT) * 1000000ULL;
+            __atomic_store_n(&enuma_launch_boost_until_ns, launch_boost_until_ns, __ATOMIC_RELEASE);
         }
         const bool launch_boost = thermal_boost_ok && ui_ready && (now_ns < launch_boost_until_ns);
         const uint64_t last_touch_down_ns = __atomic_load_n(&enuma_last_touch_down_ns, __ATOMIC_ACQUIRE);
-        const bool touch_down_start = thermal_boost_ok && ui_ready && (last_touch_down_ns != 0ULL) &&
-                                      (now_ns <= last_touch_down_ns ||
-                                       (now_ns - last_touch_down_ns) <= static_cast<uint64_t>(ENUMA_CPU_TOUCH_DOWN_START_MS) * 1000000ULL);
-        /* #75: Pure touch (DOWN/MOVE) does NOT enter full_boost or wake Prime. */
+        const uint64_t last_scroll_ns = __atomic_load_n(&enuma_last_scroll_ns, __ATOMIC_ACQUIRE);
+        const uint64_t last_drag_ns = __atomic_load_n(&enuma_last_drag_ns, __ATOMIC_ACQUIRE);
+        const uint64_t last_powerkey_ns = __atomic_load_n(&enuma_last_powerkey_ns, __ATOMIC_ACQUIRE);
+        const uint32_t cur_dfps_hz = (&enuma_dfps_get_hz != nullptr)
+            ? enuma_dfps_get_hz() : 120u;
+        const bool dfps_high = (cur_dfps_hz >= 90u);
+        const bool tap_active = thermal_boost_ok && ui_ready && (last_touch_down_ns != 0ULL) &&
+                                (now_ns <= last_touch_down_ns ||
+                                 (now_ns - last_touch_down_ns) <= static_cast<uint64_t>(ENUMA_HYPEROS_TAP_MS) * 1000000ULL);
+        const bool scroll_active = thermal_boost_ok && ui_ready && (boost_ms > 0u) && (last_scroll_ns != 0ULL) &&
+                                   (now_ns <= last_scroll_ns || (now_ns - last_scroll_ns) <= boost_ns);
+        const bool drag_boost = thermal_boost_ok && ui_ready && (last_drag_ns != 0ULL) &&
+                                (now_ns <= last_drag_ns ||
+                                 (now_ns - last_drag_ns) <= static_cast<uint64_t>(ENUMA_HYPEROS_DRAG_MS) * 1000000ULL);
+        const bool powerkey_boost = thermal_boost_ok && (last_powerkey_ns != 0ULL) &&
+                                    (now_ns <= last_powerkey_ns ||
+                                     (now_ns - last_powerkey_ns) <= static_cast<uint64_t>(ENUMA_HYPEROS_POWERKEY_MS) * 1000000ULL);
+        /* HyperOS OS1.0.3.0: short tap ONLY lifts Little 1344 MHz; Scroll/Drag/Powerkey/Launch touch Big/Prime. */
         const bool burst_touch = false;
-        const bool touch_only = thermal_boost_ok && ui_ready && (boost_ms > 0u) && (last_touch_ns != 0ULL) &&
-                                (now_ns <= last_touch_ns || (now_ns - last_touch_ns) <= boost_ns);
-        const bool venus_playing = venus_active_now && !touch_only && !launch_boost;
+        const bool touch_only = scroll_active || drag_boost;
+        const bool venus_playing = venus_active_now && !touch_only && !launch_boost && !powerkey_boost;
         const bool video_steady = venus_playing && !recent_touch_3s;
         /* #77/Wave9: Keep 3s scroll inertia/danmaku responsive; only gate untouched steady video. */
-        const bool full_boost = boot_boost || launch_boost || (miss_boost && !video_steady);
+        const bool full_boost = boot_boost || launch_boost || powerkey_boost || (miss_boost && !video_steady);
         const bool touch_boost = full_boost || touch_only;
 
         const uint32_t cur_gpu_calls = __atomic_load_n(&native_adreno_metal_diag.calls, __ATOMIC_RELAXED);
@@ -557,7 +576,7 @@ static void cpufreq_worker(void *, wait_result_t)
         } else if (gpu_submitted && !s_rush.armed && !video_steady) {
             enuma_half_frame_rush_arm(&s_rush, now_ns);
         }
-        const bool rush_boost = thermal_boost_ok && ui_ready && !video_steady &&
+        const bool rush_boost = thermal_boost_ok && ui_ready && dfps_high && !video_steady &&
                                 enuma_half_frame_rush_eval(&s_rush, now_ns);
         __atomic_store_n(&enuma_cpufreq_rush_diag[0], s_rush.triggers, __ATOMIC_RELAXED);
         __atomic_store_n(&enuma_cpufreq_rush_diag[1], s_rush.cancels, __ATOMIC_RELAXED);
@@ -672,17 +691,21 @@ static void cpufreq_worker(void *, wait_result_t)
         __atomic_store_n(&enuma_cpufreq_util_diag[1], u1_pm, __ATOMIC_RELAXED);
         __atomic_store_n(&enuma_cpufreq_util_diag[2], u2_pm, __ATOMIC_RELAXED);
         __atomic_store_n(&enuma_cpufreq_util_diag[3], max_util_pm, __ATOMIC_RELAXED);
-        /* #75: Dynamic LPDDR5/LLCC burst hold: touch scroll stays TIER_MID;
-         * TIER_HIGH is reserved for boot/launch/miss/rush/video/heavy load. */
+        const bool heavy_frame = enuma_cpufreq_heavy_framing(u1_pm, u2_pm, sum_util_pm, touch_boost);
+        struct enuma_hyperos_floors ho_floors = {};
+        enuma_hyperos_cpu_floors_khz(thermal_boost_ok, powerkey_boost, drag_boost,
+                                     scroll_active, tap_active, cur_dfps_hz,
+                                     heavy_frame || frame_floor, &ho_floors);
+        /* #75/HyperOS: Dynamic LPDDR5/LLCC burst hold: pure tap stays MID;
+         * HIGH is reserved for boot/launch/powerkey/drag/120Hz heavy scroll/miss/rush/video. */
         if (&enuma_ddr_bw_set_level != nullptr) {
             static uint64_t s_ddr_hold_until_ns = 0ULL;
             static uint32_t s_ddr_last_want = 0xFFFFFFFFu;
             const bool venus_high_bw = venus_playing && (&enuma_venus_get_cur_opp != nullptr) &&
                                        (enuma_venus_get_cur_opp() >= 2u);
             const bool ddr_burst = !ui_ready || (!screen_off && !bright_idle_drop &&
-                (boot_boost || full_boost || rush_boost || touch_down_start ||
-                 (touch_only && frame_floor) || venus_high_bw ||
-                 u1_pm >= 800u || u2_pm >= 800u));
+                (boot_boost || full_boost || rush_boost || ho_floors.want_ddr_high ||
+                 venus_high_bw || u1_pm >= 800u || u2_pm >= 800u));
             const bool ddr_high = enuma_ddr_bw_should_boost(
                 screen_off, bright_idle_drop, ddr_burst, now_ns, &s_ddr_hold_until_ns);
             const uint32_t ddr_want = enuma_cpufreq_ddr_tier(
@@ -742,8 +765,7 @@ static void cpufreq_worker(void *, wait_result_t)
                 s_compute_sat_ticks = 0u;
             }
         }
-        const bool heavy_frame = enuma_cpufreq_heavy_framing(u1_pm, u2_pm, sum_util_pm, touch_boost);
-        if (frame_floor && heavy_frame && thermal_boost_ok) {
+        if (dfps_high && frame_floor && heavy_frame && thermal_boost_ok) {
             want0 = apply_pct_floor(want0, doms[EPSS_DOM_SILVER].rows, 80u);
             want1 = apply_pct_floor(want1, doms[EPSS_DOM_GOLD].rows,   92u);
             want2 = apply_pct_floor(want2, doms[EPSS_DOM_PRIME].rows,  92u);
@@ -755,16 +777,19 @@ static void cpufreq_worker(void *, wait_result_t)
             want0 = apply_pct_floor(want0, doms[EPSS_DOM_SILVER].rows, 80u);
             want1 = apply_pct_floor(want1, doms[EPSS_DOM_GOLD].rows,   92u);
             want2 = apply_pct_floor(want2, doms[EPSS_DOM_PRIME].rows,  92u);
-        } else if (touch_down_start && thermal_boost_ok) {
-            // #75/Wave4: Crisp 120 ms initial DOWN start (65% Silver / 80% Gold / 55% Prime warm-up).
-            want0 = apply_pct_floor(want0, doms[EPSS_DOM_SILVER].rows, 65u);
-            want1 = apply_pct_floor(want1, doms[EPSS_DOM_GOLD].rows,   80u);
-            want2 = apply_pct_floor(want2, doms[EPSS_DOM_PRIME].rows,  55u);
-        } else if (touch_only && frame_floor && thermal_boost_ok) {
-            // Wave 4: Bridge 120-750 ms scroll/fling/Spotlight/app-switch inertia without raising idle floor.
-            want0 = apply_pct_floor(want0, doms[EPSS_DOM_SILVER].rows, 55u);
-            want1 = apply_pct_floor(want1, doms[EPSS_DOM_GOLD].rows,   68u);
-            want2 = apply_pct_floor(want2, doms[EPSS_DOM_PRIME].rows,  35u);
+        }
+        /* Apply HyperOS OS1.0.3.0 exact kHz floors (Tap: L=1344 only; Light scroll: 1000; 120Hz/Drag: 1516/1900/1862; Powerkey: 1804/2419/3187). */
+        if (ho_floors.l_khz > 0u) {
+            const uint32_t r = pick_row_for_khz(doms[EPSS_DOM_SILVER], ho_floors.l_khz);
+            if (r > want0) want0 = r;
+        }
+        if (ho_floors.b_khz > 0u) {
+            const uint32_t r = pick_row_for_khz(doms[EPSS_DOM_GOLD], ho_floors.b_khz);
+            if (r > want1) want1 = r;
+        }
+        if (ho_floors.p_khz > 0u) {
+            const uint32_t r = pick_row_for_khz(doms[EPSS_DOM_PRIME], ho_floors.p_khz);
+            if (r > want2) want2 = r;
         }
 
         uint32_t out_s = want0, out_g = want1, out_p = want2;
@@ -869,9 +894,11 @@ static void cpufreq_worker(void *, wait_result_t)
                 uint32_t want_l3 = (doms[EPSS_DOM_L3].rows > 1u)
                     ? (((doms[EPSS_DOM_L3].rows - 1u) * max_norm + 500u) / 1000u)
                     : 0u;
-                if (!venus_playing && frame_floor && heavy_frame && thermal_boost_ok)
+                if (!venus_playing && dfps_high && frame_floor && heavy_frame && thermal_boost_ok)
                     want_l3 = apply_pct_floor(want_l3, doms[EPSS_DOM_L3].rows, 92u);
-                if (((!venus_playing && touch_boost) || touch_only || launch_boost) && thermal_boost_ok)
+                if (ho_floors.l3_pct > 0u && thermal_boost_ok)
+                    want_l3 = apply_pct_floor(want_l3, doms[EPSS_DOM_L3].rows, ho_floors.l3_pct);
+                if ((launch_boost || powerkey_boost) && thermal_boost_ok)
                     want_l3 = apply_pct_floor(want_l3, doms[EPSS_DOM_L3].rows, 100u);
                 if (venus_playing && !touch_only && !launch_boost) {
                     const uint32_t l3_cap = apply_pct_floor(0u, doms[EPSS_DOM_L3].rows, 50u);

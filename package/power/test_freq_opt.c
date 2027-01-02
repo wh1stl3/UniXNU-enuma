@@ -37,7 +37,8 @@ static void test_gpu_dcvs_span_and_idle(void) {
     assert(enuma_gpu_dcvs_eval_target(&st, &in) == 5u);
     assert(enuma_gpu_dcvs_eval_target(&st, &in) == 7u);
 
-    /* Thermal cap always clamps L7 down; pure touch_boost starts at L6 (Wave 4). */
+    /* Legacy A/B mode (`legacy_touch_l6=true`): pure touch_boost starts at L6. */
+    in.legacy_touch_l6 = true;
     in.touch_boost = true;
     in.cur_perf = 1u;
     assert(enuma_gpu_dcvs_eval_target(&st, &in) == ENUMA_GPU_DCVS_TOUCH_START_PERF);
@@ -47,6 +48,43 @@ static void test_gpu_dcvs_span_and_idle(void) {
     assert(enuma_gpu_dcvs_eval_target(&st, &in) == 3u);
     in.thermal_cap = 0u;
     in.touch_boost = false;
+    in.legacy_touch_l6 = false;
+
+    /* HyperOS OS1.0.3.0 mode: short Tap does NOT boost GPU; Scroll uses 1-tick busy_pm ramp
+     * without blanket L6 lock; Drag warms up to L5; Launch (2000ms) keeps GPU awake without L7 lock. */
+    memset(&st, 0, sizeof(st));
+    in.cur_perf = 1u;
+    in.effective_min = 1u;
+    in.busy_pm = 5u;
+    in.touch_boost = true;
+    in.scroll_active = false;
+    in.drag_boost = false;
+    in.launch_keep_awake = false;
+    in.idle_elapsed_ns = 0ULL;
+    assert(enuma_gpu_dcvs_eval_target(&st, &in) == 1u);
+
+    in.scroll_active = true;
+    in.busy_pm = 100u;
+    assert(enuma_gpu_dcvs_eval_target(&st, &in) == 1u); /* no blanket L6 lock */
+    in.busy_pm = ENUMA_GPU_DCVS_MID_BUSY_PM;
+    assert(enuma_gpu_dcvs_eval_target(&st, &in) == 2u); /* 1-tick ramp! */
+    in.busy_pm = 800u;
+    assert(enuma_gpu_dcvs_eval_target(&st, &in) == 7u); /* 1-tick jump to L7 on heavy load */
+
+    in.scroll_active = false;
+    in.drag_boost = true;
+    in.cur_perf = 1u;
+    in.busy_pm = 50u;
+    assert(enuma_gpu_dcvs_eval_target(&st, &in) == ENUMA_GPU_DCVS_DRAG_START_PERF);
+    in.drag_boost = false;
+
+    in.launch_keep_awake = true;
+    in.cur_perf = 2u;
+    in.effective_min = 2u;
+    in.busy_pm = 5u;
+    in.idle_elapsed_ns = 600000000ULL;
+    assert(enuma_gpu_dcvs_eval_target(&st, &in) == 2u); /* stays awake, no L7 lock */
+    in.launch_keep_awake = false;
 
     /* Deep idle drops immediately to dcvs_min. */
     in.cur_perf = 6u;
@@ -179,14 +217,68 @@ static void test_half_frame_rush_and_ddr_ceiling(void) {
     assert(!enuma_cpufreq_should_renew_launch(true, 8u, 0u, 0u, 0u, false));
     assert(enuma_cpufreq_should_renew_launch(true, 32u, 0u, 0u, 0u, false));
     assert(enuma_cpufreq_should_renew_launch(false, 32u, 0u, 0u, 800u, false));
-    assert(enuma_cpufreq_should_renew_launch(false, 32u, 0u, 0u, 0u, true));
+    assert(!enuma_cpufreq_should_renew_launch(false, 32u, 0u, 0u, 0u, true));
+    assert(enuma_cpufreq_should_renew_launch(true, 32u, 0u, 0u, 0u, true));
     assert(!enuma_cpufreq_should_renew_launch(false, 2u, 0u, 0u, 200u, false));
     assert(!enuma_cpufreq_should_renew_launch(false, 32u, 0u, 0u, 200u, false));
-    /* Wave 3: CPU-bound single-threaded cold init keeps Prime/L3 boosted without idle regression. */
-    assert(enuma_cpufreq_should_renew_launch(false, 0u, 0u, 0u, 850u, true));
-    assert(!enuma_cpufreq_should_renew_launch(false, 0u, 0u, 0u, 849u, true));
+    /* Wave 3 / HyperOS: CPU-bound single-threaded cold init keeps Prime/L3 boosted only with recent touch. */
+    assert(enuma_cpufreq_should_renew_launch(true, 0u, 0u, 0u, 850u, true));
+    assert(!enuma_cpufreq_should_renew_launch(false, 0u, 0u, 0u, 850u, true));
+    assert(!enuma_cpufreq_should_renew_launch(true, 0u, 0u, 0u, 849u, true));
     assert(!enuma_cpufreq_should_renew_launch(false, 0u, 0u, 0u, 950u, false));
     puts("PASS: test_half_frame_rush_and_ddr_ceiling");
+}
+
+static void test_hyperos_os1030_alignment(void) {
+    /* Gesture classification (Manhattan distance in HID space) */
+    assert(enuma_touch_classify_gesture(0, 0) == ENUMA_GESTURE_TAP);
+    assert(enuma_touch_classify_gesture(50, -50) == ENUMA_GESTURE_TAP);
+    assert(enuma_touch_classify_gesture(120, 0) == ENUMA_GESTURE_SCROLL);
+    assert(enuma_touch_classify_gesture(0, -1199) == ENUMA_GESTURE_SCROLL);
+    assert(enuma_touch_classify_gesture(600, 600) == ENUMA_GESTURE_DRAG);
+
+    /* Tap: ONLY Little 1344 MHz x 120 ms; Big/Prime/L3/DDR untouched */
+    struct enuma_hyperos_floors f;
+    enuma_hyperos_cpu_floors_khz(true, false, false, false, true, 120u, false, &f);
+    assert(f.l_khz == 1344000u && f.b_khz == 0u && f.p_khz == 0u);
+    assert(f.l3_pct == 0u && !f.want_ddr_high && !f.wake_prime);
+
+    /* Light scroll (or 60 Hz): L/B/P = 1000 MHz, L3=50%, DDR stays MID */
+    enuma_hyperos_cpu_floors_khz(true, false, false, true, false, 120u, false, &f);
+    assert(f.l_khz == 1000000u && f.b_khz == 1000000u && f.p_khz == 1000000u);
+    assert(f.l3_pct == 50u && !f.want_ddr_high && f.wake_prime);
+    enuma_hyperos_cpu_floors_khz(true, false, false, true, false, 60u, true, &f);
+    assert(f.l_khz == 1000000u && f.b_khz == 1000000u && f.p_khz == 1000000u);
+    assert(!f.want_ddr_high && !f.wake_prime); /* 60 Hz sheds heavy boost & Prime wake */
+
+    /* 120 Hz heavy scroll: L=1516 / B=1900 / P=1862 + DDR HIGH */
+    enuma_hyperos_cpu_floors_khz(true, false, false, true, false, 120u, true, &f);
+    assert(f.l_khz == 1516000u && f.b_khz == 1900000u && f.p_khz == 1862000u);
+    assert(f.l3_pct == 75u && f.want_ddr_high && f.wake_prime);
+
+    /* Drag <= 400 ms */
+    assert(ENUMA_HYPEROS_DRAG_MS == 400u);
+    enuma_hyperos_cpu_floors_khz(true, false, true, false, false, 120u, false, &f);
+    assert(f.l_khz == 1516000u && f.b_khz == 1900000u && f.p_khz == 1862000u && f.want_ddr_high);
+
+    /* Powerkey 400 ms: L=1804 / B=2419 / P=3187 + L3=100% + DDR HIGH */
+    assert(ENUMA_HYPEROS_POWERKEY_MS == 400u);
+    assert(ENUMA_CPU_LAUNCH_BOOST_MS_DEFAULT == 2000u);
+    enuma_hyperos_cpu_floors_khz(true, true, false, false, false, 60u, false, &f);
+    assert(f.l_khz == 1804000u && f.b_khz == 2419000u && f.p_khz == 3187000u);
+    assert(f.l3_pct == 100u && f.want_ddr_high && f.wake_prime);
+
+    /* Thermal throttle disables all HyperOS floors */
+    enuma_hyperos_cpu_floors_khz(false, true, true, true, true, 120u, true, &f);
+    assert(f.l_khz == 0u && f.b_khz == 0u && f.p_khz == 0u && !f.want_ddr_high);
+
+    /* HyperOS OS1.0.3.0 migration/core_ctl alignment constants */
+    assert(ENUMA_SCHED_UPMIGRATE_PCT == 95u && ENUMA_SCHED_DOWNMIGRATE_PCT == 85u);
+    assert(ENUMA_SCHED_GROUP_UP_PCT == 100u && ENUMA_SCHED_GROUP_DOWN_PCT == 85u);
+    assert(ENUMA_SCHED_COLOC_DOWN_MS == 400u);
+    assert(ENUMA_SCHED_GOLD_MIN_CORES == 2u && ENUMA_SCHED_PRIME_MIN_CORES == 0u);
+    assert(ENUMA_SCHED_CONN_TG_SLOTS == 64u);
+    puts("PASS: test_hyperos_os1030_alignment");
 }
 
 int main(void) {
@@ -195,6 +287,7 @@ int main(void) {
     test_prime_park_hysteresis();
     test_wi_run_gap_filter();
     test_half_frame_rush_and_ddr_ceiling();
+    test_hyperos_os1030_alignment();
     puts("ALL FREQ OPT TESTS PASSED");
     return 0;
 }

@@ -50,6 +50,7 @@ extern "C" void enuma_display_early_wake_vblank(void) __attribute__((weak_import
 extern "C" void enuma_cpufreq_kick(void) __attribute__((weak_import));
 extern "C" void enuma_gpu_dcvs_kick(void) __attribute__((weak_import));
 extern "C" volatile uint64_t enuma_last_touch_ns __attribute__((weak_import));
+extern "C" volatile uint64_t enuma_last_powerkey_ns __attribute__((weak_import));
 extern "C" int enuma_spmi_irq_register(uint32_t apid, void (*cb)(uint32_t st)) __attribute__((weak_import));
 extern "C" volatile uint32_t enuma_spmi_irq_diag[4] __attribute__((weak_import));
 static volatile uint32_t g_btn_wake = 0u;
@@ -313,10 +314,13 @@ static void buttons_worker(void *, wait_result_t)
                            wake_cnt, &raw_mask, &pwr_rising)) {
             const uint32_t reported_mask = bst.reported_mask;
             if (pwr_rising) {
+                uint64_t ticks = 0ULL, now_ns = 0ULL;
+                clock_get_uptime(&ticks);
+                absolutetime_to_nanoseconds(ticks, &now_ns);
+                if (&enuma_last_powerkey_ns) {
+                    __atomic_store_n(&enuma_last_powerkey_ns, now_ns, __ATOMIC_RELEASE);
+                }
                 if (&enuma_last_touch_ns) {
-                    uint64_t ticks = 0ULL, now_ns = 0ULL;
-                    clock_get_uptime(&ticks);
-                    absolutetime_to_nanoseconds(ticks, &now_ns);
                     __atomic_store_n(&enuma_last_touch_ns, now_ns, __ATOMIC_RELEASE);
                 }
                 if (&enuma_display_early_wake_vblank) {

@@ -16,12 +16,14 @@ extern "C" {
 
 /* ---------- #74.1: GPU DCVS tightening ---------- */
 
-#define ENUMA_GPU_DCVS_BOOST_MS_DEFAULT     750u   /* Wave 4: aligned with CPU touch boost for fling/Spotlight/CC */
+#define ENUMA_GPU_DCVS_BOOST_MS_DEFAULT     750u   /* Legacy A/B window; HyperOS mode uses scroll/drag */
 #define ENUMA_GPU_DCVS_DEEP_IDLE_MS_DEFAULT 500u   /* down from 2000 ms */
 #define ENUMA_GPU_DCVS_UP_SPAN_DEFAULT      2u     /* 2-frame debounce (was 3) */
 #define ENUMA_GPU_DCVS_TOP_BUSY_PM          600u   /* Wave 4: ramp complex 3rd-party compositing to L7 faster */
 #define ENUMA_GPU_DCVS_MID_BUSY_PM          380u   /* Wave 4: proactive mid ramp for heavy UI layers */
 #define ENUMA_GPU_DCVS_DOWN_BUSY_PM         260u
+#define ENUMA_GPU_DCVS_TOUCH_START_PERF     6u     /* Legacy A/B mode (`enuma-gpu-touch-l6=1`): L6 x 750ms */
+#define ENUMA_GPU_DCVS_DRAG_START_PERF      5u     /* HyperOS mode: optional L5 assist on large drag <= 400ms */
 
 struct enuma_gpu_dcvs_state {
     uint32_t high_streak;
@@ -49,15 +51,21 @@ struct enuma_gpu_dcvs_inputs {
     bool hurry_boost;
     bool flip_active;
     bool idle_drop_enabled;
-    uint32_t thermal_cap;   /* 0 = uncapped, else 1..7 */
-    uint32_t bcl_cap;       /* 0 = uncapped, else 1..7 */
+    bool scroll_active;      /* HyperOS OS1.0.3.0: continuous scroll (no blanket L6 lock) */
+    bool drag_boost;         /* HyperOS OS1.0.3.0: large drag <= 400 ms */
+    bool launch_keep_awake;  /* HyperOS OS1.0.3.0: GPU_DISABLE=2000 (no L7 lock) */
+    bool legacy_touch_l6;    /* A/B flag: true restores blanket L6 x 750ms on any touch */
+    uint32_t thermal_cap;    /* 0 = uncapped, else 1..7 */
+    uint32_t bcl_cap;        /* 0 = uncapped, else 1..7 */
 };
 
 static inline uint32_t enuma_gpu_dcvs_eval_target(struct enuma_gpu_dcvs_state *st,
                                                   const struct enuma_gpu_dcvs_inputs *in)
 {
     if (!st || !in) return 1u;
-    const uint32_t up_span = (in->up_span > 0u) ? in->up_span : ENUMA_GPU_DCVS_UP_SPAN_DEFAULT;
+    const uint32_t base_span = (in->up_span > 0u) ? in->up_span : ENUMA_GPU_DCVS_UP_SPAN_DEFAULT;
+    /* In HyperOS scroll mode, react in 1 tick to real busy_pm instead of locking L6. */
+    const uint32_t up_span = (!in->legacy_touch_l6 && in->scroll_active) ? 1u : base_span;
     uint32_t eff_min = (in->effective_min >= in->dcvs_min) ? in->effective_min : in->dcvs_min;
     if (eff_min < 1u) eff_min = 1u;
     if (eff_min > 7u) eff_min = 7u;
@@ -66,13 +74,13 @@ static inline uint32_t enuma_gpu_dcvs_eval_target(struct enuma_gpu_dcvs_state *s
     if (target < 1u) target = 1u;
     if (target > 7u) target = 7u;
 
+    const bool any_gpu_keepawake =
+        in->boot_boost || in->miss_boost || in->hurry_boost || in->flip_active ||
+        in->launch_keep_awake || (in->legacy_touch_l6 ? in->touch_boost : (in->scroll_active || in->drag_boost));
     const bool gpu_deep_idle =
-        in->ui_ready && !in->boot_boost && !in->touch_boost && !in->miss_boost &&
-        !in->hurry_boost && !in->flip_active && (in->inflight == 0u) &&
+        in->ui_ready && !any_gpu_keepawake && (in->inflight == 0u) &&
         (in->busy_pm < 20u) && in->idle_drop_enabled &&
         (in->idle_elapsed_ns >= in->idle_drop_ns);
-
-#define ENUMA_GPU_DCVS_TOUCH_START_PERF     6u     /* #75/Wave4: L6 start on touch for heavy 3rd-party compositing; idle still drops to L1 */
 
     if (gpu_deep_idle) {
         st->high_streak = 0u;
@@ -85,9 +93,12 @@ static inline uint32_t enuma_gpu_dcvs_eval_target(struct enuma_gpu_dcvs_state *s
         st->mid_streak = 0u;
         st->low_ns = 0ULL;
         target = 7u;
-    } else if (in->touch_boost && target < ENUMA_GPU_DCVS_TOUCH_START_PERF) {
+    } else if (in->legacy_touch_l6 && in->touch_boost && target < ENUMA_GPU_DCVS_TOUCH_START_PERF) {
         st->low_ns = 0ULL;
         target = ENUMA_GPU_DCVS_TOUCH_START_PERF;
+    } else if (!in->legacy_touch_l6 && in->drag_boost && target < ENUMA_GPU_DCVS_DRAG_START_PERF) {
+        st->low_ns = 0ULL;
+        target = ENUMA_GPU_DCVS_DRAG_START_PERF;
     } else if (in->busy_pm >= ENUMA_GPU_DCVS_TOP_BUSY_PM ||
                (in->inflight > 0u && in->busy_pm >= 600u)) {
         st->mid_streak = 0u;
@@ -171,10 +182,115 @@ static inline void enuma_ddr_bcm_encode_votes(uint32_t tier,
 
 /* ---------- #74.3: Touch/launch hold & bright-idle OPP 0 ---------- */
 
-#define ENUMA_CPU_TOUCH_DOWN_START_MS     120u   /* #75/Wave3: cover full swipe start & initial accel (no idle hold) */
+#define ENUMA_CPU_TOUCH_DOWN_START_MS     120u   /* HyperOS input_boost: 120 ms */
 #define ENUMA_CPU_TOUCH_BURST_MS_DEFAULT  450u   /* covers swipe + initial fling deceleration */
 #define ENUMA_CPU_TOUCH_BOOST_MS_DEFAULT  750u   /* bridges consecutive scroll swipes */
-#define ENUMA_CPU_LAUNCH_BOOST_MS_DEFAULT 900u   /* down from 1500 ms */
+#define ENUMA_CPU_LAUNCH_BOOST_MS_DEFAULT 2000u  /* HyperOS OS1.0.3.0: 2000 ms LAUNCH window */
+
+/* ---------- HyperOS OS1.0.3.0 exact boost & gesture constants ---------- */
+
+#define ENUMA_HYPEROS_TAP_MS              120u
+#define ENUMA_HYPEROS_TAP_LITTLE_KHZ      1344000u /* Tap: Little only, Big/Prime/GPU untouched */
+#define ENUMA_HYPEROS_SCROLL_LIGHT_KHZ    1000000u /* Light scroll: L/B/P = 1000/1000/1000 MHz */
+#define ENUMA_HYPEROS_SCROLL_120_L_KHZ    1516000u /* 120 Hz heavy scroll */
+#define ENUMA_HYPEROS_SCROLL_120_B_KHZ    1900000u
+#define ENUMA_HYPEROS_SCROLL_120_P_KHZ    1862000u
+#define ENUMA_HYPEROS_DRAG_MS             400u     /* Large drag / transition burst <= 400 ms */
+#define ENUMA_HYPEROS_POWERKEY_MS         400u
+#define ENUMA_HYPEROS_POWERKEY_L_KHZ      1804000u
+#define ENUMA_HYPEROS_POWERKEY_B_KHZ      2419000u
+#define ENUMA_HYPEROS_POWERKEY_P_KHZ      3187000u
+
+#define ENUMA_TOUCH_SCROLL_DIST_HID       120u     /* ~10 px Manhattan distance -> SCROLL */
+#define ENUMA_TOUCH_DRAG_DIST_HID         1200u    /* ~100 px Manhattan distance -> DRAG */
+
+enum enuma_touch_gesture {
+    ENUMA_GESTURE_TAP    = 0,
+    ENUMA_GESTURE_SCROLL = 1,
+    ENUMA_GESTURE_DRAG   = 2,
+};
+
+static inline enum enuma_touch_gesture enuma_touch_classify_gesture(int32_t dx_hid, int32_t dy_hid)
+{
+    const uint32_t adx = (dx_hid < 0) ? (uint32_t)(-(int64_t)dx_hid) : (uint32_t)dx_hid;
+    const uint32_t ady = (dy_hid < 0) ? (uint32_t)(-(int64_t)dy_hid) : (uint32_t)dy_hid;
+    const uint64_t dist = (uint64_t)adx + (uint64_t)ady;
+    if (dist >= (uint64_t)ENUMA_TOUCH_DRAG_DIST_HID) {
+        return ENUMA_GESTURE_DRAG;
+    }
+    if (dist >= (uint64_t)ENUMA_TOUCH_SCROLL_DIST_HID) {
+        return ENUMA_GESTURE_SCROLL;
+    }
+    return ENUMA_GESTURE_TAP;
+}
+
+struct enuma_hyperos_floors {
+    uint32_t l_khz;
+    uint32_t b_khz;
+    uint32_t p_khz;
+    uint32_t l3_pct;
+    bool want_ddr_high;
+    bool wake_prime;
+};
+
+static inline void enuma_hyperos_cpu_floors_khz(bool thermal_ok,
+                                                bool powerkey_boost,
+                                                bool drag_boost,
+                                                bool scroll_active,
+                                                bool tap_active,
+                                                uint32_t dfps_hz,
+                                                bool heavy_frame,
+                                                struct enuma_hyperos_floors *out)
+{
+    if (!out) return;
+    out->l_khz = 0u;
+    out->b_khz = 0u;
+    out->p_khz = 0u;
+    out->l3_pct = 0u;
+    out->want_ddr_high = false;
+    out->wake_prime = false;
+    if (!thermal_ok) return;
+
+    if (powerkey_boost) {
+        out->l_khz = ENUMA_HYPEROS_POWERKEY_L_KHZ;
+        out->b_khz = ENUMA_HYPEROS_POWERKEY_B_KHZ;
+        out->p_khz = ENUMA_HYPEROS_POWERKEY_P_KHZ;
+        out->l3_pct = 100u;
+        out->want_ddr_high = true;
+        out->wake_prime = true;
+    } else if (drag_boost) {
+        out->l_khz = ENUMA_HYPEROS_SCROLL_120_L_KHZ;
+        out->b_khz = ENUMA_HYPEROS_SCROLL_120_B_KHZ;
+        out->p_khz = ENUMA_HYPEROS_SCROLL_120_P_KHZ;
+        out->l3_pct = 85u;
+        out->want_ddr_high = true;
+        out->wake_prime = true;
+    } else if (scroll_active) {
+        if (dfps_hz >= 90u && heavy_frame) {
+            out->l_khz = ENUMA_HYPEROS_SCROLL_120_L_KHZ;
+            out->b_khz = ENUMA_HYPEROS_SCROLL_120_B_KHZ;
+            out->p_khz = ENUMA_HYPEROS_SCROLL_120_P_KHZ;
+            out->l3_pct = 75u;
+            out->want_ddr_high = true;
+            out->wake_prime = true;
+        } else {
+            out->l_khz = ENUMA_HYPEROS_SCROLL_LIGHT_KHZ;
+            out->b_khz = ENUMA_HYPEROS_SCROLL_LIGHT_KHZ;
+            out->p_khz = ENUMA_HYPEROS_SCROLL_LIGHT_KHZ;
+            out->l3_pct = 50u;
+            out->want_ddr_high = false;
+            out->wake_prime = (dfps_hz >= 90u);
+        }
+    } else if (tap_active) {
+        /* Factory HyperOS OS1.0.3.0: short tap ONLY lifts Little 1344 MHz x 120 ms! */
+        out->l_khz = ENUMA_HYPEROS_TAP_LITTLE_KHZ;
+        out->b_khz = 0u;
+        out->p_khz = 0u;
+        out->l3_pct = 0u;
+        out->want_ddr_high = false;
+        out->wake_prime = false;
+    }
+}
 
 /* ---------- #66 Wave 2: cold-launch Prime/Gold renewal helper ---------- */
 
@@ -188,11 +304,12 @@ static inline bool enuma_cpufreq_should_renew_launch(bool recent_touch_3s,
     if (fp_dec_delta > 0ULL || cs4k_delta >= 131072ULL) {
         return true;
     }
-    if (ufs_read_delta >= 32ULL && (recent_touch_3s || launch_active || u2_pm >= 750u)) {
+    /* HyperOS OS1.0.3.0: 2000 ms LAUNCH must NOT self-renew on stray background
+     * UFS reads or CPU load once the 3s touch window has expired. */
+    if (ufs_read_delta >= 32ULL && (recent_touch_3s || u2_pm >= 750u)) {
         return true;
     }
-    /* Keep Prime/L3 boosted during CPU-bound single-threaded dyld/ObjC/UIKit cold init. */
-    if (launch_active && u2_pm >= 850u) {
+    if (recent_touch_3s && launch_active && u2_pm >= 850u) {
         return true;
     }
     return false;
