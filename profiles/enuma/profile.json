@@ -699,7 +699,7 @@
         },
         {
           "path": "profiles/enuma/store-ufs.py",
-          "sha256": "4f6630020b88005411e26f0b1c2715a5b7fde03eb10e54e591701e32608f1203",
+          "sha256": "0ad8f328a84249b03409d0fe684d924fa481a331c38e8fd0f7734e77528b9dea",
           "kind": "source"
         },
         {
@@ -5193,7 +5193,7 @@
         },
         {
           "path": "package/gpu/EnumaGpuPurgeCore.h",
-          "sha256": "e0228490907488e6fb207057f6b764e5a0543317b82893bc1ea7adafbbbed011",
+          "sha256": "f4c7e800766e15eeb72e597aebbf5e304ab35f86983f1b3d50b5ff5a1bd57175",
           "kind": "source"
         },
         {
@@ -5203,7 +5203,7 @@
         },
         {
           "path": "package/power/EnumaFreqOptPolicy.h",
-          "sha256": "1284d4935f8fc8f8c79b7b678ffe7ac7a2c7f9ab8447c38635f25cf73919069e",
+          "sha256": "36e8cdd67e7132e0a27300b3d040520cc32d15de38ca54bfb1a2403f28be306c",
           "kind": "source"
         },
         {
@@ -5309,7 +5309,7 @@
         {
           "path": "package/power/EnumaCpuFreq.cpp",
           "kind": "source",
-          "sha256": "b1cb7c881b5661544e8d7e71b00f529474632747cc99dcfe6fda797e5e81490d"
+          "sha256": "e953be0074f1b94961c2cb432e7914946211397bb498fca4bc7549b55e96e46e"
         },
         {
           "path": "package/usb/Sm8250Dwc3.h",
@@ -5745,7 +5745,7 @@
         },
         {
           "path": "package/power/EnumaFreqOptPolicy.h",
-          "sha256": "1284d4935f8fc8f8c79b7b678ffe7ac7a2c7f9ab8447c38635f25cf73919069e",
+          "sha256": "36e8cdd67e7132e0a27300b3d040520cc32d15de38ca54bfb1a2403f28be306c",
           "kind": "source"
         }
       ],

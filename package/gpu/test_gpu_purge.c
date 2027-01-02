@@ -113,11 +113,31 @@ static void test_concurrent_cas_single_winner(void)
     }
 }
 
+static void test_wave11_requeue_busy_bounded(void)
+{
+    struct enuma_gpu_purge_state st;
+    memset(&st, 0, sizeof(st));
+    assert(enuma_gpu_purge_request(&st, 1000000000ULL, ENUMA_GPU_PURGE_MIN_INTERVAL_NS));
+    assert(enuma_gpu_purge_consume_pending(&st));
+    for (uint32_t i = 0u; i < ENUMA_GPU_PURGE_MAX_RETRIES; ++i) {
+        assert(enuma_gpu_purge_requeue_busy(&st));
+        assert(enuma_gpu_purge_consume_pending(&st));
+    }
+    /* Retry cap exhausted: no longer re-arms pending */
+    assert(!enuma_gpu_purge_requeue_busy(&st));
+    assert(!enuma_gpu_purge_consume_pending(&st));
+    assert(st.busy_skips == (uint64_t)(ENUMA_GPU_PURGE_MAX_RETRIES + 1u));
+    /* Successful work resets retry_count */
+    enuma_gpu_purge_record_work(&st, 2u, 8192u, false);
+    assert(st.retry_count == 0u);
+}
+
 int main(void)
 {
     test_null_and_zero_guards();
     test_cooldown_and_busy_skip();
     test_concurrent_cas_single_winner();
+    test_wave11_requeue_busy_bounded();
     printf("PASS: test_gpu_purge\n");
     return 0;
 }

@@ -1798,10 +1798,137 @@ struct UfsBlockAsyncReq {
   uint32_t skip;
   uint64_t totalBytes;
   uint32_t dmaBytes;
+  int8_t poolReqIdx;
+  int8_t poolBufClass;
+  int8_t poolBufIdx;
 #if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
   uint64_t t0;
 #endif
 };
+
+/* Wave 11 #6: Bounded runtime-allocated request & 4/16/64 KiB DMA buffer pool (<= 1.28 MiB). */
+static constexpr uint32_t kUfsPoolReqs = 32u;
+static constexpr uint32_t kUfsPoolC0 = 32u; // 4 KiB  -> 128 KiB
+static constexpr uint32_t kUfsPoolC1 = 24u; // 16 KiB -> 384 KiB
+static constexpr uint32_t kUfsPoolC2 = 12u; // 64 KiB -> 768 KiB
+static struct {
+  IOLock *lock;
+  uint32_t initState;
+  UfsBlockAsyncReq reqs[kUfsPoolReqs];
+  uint32_t reqFreeMask;
+  uint8_t *buf0[kUfsPoolC0];
+  uint32_t buf0FreeMask;
+  uint8_t *buf1[kUfsPoolC1];
+  uint32_t buf1FreeMask;
+  uint8_t *buf2[kUfsPoolC2];
+  uint32_t buf2FreeMask;
+} gUfsAsyncPool = {};
+
+static bool enumaUfsPoolEnsureInit (void)
+{
+  const uint32_t st = __atomic_load_n (&gUfsAsyncPool.initState, __ATOMIC_ACQUIRE);
+  if (st == 2u) return true;
+  uint32_t exp = 0u;
+  if (!__atomic_compare_exchange_n (&gUfsAsyncPool.initState, &exp, 1u, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+    return false;
+  IOLock *lk = IOLockAlloc ();
+  if (!lk) {
+    __atomic_store_n (&gUfsAsyncPool.initState, 0u, __ATOMIC_RELEASE);
+    return false;
+  }
+  gUfsAsyncPool.lock = lk;
+  gUfsAsyncPool.reqFreeMask = 0xFFFFFFFFu;
+  for (uint32_t i = 0u; i < kUfsPoolC0; ++i) {
+    gUfsAsyncPool.buf0[i] = static_cast<uint8_t *> (IOMallocAligned (4096u, 4096u));
+    if (gUfsAsyncPool.buf0[i]) gUfsAsyncPool.buf0FreeMask |= (1u << i);
+  }
+  for (uint32_t i = 0u; i < kUfsPoolC1; ++i) {
+    gUfsAsyncPool.buf1[i] = static_cast<uint8_t *> (IOMallocAligned (16384u, 4096u));
+    if (gUfsAsyncPool.buf1[i]) gUfsAsyncPool.buf1FreeMask |= (1u << i);
+  }
+  for (uint32_t i = 0u; i < kUfsPoolC2; ++i) {
+    gUfsAsyncPool.buf2[i] = static_cast<uint8_t *> (IOMallocAligned (65536u, 4096u));
+    if (gUfsAsyncPool.buf2[i]) gUfsAsyncPool.buf2FreeMask |= (1u << i);
+  }
+  __atomic_store_n (&gUfsAsyncPool.initState, 2u, __ATOMIC_RELEASE);
+  return true;
+}
+
+static UfsBlockAsyncReq *enumaUfsPoolAllocReq (uint32_t dmaBytes, uint8_t **outBuf)
+{
+  *outBuf = nullptr;
+  if (enumaUfsPoolEnsureInit ()) {
+    IOLockLock (gUfsAsyncPool.lock);
+    if (gUfsAsyncPool.reqFreeMask != 0u) {
+      int ridx = __builtin_ctz (gUfsAsyncPool.reqFreeMask);
+      gUfsAsyncPool.reqFreeMask &= ~(1u << ridx);
+      UfsBlockAsyncReq *r = &gUfsAsyncPool.reqs[ridx];
+      r->poolReqIdx = static_cast<int8_t> (ridx);
+      r->poolBufClass = -1;
+      r->poolBufIdx = -1;
+      if (dmaBytes <= 4096u && gUfsAsyncPool.buf0FreeMask != 0u) {
+        int b = __builtin_ctz (gUfsAsyncPool.buf0FreeMask);
+        gUfsAsyncPool.buf0FreeMask &= ~(1u << b);
+        r->poolBufClass = 0; r->poolBufIdx = static_cast<int8_t> (b);
+        *outBuf = gUfsAsyncPool.buf0[b];
+      } else if (dmaBytes <= 16384u && gUfsAsyncPool.buf1FreeMask != 0u) {
+        int b = __builtin_ctz (gUfsAsyncPool.buf1FreeMask);
+        gUfsAsyncPool.buf1FreeMask &= ~(1u << b);
+        r->poolBufClass = 1; r->poolBufIdx = static_cast<int8_t> (b);
+        *outBuf = gUfsAsyncPool.buf1[b];
+      } else if (dmaBytes <= 65536u && gUfsAsyncPool.buf2FreeMask != 0u) {
+        int b = __builtin_ctz (gUfsAsyncPool.buf2FreeMask);
+        gUfsAsyncPool.buf2FreeMask &= ~(1u << b);
+        r->poolBufClass = 2; r->poolBufIdx = static_cast<int8_t> (b);
+        *outBuf = gUfsAsyncPool.buf2[b];
+      }
+      IOLockUnlock (gUfsAsyncPool.lock);
+      if (!*outBuf) *outBuf = static_cast<uint8_t *> (IOMallocAligned (dmaBytes, 4096u));
+      if (*outBuf) return r;
+      IOLockLock (gUfsAsyncPool.lock);
+      gUfsAsyncPool.reqFreeMask |= (1u << ridx);
+      IOLockUnlock (gUfsAsyncPool.lock);
+      return nullptr;
+    }
+    IOLockUnlock (gUfsAsyncPool.lock);
+  }
+  UfsBlockAsyncReq *r = static_cast<UfsBlockAsyncReq *> (IOMalloc (sizeof (*r)));
+  if (!r) return nullptr;
+  r->poolReqIdx = -1; r->poolBufClass = -1; r->poolBufIdx = -1;
+  *outBuf = static_cast<uint8_t *> (IOMallocAligned (dmaBytes, 4096u));
+  if (!*outBuf) { IOFree (r, sizeof (*r)); return nullptr; }
+  return r;
+}
+
+static void enumaUfsPoolFreeReq (UfsBlockAsyncReq *req, uint8_t *dmaBuf, uint32_t dmaBytes, bool quarantine)
+{
+  const int8_t ridx = req->poolReqIdx;
+  const int8_t bcls = req->poolBufClass;
+  const int8_t bidx = req->poolBufIdx;
+  if (ridx >= 0 || bcls >= 0) {
+    IOLockLock (gUfsAsyncPool.lock);
+    if (bcls == 0 && bidx >= 0) {
+      if (quarantine) gUfsAsyncPool.buf0[bidx] = nullptr;
+      else gUfsAsyncPool.buf0FreeMask |= (1u << bidx);
+    } else if (bcls == 1 && bidx >= 0) {
+      if (quarantine) gUfsAsyncPool.buf1[bidx] = nullptr;
+      else gUfsAsyncPool.buf1FreeMask |= (1u << bidx);
+    } else if (bcls == 2 && bidx >= 0) {
+      if (quarantine) gUfsAsyncPool.buf2[bidx] = nullptr;
+      else gUfsAsyncPool.buf2FreeMask |= (1u << bidx);
+    } else if (!quarantine && dmaBuf) {
+      IOLockUnlock (gUfsAsyncPool.lock);
+      IOFreeAligned (dmaBuf, dmaBytes);
+      IOLockLock (gUfsAsyncPool.lock);
+    }
+    if (ridx >= 0) gUfsAsyncPool.reqFreeMask |= (1u << ridx);
+    IOLockUnlock (gUfsAsyncPool.lock);
+    if (ridx < 0) IOFree (req, sizeof (*req));
+    return;
+  }
+  if (!quarantine && dmaBuf) IOFreeAligned (dmaBuf, dmaBytes);
+  IOFree (req, sizeof (*req));
+}
 
 IOReturn NativeUfsBlock::completeAsyncRead (uint64_t lba, uint32_t ufsBlocks, uint32_t skip,
                                             uint64_t totalBytes, const uint8_t *dmaBuf,
@@ -1873,10 +2000,7 @@ static void enumaUfsBlockAsyncComplete (void *ctx, uint32_t, int status,
     result = kIOReturnIOError;
   }
   buffer->complete (kIODirectionIn);
-  if (!quarantine) {
-    IOFreeAligned (dmaBuf, dmaBytes);
-  }
-  IOFree (req, sizeof (*req));
+  enumaUfsPoolFreeReq (req, dmaBuf, dmaBytes, quarantine);
   if (result != kIOReturnSuccess) {
     __atomic_fetch_add (&native_ufs_block_failures, 1, __ATOMIC_RELAXED);
     gRootDiagnostic.result = static_cast<uint32_t> (result);
@@ -1909,8 +2033,8 @@ static void enumaUfsBlockAsyncComplete (void *ctx, uint32_t, int status,
       const uint32_t dmaBytes = ufsBlocks * 4096u;
       const uint32_t slot = enumaUfsSlotTake (false, false);
       if (slot) {
-        UfsBlockAsyncReq *req = static_cast<UfsBlockAsyncReq *> (IOMalloc (sizeof (*req)));
-        uint8_t *dmaBuf = req ? static_cast<uint8_t *> (IOMallocAligned (dmaBytes, 4096u)) : nullptr;
+        uint8_t *dmaBuf = nullptr;
+        UfsBlockAsyncReq *req = enumaUfsPoolAllocReq (dmaBytes, &dmaBuf);
         if (req && dmaBuf && buffer->prepare (kIODirectionIn) == kIOReturnSuccess) {
           this->retain ();
           buffer->retain ();
@@ -1936,8 +2060,7 @@ static void enumaUfsBlockAsyncComplete (void *ctx, uint32_t, int status,
           buffer->release ();
           this->release ();
         }
-        if (dmaBuf) IOFreeAligned (dmaBuf, dmaBytes);
-        if (req) IOFree (req, sizeof (*req));
+        if (req) enumaUfsPoolFreeReq (req, dmaBuf, dmaBytes, false);
         enumaUfsSlotGive (slot, false, false);
       }
     }

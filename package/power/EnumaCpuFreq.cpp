@@ -203,7 +203,8 @@ struct epss_domain {
     uint32_t rows;
     uint32_t freq_khz[EPSS_LUT_MAX_ROWS];
     uint32_t cur_idx;
-    uint32_t low_ticks;
+    uint64_t low_since_ns;
+    uint64_t last_step_ns;
 };
 
 static bool epss_map_domain(struct epss_domain *dom)
@@ -313,28 +314,16 @@ static uint32_t compute_cluster_target(uint32_t rows, uint32_t floor_pct,
     return (target > max_idx) ? max_idx : target;
 }
 
-static void epss_apply_damped(struct epss_domain *dom, uint32_t idx, uint32_t want_idx)
+static void epss_apply_damped(struct epss_domain *dom, uint32_t idx, uint32_t want_idx, uint64_t now_ns)
 {
     if (!dom->base || dom->rows == 0u)
         return;
     if (want_idx >= dom->rows)
         want_idx = dom->rows - 1u;
-
-    if (want_idx > dom->cur_idx) {
-        dom->low_ticks = 0u;
-        epss_set_perf_idx(dom, idx, want_idx);
-    } else if (want_idx < dom->cur_idx) {
-        if (dom->low_ticks < EPSS_RAMPDOWN_TICKS)
-            ++dom->low_ticks;
-        if (dom->low_ticks >= EPSS_RAMPDOWN_TICKS) {
-            uint32_t diff = dom->cur_idx - want_idx;
-            uint32_t step = (diff > EPSS_RAMPDOWN_MAX_STEP) ? EPSS_RAMPDOWN_MAX_STEP : diff;
-            epss_set_perf_idx(dom, idx, dom->cur_idx - step);
-            // Pace subsequent drops to 1 step per 24ms (3 ticks) to prevent 8ms stair-step drops mid-transition.
-            dom->low_ticks = (EPSS_RAMPDOWN_TICKS > 3u) ? (EPSS_RAMPDOWN_TICKS - 3u) : 0u;
-        }
-    } else {
-        dom->low_ticks = 0u;
+    const uint32_t next_idx = enuma_epss_rampdown_eval(
+        dom->cur_idx, want_idx, now_ns, &dom->low_since_ns, &dom->last_step_ns);
+    if (next_idx != dom->cur_idx) {
+        epss_set_perf_idx(dom, idx, next_idx);
     }
 }
 
@@ -357,10 +346,10 @@ static void cpufreq_worker(void *, wait_result_t)
     }
 
     struct epss_domain doms[EPSS_NUM_DOMAINS] = {
-        { EPSS_DOM0_PHYS, nullptr, nullptr, nullptr, 0u, {}, 0u, 0u },
-        { EPSS_DOM1_PHYS, nullptr, nullptr, nullptr, 0u, {}, 0u, 0u },
-        { EPSS_DOM2_PHYS, nullptr, nullptr, nullptr, 0u, {}, 0u, 0u },
-        { EPSS_L3_PHYS,   nullptr, nullptr, nullptr, 0u, {}, 0u, 0u },
+        { EPSS_DOM0_PHYS, nullptr, nullptr, nullptr, 0u, {}, 0u, 0ULL, 0ULL },
+        { EPSS_DOM1_PHYS, nullptr, nullptr, nullptr, 0u, {}, 0u, 0ULL, 0ULL },
+        { EPSS_DOM2_PHYS, nullptr, nullptr, nullptr, 0u, {}, 0u, 0ULL, 0ULL },
+        { EPSS_L3_PHYS,   nullptr, nullptr, nullptr, 0u, {}, 0u, 0ULL, 0ULL },
     };
 
     uint32_t active = 0u;
@@ -430,13 +419,8 @@ static void cpufreq_worker(void *, wait_result_t)
     uint32_t prev_venus_etb = 0u, prev_venus_ftb = 0u;
     uint64_t venus_active_until_ns = 0ULL;
     uint64_t prev_fp_dec = 0ULL, prev_cs4k_bytes = 0ULL;
-    // 8-sample (~64ms) + 2-sample (~16ms) per-CPU busy/idle ring for fast per-cluster ramp-up (WALT-lite).
-    static constexpr uint32_t kCpuRingLen = 8u;
-    static constexpr uint32_t kCpuFastWin = 2u;
-    uint32_t hist_busy[kCpuRingLen][8] = {};
-    uint32_t hist_tot[kCpuRingLen][8] = {};
-    uint32_t ring_idx = 0u;
-    bool ring_warm = false;
+    // Wave 11 #5: Real-timestamp 16 ms / 64 ms per-CPU load ring (immune to 32 ms / 5 s poll drift).
+    struct enuma_cpu_load_ring load_ring = {};
 
     auto apply_pct_floor = [](uint32_t want, uint32_t rows, uint32_t pct) -> uint32_t {
         if (rows <= 1u)
@@ -634,41 +618,21 @@ static void cpufreq_worker(void *, wait_result_t)
                 __atomic_store_n(&enuma_sched_touch_boost_until_ns, want_tb, __ATOMIC_RELEASE);
         }
 
-        // Sample per-CPU busy/idle ticks over max(win64ms, fast16ms) sliding windows
-        // BEFORE bright_idle_drop / DDR bandwidth gating so single-threaded CPU-bound
-        // work (e.g. dyld4 PrebuiltLoaderSet build during cold launch) is never throttled.
+        // Wave 11 #5: Sample per-CPU ticks using real-time 16 ms / 64 ms elapsed windows.
+        uint32_t cur_busy_arr[8] = {};
+        uint32_t cur_tot_arr[8] = {};
         uint32_t cpu_util_pm[8] = {};
         const unsigned int ncpu = (processor_count < 8u) ? processor_count : 8u;
-        const uint32_t fast_idx = (ring_idx + kCpuRingLen - kCpuFastWin) % kCpuRingLen;
         for (unsigned int c = 0u; c < ncpu; ++c) {
             processor_t pr = processor_array[c];
             uint32_t ct[4] = {};
             if (pr)
                 processor_cpu_load_info(pr, ct);
-            const uint32_t busy = ct[0] + ct[1] + ct[3];
-            const uint32_t tot  = busy + ct[2];
-            if (ring_warm) {
-                uint32_t u64 = 0u;
-                const uint32_t db64 = busy - hist_busy[ring_idx][c];
-                const uint32_t dt64 = tot  - hist_tot[ring_idx][c];
-                if (dt64 > 0u) {
-                    u64 = (db64 * 1000u) / dt64;
-                    if (u64 > 1000u) u64 = 1000u;
-                }
-                uint32_t u16 = 0u;
-                const uint32_t db16 = busy - hist_busy[fast_idx][c];
-                const uint32_t dt16 = tot  - hist_tot[fast_idx][c];
-                if (dt16 > 0u) {
-                    u16 = (db16 * 1000u) / dt16;
-                    if (u16 > 1000u) u16 = 1000u;
-                }
-                cpu_util_pm[c] = (u16 > u64) ? u16 : u64;
-            }
-            hist_busy[ring_idx][c] = busy;
-            hist_tot[ring_idx][c]  = tot;
+            cur_busy_arr[c] = ct[0] + ct[1] + ct[3];
+            cur_tot_arr[c]  = cur_busy_arr[c] + ct[2];
         }
-        ring_idx = (ring_idx + 1u) % kCpuRingLen;
-        if (ring_idx == 0u) ring_warm = true;
+        const bool ring_warm = (enuma_cpu_load_ring_sample(
+            &load_ring, now_ns, ncpu, cur_busy_arr, cur_tot_arr, cpu_util_pm) != 0u);
 
         uint32_t u0_pm = 0u, u1_pm = 0u, u2_pm = 0u, max_util_pm = 0u, sum_util_pm = 0u;
         if (ring_warm) {
@@ -854,17 +818,18 @@ static void cpufreq_worker(void *, wait_result_t)
             }
             return (want > max_row) ? max_row : want;
         };
-        auto apply_with_ceiling = [](struct epss_domain &dom, uint32_t dom_id,
-                                     uint32_t want, uint32_t ceil_idx, bool has_ceil) {
+        auto apply_with_ceiling = [now_ns](struct epss_domain &dom, uint32_t dom_id,
+                                           uint32_t want, uint32_t ceil_idx, bool has_ceil) {
             bool direct_drop = false;
             want = enuma_cpufreq_ceiling_step(dom.cur_idx, want, ceil_idx, has_ceil, &direct_drop);
             if (direct_drop) {
-                /* Bypass EPSS_RAMPDOWN_TICKS damping immediately on thermal/BCL ceiling drop. */
-                dom.low_ticks = 0u;
+                /* Bypass elapsed-time rampdown immediately on thermal/BCL ceiling drop. */
+                dom.low_since_ns = 0ULL;
+                dom.last_step_ns = 0ULL;
                 epss_set_perf_idx(&dom, dom_id, want);
                 return;
             }
-            epss_apply_damped(&dom, dom_id, want);
+            epss_apply_damped(&dom, dom_id, want, now_ns);
         };
         uint32_t ceil_s = (doms[EPSS_DOM_SILVER].rows > 0u) ? (doms[EPSS_DOM_SILVER].rows - 1u) : 0u;
         uint32_t ceil_g = (doms[EPSS_DOM_GOLD].rows > 0u)   ? (doms[EPSS_DOM_GOLD].rows - 1u)   : 0u;
@@ -897,7 +862,7 @@ static void cpufreq_worker(void *, wait_result_t)
             if (use_direct_l3) {
                 epss_set_perf_idx(&doms[EPSS_DOM_L3], EPSS_DOM_L3, out_l3);
             } else if (bright_idle_drop && max_util_pm < 200u) {
-                epss_apply_damped(&doms[EPSS_DOM_L3], EPSS_DOM_L3, out_l3);
+                epss_apply_damped(&doms[EPSS_DOM_L3], EPSS_DOM_L3, out_l3, now_ns);
             } else {
                 uint32_t max_norm = 0u;
                 for (uint32_t c = EPSS_DOM_SILVER; c <= EPSS_DOM_PRIME; ++c) {

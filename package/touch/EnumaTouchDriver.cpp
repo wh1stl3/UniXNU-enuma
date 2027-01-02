@@ -624,19 +624,28 @@ static void touch_worker(void *, wait_result_t)
         }
 
         unsigned sleep_ms = ENUMA_TOUCH_POLL_IDLE_MS;
+        bool is_tail = false;
         if (cur_count > 0u) {
             sleep_ms = ENUMA_TOUCH_POLL_ACTIVE_MS;
         } else if (last_active_ns != 0ULL) {
             const uint64_t now_ns = touch_now_ns();
-            if (now_ns >= last_active_ns &&
-                (now_ns - last_active_ns) < ENUMA_TOUCH_ACTIVE_TAIL_NS) {
-                sleep_ms = ENUMA_TOUCH_POLL_ACTIVE_MS;
+            const uint64_t tail_ns = (now_ns >= last_active_ns) ? (now_ns - last_active_ns) : 0ULL;
+            if (tail_ns < ENUMA_TOUCH_ACTIVE_TAIL_NS) {
+                is_tail = true;
+                /* Wave 11 #8: Stepped release tail backoff (4 -> 12 -> 24 ms) when IRQ is armed. */
+                if (touch_irq_ok) {
+                    if (tail_ns < 40000000ULL) sleep_ms = ENUMA_TOUCH_POLL_ACTIVE_MS;
+                    else if (tail_ns < 120000000ULL) sleep_ms = 12u;
+                    else sleep_ms = 24u;
+                } else {
+                    sleep_ms = ENUMA_TOUCH_POLL_ACTIVE_MS;
+                }
             }
         }
-        if (touch_irq_ok && cur_count == 0u && sleep_ms == ENUMA_TOUCH_POLL_IDLE_MS) {
-            // Screen on & idle: wait for GPIO 39 rising-edge IRQ with 500ms WDT fallback.
+        if (touch_irq_ok) {
+            const uint32_t wait_ms = (cur_count == 0u && !is_tail) ? 500u : sleep_ms;
             assert_wait_timeout(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_touch_wake)),
-                                THREAD_UNINT, 500u, NSEC_PER_MSEC);
+                                THREAD_UNINT, wait_ms, NSEC_PER_MSEC);
             if (__atomic_exchange_n(&g_touch_wake, 0u, __ATOMIC_ACQ_REL) != 0u) {
                 clear_wait(current_thread(), THREAD_AWAKENED);
             } else {

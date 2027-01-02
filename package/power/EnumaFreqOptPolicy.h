@@ -538,6 +538,115 @@ static inline bool enuma_prime_park_update(struct enuma_prime_park_state *st,
     return st->parked;
 }
 
+/* ---------- Wave 11 #5: Real-time CPU load ring (16/64 ms) & elapsed-time rampdown ---------- */
+
+#define ENUMA_CPU_LOAD_RING_SLOTS   16u
+#define ENUMA_CPU_FAST_WIN_NS       16000000ULL  /* 16 ms */
+#define ENUMA_CPU_SLOW_WIN_NS       64000000ULL  /* 64 ms */
+#define ENUMA_CPU_STALE_RESET_NS    500000000ULL /* 500 ms gap resets history */
+#define ENUMA_EPSS_RAMPDOWN_HOLD_NS 160000000ULL /* 160 ms initial hold (20 * 8 ms) */
+#define ENUMA_EPSS_RAMPDOWN_STEP_NS 24000000ULL  /* 1 step per 24 ms thereafter */
+
+struct enuma_cpu_load_ring {
+    uint64_t ts_ns[ENUMA_CPU_LOAD_RING_SLOTS];
+    uint32_t busy[ENUMA_CPU_LOAD_RING_SLOTS][8];
+    uint32_t tot[ENUMA_CPU_LOAD_RING_SLOTS][8];
+    uint32_t idx;
+    uint32_t count;
+};
+
+static inline uint32_t enuma_cpu_load_ring_sample(struct enuma_cpu_load_ring *r,
+                                                  uint64_t now_ns,
+                                                  unsigned int ncpu,
+                                                  const uint32_t cur_busy[8],
+                                                  const uint32_t cur_tot[8],
+                                                  uint32_t out_util_pm[8])
+{
+    if (!r || !cur_busy || !cur_tot || !out_util_pm) return 0u;
+    if (ncpu > 8u) ncpu = 8u;
+    if (r->count > 0u) {
+        const uint32_t prev_slot = (r->idx + ENUMA_CPU_LOAD_RING_SLOTS - 1u) % ENUMA_CPU_LOAD_RING_SLOTS;
+        const uint64_t prev_ts = r->ts_ns[prev_slot];
+        if (now_ns < prev_ts || (now_ns - prev_ts) > ENUMA_CPU_STALE_RESET_NS) {
+            r->idx = 0u;
+            r->count = 0u;
+        }
+    }
+    int fast_slot = -1;
+    int slow_slot = -1;
+    uint64_t fast_err = UINT64_MAX;
+    uint64_t slow_err = UINT64_MAX;
+    for (uint32_t k = 0u; k < r->count; ++k) {
+        const uint32_t s = (r->idx + ENUMA_CPU_LOAD_RING_SLOTS - 1u - k) % ENUMA_CPU_LOAD_RING_SLOTS;
+        const uint64_t ts = r->ts_ns[s];
+        if (now_ns <= ts) continue;
+        const uint64_t age = now_ns - ts;
+        const uint64_t ef = (age > ENUMA_CPU_FAST_WIN_NS) ? (age - ENUMA_CPU_FAST_WIN_NS) : (ENUMA_CPU_FAST_WIN_NS - age);
+        if (ef < fast_err) { fast_err = ef; fast_slot = (int)s; }
+        const uint64_t es = (age > ENUMA_CPU_SLOW_WIN_NS) ? (age - ENUMA_CPU_SLOW_WIN_NS) : (ENUMA_CPU_SLOW_WIN_NS - age);
+        if (es < slow_err) { slow_err = es; slow_slot = (int)s; }
+    }
+    uint32_t valid = 0u;
+    for (unsigned int c = 0u; c < ncpu; ++c) {
+        uint32_t best = 0u;
+        if (fast_slot >= 0) {
+            const uint32_t db = cur_busy[c] - r->busy[fast_slot][c];
+            const uint32_t dt = cur_tot[c]  - r->tot[fast_slot][c];
+            if (dt > 0u) {
+                uint32_t u = (db * 1000u) / dt;
+                if (u > 1000u) u = 1000u;
+                best = u;
+                valid = 1u;
+            }
+        }
+        if (slow_slot >= 0) {
+            const uint32_t db = cur_busy[c] - r->busy[slow_slot][c];
+            const uint32_t dt = cur_tot[c]  - r->tot[slow_slot][c];
+            if (dt > 0u) {
+                uint32_t u = (db * 1000u) / dt;
+                if (u > 1000u) u = 1000u;
+                if (u > best) best = u;
+                valid = 1u;
+            }
+        }
+        out_util_pm[c] = best;
+        r->busy[r->idx][c] = cur_busy[c];
+        r->tot[r->idx][c]  = cur_tot[c];
+    }
+    r->ts_ns[r->idx] = now_ns;
+    r->idx = (r->idx + 1u) % ENUMA_CPU_LOAD_RING_SLOTS;
+    if (r->count < ENUMA_CPU_LOAD_RING_SLOTS) r->count++;
+    return valid;
+}
+
+static inline uint32_t enuma_epss_rampdown_eval(uint32_t cur_idx,
+                                                uint32_t want_idx,
+                                                uint64_t now_ns,
+                                                uint64_t *low_since_ns,
+                                                uint64_t *last_step_ns)
+{
+    if (!low_since_ns || !last_step_ns) return want_idx;
+    if (want_idx >= cur_idx) {
+        *low_since_ns = 0ULL;
+        *last_step_ns = 0ULL;
+        return want_idx;
+    }
+    if (*low_since_ns == 0ULL || now_ns < *low_since_ns) {
+        *low_since_ns = now_ns;
+        *last_step_ns = 0ULL;
+        return cur_idx;
+    }
+    if ((now_ns - *low_since_ns) < ENUMA_EPSS_RAMPDOWN_HOLD_NS) {
+        return cur_idx;
+    }
+    if (*last_step_ns != 0ULL && now_ns >= *last_step_ns &&
+        (now_ns - *last_step_ns) < ENUMA_EPSS_RAMPDOWN_STEP_NS) {
+        return cur_idx;
+    }
+    *last_step_ns = now_ns;
+    return cur_idx - 1u;
+}
+
 #ifdef __cplusplus
 }
 #endif

@@ -659,7 +659,11 @@ static void rx_dispatcher_thread(void *, wait_result_t)
     static EvtNote batch[kEvtQueueCap];
     for (;;) {
         if (!enuma_venus_is_ready() || enuma_venus_rx_paused()) {
-            IOSleep(5u);
+            if (&enuma_venus_wait_rx) {
+                enuma_venus_wait_rx(50u);
+            } else {
+                IOSleep(5u);
+            }
             continue;
         }
         uint32_t rlen = 0u;
@@ -813,8 +817,8 @@ static void rx_dispatcher_thread(void *, wait_result_t)
             }
             IOLockUnlock(g_media_lock);
             if (&enuma_venus_wait_rx) {
-                /* IRQ-driven wakeup: 5ms safety fallback while active, bounded 50ms when idle. */
-                enuma_venus_wait_rx(any_active ? 5u : 50u);
+                /* Wave 11 #10: True event sleep (0 Hz) when idle; 5 ms watchdog while active. */
+                enuma_venus_wait_rx(any_active ? 5u : 0u);
             } else {
                 IOSleep(any_active ? 1u : 10u);
             }

@@ -343,6 +343,37 @@ static void test_wave10_batch_a_policies(void) {
     puts("PASS: test_wave10_batch_a_policies");
 }
 
+static void test_wave11_batch_b_realtime_load(void) {
+    struct enuma_cpu_load_ring ring;
+    memset(&ring, 0, sizeof(ring));
+    uint32_t busy[8] = {0}, tot[8] = {0}, util[8] = {0};
+    const uint64_t t0 = 1000000000ULL;
+    assert(enuma_cpu_load_ring_sample(&ring, t0, 8u, busy, tot, util) == 0u);
+    /* Sample at +16 ms with 50% busy on cpu0 */
+    busy[0] = 8u; tot[0] = 16u;
+    assert(enuma_cpu_load_ring_sample(&ring, t0 + 16000000ULL, 8u, busy, tot, util) == 1u);
+    assert(util[0] == 500u);
+    /* Sample at +64 ms (even after a 48 ms gap) -> still computes real elapsed window */
+    busy[0] = 40u; tot[0] = 64u;
+    assert(enuma_cpu_load_ring_sample(&ring, t0 + 64000000ULL, 8u, busy, tot, util) == 1u);
+    assert(util[0] >= 600u);
+    /* Stale >500 ms gap resets ring cleanly */
+    assert(enuma_cpu_load_ring_sample(&ring, t0 + 1000000000ULL, 8u, busy, tot, util) == 0u);
+    assert(ring.count == 1u);
+
+    /* Elapsed-time rampdown: 160 ms hold, then 1 step per 24 ms */
+    uint64_t low_since = 0ULL, last_step = 0ULL;
+    assert(enuma_epss_rampdown_eval(10u, 2u, t0, &low_since, &last_step) == 10u);
+    assert(enuma_epss_rampdown_eval(10u, 2u, t0 + 150000000ULL, &low_since, &last_step) == 10u);
+    assert(enuma_epss_rampdown_eval(10u, 2u, t0 + 160000000ULL, &low_since, &last_step) == 9u);
+    assert(enuma_epss_rampdown_eval(9u, 2u, t0 + 170000000ULL, &low_since, &last_step) == 9u);
+    assert(enuma_epss_rampdown_eval(9u, 2u, t0 + 184000000ULL, &low_since, &last_step) == 8u);
+    /* Ramp-up resets timers immediately */
+    assert(enuma_epss_rampdown_eval(8u, 12u, t0 + 185000000ULL, &low_since, &last_step) == 12u);
+    assert(low_since == 0ULL && last_step == 0ULL);
+    puts("PASS: test_wave11_batch_b_realtime_load");
+}
+
 int main(void) {
     test_gpu_dcvs_span_and_idle();
     test_ddr_bcm_votes();
@@ -351,6 +382,7 @@ int main(void) {
     test_half_frame_rush_and_ddr_ceiling();
     test_hyperos_os1030_alignment();
     test_wave10_batch_a_policies();
+    test_wave11_batch_b_realtime_load();
     puts("ALL FREQ OPT TESTS PASSED");
     return 0;
 }

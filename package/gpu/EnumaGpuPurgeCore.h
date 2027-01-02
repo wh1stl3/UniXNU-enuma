@@ -12,11 +12,13 @@ extern "C" {
 
 #define ENUMA_GPU_PURGE_MIN_INTERVAL_NS 250000000ULL /* 250 ms cooldown */
 #define ENUMA_GPU_PURGE_MAX_BATCH       64u
+#define ENUMA_GPU_PURGE_MAX_RETRIES     4u
 
 struct enuma_gpu_purge_state {
     uint64_t last_run_ns;
+    uint64_t last_ok_ns;
     uint32_t pending;
-    uint32_t _pad;
+    uint32_t retry_count;
     uint64_t calls;
     uint64_t reclaimed_objs;
     uint64_t reclaimed_bytes;
@@ -43,6 +45,7 @@ static inline bool enuma_gpu_purge_request(struct enuma_gpu_purge_state *st,
         }
         if (__atomic_compare_exchange_n(&st->last_run_ns, &prev, next_ts,
                                         false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            __atomic_store_n(&st->retry_count, 0u, __ATOMIC_RELEASE);
             __atomic_store_n(&st->pending, 1u, __ATOMIC_RELEASE);
             return true;
         }
@@ -55,6 +58,19 @@ static inline bool enuma_gpu_purge_consume_pending(struct enuma_gpu_purge_state 
     return __atomic_exchange_n(&st->pending, 0u, __ATOMIC_ACQ_REL) != 0u;
 }
 
+/* Wave 11 #9: Re-arm pending on lock-busy or retire-in-flight up to MAX_RETRIES. */
+static inline bool enuma_gpu_purge_requeue_busy(struct enuma_gpu_purge_state *st)
+{
+    if (!st) return false;
+    __atomic_fetch_add(&st->busy_skips, 1ULL, __ATOMIC_RELAXED);
+    const uint32_t prev = __atomic_fetch_add(&st->retry_count, 1u, __ATOMIC_ACQ_REL);
+    if (prev < ENUMA_GPU_PURGE_MAX_RETRIES) {
+        __atomic_store_n(&st->pending, 1u, __ATOMIC_RELEASE);
+        return true;
+    }
+    return false;
+}
+
 static inline void enuma_gpu_purge_record_work(struct enuma_gpu_purge_state *st,
                                                uint64_t objs,
                                                uint64_t bytes,
@@ -65,6 +81,7 @@ static inline void enuma_gpu_purge_record_work(struct enuma_gpu_purge_state *st,
         __atomic_fetch_add(&st->busy_skips, 1ULL, __ATOMIC_RELAXED);
         return;
     }
+    __atomic_store_n(&st->retry_count, 0u, __ATOMIC_RELEASE);
     __atomic_fetch_add(&st->calls, 1ULL, __ATOMIC_RELAXED);
     __atomic_fetch_add(&st->reclaimed_objs, objs, __ATOMIC_RELAXED);
     __atomic_fetch_add(&st->reclaimed_bytes, bytes, __ATOMIC_RELAXED);
