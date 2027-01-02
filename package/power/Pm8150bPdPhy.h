@@ -65,11 +65,25 @@ extern "C" {
 #define USBPD_DATA_VENDOR_DEFINED   0x0Fu
 
 // Xiaomi proprietary UVDM (VID=0x2717) & QC3+ slope classification
-#define XIAOMI_USBPD_VID            0x2717u
-#define XIAOMI_UVDM_CMD_VERSION     0x01u
-#define XIAOMI_UVDM_CMD_TEMP        0x02u
-#define XIAOMI_ADAPTER_TEMP_MAX_C   80
-#define PMIC_CMD_HVDCP_2_REG        0x43u
+#define XIAOMI_USBPD_VID              0x2717u
+#define XIAOMI_UVDM_CMD_VERSION       0x01u
+#define XIAOMI_UVDM_CMD_TEMP          0x02u
+#define XIAOMI_UVDM_CMD_VOLTAGE       0x03u
+#define XIAOMI_UVDM_CMD_SESSION_SEED  0x04u
+#define XIAOMI_UVDM_CMD_AUTH          0x05u
+#define XIAOMI_UVDM_CMD_REVERSE_AUTH  0x06u
+#define XIAOMI_UVDM_SEED_COUNT        10u
+#define XIAOMI_UVDM_MAX_RETRIES       3u
+#define XIAOMI_UVDM_TIMEOUT_MS        60u
+#define XIAOMI_ADAPTER_TEMP_MAX_C     80
+#define PMIC_CMD_HVDCP_2_REG          0x43u
+
+enum enuma_mi_uvdm_state {
+    MI_UVDM_IDLE         = 0,
+    MI_UVDM_VERIFIED     = 1,
+    MI_UVDM_FALLBACK_STD = 2,
+    MI_UVDM_FAILED       = 3
+};
 
 enum enuma_qc_class {
     ENUMA_QC_CLASS_UNKNOWN = 0,
@@ -240,10 +254,17 @@ struct usbpd_pe {
     uint8_t              adapter_otp;
     uint8_t              src_caps_updated;
     uint8_t              last_fail_stage; // 0=none, 1=tx_goodcrc, 2=wait_accept, 3=wait_ps_rdy
+    uint8_t              uvdm_state;      // enum enuma_mi_uvdm_state
+    uint8_t              uvdm_verified;
+    uint8_t              uvdm_attempts;
+    uint8_t              uvdm_seed_idx;
+    uint32_t             uvdm_adapter_id;
+    int32_t              uvdm_last_rc;
 };
 
 struct enuma_pps_pm_input {
     uint8_t  pd_connected;
+    uint8_t  force_single_pump; // 1 = strictly cap to single pump (slave_en=0)
     uint32_t vbat_mv;
     uint32_t vbatt_diff_mv;
     int32_t  batt_temp_dc;      // 0.1 degC
@@ -303,6 +324,22 @@ int usbpd_pe_request_rdo(struct usbpd_pe *pe, uint32_t rdo);
 // Service periodic <= 8s tPPSRequest keepalive while PD_PE_READY && in_pps_contract.
 // Re-sends active_rdo through full Request -> GoodCRC -> Accept -> PS_RDY even when RDO is unchanged.
 int usbpd_pe_service_keepalive(struct usbpd_pe *pe, uint64_t now_ms);
+
+// Standalone pure-C SHA-256 (FIPS 180-4) and HMAC-SHA256 (RFC 2104) for MiPPS UVDM auth.
+void enuma_sha256(const uint8_t *data, size_t len, uint8_t out[32]);
+void enuma_hmac_sha256(const uint8_t *key, size_t key_len,
+                       const uint8_t *msg, size_t msg_len,
+                       uint8_t out[32]);
+
+// Xiaomi MiPPS VDM 4-byte word endianness swap (little-endian wire VDOs <-> octet order).
+void enuma_xiaomi_vdm_words(uint8_t out[16], const uint8_t in[16]);
+
+// Run Xiaomi UVDM (VID=0x2717) authentication handshake:
+// GET_CHARGER_VERSION -> SESSION_SEED -> SEND_AUTHENTICATION (HMAC-SHA256) -> REVERSE_AUTH.
+// Bounded retries with backoff; clean fallback to standard PD 3.0 9V / standard PPS on failure.
+int usbpd_pe_run_xiaomi_uvdm_auth(struct usbpd_pe *pe,
+                                  uint8_t seed_idx,
+                                  const uint8_t challenge[16]);
 
 // Non-blocking RX service while PD_PE_READY: answers Get_Sink_Cap, VDM Discover Identity,
 // tracks Soft_Reset/Wait/re-sent Source_Capabilities, and parses Xiaomi 0x2717 UVDM temp/version.

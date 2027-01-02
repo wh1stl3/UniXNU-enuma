@@ -504,6 +504,41 @@ static void test_error_and_recovery_paths(void)
     assert(s.cancel_count == 1u);
 }
 
+static void test_i2c884_wrap2_se1_shared_bus(void)
+{
+    struct mock_se s;
+    mock_se_init(&s);
+    struct enuma_geni_i2c bus = make_bus(&s);
+    assert(enuma_geni_i2c_init(&bus) == 0);
+    assert(enuma_geni_i2c_set_bus_freq(&bus, GENI_I2C_FREQ_FAST_HZ) == 0);
+    assert(s.ser_m_clk_cfg == ((2u << 4) | 1u));
+
+    /* Interleaved reads on charge pump master (0x65), slave (0x66), and camera PM8008 (0x08). */
+    uint8_t val = 0u;
+    s.rx_words[0] = 0x03u; /* SC8551 */
+    s.rx_word_count = 1u;
+    s.rx_word_pos = 0u;
+    assert(enuma_geni_i2c_reg_read(&bus, 0x65u, 0x24u, &val, 1u) == 0);
+    assert(val == 0x03u);
+
+    /* Simulate transient NACK on 0x66 with active bus; must recover cleanly. */
+    s.next_cmd_irq = MOCK_M_GP_IRQ_1_NACK;
+    s.leave_active_on_err = 1;
+    assert(enuma_geni_i2c_reg_read(&bus, 0x66u, 0x24u, &val, 1u) == GENI_I2C_ERR_NACK);
+    assert(s.cancel_count >= 1u);
+
+    /* Subsequent PM8008 (0x08) transaction on the same bus succeeds cleanly. */
+    s.next_cmd_irq = MOCK_M_CMD_DONE;
+    s.leave_active_on_err = 0;
+    s.rx_words[0] = 0x2du;
+    s.rx_word_count = 1u;
+    s.rx_word_pos = 0u;
+    uint8_t pm_addr[2] = { 0x01u, 0x05u };
+    assert(enuma_geni_i2c_write(&bus, 0x08u, pm_addr, 2u, 1) == 0);
+    assert(enuma_geni_i2c_read(&bus, 0x08u, &val, 1u) == 0);
+    assert(val == 0x2du);
+}
+
 int main(void)
 {
     test_clock_voting_and_enable();
@@ -511,6 +546,7 @@ int main(void)
     test_set_bus_freq_scl_counters();
     test_write_read_and_reg_helpers();
     test_error_and_recovery_paths();
+    test_i2c884_wrap2_se1_shared_bus();
     printf("test_geni_i2c: all tests passed\n");
     return 0;
 }

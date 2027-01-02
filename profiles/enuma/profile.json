@@ -89,8 +89,8 @@
     },
     {
       "path": "package/usb/EnumaUsbCdc.cpp",
-      "sha256": "41675fcc30759922fc3050bef1c360baa60dc4b7a13197d4cd26e19d19feb71c",
-      "bytes": 228442
+      "sha256": "43eac8c1593e13be292e978a43cd175bf778fca117f957649ae361cbba972791",
+      "bytes": 230441
     },
     {
       "path": "package/usb/EnumaLastHangCore.h",
@@ -5287,6 +5287,10 @@
           "kind": "source"
         },
         {
+          "path": "package/power/EnumaI2c884Lock.h",
+          "kind": "source"
+        },
+        {
           "path": "package/power/EnumaTorch.cpp",
           "kind": "source"
         },
@@ -5335,7 +5339,7 @@
         {
           "path": "package/usb/EnumaUsbCdc.cpp",
           "kind": "source",
-          "sha256": "41675fcc30759922fc3050bef1c360baa60dc4b7a13197d4cd26e19d19feb71c"
+          "sha256": "43eac8c1593e13be292e978a43cd175bf778fca117f957649ae361cbba972791"
         },
         {
           "path": "package/EnumaBootTiming.h",
@@ -5465,7 +5469,7 @@
         {
           "path": "package/camera/EnumaCameraDriver.cpp",
           "kind": "source",
-          "sha256": "28f155efc504636c41ecfafea4dedd0374f813e89d2453652ea7afe041874368"
+          "sha256": "678c748a36f9c0d06148700db449c3c3c4e0faecc1bcd0f3ef35d738cc8e217f"
         },
         {
           "path": "package/video/EnumaVenusCore.h",

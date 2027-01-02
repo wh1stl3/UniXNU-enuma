@@ -1703,6 +1703,255 @@ static void test_pd_9v_hard_reset_loop_backoff(void)
     printf("PASS: test_pd_9v_hard_reset_loop_backoff\n");
 }
 
+static void hex_to_bytes(uint8_t *out, const char *hex, size_t nbytes)
+{
+    for (size_t i = 0u; i < nbytes; ++i) {
+        unsigned hi = (hex[2u * i] <= '9') ? (unsigned)(hex[2u * i] - '0')
+                                           : (unsigned)(hex[2u * i] - 'a' + 10);
+        unsigned lo = (hex[2u * i + 1u] <= '9') ? (unsigned)(hex[2u * i + 1u] - '0')
+                                                : (unsigned)(hex[2u * i + 1u] - 'a' + 10);
+        out[i] = (uint8_t)((hi << 4) | lo);
+    }
+}
+
+static void test_sha256_and_hmac_rfc4231(void)
+{
+    uint8_t digest[32];
+    uint8_t exp[32];
+
+    /* SHA-256("") */
+    enuma_sha256((const uint8_t *)"", 0u, digest);
+    hex_to_bytes(exp, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", 32u);
+    assert(memcmp(digest, exp, 32u) == 0);
+
+    /* SHA-256("abc") */
+    enuma_sha256((const uint8_t *)"abc", 3u, digest);
+    hex_to_bytes(exp, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", 32u);
+    assert(memcmp(digest, exp, 32u) == 0);
+
+    /* RFC 4231 Test Case 1 */
+    uint8_t key1[20];
+    memset(key1, 0x0bu, sizeof(key1));
+    enuma_hmac_sha256(key1, sizeof(key1), (const uint8_t *)"Hi There", 8u, digest);
+    hex_to_bytes(exp, "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7", 32u);
+    assert(memcmp(digest, exp, 32u) == 0);
+
+    /* RFC 4231 Test Case 2 (key = "Jefe") */
+    enuma_hmac_sha256((const uint8_t *)"Jefe", 4u,
+                      (const uint8_t *)"what do ya want for nothing?", 28u, digest);
+    hex_to_bytes(exp, "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843", 32u);
+    assert(memcmp(digest, exp, 32u) == 0);
+
+    printf("PASS: test_sha256_and_hmac_rfc4231\n");
+}
+
+struct mock_uvdm_phy {
+    uint64_t now_ms;
+    uint32_t adapter_id;
+    uint8_t  seed_idx;
+    uint8_t  bad_digest;
+    uint8_t  drop_all;
+    uint8_t  send_hard_reset;
+    uint8_t  reverse_ok;
+    uint8_t  challenge[16];
+    struct usbpd_rx_msg pending;
+    uint8_t  has_pending;
+};
+
+static int mock_uvdm_tx(void *ctx, uint8_t msg_type, const uint32_t *objs, uint8_t num_objs, uint8_t msg_id)
+{
+    (void)msg_id;
+    struct mock_uvdm_phy *m = (struct mock_uvdm_phy *)ctx;
+    if (m->send_hard_reset) {
+        return USBPD_ERR_HARD_RESET;
+    }
+    if (m->drop_all || msg_type != USBPD_DATA_VENDOR_DEFINED || num_objs < 1u) {
+        return USBPD_OK;
+    }
+    uint32_t hdr = objs[0];
+    uint8_t cmd = (uint8_t)(hdr & 0xFFu);
+    memset(&m->pending, 0, sizeof(m->pending));
+    m->pending.msg_type = USBPD_DATA_VENDOR_DEFINED;
+    m->pending.objs[0] = ((uint32_t)XIAOMI_USBPD_VID << 16) | cmd;
+
+    if (cmd == XIAOMI_UVDM_CMD_VERSION) {
+        m->pending.num_objs = 2u;
+        m->pending.objs[1] = m->adapter_id;
+        m->has_pending = 1u;
+    } else if (cmd == XIAOMI_UVDM_CMD_SESSION_SEED) {
+        m->pending.num_objs = 1u;
+        m->has_pending = 1u;
+    } else if (cmd == XIAOMI_UVDM_CMD_AUTH && num_objs >= 5u) {
+        uint8_t wire[16], chal[16];
+        for (unsigned i = 0u; i < 4u; ++i) {
+            uint32_t w = objs[1u + i];
+            wire[i * 4u + 0u] = (uint8_t)(w & 0xFFu);
+            wire[i * 4u + 1u] = (uint8_t)((w >> 8) & 0xFFu);
+            wire[i * 4u + 2u] = (uint8_t)((w >> 16) & 0xFFu);
+            wire[i * 4u + 3u] = (uint8_t)((w >> 24) & 0xFFu);
+        }
+        enuma_xiaomi_vdm_words(chal, wire);
+        memcpy(m->challenge, chal, 16u);
+
+        static const char *const k0_hex =
+            "5c4d4179da1501ed11747492e26083d96b8fbc73c82e7bdf5d3255c2a036a1dc";
+        uint8_t key[32], msg[20], hmac[32], resp_wire[16];
+        hex_to_bytes(key, k0_hex, 32u);
+        memcpy(msg, chal, 16u);
+        msg[16] = (uint8_t)(m->adapter_id >> 24);
+        msg[17] = (uint8_t)(m->adapter_id >> 16);
+        msg[18] = (uint8_t)(m->adapter_id >> 8);
+        msg[19] = (uint8_t)(m->adapter_id);
+        enuma_hmac_sha256(key, 32u, msg, 20u, hmac);
+        if (m->bad_digest) {
+            hmac[0] ^= 0x55u;
+        }
+        enuma_xiaomi_vdm_words(resp_wire, hmac);
+        m->pending.num_objs = 5u;
+        for (unsigned i = 0u; i < 4u; ++i) {
+            m->pending.objs[1u + i] =
+                (uint32_t)resp_wire[i * 4u + 0u] |
+                ((uint32_t)resp_wire[i * 4u + 1u] << 8) |
+                ((uint32_t)resp_wire[i * 4u + 2u] << 16) |
+                ((uint32_t)resp_wire[i * 4u + 3u] << 24);
+        }
+        m->has_pending = 1u;
+    } else if (cmd == XIAOMI_UVDM_CMD_REVERSE_AUTH && num_objs >= 5u) {
+        m->reverse_ok = 1u;
+        m->pending.num_objs = 1u;
+        m->has_pending = 1u;
+    }
+    return USBPD_OK;
+}
+
+static int mock_uvdm_rx(void *ctx, struct usbpd_rx_msg *out)
+{
+    struct mock_uvdm_phy *m = (struct mock_uvdm_phy *)ctx;
+    if (!m->has_pending) {
+        return 0;
+    }
+    *out = m->pending;
+    m->has_pending = 0u;
+    return 1;
+}
+
+static uint64_t mock_uvdm_time(void *ctx)
+{
+    return ((struct mock_uvdm_phy *)ctx)->now_ms;
+}
+
+static void mock_uvdm_sleep(void *ctx, uint32_t ms)
+{
+    ((struct mock_uvdm_phy *)ctx)->now_ms += ms;
+}
+
+static void test_xiaomi_uvdm_auth_lifecycle(void)
+{
+    struct mock_uvdm_phy phy;
+    memset(&phy, 0, sizeof(phy));
+    phy.adapter_id = 0x27170067u;
+    struct usbpd_phy_ops ops = {
+        &phy, mock_uvdm_tx, mock_uvdm_rx, mock_uvdm_time, mock_uvdm_sleep
+    };
+    struct usbpd_pe pe;
+    assert(usbpd_pe_init(&pe, &ops) == USBPD_OK);
+    pe.state = PD_PE_READY;
+
+    uint8_t chal[16] = { 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15 };
+    /* 1. Happy path with seed_idx=0 */
+    assert(usbpd_pe_run_xiaomi_uvdm_auth(&pe, 0u, chal) == USBPD_OK);
+    assert(pe.uvdm_state == MI_UVDM_VERIFIED);
+    assert(pe.uvdm_verified == 1u);
+    assert(pe.xiaomi_uvdm_ok == 1u);
+    assert(pe.uvdm_adapter_id == 0x27170067u);
+    assert(phy.reverse_ok == 1u);
+
+    /* 2. Bad HMAC digest rejected cleanly */
+    phy.bad_digest = 1u;
+    phy.reverse_ok = 0u;
+    assert(usbpd_pe_run_xiaomi_uvdm_auth(&pe, 0u, chal) == USBPD_ERR_REJECT);
+    assert(pe.uvdm_state == MI_UVDM_FAILED);
+    assert(pe.uvdm_verified == 0u);
+    assert(phy.reverse_ok == 0u);
+
+    /* 3. Timeout exhausts XIAOMI_UVDM_MAX_RETRIES and falls back to standard PD */
+    phy.bad_digest = 0u;
+    phy.drop_all = 1u;
+    assert(usbpd_pe_run_xiaomi_uvdm_auth(&pe, 0u, chal) == USBPD_ERR_TIMEOUT);
+    assert(pe.uvdm_attempts == XIAOMI_UVDM_MAX_RETRIES);
+    assert(pe.uvdm_state == MI_UVDM_FALLBACK_STD);
+
+    /* 4. Hard Reset aborts immediately without retrying */
+    phy.drop_all = 0u;
+    phy.send_hard_reset = 1u;
+    assert(usbpd_pe_run_xiaomi_uvdm_auth(&pe, 0u, chal) == USBPD_ERR_HARD_RESET);
+    assert(pe.uvdm_attempts == 1u);
+    assert(pe.uvdm_state == MI_UVDM_FALLBACK_STD);
+
+    /* 5. 67 W MiPPS APDO (11V / 6.1A) coexists with PD 3.0 9V Fixed PDO */
+    uint32_t mi67w_pdos[4] = {
+        (0u << 30) | ((5000u / 50u) << 10) | (3000u / 10u),   /* PDO1: 5V/3A */
+        (0u << 30) | ((9000u / 50u) << 10) | (3000u / 10u),   /* PDO2: 9V/3A */
+        (0u << 30) | ((15000u / 50u) << 10) | (3000u / 10u),  /* PDO3: 15V/3A */
+        (3u << 30) | (0u << 28) | ((11000u / 100u) << 17) | ((5000u / 100u) << 8) | (6100u / 50u), /* APDO: 5-11V/6.1A */
+    };
+    struct usbpd_pps_cap cap;
+    assert(usbpd_parse_source_caps(mi67w_pdos, 4u, &cap) == USBPD_OK);
+    assert(cap.valid == 1u);
+    assert(cap.obj_pos == 4u);
+    assert(cap.max_mv == 11000u);
+    assert(cap.max_ma == 6100u);
+    assert(cap.fixed_9v_obj_pos == 2u);
+    assert(cap.fixed_9v_ma == 3000u);
+
+    printf("PASS: test_xiaomi_uvdm_auth_lifecycle\n");
+}
+
+static void test_pps_force_single_pump_cap(void)
+{
+    struct mock_i2c_bus bus;
+    memset(&bus, 0, sizeof(bus));
+    bus.regs_master[BQ25970_REG_PART_INFO] = BQ25970_PART_NUM_BQ25970;
+    bus.regs_slave[BQ25970_REG_PART_INFO] = BQ25970_PART_NUM_SC8551;
+
+    struct bq25970_bus_ops ops = { &bus, mock_i2c_read, mock_i2c_write, mock_delay_ms };
+    struct bq25970_dev master, slave;
+    assert(bq25970_init(&master, &ops, BQ25970_ADDR_MASTER, 1) == BQ25970_OK);
+    assert(bq25970_init(&slave, &ops, BQ25970_ADDR_SLAVE, 0) == BQ25970_OK);
+
+    struct enuma_pps_pm pm;
+    assert(enuma_pps_pm_init(&pm, &master, &slave) == USBPD_OK);
+    pm.state = PPS_PM_SINGLE_PUMP;
+    pm.req_vbus_mv = 8400u;
+    assert(bq25970_set_enable(&master, 1) == BQ25970_OK);
+
+    mock_set_adc(bus.regs_master, 3000u, 8400u, 8400u, 4200u, 4100u, 6000u, 60u, 0u);
+    mock_set_adc(bus.regs_slave, 0u, 8400u, 8400u, 4200u, 4100u, 0u, 60u, 0u);
+
+    struct enuma_pps_pm_input in;
+    memset(&in, 0, sizeof(in));
+    in.pd_connected = 1u;
+    in.force_single_pump = 1u;
+    in.vbat_mv = 4100u;
+    in.vbatt_diff_mv = 10u;
+    in.batt_temp_dc = 300;
+    in.soc_thermal_level = 0u;
+    in.pps_cap.valid = 1u;
+    in.pps_cap.obj_pos = 4u;
+    in.pps_cap.min_mv = 5000u;
+    in.pps_cap.max_mv = 11000u;
+    in.pps_cap.max_ma = 6100u;
+
+    struct enuma_pps_pm_output out;
+    memset(&out, 0, sizeof(out));
+    assert(enuma_pps_pm_step(&pm, &in, &out) == USBPD_OK);
+    assert(out.state == PPS_PM_SINGLE_PUMP);
+    assert(out.master_en == 1u);
+    assert(out.slave_en == 0u);
+
+    printf("PASS: test_pps_force_single_pump_cap\n");
+}
+
 int main(void)
 {
     test_bq25970_init_adc_and_faults();
@@ -1740,6 +1989,9 @@ int main(void)
     test_pd_9v_safe_icl_prevents_ocp();
     test_pd_9v_hard_reset_loop_backoff();
     test_fast_replug_resets_pd_and_protects_pc_usb();
-    printf("ALL 35 FASTCHG TIER3 UNIT TESTS PASSED\n");
+    test_sha256_and_hmac_rfc4231();
+    test_xiaomi_uvdm_auth_lifecycle();
+    test_pps_force_single_pump_cap();
+    printf("ALL 38 FASTCHG TIER3 UNIT TESTS PASSED\n");
     return 0;
 }

@@ -26,6 +26,7 @@ extern "C" {
 #include "Ov8856Init.h"
 #include "Ov50c40Init.h"
 #include "../AppsSmmuLock.h"
+#include "../power/EnumaI2c884Lock.h"
 #include "EnumaCameraSensor.h"
 #include "EnumaCameraAbi.h"
 #include "EnumaCameraDemosaic.h"
@@ -353,6 +354,7 @@ static int pm8008_i2c_read_reg16(struct enuma_geni_i2c *bus, uint8_t slave_addr,
                                  uint16_t reg, uint8_t *out_val)
 {
     if (!bus || !out_val) return PM8008_ERR_INVAL;
+    EnumaI2c884Lock bus_lk;
     uint8_t addr_buf[2] = {
         static_cast<uint8_t>((reg >> 8) & 0xFFu),
         static_cast<uint8_t>(reg & 0xFFu),
@@ -366,6 +368,7 @@ static int pm8008_i2c_write_reg16(struct enuma_geni_i2c *bus, uint8_t slave_addr
                                   uint16_t reg, uint8_t val)
 {
     if (!bus) return PM8008_ERR_INVAL;
+    EnumaI2c884Lock bus_lk;
     uint8_t buf[3] = {
         static_cast<uint8_t>((reg >> 8) & 0xFFu),
         static_cast<uint8_t>(reg & 0xFFu),
@@ -1444,9 +1447,12 @@ static void camera_probe_worker(void *, wait_result_t)
     g_cam.pm8008_bus.se.wr = cam_mmio_wr32;
     g_cam.pm8008_bus.se.delay_us = cam_delay_us;
 
-    rc = enuma_geni_i2c_init(&g_cam.pm8008_bus);
-    if (rc == 0) {
-        rc = enuma_geni_i2c_set_bus_freq(&g_cam.pm8008_bus, GENI_I2C_FREQ_FAST_HZ);
+    {
+        EnumaI2c884Lock bus_lk;
+        rc = enuma_geni_i2c_init(&g_cam.pm8008_bus);
+        if (rc == 0) {
+            rc = enuma_geni_i2c_set_bus_freq(&g_cam.pm8008_bus, GENI_I2C_FREQ_FAST_HZ);
+        }
     }
     if (rc != 0) {
         enuma_cam_diag[1] = static_cast<uint32_t>(rc);

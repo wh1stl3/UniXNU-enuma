@@ -157,6 +157,12 @@ void usbpd_pe_reset(struct usbpd_pe *pe)
     pe->adapter_otp = 0u;
     pe->src_caps_updated = 0u;
     pe->last_fail_stage = 0u;
+    pe->uvdm_state = (uint8_t)MI_UVDM_IDLE;
+    pe->uvdm_verified = 0u;
+    pe->uvdm_attempts = 0u;
+    pe->uvdm_seed_idx = 0u;
+    pe->uvdm_adapter_id = 0u;
+    pe->uvdm_last_rc = 0;
 }
 
 static int usbpd_pe_wait_rx(struct usbpd_pe *pe,
@@ -1016,8 +1022,9 @@ int enuma_pps_pm_step(struct enuma_pps_pm *pm,
             break;
         }
 
-        // Engage slave pump for > 33W when hardware & adapter support it.
+        // Engage slave pump for > 33W when hardware, policy & adapter support it.
         if (has_slave &&
+            !in->force_single_pump &&
             pm->target_ibat_ma > ENUMA_PPS_SINGLE_PUMP_IBAT_MAX_MA &&
             in->pps_cap.max_ma > 3000u &&
             m_adc.ibus_ma >= ENUMA_PPS_DUAL_ENGAGE_IBUS_MA) {
@@ -1069,7 +1076,8 @@ int enuma_pps_pm_step(struct enuma_pps_pm *pm,
             break;
         }
 
-        if (!has_slave || pm->target_ibat_ma <= ENUMA_PPS_SINGLE_PUMP_IBAT_MAX_MA) {
+        if (!has_slave || in->force_single_pump ||
+            pm->target_ibat_ma <= ENUMA_PPS_SINGLE_PUMP_IBAT_MAX_MA) {
             if (has_slave) {
                 (void)bq25970_set_enable(pm->slave, 0);
             }
@@ -1308,4 +1316,434 @@ int enuma_buck_should_kick_terminate(uint8_t ext,
         }
     }
     return 1;
+}
+
+/* ---------------- Pure-C FIPS 180-4 SHA-256 & RFC 2104 HMAC-SHA256 ---------------- */
+
+static uint32_t sha_rotr32(uint32_t x, unsigned n)
+{
+    return (x >> n) | (x << (32u - n));
+}
+
+static uint32_t sha_be32_load(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8)  | (uint32_t)p[3];
+}
+
+static void sha_be32_store(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v >> 24);
+    p[1] = (uint8_t)(v >> 16);
+    p[2] = (uint8_t)(v >> 8);
+    p[3] = (uint8_t)v;
+}
+
+static const uint32_t k_sha256_k[64] = {
+    0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+    0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+    0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+    0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+    0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+    0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+    0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+    0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u
+};
+
+static void sha256_compress(uint32_t h[8], const uint8_t block[64])
+{
+    uint32_t w[64];
+    for (unsigned i = 0u; i < 16u; ++i) {
+        w[i] = sha_be32_load(block + i * 4u);
+    }
+    for (unsigned i = 16u; i < 64u; ++i) {
+        uint32_t s0 = sha_rotr32(w[i - 15u], 7u) ^ sha_rotr32(w[i - 15u], 18u) ^ (w[i - 15u] >> 3);
+        uint32_t s1 = sha_rotr32(w[i - 2u], 17u) ^ sha_rotr32(w[i - 2u], 19u)  ^ (w[i - 2u] >> 10);
+        w[i] = w[i - 16u] + s0 + w[i - 7u] + s1;
+    }
+
+    uint32_t a = h[0], b = h[1], c = h[2], d = h[3];
+    uint32_t e = h[4], f = h[5], g = h[6], hh = h[7];
+    for (unsigned i = 0u; i < 64u; ++i) {
+        uint32_t S1 = sha_rotr32(e, 6u) ^ sha_rotr32(e, 11u) ^ sha_rotr32(e, 25u);
+        uint32_t ch = (e & f) ^ ((~e) & g);
+        uint32_t t1 = hh + S1 + ch + k_sha256_k[i] + w[i];
+        uint32_t S0 = sha_rotr32(a, 2u) ^ sha_rotr32(a, 13u) ^ sha_rotr32(a, 22u);
+        uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+        uint32_t t2 = S0 + maj;
+
+        hh = g; g = f; f = e; e = d + t1;
+        d = c; c = b; b = a; a = t1 + t2;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d;
+    h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+}
+
+void enuma_sha256(const uint8_t *data, size_t len, uint8_t out[32])
+{
+    uint32_t h[8] = {
+        0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+        0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u
+    };
+    uint8_t block[64];
+    size_t off = 0u;
+    while (len - off >= 64u) {
+        sha256_compress(h, data + off);
+        off += 64u;
+    }
+    size_t rem = len - off;
+    memset(block, 0, sizeof(block));
+    if (rem > 0u && data != NULL) {
+        memcpy(block, data + off, rem);
+    }
+    block[rem++] = 0x80u;
+    if (rem > 56u) {
+        sha256_compress(h, block);
+        memset(block, 0, sizeof(block));
+    }
+    uint64_t bit_len = (uint64_t)len * 8ULL;
+    for (unsigned i = 0u; i < 8u; ++i) {
+        block[56u + i] = (uint8_t)(bit_len >> (56u - i * 8u));
+    }
+    sha256_compress(h, block);
+    for (unsigned i = 0u; i < 8u; ++i) {
+        sha_be32_store(out + i * 4u, h[i]);
+    }
+}
+
+void enuma_hmac_sha256(const uint8_t *key, size_t key_len,
+                       const uint8_t *msg, size_t msg_len,
+                       uint8_t out[32])
+{
+    uint8_t k_pad[64];
+    memset(k_pad, 0, sizeof(k_pad));
+    if (key != NULL && key_len > 0u) {
+        if (key_len > 64u) {
+            enuma_sha256(key, key_len, k_pad);
+        } else {
+            memcpy(k_pad, key, key_len);
+        }
+    }
+
+    uint8_t buf[64u + 128u];
+    uint8_t inner_hash[32];
+    if (msg_len <= 128u) {
+        for (unsigned i = 0u; i < 64u; ++i) {
+            buf[i] = (uint8_t)(k_pad[i] ^ 0x36u);
+        }
+        if (msg_len > 0u && msg != NULL) {
+            memcpy(buf + 64u, msg, msg_len);
+        }
+        enuma_sha256(buf, 64u + msg_len, inner_hash);
+    } else {
+        /* Streaming fallback for messages > 128 bytes without heap allocation. */
+        uint32_t h[8] = {
+            0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+            0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u
+        };
+        for (unsigned i = 0u; i < 64u; ++i) {
+            buf[i] = (uint8_t)(k_pad[i] ^ 0x36u);
+        }
+        sha256_compress(h, buf);
+        size_t off = 0u;
+        while (msg_len - off >= 64u) {
+            sha256_compress(h, msg + off);
+            off += 64u;
+        }
+        size_t rem = msg_len - off;
+        memset(buf, 0, 64u);
+        if (rem > 0u && msg != NULL) {
+            memcpy(buf, msg + off, rem);
+        }
+        buf[rem++] = 0x80u;
+        if (rem > 56u) {
+            sha256_compress(h, buf);
+            memset(buf, 0, 64u);
+        }
+        uint64_t bit_len = (uint64_t)(64u + msg_len) * 8ULL;
+        for (unsigned i = 0u; i < 8u; ++i) {
+            buf[56u + i] = (uint8_t)(bit_len >> (56u - i * 8u));
+        }
+        sha256_compress(h, buf);
+        for (unsigned i = 0u; i < 8u; ++i) {
+            sha_be32_store(inner_hash + i * 4u, h[i]);
+        }
+    }
+
+    for (unsigned i = 0u; i < 64u; ++i) {
+        buf[i] = (uint8_t)(k_pad[i] ^ 0x5cu);
+    }
+    memcpy(buf + 64u, inner_hash, 32u);
+    enuma_sha256(buf, 96u, out);
+    memset(k_pad, 0, sizeof(k_pad));
+    memset(inner_hash, 0, sizeof(inner_hash));
+    memset(buf, 0, sizeof(buf));
+}
+
+/* ---------------- Xiaomi MiPPS UVDM (VID=0x2717) Authentication ---------------- */
+/* Public protocol constants from xiaomi-mipps-auth / SharkyWoA qcom_battmgr_mipps.c. */
+static const char *const k_mi_session_seeds[XIAOMI_UVDM_SEED_COUNT] = {
+    "d6e9770506c7f5f4df7a40008c7467b8", "09604eb9ad37e17bd6b2a4f2a3515984",
+    "f6295ce3bde8678c9ffeab616098aba0", "ae0c8ee9b05ba233799badcb9fa22b41",
+    "56b7470c9d6f22ca003e40326fa77eb5", "6019b457cd77fd5fedffdc3d0ed06106",
+    "09e47c32760fb2facfc5843df0716465", "a601934c1403bfd955ebd77f509ba17f",
+    "3e02b44e19dc24f438e62f026ade4aa7", "343d6b41b900beb4c8bf0e8fa7df8c13"
+};
+
+static const char *const k_mi_adapter_keys[XIAOMI_UVDM_SEED_COUNT] = {
+    "5c4d4179da1501ed11747492e26083d96b8fbc73c82e7bdf5d3255c2a036a1dc",
+    "4554ea907fc3250d2078bd6277d6cf0cb823e62258d087378af29c466b101026",
+    "83d30625cb0f7ce6d49649ff4cfcf9cebe62469b57e31ba62d01de2810ff621a",
+    "a1447305166b4a786df5ddd707a8360a7328ced7038487607fa21128a15d1864",
+    "e4fb00afd15186af1a44502005d3d1b0b1e9d1a636a51c26349422e7dbadc273",
+    "46b8cae9a46a3254ee551282cf07b7bb6b2ef12bf615463c239bb63b984e42a9",
+    "eaf45b6ff3ccce769e82bd0b007b69c406a66b98f427a2bbe455d1ffcb1ecdcc",
+    "e787db568b7d704d29cc50a2bb1e971f6f1fd7fe9604deb4d4a1a7a72c63ff42",
+    "b5f704a75d0db54a0b5e731779949b321105adc9d5c0858c50efc9bf92892cf4",
+    "df47cc3249833bdefeb4a04a257489fc7500d827b2b66b2689bded7ffe49465e"
+};
+
+static unsigned mi_hex_nibble(char c)
+{
+    if (c >= '0' && c <= '9') return (unsigned)(c - '0');
+    if (c >= 'a' && c <= 'f') return (unsigned)(c - 'a' + 10);
+    return (unsigned)(c - 'A' + 10);
+}
+
+static void mi_unhex(uint8_t *out, const char *hex, unsigned byte_count)
+{
+    for (unsigned i = 0u; i < byte_count; ++i) {
+        out[i] = (uint8_t)((mi_hex_nibble(hex[2u * i]) << 4) | mi_hex_nibble(hex[2u * i + 1u]));
+    }
+}
+
+static int mi_const_time_eq(const uint8_t *a, const uint8_t *b, unsigned count)
+{
+    uint8_t diff = 0u;
+    for (unsigned i = 0u; i < count; ++i) {
+        diff |= (uint8_t)(a[i] ^ b[i]);
+    }
+    return (diff == 0u) ? 1 : 0;
+}
+
+void enuma_xiaomi_vdm_words(uint8_t out[16], const uint8_t in[16])
+{
+    for (unsigned i = 0u; i < 16u; i += 4u) {
+        for (unsigned j = 0u; j < 4u; ++j) {
+            out[i + j] = in[i + 3u - j];
+        }
+    }
+}
+
+static uint32_t mi_uvdm_hdr(uint8_t cmd)
+{
+    return ((uint32_t)XIAOMI_USBPD_VID << 16) | (uint32_t)cmd;
+}
+
+static void mi_bytes_to_vdos(uint32_t vdos[4], const uint8_t bytes[16])
+{
+    for (unsigned i = 0u; i < 4u; ++i) {
+        const uint8_t *p = bytes + i * 4u;
+        vdos[i] = (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+                  ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+    }
+}
+
+static void mi_vdos_to_bytes(uint8_t bytes[16], const uint32_t vdos[4])
+{
+    for (unsigned i = 0u; i < 4u; ++i) {
+        uint32_t w = vdos[i];
+        bytes[i * 4u + 0u] = (uint8_t)(w & 0xFFu);
+        bytes[i * 4u + 1u] = (uint8_t)((w >> 8) & 0xFFu);
+        bytes[i * 4u + 2u] = (uint8_t)((w >> 16) & 0xFFu);
+        bytes[i * 4u + 3u] = (uint8_t)((w >> 24) & 0xFFu);
+    }
+}
+
+static uint8_t g_mi_uvdm_match_cmd = 0u;
+
+static int match_mi_uvdm_reply(const struct usbpd_rx_msg *msg)
+{
+    if (msg->num_objs == 0u || msg->msg_type != USBPD_DATA_VENDOR_DEFINED) {
+        return 0;
+    }
+    uint32_t hdr = msg->objs[0];
+    uint16_t vid = (uint16_t)((hdr >> 16) & 0xFFFFu);
+    uint8_t structured = (uint8_t)((hdr >> 15) & 0x01u);
+    uint8_t cmd = (uint8_t)(hdr & 0xFFu);
+    return (!structured && vid == XIAOMI_USBPD_VID && cmd == g_mi_uvdm_match_cmd) ? 1 : 0;
+}
+
+static int mi_uvdm_txrx(struct usbpd_pe *pe,
+                        uint8_t cmd,
+                        const uint32_t *payload,
+                        uint8_t payload_objs,
+                        struct usbpd_rx_msg *out_reply)
+{
+    if (payload_objs > 6u) {
+        return USBPD_ERR_PARAM;
+    }
+    uint32_t objs[7];
+    objs[0] = mi_uvdm_hdr(cmd);
+    for (uint8_t i = 0u; i < payload_objs; ++i) {
+        objs[1u + i] = payload[i];
+    }
+    uint8_t mid = pe->tx_msg_id;
+    pe->tx_msg_id = (uint8_t)((pe->tx_msg_id + 1u) & 0x07u);
+    pe->tx_count++;
+
+    int tx_rc = pe->ops.tx_msg(pe->ops.ctx, USBPD_DATA_VENDOR_DEFINED, objs,
+                               (uint8_t)(1u + payload_objs), mid);
+    if (tx_rc == USBPD_ERR_HARD_RESET) {
+        pe->state = PD_PE_HARD_RESET_RCVD;
+        pe->in_pps_contract = 0u;
+        return USBPD_ERR_HARD_RESET;
+    }
+    if (tx_rc != USBPD_OK) {
+        return tx_rc;
+    }
+    g_mi_uvdm_match_cmd = cmd;
+    memset(out_reply, 0, sizeof(*out_reply));
+    return usbpd_pe_wait_rx(pe, XIAOMI_UVDM_TIMEOUT_MS, out_reply, match_mi_uvdm_reply);
+}
+
+int usbpd_pe_run_xiaomi_uvdm_auth(struct usbpd_pe *pe,
+                                  uint8_t seed_idx,
+                                  const uint8_t challenge[16])
+{
+    if (pe == NULL || challenge == NULL || pe->ops.tx_msg == NULL ||
+        pe->ops.rx_poll == NULL || pe->ops.get_time_ms == NULL || pe->ops.sleep_ms == NULL) {
+        return USBPD_ERR_PARAM;
+    }
+    if (pe->state != PD_PE_READY) {
+        return USBPD_ERR_IO;
+    }
+
+    uint8_t idx = (uint8_t)(seed_idx % XIAOMI_UVDM_SEED_COUNT);
+    pe->uvdm_seed_idx = idx;
+    pe->uvdm_verified = 0u;
+    pe->xiaomi_uvdm_ok = 0u;
+    pe->uvdm_attempts = 0u;
+    pe->uvdm_adapter_id = 0u;
+
+    int last_rc = USBPD_ERR_TIMEOUT;
+    for (uint8_t attempt = 1u; attempt <= XIAOMI_UVDM_MAX_RETRIES; ++attempt) {
+        pe->uvdm_attempts = attempt;
+        struct usbpd_rx_msg reply;
+
+        /* 1. GET_CHARGER_VERSION (0x01) */
+        int rc = mi_uvdm_txrx(pe, XIAOMI_UVDM_CMD_VERSION, NULL, 0u, &reply);
+        if (rc == USBPD_ERR_HARD_RESET) {
+            pe->uvdm_state = (uint8_t)MI_UVDM_FALLBACK_STD;
+            pe->uvdm_last_rc = rc;
+            return rc;
+        }
+        if (rc != USBPD_OK || reply.num_objs < 2u || reply.objs[1] == 0u) {
+            last_rc = (rc != USBPD_OK) ? rc : USBPD_ERR_REJECT;
+            if (attempt < XIAOMI_UVDM_MAX_RETRIES) {
+                pe->ops.sleep_ms(pe->ops.ctx, 20u * (uint32_t)attempt);
+            }
+            continue;
+        }
+        uint32_t adapter_id = reply.objs[1];
+        pe->uvdm_adapter_id = adapter_id;
+
+        /* 2. SESSION_SEED (0x04) */
+        uint8_t seed_raw[16];
+        uint8_t seed_wire[16];
+        uint32_t vdos[4];
+        mi_unhex(seed_raw, k_mi_session_seeds[idx], 16u);
+        enuma_xiaomi_vdm_words(seed_wire, seed_raw);
+        mi_bytes_to_vdos(vdos, seed_wire);
+        rc = mi_uvdm_txrx(pe, XIAOMI_UVDM_CMD_SESSION_SEED, vdos, 4u, &reply);
+        memset(seed_raw, 0, sizeof(seed_raw));
+        memset(seed_wire, 0, sizeof(seed_wire));
+        if (rc == USBPD_ERR_HARD_RESET) {
+            pe->uvdm_state = (uint8_t)MI_UVDM_FALLBACK_STD;
+            pe->uvdm_last_rc = rc;
+            return rc;
+        }
+        if (rc != USBPD_OK) {
+            last_rc = rc;
+            if (attempt < XIAOMI_UVDM_MAX_RETRIES) {
+                pe->ops.sleep_ms(pe->ops.ctx, 20u * (uint32_t)attempt);
+            }
+            continue;
+        }
+
+        /* 3. SEND_AUTHENTICATION (0x05): send 16-byte challenge, verify HMAC-SHA256 */
+        uint8_t chal_wire[16];
+        enuma_xiaomi_vdm_words(chal_wire, challenge);
+        mi_bytes_to_vdos(vdos, chal_wire);
+        rc = mi_uvdm_txrx(pe, XIAOMI_UVDM_CMD_AUTH, vdos, 4u, &reply);
+        memset(chal_wire, 0, sizeof(chal_wire));
+        if (rc == USBPD_ERR_HARD_RESET) {
+            pe->uvdm_state = (uint8_t)MI_UVDM_FALLBACK_STD;
+            pe->uvdm_last_rc = rc;
+            return rc;
+        }
+        if (rc != USBPD_OK || reply.num_objs < 5u) {
+            last_rc = (rc != USBPD_OK) ? rc : USBPD_ERR_REJECT;
+            if (attempt < XIAOMI_UVDM_MAX_RETRIES) {
+                pe->ops.sleep_ms(pe->ops.ctx, 20u * (uint32_t)attempt);
+            }
+            continue;
+        }
+
+        uint8_t resp_wire[16];
+        uint8_t resp_digest[16];
+        mi_vdos_to_bytes(resp_wire, &reply.objs[1]);
+        enuma_xiaomi_vdm_words(resp_digest, resp_wire);
+
+        uint8_t key[32];
+        uint8_t msg[20];
+        uint8_t expected[32];
+        mi_unhex(key, k_mi_adapter_keys[idx], 32u);
+        memcpy(msg, challenge, 16u);
+        sha_be32_store(msg + 16u, adapter_id);
+        enuma_hmac_sha256(key, 32u, msg, 20u, expected);
+
+        int matched = mi_const_time_eq(resp_digest, expected, 16u);
+        memset(resp_wire, 0, sizeof(resp_wire));
+        memset(resp_digest, 0, sizeof(resp_digest));
+        memset(key, 0, sizeof(key));
+        memset(msg, 0, sizeof(msg));
+
+        if (!matched) {
+            memset(expected, 0, sizeof(expected));
+            pe->uvdm_state = (uint8_t)MI_UVDM_FAILED;
+            pe->uvdm_last_rc = USBPD_ERR_REJECT;
+            return USBPD_ERR_REJECT;
+        }
+
+        /* 4. REVERSE_AUTH (0x06): send upper 16 bytes of expected HMAC digest */
+        uint8_t rev_wire[16];
+        enuma_xiaomi_vdm_words(rev_wire, expected + 16u);
+        mi_bytes_to_vdos(vdos, rev_wire);
+        memset(expected, 0, sizeof(expected));
+        memset(rev_wire, 0, sizeof(rev_wire));
+        rc = mi_uvdm_txrx(pe, XIAOMI_UVDM_CMD_REVERSE_AUTH, vdos, 4u, &reply);
+        if (rc == USBPD_ERR_HARD_RESET) {
+            pe->uvdm_state = (uint8_t)MI_UVDM_FALLBACK_STD;
+            pe->uvdm_last_rc = rc;
+            return rc;
+        }
+        if (rc != USBPD_OK) {
+            last_rc = rc;
+            if (attempt < XIAOMI_UVDM_MAX_RETRIES) {
+                pe->ops.sleep_ms(pe->ops.ctx, 20u * (uint32_t)attempt);
+            }
+            continue;
+        }
+
+        pe->xiaomi_uvdm_ok = 1u;
+        pe->uvdm_verified = 1u;
+        pe->uvdm_state = (uint8_t)MI_UVDM_VERIFIED;
+        pe->uvdm_last_rc = USBPD_OK;
+        return USBPD_OK;
+    }
+
+    pe->uvdm_state = (uint8_t)MI_UVDM_FALLBACK_STD;
+    pe->uvdm_last_rc = last_rc;
+    return last_rc;
 }

@@ -33,6 +33,7 @@ extern "C" {
 #include "EnumaThermal.h"
 #include "Pm8150bPdPhy.h"
 }
+#include "EnumaI2c884Lock.h"
 #include "EnumaSpmiLock.h"
 
 extern "C" struct enuma_thermal_state enuma_thermal_state __attribute__((weak));
@@ -174,6 +175,33 @@ struct enuma_batt_full_diag {
     uint32_t pd_en_ctrl_rb;
     uint32_t usbin_irq_cnt;
     uint32_t pdphy_irq_cnt;
+    int32_t  pump_bus_rc;
+    int32_t  pump_master_rc;
+    int32_t  pump_slave_rc;
+    uint32_t pump_master_part;
+    uint32_t pump_slave_part;
+    uint32_t pump_master_en;
+    uint32_t pump_slave_en;
+    uint32_t pump_m_vbus_mv;
+    uint32_t pump_m_ibus_ma;
+    uint32_t pump_m_vbat_mv;
+    int32_t  pump_m_ibat_ma;
+    int32_t  pump_m_tdie_dc;
+    uint32_t pump_m_flt_stat;
+    uint32_t pump_m_flt_flag;
+    uint32_t pump_s_vbus_mv;
+    uint32_t pump_s_ibus_ma;
+    uint32_t pump_s_vbat_mv;
+    int32_t  pump_s_ibat_ma;
+    int32_t  pump_s_tdie_dc;
+    uint32_t pump_s_flt_stat;
+    uint32_t pump_s_flt_flag;
+    uint32_t uvdm_state;
+    uint32_t uvdm_adapter_id;
+    uint32_t uvdm_verified;
+    uint32_t uvdm_attempts;
+    int32_t  uvdm_last_rc;
+    uint32_t pps_pump_mode;
 };
 
 static struct enuma_batt_full_diag g_enuma_batt_full_diag = {};
@@ -351,10 +379,45 @@ static void bat_delay_us(void *, unsigned us)
     IODelay(us);
 }
 
+static IOLock *g_i2c884_io_lock = nullptr;
+static uint32_t g_i2c884_init_spin = 0u;
+
+extern "C" bool enuma_i2c884_lock(void)
+{
+    IOLock *lk = __atomic_load_n(&g_i2c884_io_lock, __ATOMIC_ACQUIRE);
+    if (!lk) {
+        while (__atomic_exchange_n(&g_i2c884_init_spin, 1u, __ATOMIC_ACQUIRE) != 0u) {
+            IODelay(1u);
+        }
+        lk = __atomic_load_n(&g_i2c884_io_lock, __ATOMIC_RELAXED);
+        if (!lk) {
+            lk = IOLockAlloc();
+            if (lk) {
+                __atomic_store_n(&g_i2c884_io_lock, lk, __ATOMIC_RELEASE);
+            }
+        }
+        __atomic_store_n(&g_i2c884_init_spin, 0u, __ATOMIC_RELEASE);
+    }
+    if (!lk)
+        return false;
+    IOLockLock(lk);
+    return true;
+}
+
+extern "C" void enuma_i2c884_unlock(void)
+{
+    IOLock *lk = __atomic_load_n(&g_i2c884_io_lock, __ATOMIC_ACQUIRE);
+    if (lk)
+        IOLockUnlock(lk);
+}
+
 static int pump_i2c_read_reg(void *ctx, uint8_t addr7, uint8_t reg, uint8_t *val)
 {
     auto *bus = static_cast<struct enuma_geni_i2c *>(ctx);
     if (!bus || !val)
+        return -1;
+    EnumaI2c884Lock lk;
+    if (!lk.ready())
         return -1;
     return enuma_geni_i2c_reg_read(bus, addr7, reg, val, 1u);
 }
@@ -363,6 +426,9 @@ static int pump_i2c_write_reg(void *ctx, uint8_t addr7, uint8_t reg, uint8_t val
 {
     auto *bus = static_cast<struct enuma_geni_i2c *>(ctx);
     if (!bus)
+        return -1;
+    EnumaI2c884Lock lk;
+    if (!lk.ready())
         return -1;
     return enuma_geni_i2c_reg_write8(bus, addr7, reg, val);
 }
@@ -474,12 +540,17 @@ private:
     volatile bool m_fastchgStop = false;
     volatile bool m_fastchgExited = false;
     uint32_t m_ppsEnabled = 1u;
+    uint32_t m_ppsPumpMode = 0u;
     uint32_t m_chargeLimitPct = 100u;
     bool m_hasPcIclOverride = false;
     uint32_t m_pcIclOverrideMa = 0u;
     bool m_pumpMasterReady = false;
     bool m_pumpSlaveReady = false;
+    int32_t m_pumpBusRc = 0;
+    int32_t m_pumpMasterRc = 0;
+    int32_t m_pumpSlaveRc = 0;
     bool m_ppsPmReady = false;
+    bool m_uvdmDone = false;
     bool m_pdphyHwPowered = false;
     bool m_pdphyEnabled = false;
     bool m_pdphyIrqOk = false;
@@ -678,12 +749,55 @@ void AppleSmartBattery::updatePpsDiag(const struct enuma_pps_pm_output *out)
     enuma_pps_diag[3] = flags;
 }
 
+static void ensureQup15I2cPins(void)
+{
+    static const uint64_t kTiles[3] = { 0x0F100000ULL, 0x0F500000ULL, 0x0F900000ULL };
+    static const uint32_t kPins[2] = { 44u, 45u }; // GPIO44=SDA, GPIO45=SCL, func=1 (qup15)
+    for (unsigned t = 0u; t < 3u; ++t) {
+        IOMemoryDescriptor *desc = IOMemoryDescriptor::withPhysicalAddress(
+            kTiles[t], 0x00100000ULL, kIODirectionInOut);
+        IOMemoryMap *map = desc ? desc->map(kIOMapInhibitCache) : nullptr;
+        if (map) {
+            volatile uint32_t *base = reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress());
+            for (unsigned p = 0u; p < 2u; ++p) {
+                const uint32_t id_word = (kPins[p] * 0x1000u + 0x10u) / 4u;
+                if ((base[id_word] & 1u) != 0u) {
+                    const uint32_t cfg_word = (kPins[p] * 0x1000u) / 4u;
+                    const uint32_t cur_func = (base[cfg_word] >> 2) & 0xFu;
+                    if (cur_func != 1u) {
+                        // func=1 (qup15), pull=none (0), drv=2mA (0), oe=0 (matching EnumaCameraDriver).
+                        base[cfg_word] = (1u << 2);
+                        __asm__ volatile("dsb sy" ::: "memory");
+                    }
+                }
+            }
+            map->release();
+        }
+        OSSafeReleaseNULL(desc);
+    }
+}
+
 bool AppleSmartBattery::initChargePumps()
 {
     m_pumpMasterReady = false;
     m_pumpSlaveReady = false;
     m_ppsPmReady = false;
-    if (!initPackBus(&m_pumpBus, ENUMA_PUMP_I2C_PHYS, ENUMA_PUMP_I2C_WRAP, ENUMA_PUMP_I2C_SE))
+    m_pumpBusRc = -1;
+    m_pumpMasterRc = -1;
+    m_pumpSlaveRc = -1;
+
+    ensureQup15I2cPins();
+
+    {
+        EnumaI2c884Lock bus_lk;
+        if (!initPackBus(&m_pumpBus, ENUMA_PUMP_I2C_PHYS, ENUMA_PUMP_I2C_WRAP, ENUMA_PUMP_I2C_SE)) {
+            g_enuma_batt_full_diag.pump_bus_rc = m_pumpBusRc;
+            return false;
+        }
+        m_pumpBusRc = enuma_geni_i2c_set_bus_freq(&m_pumpBus.i2c, GENI_I2C_FREQ_FAST_HZ);
+    }
+    g_enuma_batt_full_diag.pump_bus_rc = m_pumpBusRc;
+    if (m_pumpBusRc != 0)
         return false;
 
     struct bq25970_bus_ops ops = {};
@@ -692,10 +806,31 @@ bool AppleSmartBattery::initChargePumps()
     ops.i2c_write_reg = pump_i2c_write_reg;
     ops.delay_ms = pump_delay_ms;
 
-    if (bq25970_init(&m_pumpMaster, &ops, BQ25970_ADDR_MASTER, 1) == BQ25970_OK)
+    // Step 1: init enforces CHG_EN=0, configures HW OVP/OCP/WDT=5s, enables read-only ADC.
+    m_pumpMasterRc = bq25970_init(&m_pumpMaster, &ops, BQ25970_ADDR_MASTER, 1);
+    if (m_pumpMasterRc != BQ25970_OK) {
+        IOSleep(5u);
+        m_pumpMasterRc = bq25970_init(&m_pumpMaster, &ops, BQ25970_ADDR_MASTER, 1);
+    }
+    if (m_pumpMasterRc == BQ25970_OK)
         m_pumpMasterReady = true;
-    if (bq25970_init(&m_pumpSlave, &ops, BQ25970_ADDR_SLAVE, 0) == BQ25970_OK)
+
+    m_pumpSlaveRc = bq25970_init(&m_pumpSlave, &ops, BQ25970_ADDR_SLAVE, 0);
+    if (m_pumpSlaveRc != BQ25970_OK) {
+        IOSleep(5u);
+        m_pumpSlaveRc = bq25970_init(&m_pumpSlave, &ops, BQ25970_ADDR_SLAVE, 0);
+    }
+    if (m_pumpSlaveRc == BQ25970_OK)
         m_pumpSlaveReady = true;
+
+    g_enuma_batt_full_diag.pump_master_rc = m_pumpMasterRc;
+    g_enuma_batt_full_diag.pump_slave_rc = m_pumpSlaveRc;
+    g_enuma_batt_full_diag.pump_master_ready = m_pumpMasterReady ? 1u : 0u;
+    g_enuma_batt_full_diag.pump_slave_ready = m_pumpSlaveReady ? 1u : 0u;
+    g_enuma_batt_full_diag.pump_master_part = m_pumpMasterReady ? (m_pumpMaster.part_info & BQ25970_PART_NUM_MASK) : 0u;
+    g_enuma_batt_full_diag.pump_slave_part = m_pumpSlaveReady ? (m_pumpSlave.part_info & BQ25970_PART_NUM_MASK) : 0u;
+    g_enuma_batt_full_diag.pump_master_en = m_pumpMasterReady ? m_pumpMaster.enabled : 0u;
+    g_enuma_batt_full_diag.pump_slave_en = m_pumpSlaveReady ? m_pumpSlave.enabled : 0u;
 
     if (m_pumpMasterReady) {
         struct bq25970_dev *slave_ptr = m_pumpSlaveReady ? &m_pumpSlave : nullptr;
@@ -783,6 +918,12 @@ void AppleSmartBattery::syncPdDiag()
     g_enuma_batt_full_diag.pd_en_ctrl_rb = m_pdEnCtrlRb;
     g_enuma_batt_full_diag.usbin_irq_cnt = __atomic_load_n(&g_fastchg_irq_cnt, __ATOMIC_RELAXED);
     g_enuma_batt_full_diag.pdphy_irq_cnt = __atomic_load_n(&g_pdphy_irq_cnt, __ATOMIC_RELAXED);
+    g_enuma_batt_full_diag.uvdm_state = m_pdPe.uvdm_state;
+    g_enuma_batt_full_diag.uvdm_adapter_id = m_pdPe.uvdm_adapter_id;
+    g_enuma_batt_full_diag.uvdm_verified = m_pdPe.uvdm_verified;
+    g_enuma_batt_full_diag.uvdm_attempts = m_pdPe.uvdm_attempts;
+    g_enuma_batt_full_diag.uvdm_last_rc = m_pdPe.uvdm_last_rc;
+    g_enuma_batt_full_diag.pps_pump_mode = m_ppsPumpMode;
 }
 
 void AppleSmartBattery::disablePdphyHw()
@@ -1291,6 +1432,7 @@ void AppleSmartBattery::fastchgThreadLoop()
                         discover_retries = 0u;
                         next_discover_ms = now_plug_ms + 50u; /* Catch unsolicited Source_Capabilities quickly */
                         fault_latched = false;
+                        m_uvdmDone = false;
                         m_hvdcpConfigured = false;
                         m_adapterAllowConfigured = false;
                         __atomic_store_n(&m_pdDiscoveryFinished, 0u, __ATOMIC_RELEASE);
@@ -1326,6 +1468,7 @@ void AppleSmartBattery::fastchgThreadLoop()
                     discover_retries = 0u;
                     next_discover_ms = 0u;
                     fault_latched = false;
+                    m_uvdmDone = false;
                     m_hvdcpConfigured = false;
                     m_adapterAllowConfigured = false;
                     __atomic_store_n(&m_pdDiscoveryFinished, 0u, __ATOMIC_RELEASE);
@@ -1529,9 +1672,24 @@ void AppleSmartBattery::fastchgThreadLoop()
             }
         }
 
-        // Phase B: 2:1 BQ25970 PPS charge pump stays strictly gated behind m_ppsPmReady,
-        // !latched_full, !fault_latched, valid PPS APDO, and all Tier 3 safety invariants.
-        if (!m_ppsPmReady || snap.latched_full || fault_latched || !m_pdPe.pps_cap.valid) {
+        // Run Xiaomi UVDM 0x2717 auth probe once per plug after Explicit Contract on wall adapters
+        // with a valid PPS APDO (zero side effects on PC USB or non-Xiaomi chargers).
+        if (m_pdphyEnabled && m_pdPe.state == PD_PE_READY && m_pdPe.pps_cap.valid && !m_uvdmDone) {
+            m_uvdmDone = true;
+            uint64_t ent = mach_absolute_time();
+            uint8_t seed_idx = static_cast<uint8_t>(ent % XIAOMI_UVDM_SEED_COUNT);
+            uint8_t chal[16];
+            for (unsigned i = 0u; i < 16u; ++i) {
+                ent = ent * 6364136223846793005ULL + 1442695040888963407ULL;
+                chal[i] = static_cast<uint8_t>((ent >> 32) & 0xFFu);
+            }
+            (void)usbpd_pe_run_xiaomi_uvdm_auth(&m_pdPe, seed_idx, chal);
+            syncPdDiag();
+        }
+
+        // Phase B: 2:1 BQ25970 PPS charge pump stays strictly gated behind m_ppsPumpMode >= 1,
+        // m_ppsPmReady, !latched_full, !fault_latched, valid PPS APDO, and all Tier 3 safety invariants.
+        if (m_ppsPumpMode == 0u || !m_ppsPmReady || snap.latched_full || fault_latched || !m_pdPe.pps_cap.valid) {
             if (snap.pps_active || snap.pps_pumps_switching ||
                 (m_pumpMasterReady && m_pumpMaster.enabled) ||
                 (m_pumpSlaveReady && m_pumpSlave.enabled)) {
@@ -1586,6 +1744,7 @@ void AppleSmartBattery::fastchgThreadLoop()
         // Gate 3: step dual-pump policy (reads both ADCs, pets BOTH 5s WDTs every 250ms, checks HW+SW OVP/OCP/OTP).
         struct enuma_pps_pm_input pps_in = {};
         pps_in.pd_connected = 1u;
+        pps_in.force_single_pump = (m_ppsPumpMode < 2u) ? 1u : 0u;
         pps_in.vbat_mv = snap.max_volt_mv;
         pps_in.vbatt_diff_mv = snap.volt_diff_mv;
         pps_in.batt_temp_dc = snap.max_temp_dc;
@@ -2776,6 +2935,37 @@ void AppleSmartBattery::pollBattery()
     g_enuma_batt_full_diag.s_temp_c = okS ? dk_to_celsius_floor(s.temp_dk) : 0;
     g_enuma_batt_full_diag.fg_fail_streak = m_fgFailStreak;
     g_enuma_batt_full_diag.chgr_sts = chgr_sts;
+    // Step 1: read-only ADC telemetry & WDT pet for ready charge pumps when not actively switching.
+    if (!m_ppsActive) {
+        if (m_pumpMasterReady) {
+            struct bq25970_adc ma = {};
+            if (bq25970_read_adc(&m_pumpMaster, &ma) == BQ25970_OK) {
+                g_enuma_batt_full_diag.pump_m_vbus_mv = ma.vbus_mv;
+                g_enuma_batt_full_diag.pump_m_ibus_ma = ma.ibus_ma;
+                g_enuma_batt_full_diag.pump_m_vbat_mv = ma.vbat_mv;
+                g_enuma_batt_full_diag.pump_m_ibat_ma = ma.ibat_ma;
+                g_enuma_batt_full_diag.pump_m_tdie_dc = ma.tdie_dc;
+                g_enuma_batt_full_diag.pump_m_flt_stat = ma.flt_stat;
+                g_enuma_batt_full_diag.pump_m_flt_flag = ma.flt_flag;
+            }
+            g_enuma_batt_full_diag.pump_master_en = m_pumpMaster.enabled;
+            (void)bq25970_pet_watchdog(&m_pumpMaster);
+        }
+        if (m_pumpSlaveReady) {
+            struct bq25970_adc sa = {};
+            if (bq25970_read_adc(&m_pumpSlave, &sa) == BQ25970_OK) {
+                g_enuma_batt_full_diag.pump_s_vbus_mv = sa.vbus_mv;
+                g_enuma_batt_full_diag.pump_s_ibus_ma = sa.ibus_ma;
+                g_enuma_batt_full_diag.pump_s_vbat_mv = sa.vbat_mv;
+                g_enuma_batt_full_diag.pump_s_ibat_ma = sa.ibat_ma;
+                g_enuma_batt_full_diag.pump_s_tdie_dc = sa.tdie_dc;
+                g_enuma_batt_full_diag.pump_s_flt_stat = sa.flt_stat;
+                g_enuma_batt_full_diag.pump_s_flt_flag = sa.flt_flag;
+            }
+            g_enuma_batt_full_diag.pump_slave_en = m_pumpSlave.enabled;
+            (void)bq25970_pet_watchdog(&m_pumpSlave);
+        }
+    }
     if (!ext) {
         g_enuma_batt_full_diag.ext_connected = 0u;
         g_enuma_batt_full_diag.raw_usbin = __atomic_load_n(&m_rawUsbinPresent, __ATOMIC_RELAXED);
@@ -3081,6 +3271,11 @@ bool AppleSmartBattery::start(IOService *provider)
     PE_parse_boot_argn("enuma-fastchg", &m_fastchgEnabled, sizeof(m_fastchgEnabled));
     m_ppsEnabled = 1u;
     PE_parse_boot_argn("enuma-pps", &m_ppsEnabled, sizeof(m_ppsEnabled));
+    m_ppsPumpMode = 0u;
+    PE_parse_boot_argn("enuma-pps-pump", &m_ppsPumpMode, sizeof(m_ppsPumpMode));
+    if (m_ppsPumpMode > 2u)
+        m_ppsPumpMode = 0u;
+    g_enuma_batt_full_diag.pps_pump_mode = m_ppsPumpMode;
     m_chargeLimitPct = 100u;
     PE_parse_boot_argn("enuma-chg-limit", &m_chargeLimitPct, sizeof(m_chargeLimitPct));
     if (m_chargeLimitPct < 50u || m_chargeLimitPct > 100u)

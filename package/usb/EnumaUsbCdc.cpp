@@ -411,6 +411,33 @@ struct enuma_batt_full_diag {
     uint32_t pd_en_ctrl_rb;
     uint32_t usbin_irq_cnt;
     uint32_t pdphy_irq_cnt;
+    int32_t  pump_bus_rc;
+    int32_t  pump_master_rc;
+    int32_t  pump_slave_rc;
+    uint32_t pump_master_part;
+    uint32_t pump_slave_part;
+    uint32_t pump_master_en;
+    uint32_t pump_slave_en;
+    uint32_t pump_m_vbus_mv;
+    uint32_t pump_m_ibus_ma;
+    uint32_t pump_m_vbat_mv;
+    int32_t  pump_m_ibat_ma;
+    int32_t  pump_m_tdie_dc;
+    uint32_t pump_m_flt_stat;
+    uint32_t pump_m_flt_flag;
+    uint32_t pump_s_vbus_mv;
+    uint32_t pump_s_ibus_ma;
+    uint32_t pump_s_vbat_mv;
+    int32_t  pump_s_ibat_ma;
+    int32_t  pump_s_tdie_dc;
+    uint32_t pump_s_flt_stat;
+    uint32_t pump_s_flt_flag;
+    uint32_t uvdm_state;
+    uint32_t uvdm_adapter_id;
+    uint32_t uvdm_verified;
+    uint32_t uvdm_attempts;
+    int32_t  uvdm_last_rc;
+    uint32_t pps_pump_mode;
 };
 
 extern "C" {
@@ -4092,6 +4119,23 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
                      d.pd_tx_cnt, d.pd_rx_cnt, d.pd_irq_sts,
                      d.pd_tx_err_sts, d.pd_en_ctrl_rb,
                      d.usbin_irq_cnt, d.pdphy_irq_cnt);
+            tx_enqueue_str(c, line);
+            snprintf(line, sizeof(line),
+                     "BATT_PUMP_M part=0x%x bus_rc=%d rc=%d en=%u vbus=%u ibus=%u vbat=%u ibat=%d tdie=%d flt=0x%02x/0x%02x\r\n",
+                     d.pump_master_part, d.pump_bus_rc, d.pump_master_rc, d.pump_master_en,
+                     d.pump_m_vbus_mv, d.pump_m_ibus_ma, d.pump_m_vbat_mv, d.pump_m_ibat_ma,
+                     d.pump_m_tdie_dc, d.pump_m_flt_stat, d.pump_m_flt_flag);
+            tx_enqueue_str(c, line);
+            snprintf(line, sizeof(line),
+                     "BATT_PUMP_S part=0x%x rc=%d en=%u vbus=%u ibus=%u vbat=%u ibat=%d tdie=%d flt=0x%02x/0x%02x\r\n",
+                     d.pump_slave_part, d.pump_slave_rc, d.pump_slave_en,
+                     d.pump_s_vbus_mv, d.pump_s_ibus_ma, d.pump_s_vbat_mv, d.pump_s_ibat_ma,
+                     d.pump_s_tdie_dc, d.pump_s_flt_stat, d.pump_s_flt_flag);
+            tx_enqueue_str(c, line);
+            snprintf(line, sizeof(line),
+                     "BATT_UVDM st=%u ver=0x%08x ok=%u att=%u rc=%d pump_mode=%u\r\n",
+                     d.uvdm_state, d.uvdm_adapter_id, d.uvdm_verified, d.uvdm_attempts,
+                     d.uvdm_last_rc, d.pps_pump_mode);
             tx_enqueue_str(c, line);
         } else {
             snprintf(line, sizeof(line), "BATT not linked usb_st=%u\r\n", usb_st);
