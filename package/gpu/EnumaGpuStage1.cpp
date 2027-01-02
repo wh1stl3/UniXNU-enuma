@@ -2053,23 +2053,30 @@ void gpu_stage1_thread(void *, wait_result_t) {
                         const uint64_t dcvs_start_ns = prev_ns;
                         uint64_t last_diag_ns = prev_ns;
                         uint32_t sleep_ms = 8u;
+                        struct enuma_kick_coalesce s_gpu_rekick = { 0u, ENUMA_KICK_REKICK_MAX_DEFAULT };
+                        uint32_t pre_kick = __atomic_load_n(&g_gpu_dcvs_kick_seq, __ATOMIC_ACQUIRE);
 
                         for (;;) {
-                            const uint32_t seen_kick = __atomic_load_n(&g_gpu_dcvs_kick_seq, __ATOMIC_ACQUIRE);
-                            if (ml_get_interrupts_enabled() && !ml_at_interrupt_context() &&
-                                get_preemption_level() == 0) {
-                                __atomic_store_n(&g_gpu_dcvs_sleeping, 1u, __ATOMIC_SEQ_CST);
-                                assert_wait_timeout(
-                                    reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_gpu_dcvs_event)),
-                                    THREAD_UNINT, sleep_ms, NSEC_PER_MSEC);
-                                if (__atomic_load_n(&g_gpu_dcvs_kick_seq, __ATOMIC_SEQ_CST) != seen_kick) {
-                                    clear_wait(current_thread(), THREAD_AWAKENED);
-                                } else {
-                                    thread_block(THREAD_CONTINUE_NULL);
-                                }
-                                __atomic_store_n(&g_gpu_dcvs_sleeping, 0u, __ATOMIC_RELEASE);
+                            const uint32_t post_kick = __atomic_load_n(&g_gpu_dcvs_kick_seq, __ATOMIC_SEQ_CST);
+                            if (enuma_governor_should_rekick(pre_kick, post_kick, &s_gpu_rekick)) {
+                                pre_kick = post_kick;
                             } else {
-                                IOSleep(sleep_ms);
+                                if (ml_get_interrupts_enabled() && !ml_at_interrupt_context() &&
+                                    get_preemption_level() == 0) {
+                                    __atomic_store_n(&g_gpu_dcvs_sleeping, 1u, __ATOMIC_SEQ_CST);
+                                    assert_wait_timeout(
+                                        reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_gpu_dcvs_event)),
+                                        THREAD_UNINT, sleep_ms, NSEC_PER_MSEC);
+                                    if (__atomic_load_n(&g_gpu_dcvs_kick_seq, __ATOMIC_SEQ_CST) != post_kick) {
+                                        clear_wait(current_thread(), THREAD_AWAKENED);
+                                    } else {
+                                        thread_block(THREAD_CONTINUE_NULL);
+                                    }
+                                    __atomic_store_n(&g_gpu_dcvs_sleeping, 0u, __ATOMIC_RELEASE);
+                                } else {
+                                    IOSleep(sleep_ms);
+                                }
+                                pre_kick = __atomic_load_n(&g_gpu_dcvs_kick_seq, __ATOMIC_ACQUIRE);
                             }
                             uint64_t cur_ticks = 0ULL, cur_ns = 0ULL;
                             clock_get_uptime(&cur_ticks);
@@ -2380,8 +2387,8 @@ void gpu_stage1_thread(void *, wait_result_t) {
 }  // namespace
 
 extern "C" void enuma_gpu_dcvs_kick(void) {
-    __atomic_fetch_add(&g_gpu_dcvs_kick_seq, 1u, __ATOMIC_RELEASE);
-    if (__atomic_load_n(&g_gpu_dcvs_sleeping, __ATOMIC_ACQUIRE) != 0u) {
+    __atomic_fetch_add(&g_gpu_dcvs_kick_seq, 1u, __ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&g_gpu_dcvs_sleeping, __ATOMIC_SEQ_CST) != 0u) {
         thread_wakeup_one(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_gpu_dcvs_event)));
     }
 }

@@ -84,8 +84,8 @@
     },
     {
       "path": "package/gpu/EnumaGpuStage1.cpp",
-      "sha256": "b5846f87269e92653db3a1eecf60aef42b31266c207497a3415584fce74810ad",
-      "bytes": 131653
+      "sha256": "ba017abe7fb831e01ee4dddf83eab30b38da3c53c46670f8b5284531b77dd2f3",
+      "bytes": 132240
     },
     {
       "path": "package/usb/EnumaUsbCdc.cpp",
@@ -5203,7 +5203,7 @@
         },
         {
           "path": "package/power/EnumaFreqOptPolicy.h",
-          "sha256": "8f6843cc90709dba2270f993129973732e2f9150fb8af22ea5b4650efa2f8ddf",
+          "sha256": "1284d4935f8fc8f8c79b7b678ffe7ac7a2c7f9ab8447c38635f25cf73919069e",
           "kind": "source"
         },
         {
@@ -5309,7 +5309,7 @@
         {
           "path": "package/power/EnumaCpuFreq.cpp",
           "kind": "source",
-          "sha256": "d6850722d15d6c9d04b210ff58949a7ef5503b10ca55f0a510885d9f46824581"
+          "sha256": "b1cb7c881b5661544e8d7e71b00f529474632747cc99dcfe6fda797e5e81490d"
         },
         {
           "path": "package/usb/Sm8250Dwc3.h",
@@ -5745,7 +5745,7 @@
         },
         {
           "path": "package/power/EnumaFreqOptPolicy.h",
-          "sha256": "8f6843cc90709dba2270f993129973732e2f9150fb8af22ea5b4650efa2f8ddf",
+          "sha256": "1284d4935f8fc8f8c79b7b678ffe7ac7a2c7f9ab8447c38635f25cf73919069e",
           "kind": "source"
         }
       ],

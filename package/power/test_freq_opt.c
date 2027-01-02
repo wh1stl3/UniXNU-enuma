@@ -303,6 +303,46 @@ static void test_hyperos_os1030_alignment(void) {
     puts("PASS: test_hyperos_os1030_alignment");
 }
 
+static void test_wave10_batch_a_policies(void) {
+    /* #1 Kick coalescing & missed-wakeup guard */
+    struct enuma_kick_coalesce kc = { 0u, 4u };
+    assert(!enuma_governor_should_rekick(10u, 10u, &kc));
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        assert(enuma_governor_should_rekick(10u, 11u + i, &kc));
+    }
+    /* 5th consecutive kick yields one sleep and resets counter */
+    assert(!enuma_governor_should_rekick(14u, 15u, &kc));
+    assert(kc.consec_rekicks == 0u);
+
+    /* #2 Half-frame Rush true-deadline, sleep_us clamp & auto-expiry */
+    struct enuma_half_frame_rush_state rush;
+    memset(&rush, 0, sizeof(rush));
+    const uint64_t sub_ts = 1000000000ULL;
+    enuma_half_frame_rush_arm_at(&rush, sub_ts, 42u);
+    assert(rush.armed && rush.armed_submit_seq == 42u);
+    assert(enuma_half_frame_rush_sleep_us(&rush, sub_ts + 1000000ULL, 8000u) == 3170u);
+    assert(!enuma_half_frame_rush_eval(&rush, sub_ts + 4000000ULL));
+    assert(enuma_half_frame_rush_eval(&rush, sub_ts + ENUMA_HALF_FRAME_RUSH_NS));
+    assert(rush.triggers == 1ULL);
+    /* Auto-expires at 16.67 ms without needing a flip */
+    assert(!enuma_half_frame_rush_eval(&rush, sub_ts + ENUMA_HALF_FRAME_RUSH_MAX_WINDOW_NS));
+    assert(!rush.armed && rush.cancels == 1ULL);
+
+    /* #3 Real-timestamp 128 ms frame activity window */
+    struct enuma_frame_ts_win win;
+    memset(&win, 0, sizeof(win));
+    /* 10 Hz heartbeat (100 ms spacing) -> <= 2 events in 128 ms window */
+    assert(enuma_frame_ts_win_record_and_count(&win, 100000000ULL, true, ENUMA_FRAME_TS_WIN_NS) == 1u);
+    assert(enuma_frame_ts_win_record_and_count(&win, 200000000ULL, true, ENUMA_FRAME_TS_WIN_NS) == 2u);
+    assert(enuma_frame_ts_win_record_and_count(&win, 300000000ULL, true, ENUMA_FRAME_TS_WIN_NS) == 2u);
+    /* 120 Hz burst (8 ms spacing) -> >= 3 events in 128 ms window */
+    assert(enuma_frame_ts_win_record_and_count(&win, 308000000ULL, true, ENUMA_FRAME_TS_WIN_NS) == 3u);
+    assert(enuma_frame_ts_win_record_and_count(&win, 316000000ULL, true, ENUMA_FRAME_TS_WIN_NS) == 4u);
+    /* Stale events expire cleanly */
+    assert(enuma_frame_ts_win_record_and_count(&win, 1000000000ULL, false, ENUMA_FRAME_TS_WIN_NS) == 0u);
+    puts("PASS: test_wave10_batch_a_policies");
+}
+
 int main(void) {
     test_gpu_dcvs_span_and_idle();
     test_ddr_bcm_votes();
@@ -310,6 +350,7 @@ int main(void) {
     test_wi_run_gap_filter();
     test_half_frame_rush_and_ddr_ceiling();
     test_hyperos_os1030_alignment();
+    test_wave10_batch_a_policies();
     puts("ALL FREQ OPT TESTS PASSED");
     return 0;
 }

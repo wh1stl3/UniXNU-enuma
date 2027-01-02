@@ -315,25 +315,94 @@ static inline bool enuma_cpufreq_should_renew_launch(bool recent_touch_3s,
     return false;
 }
 
-/* ---------- #75: 120 Hz half-frame (4.17 ms) deadline Rush state machine ---------- */
+/* ---------- Wave 10 #1: Kick coalescing & missed-wakeup guard ---------- */
 
-#define ENUMA_HALF_FRAME_RUSH_NS 4170000ULL /* 4.17 ms half-frame budget at 120 Hz */
+#define ENUMA_KICK_REKICK_MAX_DEFAULT 4u
+
+struct enuma_kick_coalesce {
+    uint32_t consec_rekicks;
+    uint32_t max_consec;
+};
+
+static inline bool enuma_governor_should_rekick(uint32_t pre_seq,
+                                                uint32_t post_seq,
+                                                struct enuma_kick_coalesce *c)
+{
+    if (pre_seq == post_seq) {
+        if (c) c->consec_rekicks = 0u;
+        return false;
+    }
+    if (!c) return true;
+    const uint32_t cap = (c->max_consec > 0u) ? c->max_consec : ENUMA_KICK_REKICK_MAX_DEFAULT;
+    if (c->consec_rekicks < cap) {
+        c->consec_rekicks++;
+        return true;
+    }
+    c->consec_rekicks = 0u;
+    return false;
+}
+
+/* ---------- Wave 10 #3: Real-timestamp frame activity window ---------- */
+
+#define ENUMA_FRAME_TS_WIN_SLOTS 8u
+#define ENUMA_FRAME_TS_WIN_NS    128000000ULL /* 128 ms real elapsed window */
+
+struct enuma_frame_ts_win {
+    uint64_t ts_ns[ENUMA_FRAME_TS_WIN_SLOTS];
+    uint32_t idx;
+};
+
+static inline uint32_t enuma_frame_ts_win_record_and_count(struct enuma_frame_ts_win *w,
+                                                           uint64_t now_ns,
+                                                           bool event_occurred,
+                                                           uint64_t window_ns)
+{
+    if (!w) return 0u;
+    if (event_occurred) {
+        w->ts_ns[w->idx & (ENUMA_FRAME_TS_WIN_SLOTS - 1u)] = now_ns;
+        w->idx = (w->idx + 1u) & (ENUMA_FRAME_TS_WIN_SLOTS - 1u);
+    }
+    uint32_t cnt = 0u;
+    for (uint32_t i = 0u; i < ENUMA_FRAME_TS_WIN_SLOTS; ++i) {
+        const uint64_t t = w->ts_ns[i];
+        if (t != 0ULL && now_ns >= t && (now_ns - t) <= window_ns) {
+            cnt++;
+        }
+    }
+    return cnt;
+}
+
+/* ---------- #75 / Wave 10 #2: 120 Hz half-frame (4.17 ms) deadline Rush state machine ---------- */
+
+#define ENUMA_HALF_FRAME_RUSH_NS            4170000ULL  /* 4.17 ms half-frame budget at 120 Hz */
+#define ENUMA_HALF_FRAME_RUSH_MAX_WINDOW_NS 16670000ULL /* 2 frames @ 120 Hz auto-expiry */
 
 struct enuma_half_frame_rush_state {
     bool armed;
     bool rushed;
+    uint32_t armed_submit_seq;
     uint64_t deadline_ns;
+    uint64_t expire_ns;
     uint64_t triggers;
     uint64_t cancels;
 };
 
-static inline void enuma_half_frame_rush_arm(struct enuma_half_frame_rush_state *st,
-                                             uint64_t now_ns)
+static inline void enuma_half_frame_rush_arm_at(struct enuma_half_frame_rush_state *st,
+                                                uint64_t submit_ts_ns,
+                                                uint32_t submit_seq)
 {
     if (!st) return;
     st->armed = true;
     st->rushed = false;
-    st->deadline_ns = now_ns + ENUMA_HALF_FRAME_RUSH_NS;
+    st->armed_submit_seq = submit_seq;
+    st->deadline_ns = submit_ts_ns + ENUMA_HALF_FRAME_RUSH_NS;
+    st->expire_ns = submit_ts_ns + ENUMA_HALF_FRAME_RUSH_MAX_WINDOW_NS;
+}
+
+static inline void enuma_half_frame_rush_arm(struct enuma_half_frame_rush_state *st,
+                                             uint64_t now_ns)
+{
+    enuma_half_frame_rush_arm_at(st, now_ns, 0u);
 }
 
 static inline void enuma_half_frame_rush_cancel(struct enuma_half_frame_rush_state *st)
@@ -344,13 +413,24 @@ static inline void enuma_half_frame_rush_cancel(struct enuma_half_frame_rush_sta
     }
     st->armed = false;
     st->rushed = false;
+    st->armed_submit_seq = 0u;
     st->deadline_ns = 0ULL;
+    st->expire_ns = 0ULL;
 }
 
 static inline bool enuma_half_frame_rush_eval(struct enuma_half_frame_rush_state *st,
                                               uint64_t now_ns)
 {
     if (!st || !st->armed) return false;
+    if (st->expire_ns != 0ULL && now_ns >= st->expire_ns) {
+        st->armed = false;
+        st->rushed = false;
+        st->armed_submit_seq = 0u;
+        st->deadline_ns = 0ULL;
+        st->expire_ns = 0ULL;
+        st->cancels++;
+        return false;
+    }
     if (st->rushed) return true;
     if (now_ns >= st->deadline_ns) {
         st->rushed = true;
@@ -358,6 +438,18 @@ static inline bool enuma_half_frame_rush_eval(struct enuma_half_frame_rush_state
         return true;
     }
     return false;
+}
+
+static inline uint32_t enuma_half_frame_rush_sleep_us(const struct enuma_half_frame_rush_state *st,
+                                                      uint64_t now_ns,
+                                                      uint32_t base_sleep_us)
+{
+    if (!st || !st->armed || st->rushed || st->deadline_ns <= now_ns) {
+        return base_sleep_us;
+    }
+    const uint64_t rem_us = (st->deadline_ns - now_ns + 999ULL) / 1000ULL;
+    uint32_t want = (rem_us < 500ULL) ? 500u : (rem_us > (uint64_t)base_sleep_us ? base_sleep_us : (uint32_t)rem_us);
+    return (want < base_sleep_us) ? want : base_sleep_us;
 }
 
 /* ---------- #75: DDR tier selection (touch scroll stays MID) ---------- */

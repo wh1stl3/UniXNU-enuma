@@ -125,6 +125,23 @@ int main(void)
     }
     assert(__atomic_load_n(&g_init_count, __ATOMIC_RELAXED) == 1);
 
-    puts("PASS: test_dfps (VFP 120<->60 Hz + auto-idle + faulted + init race)");
+    /* Wave 10 #4: Unified HW DFPS + SW VBlank divider (no stacked /2 or /4 on 60 Hz HW). */
+    struct enuma_vsync_divider_result dr;
+    /* 120 Hz HW fallback */
+    enuma_dfps_compute_sw_divider(120u, 120u, 100000000ULL, &dr);
+    assert(dr.target_hz == 120u && dr.sw_div == 1u && dr.eff_interval_mul == 1u);
+    enuma_dfps_compute_sw_divider(120u, 120u, 4500000000ULL, &dr);
+    assert(dr.target_hz == 60u && dr.sw_div == 2u && dr.eff_interval_mul == 2u);
+    enuma_dfps_compute_sw_divider(120u, 120u, 8500000000ULL, &dr);
+    assert(dr.target_hz == 30u && dr.sw_div == 4u && dr.eff_interval_mul == 4u);
+    /* 60 Hz HW DFPS: 4-8s stays 60 Hz (sw_div=1, mul=2), >=8s is 30 Hz (sw_div=2, mul=4). */
+    enuma_dfps_compute_sw_divider(120u, 60u, 2000000000ULL, &dr);
+    assert(dr.target_hz == 60u && dr.sw_div == 1u && dr.eff_interval_mul == 2u);
+    enuma_dfps_compute_sw_divider(120u, 60u, 4500000000ULL, &dr);
+    assert(dr.target_hz == 60u && dr.sw_div == 1u && dr.eff_interval_mul == 2u);
+    enuma_dfps_compute_sw_divider(120u, 60u, 8500000000ULL, &dr);
+    assert(dr.target_hz == 30u && dr.sw_div == 2u && dr.eff_interval_mul == 4u);
+
+    puts("PASS: test_dfps (VFP 120<->60 Hz + auto-idle + faulted + init race + unified divider)");
     return 0;
 }

@@ -142,6 +142,41 @@ static inline void enuma_dfps_note_switch(struct enuma_dfps_state *st,
     }
 }
 
+/* Wave 10 #4: Unify software VBlank divider with effective hardware DPU refresh rate
+ * so 60 Hz HW DFPS never stacks with 4s/8s SW /2 or /4 into 30/15 Hz notifications. */
+struct enuma_vsync_divider_result {
+    uint32_t target_hz;
+    uint32_t sw_div;
+    uint32_t eff_interval_mul;
+};
+
+static inline void enuma_dfps_compute_sw_divider(uint32_t base_hz,
+                                                 uint32_t hw_hz,
+                                                 uint64_t idle_ns,
+                                                 struct enuma_vsync_divider_result *out)
+{
+    if (!out) return;
+    if (base_hz == 0u) base_hz = ENUMA_DFPS_HZ_HIGH;
+    uint32_t eff_hw = (hw_hz > 0u && hw_hz <= base_hz) ? hw_hz : base_hz;
+    uint32_t target_hz = eff_hw;
+    if (base_hz >= ENUMA_DFPS_HZ_HIGH) {
+        if (idle_ns >= 8000000000ULL) {
+            target_hz = 30u;
+        } else if (idle_ns >= 4000000000ULL) {
+            target_hz = 60u;
+        }
+    }
+    if (target_hz > eff_hw) target_hz = eff_hw;
+    if (target_hz == 0u) target_hz = eff_hw;
+    uint32_t sw_div = eff_hw / target_hz;
+    if (sw_div == 0u) sw_div = 1u;
+    uint32_t mul = base_hz / target_hz;
+    if (mul == 0u) mul = 1u;
+    out->target_hz = target_hz;
+    out->sw_div = sw_div;
+    out->eff_interval_mul = mul;
+}
+
 #ifdef __cplusplus
 }
 #endif

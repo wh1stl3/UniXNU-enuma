@@ -48,6 +48,10 @@ extern "C" volatile uint64_t enuma_fp_dec_pages __attribute__((weak_import));
 extern "C" int enuma_dfps_auto_tick(uint64_t now_ns, bool screen_on, bool touch_active,
                                     bool frame_active, bool video_playing) __attribute__((weak_import));
 extern "C" volatile uint64_t cs_native4k_bytes __attribute__((weak_import));
+extern "C" volatile uint32_t enuma_gpu_submit_seq __attribute__((weak_import));
+extern "C" volatile uint64_t enuma_gpu_last_submit_ns __attribute__((weak_import));
+extern "C" volatile uint32_t *enuma_adreno_ring0_fence_ptr __attribute__((weak_import));
+extern "C" volatile uint32_t enuma_adreno_ring0_submitted __attribute__((weak_import));
 
 static struct enuma_wi_frame_tracker g_enuma_wi_tracker = {};
 static volatile uint32_t g_ui_quantum_expiries = 0u;
@@ -408,7 +412,8 @@ static void cpufreq_worker(void *, wait_result_t)
     uint32_t pcore_mask = 0u;
     PE_parse_boot_argn("enuma-pcore-mask", &pcore_mask, sizeof(pcore_mask));
     bool pcore_applied = (pcore_mask == 0u);
-    uint32_t prev_gpu_calls = __atomic_load_n(&native_adreno_metal_diag.calls, __ATOMIC_RELAXED);
+    uint32_t prev_gpu_submits = (&enuma_gpu_submit_seq)
+        ? __atomic_load_n(&enuma_gpu_submit_seq, __ATOMIC_ACQUIRE) : 0u;
     uint32_t prev_flips = (&native_legacy_swapstat)
         ? __atomic_load_n(&native_legacy_swapstat[9], __ATOMIC_RELAXED) : 0u;
     uint64_t prev_ufs_reads = ((&native_data_io_reads)
@@ -417,8 +422,8 @@ static void cpufreq_worker(void *, wait_result_t)
         ? __atomic_load_n(&native_ufs_async_reads, __ATOMIC_RELAXED) : 0ULL);
     uint64_t launch_boost_until_ns = 0ULL;
     uint64_t last_frame_ns = 0ULL;
-    uint8_t gpu_win[8] = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
-    uint32_t gpu_win_idx = 0u;
+    struct enuma_frame_ts_win s_frame_win = {};
+    struct enuma_kick_coalesce s_cpu_rekick = { 0u, ENUMA_KICK_REKICK_MAX_DEFAULT };
     uint64_t frame_floor_until_ns = 0ULL;
 
     // Optional screen-off / backlight & Venus active playback awareness.
@@ -454,6 +459,7 @@ static void cpufreq_worker(void *, wait_result_t)
     absolutetime_to_nanoseconds(start_ticks, &worker_start_ns);
 
     for (;;) {
+        const uint32_t pre_kick = __atomic_load_n(&g_cpufreq_kick_seq, __ATOMIC_ACQUIRE);
         uint64_t ticks = 0ULL, now_ns = 0ULL;
         clock_get_uptime(&ticks);
         absolutetime_to_nanoseconds(ticks, &now_ns);
@@ -560,39 +566,49 @@ static void cpufreq_worker(void *, wait_result_t)
         const bool full_boost = boot_boost || launch_boost || powerkey_boost || (miss_boost && !video_steady);
         const bool touch_boost = full_boost || touch_only;
 
-        const uint32_t cur_gpu_calls = __atomic_load_n(&native_adreno_metal_diag.calls, __ATOMIC_RELAXED);
+        /* Wave 10 #3: Use real Submit/SubmitManifest seq + ring0 inflight + DPU flips;
+         * generic native_adreno_metal_diag.calls is diag-only (BO alloc/WaitFence must not boost). */
+        const uint32_t cur_gpu_submits = (&enuma_gpu_submit_seq)
+            ? __atomic_load_n(&enuma_gpu_submit_seq, __ATOMIC_ACQUIRE) : 0u;
+        const uint64_t last_gpu_sub_ns = (&enuma_gpu_last_submit_ns)
+            ? __atomic_load_n(&enuma_gpu_last_submit_ns, __ATOMIC_RELAXED) : 0ULL;
+        const volatile uint32_t *fp_cpu = (&enuma_adreno_ring0_fence_ptr)
+            ? __atomic_load_n(&enuma_adreno_ring0_fence_ptr, __ATOMIC_ACQUIRE) : nullptr;
+        const uint32_t ring_sub_cpu = (&enuma_adreno_ring0_submitted)
+            ? __atomic_load_n(&enuma_adreno_ring0_submitted, __ATOMIC_ACQUIRE) : 0u;
+        const bool ring_inflight_cpu = (fp_cpu != nullptr) &&
+            (ring_sub_cpu != __atomic_load_n(fp_cpu + 1, __ATOMIC_ACQUIRE));
         const uint32_t cur_flips = (&native_legacy_swapstat)
             ? __atomic_load_n(&native_legacy_swapstat[9], __ATOMIC_RELAXED) : 0u;
-        const bool gpu_submitted = (cur_gpu_calls != prev_gpu_calls);
+        const bool gpu_submitted = (cur_gpu_submits != prev_gpu_submits);
         const bool flip_completed = (cur_flips != prev_flips);
-        const bool frame_activity = gpu_submitted || flip_completed;
+        const bool frame_activity = gpu_submitted || flip_completed || ring_inflight_cpu;
         if (frame_activity) {
             last_frame_ns = now_ns;
         }
-        /* #75/#77/Wave9: 120 Hz half-frame (4.17 ms) deadline Rush active during interactive + 3s inertia window. */
+        const bool pre_screen_off = ui_ready && (&enuma_bl_diag) &&
+                                    (__atomic_load_n(&enuma_bl_diag[3], __ATOMIC_RELAXED) == 0u) &&
+                                    (__atomic_load_n(&enuma_bl_diag[5], __ATOMIC_RELAXED) == 0u);
+        /* Wave 10 #2: Arm 4.17 ms Half-Frame Rush from true GPU submit timestamp, auto-expire at 16.67 ms. */
         static struct enuma_half_frame_rush_state s_rush = {};
-        if (flip_completed || video_steady) {
+        if (flip_completed || video_steady || !thermal_boost_ok || pre_screen_off) {
             enuma_half_frame_rush_cancel(&s_rush);
         } else if (gpu_submitted && !s_rush.armed && !video_steady) {
-            enuma_half_frame_rush_arm(&s_rush, now_ns);
+            const uint64_t sub_ts = (last_gpu_sub_ns != 0ULL && last_gpu_sub_ns <= now_ns) ? last_gpu_sub_ns : now_ns;
+            enuma_half_frame_rush_arm_at(&s_rush, sub_ts, cur_gpu_submits);
         }
-        const bool rush_boost = thermal_boost_ok && ui_ready && dfps_high && !video_steady &&
+        const bool rush_boost = thermal_boost_ok && ui_ready && dfps_high && !video_steady && !pre_screen_off &&
                                 enuma_half_frame_rush_eval(&s_rush, now_ns);
         __atomic_store_n(&enuma_cpufreq_rush_diag[0], s_rush.triggers, __ATOMIC_RELAXED);
         __atomic_store_n(&enuma_cpufreq_rush_diag[1], s_rush.cancels, __ATOMIC_RELAXED);
-        gpu_win[gpu_win_idx] = frame_activity ? 1u : 0u;
-        prev_gpu_calls = cur_gpu_calls;
+        prev_gpu_submits = cur_gpu_submits;
         prev_flips = cur_flips;
-        gpu_win_idx = (gpu_win_idx + 1u) & 7u;
-        uint32_t gpu_active_wins = 0u;
-        for (uint32_t w = 0u; w < 8u; ++w)
-            gpu_active_wins += gpu_win[w];
-        if (gpu_active_wins >= 1u)
+        const uint32_t gpu_active_wins = enuma_frame_ts_win_record_and_count(
+            &s_frame_win, now_ns, gpu_submitted || flip_completed, ENUMA_FRAME_TS_WIN_NS);
+        if (gpu_active_wins >= 1u || ring_inflight_cpu)
             frame_floor_until_ns = now_ns + 350ULL * 1000000ULL;
         const bool frame_floor = (now_ns < frame_floor_until_ns);
-        const bool screen_off = ui_ready && (&enuma_bl_diag) &&
-                                (__atomic_load_n(&enuma_bl_diag[3], __ATOMIC_RELAXED) == 0u) &&
-                                (__atomic_load_n(&enuma_bl_diag[5], __ATOMIC_RELAXED) == 0u);
+        const bool screen_off = pre_screen_off;
         if (&enuma_dfps_auto_tick) {
             const bool dfps_screen_on = ui_ready && !screen_off;
             const bool dfps_touch_active = (last_touch_ns != 0ULL) &&
@@ -677,7 +693,7 @@ static void cpufreq_worker(void *, wait_result_t)
             s_qexp_boost_until_ns = now_ns + 250ULL * 1000000ULL;
         }
         const bool qexp_boost_now = (s_qexp_boost_until_ns != 0ULL && now_ns < s_qexp_boost_until_ns);
-        const uint32_t gpu_inflight_now = __atomic_load_n(&native_adreno_metal_diag.inflight, __ATOMIC_RELAXED);
+        const uint32_t gpu_inflight_now = ring_inflight_cpu ? 1u : 0u;
         const bool activity_idle_ok = (last_activity_ns == 0ULL ||
                                        (now_ns > last_activity_ns && (now_ns - last_activity_ns) >= idle_drop_ns));
         const uint32_t idle_blk_mask = enuma_bright_idle_block_mask(
@@ -915,10 +931,16 @@ static void cpufreq_worker(void *, wait_result_t)
         }
 
         const uint32_t poll_ms = screen_off ? 5000u : (bright_idle_drop ? 32u : EPSS_POLL_MS);
-        const uint32_t seen_kick = __atomic_load_n(&g_cpufreq_kick_seq, __ATOMIC_ACQUIRE);
+        const uint32_t sleep_us = screen_off
+            ? (poll_ms * 1000u)
+            : enuma_half_frame_rush_sleep_us(&s_rush, now_ns, poll_ms * 1000u);
+        const uint32_t post_kick = __atomic_load_n(&g_cpufreq_kick_seq, __ATOMIC_SEQ_CST);
+        if (enuma_governor_should_rekick(pre_kick, post_kick, &s_cpu_rekick)) {
+            continue;
+        }
         __atomic_store_n(&g_cpufreq_sleeping, 1u, __ATOMIC_SEQ_CST);
-        assert_wait_timeout((event_t)&g_cpufreq_wait_evt, THREAD_UNINT, poll_ms, kMillisecondScale);
-        if (__atomic_load_n(&g_cpufreq_kick_seq, __ATOMIC_SEQ_CST) != seen_kick) {
+        assert_wait_timeout((event_t)&g_cpufreq_wait_evt, THREAD_UNINT, sleep_us, kMicrosecondScale);
+        if (__atomic_load_n(&g_cpufreq_kick_seq, __ATOMIC_SEQ_CST) != post_kick) {
             clear_wait(current_thread(), THREAD_AWAKENED);
         } else {
             thread_block(THREAD_CONTINUE_NULL);
