@@ -5203,7 +5203,7 @@
         },
         {
           "path": "package/power/EnumaFreqOptPolicy.h",
-          "sha256": "a8a1ba8dd261dae0f388dd490301f34a3e8fdfa84709aa5b2fff8980003c2133",
+          "sha256": "a76cdfb7db02e37b38bb3f2c5af5264943e16563dccc47ca690aa044c45c7fa1",
           "kind": "source"
         },
         {
@@ -5309,7 +5309,7 @@
         {
           "path": "package/power/EnumaCpuFreq.cpp",
           "kind": "source",
-          "sha256": "e953be0074f1b94961c2cb432e7914946211397bb498fca4bc7549b55e96e46e"
+          "sha256": "f4ae70127e364d2d1741dc80de9d4dbd535e9033112cef50190099aa314fa342"
         },
         {
           "path": "package/usb/Sm8250Dwc3.h",
@@ -5745,7 +5745,7 @@
         },
         {
           "path": "package/power/EnumaFreqOptPolicy.h",
-          "sha256": "a8a1ba8dd261dae0f388dd490301f34a3e8fdfa84709aa5b2fff8980003c2133",
+          "sha256": "a76cdfb7db02e37b38bb3f2c5af5264943e16563dccc47ca690aa044c45c7fa1",
           "kind": "source"
         }
       ],

@@ -413,6 +413,53 @@ static void test_wave12_ddr_async_policy(void) {
     puts("PASS: test_wave12_ddr_async_policy");
 }
 
+static void test_wave13_batch1_p0_fixes(void) {
+    /* P0-2a: 64-bit need_khz across Prime/Gold/Silver OPPs (no 32-bit wrap!) */
+    assert(enuma_cpufreq_need_khz(3187200u, 600u) == 2390400u);
+    assert(enuma_cpufreq_need_khz(3187200u, 1000u) == 3984000u);
+    assert(enuma_cpufreq_need_khz(2419200u, 750u) == 2268000u);
+    assert(enuma_cpufreq_need_khz(1804800u, 500u) == 1128000u);
+    assert(enuma_cpufreq_need_khz(3187200u, 0u) == 0u);
+
+    /* P0-2b: High-freq 0.5 ms kicks must NOT collapse 64 ms slow window; dt=0 reuses within 32 ms */
+    struct enuma_cpu_load_ring ring;
+    memset(&ring, 0, sizeof(ring));
+    uint32_t busy[8] = {0}, tot[8] = {0}, util[8] = {0};
+    const uint64_t t0 = 5000000000ULL;
+    (void)enuma_cpu_load_ring_sample(&ring, t0, 8u, busy, tot, util);
+    for (uint32_t i = 1u; i <= 140u; ++i) {
+        const uint64_t ts = t0 + (uint64_t)i * 500000ULL; /* 0.5 ms steps, 70 ms total */
+        busy[0] = i / 2u;
+        tot[0]  = i;
+        (void)enuma_cpu_load_ring_sample(&ring, ts, 8u, busy, tot, util);
+    }
+    assert(ring.count >= 16u && ring.count <= ENUMA_CPU_LOAD_RING_SLOTS);
+    assert(util[0] >= 450u && util[0] <= 550u);
+    /* Core dt=0 within 32 ms reuses last valid util instead of dropping to 0 */
+    const uint32_t prev_u0 = util[0];
+    assert(enuma_cpu_load_ring_sample(&ring, t0 + 72000000ULL, 8u, busy, tot, util) == 1u);
+    assert(util[0] == prev_u0);
+    /* 32-bit counter wraparound safety */
+    busy[1] = UINT32_MAX - 10u; tot[1] = UINT32_MAX - 10u;
+    (void)enuma_cpu_load_ring_sample(&ring, t0 + 80000000ULL, 8u, busy, tot, util);
+    busy[1] = 9u; tot[1] = 29u; /* db=20, dt=40 -> 500 */
+    (void)enuma_cpu_load_ring_sample(&ring, t0 + 96000000ULL, 8u, busy, tot, util);
+    assert(util[1] >= 490u && util[1] <= 510u);
+
+    /* P0-3: Same-tick flip + submit must retire old frame AND arm new submit */
+    struct enuma_half_frame_rush_state rush;
+    memset(&rush, 0, sizeof(rush));
+    enuma_half_frame_rush_arm_at(&rush, t0, 1u);
+    assert(!enuma_half_frame_rush_step(&rush, t0 + 2000000ULL, true, true,
+                                       t0 + 1800000ULL, 2u, true, true));
+    assert(rush.armed && rush.armed_submit_seq == 2u);
+    assert(enuma_half_frame_rush_sleep_us(&rush, t0 + 1800000ULL + ENUMA_HALF_FRAME_RUSH_NS, 8000u) == 0u);
+    assert(enuma_half_frame_rush_step(&rush, t0 + 1800000ULL + ENUMA_HALF_FRAME_RUSH_NS, false, false,
+                                      t0 + 1800000ULL, 2u, true, true));
+    assert(rush.triggers == 1ULL);
+    puts("PASS: test_wave13_batch1_p0_fixes");
+}
+
 int main(void) {
     test_gpu_dcvs_span_and_idle();
     test_ddr_bcm_votes();
@@ -423,6 +470,7 @@ int main(void) {
     test_wave10_batch_a_policies();
     test_wave11_batch_b_realtime_load();
     test_wave12_ddr_async_policy();
+    test_wave13_batch1_p0_fixes();
     puts("ALL FREQ OPT TESTS PASSED");
     return 0;
 }

@@ -573,16 +573,13 @@ static void cpufreq_worker(void *, wait_result_t)
         const bool pre_screen_off = ui_ready && (&enuma_bl_diag) &&
                                     (__atomic_load_n(&enuma_bl_diag[3], __ATOMIC_RELAXED) == 0u) &&
                                     (__atomic_load_n(&enuma_bl_diag[5], __ATOMIC_RELAXED) == 0u);
-        /* Wave 10 #2: Arm 4.17 ms Half-Frame Rush from true GPU submit timestamp, auto-expire at 16.67 ms. */
+        /* Wave 10 #2 / Wave 13 P0-3: Handle same-tick flip+submit without swallowing Rush. */
         static struct enuma_half_frame_rush_state s_rush = {};
-        if (flip_completed || video_steady || !thermal_boost_ok || pre_screen_off) {
-            enuma_half_frame_rush_cancel(&s_rush);
-        } else if (gpu_submitted && !s_rush.armed && !video_steady) {
-            const uint64_t sub_ts = (last_gpu_sub_ns != 0ULL && last_gpu_sub_ns <= now_ns) ? last_gpu_sub_ns : now_ns;
-            enuma_half_frame_rush_arm_at(&s_rush, sub_ts, cur_gpu_submits);
-        }
-        const bool rush_boost = thermal_boost_ok && ui_ready && dfps_high && !video_steady && !pre_screen_off &&
-                                enuma_half_frame_rush_eval(&s_rush, now_ns);
+        const bool rush_boost = enuma_half_frame_rush_step(
+            &s_rush, now_ns, flip_completed, gpu_submitted, last_gpu_sub_ns, cur_gpu_submits,
+            ring_inflight_cpu, thermal_boost_ok && ui_ready && dfps_high && !video_steady && !pre_screen_off);
+        /* Wave 13 P0-1: Single video_cap_allowed gates CPU cap, Prime park, and L3 cap uniformly. */
+        const bool video_cap_allowed = video_steady && !scroll_active && !drag_boost && !miss_boost && !rush_boost;
         __atomic_store_n(&enuma_cpufreq_rush_diag[0], s_rush.triggers, __ATOMIC_RELAXED);
         __atomic_store_n(&enuma_cpufreq_rush_diag[1], s_rush.cancels, __ATOMIC_RELAXED);
         prev_gpu_submits = cur_gpu_submits;
@@ -709,7 +706,7 @@ static void cpufreq_worker(void *, wait_result_t)
                 const uint32_t cur_khz = (dom.cur_idx < dom.rows && dom.freq_khz[dom.cur_idx] > 0u)
                     ? dom.freq_khz[dom.cur_idx]
                     : dom.freq_khz[dom.rows - 1u];
-                const uint32_t need_khz = (cur_khz * util_pm * 5u) / 4000u; // 1.25x headroom on current OPP
+                const uint32_t need_khz = enuma_cpufreq_need_khz(cur_khz, util_pm); // 1.25x headroom (64-bit safe)
                 return pick_row_for_khz(dom, need_khz);
             };
             want0 = cluster_want(doms[EPSS_DOM_SILVER], u0_pm, boot_boost);
@@ -787,8 +784,8 @@ static void cpufreq_worker(void *, wait_result_t)
             out_p = 0u;
             out_l3 = 0u;
             use_direct_l3 = true;
-        } else if (venus_playing) {
-            // During steady hardware video playback (no touch/launch boost), relax OPP caps.
+        } else if (video_cap_allowed) {
+            // During untouched steady hardware video playback, relax OPP caps.
             uint32_t cap_s = apply_pct_floor(0u, doms[EPSS_DOM_SILVER].rows, 50u);
             uint32_t cap_g = apply_pct_floor(0u, doms[EPSS_DOM_GOLD].rows,   35u);
             uint32_t cap_p = apply_pct_floor(0u, doms[EPSS_DOM_PRIME].rows,  15u);
@@ -801,7 +798,7 @@ static void cpufreq_worker(void *, wait_result_t)
         static struct enuma_prime_park_state s_prime_park = {};
         if (enuma_prime_park_update(&s_prime_park, now_ns, bright_idle_drop, screen_off,
                                     burst_touch, touch_boost,
-                                    dfps_high && frame_floor && !venus_playing,
+                                    dfps_high && frame_floor && !video_cap_allowed,
                                     launch_boost || ho_floors.wake_prime,
                                     miss_boost || rush_boost, u1_pm, u2_pm)) {
             out_p = 0u;
@@ -875,13 +872,13 @@ static void cpufreq_worker(void *, wait_result_t)
                 uint32_t want_l3 = (doms[EPSS_DOM_L3].rows > 1u)
                     ? (((doms[EPSS_DOM_L3].rows - 1u) * max_norm + 500u) / 1000u)
                     : 0u;
-                if (!venus_playing && dfps_high && frame_floor && heavy_frame && thermal_boost_ok)
+                if (!video_cap_allowed && dfps_high && frame_floor && heavy_frame && thermal_boost_ok)
                     want_l3 = apply_pct_floor(want_l3, doms[EPSS_DOM_L3].rows, 92u);
                 if (ho_floors.l3_pct > 0u && thermal_boost_ok)
                     want_l3 = apply_pct_floor(want_l3, doms[EPSS_DOM_L3].rows, ho_floors.l3_pct);
                 if ((launch_boost || powerkey_boost) && thermal_boost_ok)
                     want_l3 = apply_pct_floor(want_l3, doms[EPSS_DOM_L3].rows, 100u);
-                if (venus_playing && !touch_only && !launch_boost) {
+                if (video_cap_allowed) {
                     const uint32_t l3_cap = apply_pct_floor(0u, doms[EPSS_DOM_L3].rows, 50u);
                     if (want_l3 > l3_cap) want_l3 = l3_cap;
                 }
@@ -896,15 +893,23 @@ static void cpufreq_worker(void *, wait_result_t)
         }
 
         const uint32_t poll_ms = screen_off ? 5000u : (bright_idle_drop ? 32u : EPSS_POLL_MS);
+        uint64_t sleep_ticks = 0ULL, sleep_now_ns = 0ULL;
+        clock_get_uptime(&sleep_ticks);
+        absolutetime_to_nanoseconds(sleep_ticks, &sleep_now_ns);
         const uint32_t sleep_us = screen_off
             ? (poll_ms * 1000u)
-            : enuma_half_frame_rush_sleep_us(&s_rush, now_ns, poll_ms * 1000u);
+            : enuma_half_frame_rush_sleep_us(&s_rush, sleep_now_ns, poll_ms * 1000u);
+        if (!screen_off && sleep_us == 0u && s_cpu_rekick.consec_rekicks < s_cpu_rekick.max_consec) {
+            s_cpu_rekick.consec_rekicks++;
+            continue;
+        }
+        const uint32_t eff_sleep_us = (sleep_us == 0u) ? 500u : sleep_us;
         const uint32_t post_kick = __atomic_load_n(&g_cpufreq_kick_seq, __ATOMIC_SEQ_CST);
         if (enuma_governor_should_rekick(pre_kick, post_kick, &s_cpu_rekick)) {
             continue;
         }
         __atomic_store_n(&g_cpufreq_sleeping, 1u, __ATOMIC_SEQ_CST);
-        assert_wait_timeout((event_t)&g_cpufreq_wait_evt, THREAD_UNINT, sleep_us, kMicrosecondScale);
+        assert_wait_timeout((event_t)&g_cpufreq_wait_evt, THREAD_UNINT, eff_sleep_us, kMicrosecondScale);
         if (__atomic_load_n(&g_cpufreq_kick_seq, __ATOMIC_SEQ_CST) != post_kick) {
             clear_wait(current_thread(), THREAD_AWAKENED);
         } else {

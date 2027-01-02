@@ -440,12 +440,42 @@ static inline bool enuma_half_frame_rush_eval(struct enuma_half_frame_rush_state
     return false;
 }
 
+/* Wave 13 P0-3: Retire completed frame first, then independently check whether a new
+ * uncompleted GPU submit exists (prevents same-tick flip+submit swallowing Rush). */
+static inline bool enuma_half_frame_rush_step(struct enuma_half_frame_rush_state *st,
+                                              uint64_t now_ns,
+                                              bool flip_completed,
+                                              bool gpu_submitted,
+                                              uint64_t last_submit_ns,
+                                              uint32_t cur_submit_seq,
+                                              bool ring_inflight,
+                                              bool allowed)
+{
+    if (!st) return false;
+    if (!allowed) {
+        enuma_half_frame_rush_cancel(st);
+        return false;
+    }
+    if (flip_completed) {
+        enuma_half_frame_rush_cancel(st);
+    }
+    if ((gpu_submitted || (flip_completed && ring_inflight)) && !st->armed) {
+        const uint64_t sub_ts = (last_submit_ns != 0ULL && last_submit_ns <= now_ns)
+            ? last_submit_ns : now_ns;
+        enuma_half_frame_rush_arm_at(st, sub_ts, cur_submit_seq);
+    }
+    return enuma_half_frame_rush_eval(st, now_ns);
+}
+
 static inline uint32_t enuma_half_frame_rush_sleep_us(const struct enuma_half_frame_rush_state *st,
                                                       uint64_t now_ns,
                                                       uint32_t base_sleep_us)
 {
-    if (!st || !st->armed || st->rushed || st->deadline_ns <= now_ns) {
+    if (!st || !st->armed || st->rushed) {
         return base_sleep_us;
+    }
+    if (now_ns >= st->deadline_ns) {
+        return 0u; /* Deadline already passed: re-evaluate immediately. */
     }
     const uint64_t rem_us = (st->deadline_ns - now_ns + 999ULL) / 1000ULL;
     uint32_t want = (rem_us < 500ULL) ? 500u : (rem_us > (uint64_t)base_sleep_us ? base_sleep_us : (uint32_t)rem_us);
@@ -538,19 +568,34 @@ static inline bool enuma_prime_park_update(struct enuma_prime_park_state *st,
     return st->parked;
 }
 
-/* ---------- Wave 11 #5: Real-time CPU load ring (16/64 ms) & elapsed-time rampdown ---------- */
+/* ---------- Wave 11 #5 / Wave 13 P0-2: 64-bit need_khz, real-time CPU load ring ---------- */
 
-#define ENUMA_CPU_LOAD_RING_SLOTS   16u
-#define ENUMA_CPU_FAST_WIN_NS       16000000ULL  /* 16 ms */
-#define ENUMA_CPU_SLOW_WIN_NS       64000000ULL  /* 64 ms */
-#define ENUMA_CPU_STALE_RESET_NS    500000000ULL /* 500 ms gap resets history */
-#define ENUMA_EPSS_RAMPDOWN_HOLD_NS 160000000ULL /* 160 ms initial hold (20 * 8 ms) */
-#define ENUMA_EPSS_RAMPDOWN_STEP_NS 24000000ULL  /* 1 step per 24 ms thereafter */
+static inline uint32_t enuma_cpufreq_need_khz(uint32_t cur_khz, uint32_t util_pm)
+{
+    /* 64-bit unsigned math avoids 32-bit overflow (e.g. Prime 3187200 * 600 * 5 > 2^32). */
+    return (uint32_t)(((uint64_t)cur_khz * (uint64_t)util_pm * 5ULL) / 4000ULL);
+}
+
+#define ENUMA_CPU_LOAD_RING_SLOTS    20u
+#define ENUMA_CPU_FAST_WIN_NS        16000000ULL  /* 16 ms */
+#define ENUMA_CPU_FAST_MIN_AGE_NS    4000000ULL   /* 4 ms */
+#define ENUMA_CPU_FAST_MAX_AGE_NS    48000000ULL  /* 48 ms */
+#define ENUMA_CPU_SLOW_WIN_NS        64000000ULL  /* 64 ms */
+#define ENUMA_CPU_SLOW_MIN_AGE_NS    24000000ULL  /* 24 ms */
+#define ENUMA_CPU_SLOW_MAX_AGE_NS    160000000ULL /* 160 ms */
+#define ENUMA_CPU_LOAD_MIN_COMMIT_NS 4000000ULL   /* 4 ms min commit spacing */
+#define ENUMA_CPU_LOAD_DT0_HOLD_NS   32000000ULL  /* 32 ms hold for per-core dt=0 */
+#define ENUMA_CPU_STALE_RESET_NS     500000000ULL /* 500 ms gap resets history */
+#define ENUMA_EPSS_RAMPDOWN_HOLD_NS  160000000ULL /* 160 ms initial hold (20 * 8 ms) */
+#define ENUMA_EPSS_RAMPDOWN_STEP_NS  24000000ULL  /* 1 step per 24 ms thereafter */
 
 struct enuma_cpu_load_ring {
     uint64_t ts_ns[ENUMA_CPU_LOAD_RING_SLOTS];
     uint32_t busy[ENUMA_CPU_LOAD_RING_SLOTS][8];
     uint32_t tot[ENUMA_CPU_LOAD_RING_SLOTS][8];
+    uint32_t last_util_pm[8];
+    uint64_t last_valid_ns[8];
+    uint64_t last_commit_ns;
     uint32_t idx;
     uint32_t count;
 };
@@ -570,52 +615,84 @@ static inline uint32_t enuma_cpu_load_ring_sample(struct enuma_cpu_load_ring *r,
         if (now_ns < prev_ts || (now_ns - prev_ts) > ENUMA_CPU_STALE_RESET_NS) {
             r->idx = 0u;
             r->count = 0u;
+            r->last_commit_ns = 0ULL;
+            for (unsigned int c = 0u; c < 8u; ++c) {
+                r->last_valid_ns[c] = 0ULL;
+                r->last_util_pm[c] = 0u;
+            }
         }
     }
     int fast_slot = -1;
     int slow_slot = -1;
+    int fallback_slot = -1;
     uint64_t fast_err = UINT64_MAX;
     uint64_t slow_err = UINT64_MAX;
+    uint64_t fallback_err = UINT64_MAX;
     for (uint32_t k = 0u; k < r->count; ++k) {
         const uint32_t s = (r->idx + ENUMA_CPU_LOAD_RING_SLOTS - 1u - k) % ENUMA_CPU_LOAD_RING_SLOTS;
         const uint64_t ts = r->ts_ns[s];
         if (now_ns <= ts) continue;
         const uint64_t age = now_ns - ts;
         const uint64_t ef = (age > ENUMA_CPU_FAST_WIN_NS) ? (age - ENUMA_CPU_FAST_WIN_NS) : (ENUMA_CPU_FAST_WIN_NS - age);
-        if (ef < fast_err) { fast_err = ef; fast_slot = (int)s; }
+        if (ef < fallback_err) { fallback_err = ef; fallback_slot = (int)s; }
+        if (age >= ENUMA_CPU_FAST_MIN_AGE_NS && age <= ENUMA_CPU_FAST_MAX_AGE_NS && ef < fast_err) {
+            fast_err = ef; fast_slot = (int)s;
+        }
         const uint64_t es = (age > ENUMA_CPU_SLOW_WIN_NS) ? (age - ENUMA_CPU_SLOW_WIN_NS) : (ENUMA_CPU_SLOW_WIN_NS - age);
-        if (es < slow_err) { slow_err = es; slow_slot = (int)s; }
+        if (age >= ENUMA_CPU_SLOW_MIN_AGE_NS && age <= ENUMA_CPU_SLOW_MAX_AGE_NS && es < slow_err) {
+            slow_err = es; slow_slot = (int)s;
+        }
+    }
+    if (fast_slot < 0 && slow_slot < 0) {
+        fast_slot = fallback_slot;
     }
     uint32_t valid = 0u;
     for (unsigned int c = 0u; c < ncpu; ++c) {
         uint32_t best = 0u;
+        bool core_dt_ok = false;
         if (fast_slot >= 0) {
             const uint32_t db = cur_busy[c] - r->busy[fast_slot][c];
             const uint32_t dt = cur_tot[c]  - r->tot[fast_slot][c];
             if (dt > 0u) {
-                uint32_t u = (db * 1000u) / dt;
-                if (u > 1000u) u = 1000u;
-                best = u;
-                valid = 1u;
+                uint64_t u64 = ((uint64_t)db * 1000ULL) / (uint64_t)dt;
+                if (u64 > 1000ULL) u64 = 1000ULL;
+                best = (uint32_t)u64;
+                core_dt_ok = true;
             }
         }
         if (slow_slot >= 0) {
             const uint32_t db = cur_busy[c] - r->busy[slow_slot][c];
             const uint32_t dt = cur_tot[c]  - r->tot[slow_slot][c];
             if (dt > 0u) {
-                uint32_t u = (db * 1000u) / dt;
-                if (u > 1000u) u = 1000u;
-                if (u > best) best = u;
-                valid = 1u;
+                uint64_t u64 = ((uint64_t)db * 1000ULL) / (uint64_t)dt;
+                if (u64 > 1000ULL) u64 = 1000ULL;
+                if ((uint32_t)u64 > best) best = (uint32_t)u64;
+                core_dt_ok = true;
             }
         }
+        if (core_dt_ok) {
+            r->last_util_pm[c] = best;
+            r->last_valid_ns[c] = now_ns;
+            valid = 1u;
+        } else if (r->last_valid_ns[c] != 0ULL && now_ns >= r->last_valid_ns[c] &&
+                   (now_ns - r->last_valid_ns[c]) <= ENUMA_CPU_LOAD_DT0_HOLD_NS) {
+            best = r->last_util_pm[c];
+            valid = 1u;
+        }
         out_util_pm[c] = best;
-        r->busy[r->idx][c] = cur_busy[c];
-        r->tot[r->idx][c]  = cur_tot[c];
     }
-    r->ts_ns[r->idx] = now_ns;
-    r->idx = (r->idx + 1u) % ENUMA_CPU_LOAD_RING_SLOTS;
-    if (r->count < ENUMA_CPU_LOAD_RING_SLOTS) r->count++;
+    const bool do_commit = (r->count == 0u) || (now_ns < r->last_commit_ns) ||
+                           ((now_ns - r->last_commit_ns) >= ENUMA_CPU_LOAD_MIN_COMMIT_NS);
+    if (do_commit) {
+        for (unsigned int c = 0u; c < ncpu; ++c) {
+            r->busy[r->idx][c] = cur_busy[c];
+            r->tot[r->idx][c]  = cur_tot[c];
+        }
+        r->ts_ns[r->idx] = now_ns;
+        r->last_commit_ns = now_ns;
+        r->idx = (r->idx + 1u) % ENUMA_CPU_LOAD_RING_SLOTS;
+        if (r->count < ENUMA_CPU_LOAD_RING_SLOTS) r->count++;
+    }
     return valid;
 }
 
