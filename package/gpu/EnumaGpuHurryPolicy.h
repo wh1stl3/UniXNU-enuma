@@ -18,7 +18,7 @@ extern "C" {
 
 #define ENUMA_GPU_HURRY_MARGIN_NS     2000000ULL    /* 2 ms */
 #define ENUMA_GPU_HURRY_THRESHOLD     3u            /* >= 3 late frames in 32 */
-#define ENUMA_GPU_HURRY_HOLD_NS       5000000000ULL /* 5 s */
+#define ENUMA_GPU_HURRY_HOLD_NS       2000000000ULL /* 2 s (tightened from 5 s to prevent L7 soak) */
 
 struct enuma_gpu_hurry_state {
     uint32_t late_mask;       /* 32-frame sliding window */

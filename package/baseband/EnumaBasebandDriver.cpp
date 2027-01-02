@@ -175,6 +175,8 @@ static uint64_t g_bb_online_err52_next_ms = 0ULL;
 static volatile uint32_t g_bb_auto_online_done = 0u;
 static volatile uint32_t g_loc_pending_req_mask = 0u; /* bit0=acquire, bit1=release */
 static volatile int g_loc_pending_disp = -1; /* 0=off, 1=on, -1=none */
+static volatile uint32_t g_bb_display_on = 1u;
+static volatile uint32_t g_bb_pending_recov = 0u;
 static struct sdx55_dma_buf g_rmtfs_shared = {};
 static uint8_t *g_rmtfs_ram_parts[SDX55_RMTFS_PART_COUNT] = {};
 static uint8_t g_bb_rx_buf[8192] = {};
@@ -2789,13 +2791,38 @@ modem_boot_loop:
     uint32_t rehello_cnt = 0u;
     uint64_t last_rehello_ms = bb_loc_now_ms();
     uint64_t last_tick_ms = last_rehello_ms;
+    uint64_t last_health_poll_ms = last_rehello_ms;
     uint32_t idle_streak = 0u;
     for (;;) {
         bool did_work = false;
         const uint64_t now_ms = bb_loc_now_ms();
         const int pending_disp = __atomic_exchange_n(&g_loc_pending_disp, -1, __ATOMIC_ACQ_REL);
         if (pending_disp == 0 || pending_disp == 1) {
+            __atomic_store_n(&g_bb_display_on, (pending_disp == 1) ? 1u : 0u, __ATOMIC_RELEASE);
             bb_loc_exec_action(sdx55_loc_fsm_set_display(&g_loc_fsm, pending_disp, now_ms));
+            if (pending_disp == 1 && g_dms_srv.active) {
+                g_bb_offline_recov_cnt = 0u;
+                g_bb_offline_recov_next_ms = 0ULL;
+                last_health_poll_ms = now_ms;
+                bb_refresh_dms_nas_probe();
+            }
+            did_work = true;
+        }
+        if (__atomic_exchange_n(&g_bb_pending_recov, 0u, __ATOMIC_ACQ_REL) != 0u && g_dms_srv.active) {
+            g_bb_offline_recov_cnt = 0u;
+            g_bb_offline_recov_next_ms = 0ULL;
+            last_health_poll_ms = now_ms;
+            bb_refresh_dms_nas_probe();
+            if (!g_probe_sum.dms_op_mode_valid || g_probe_sum.dms_op_mode != SDX55_DMS_OP_MODE_ONLINE) {
+                bb_send_dms_set_online();
+            }
+            did_work = true;
+        }
+        /* Display-on-only 30 s DMS/NAS health poll (0 Hz while screen is off). */
+        if (__atomic_load_n(&g_bb_display_on, __ATOMIC_ACQUIRE) != 0u && g_dms_srv.active &&
+            now_ms >= last_health_poll_ms + 30000ULL) {
+            last_health_poll_ms = now_ms;
+            bb_refresh_dms_nas_probe();
             did_work = true;
         }
         const uint32_t pending_mask = __atomic_exchange_n(&g_loc_pending_req_mask, 0u, __ATOMIC_ACQ_REL);
@@ -3184,7 +3211,8 @@ modem_boot_loop:
             g_bb_offline_recov_cnt = 0u;
             g_bb_offline_recov_next_ms = 0ULL;
         } else if (g_dms_srv.active && g_probe_sum.dms_op_mode_valid &&
-                   g_probe_sum.dms_op_mode == 3u && g_bb_offline_recov_cnt < 10u) {
+                   (g_probe_sum.dms_op_mode == 3u || g_probe_sum.dms_op_mode == 1u) &&
+                   g_bb_offline_recov_cnt < 10u) {
             if (g_bb_offline_recov_next_ms == 0ULL) {
                 g_bb_offline_recov_next_ms = now_ms + 5000ULL;
             } else if (now_ms >= g_bb_offline_recov_next_ms) {
@@ -4715,6 +4743,11 @@ extern "C" void coachz_modem_data_receiver(void (*receiver)(uint32_t mux, const 
 extern "C" void enuma_gnss_set_display(int on)
 {
     __atomic_store_n(&g_loc_pending_disp, on ? 1 : 0, __ATOMIC_RELEASE);
+}
+
+extern "C" void enuma_bb_request_online_recovery(void)
+{
+    __atomic_store_n(&g_bb_pending_recov, 1u, __ATOMIC_RELEASE);
 }
 
 extern "C" int enuma_gnss_self_test(int acquire)

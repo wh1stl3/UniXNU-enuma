@@ -811,7 +811,8 @@ static void rx_dispatcher_thread(void *, wait_result_t)
             bool any_active = false;
             IOLockLock(g_media_lock);
             for (unsigned i = 0; i < kMaxSessions; ++i) {
-                if (g_sessions[i].used && g_sessions[i].hfi_open && !g_sessions[i].closing) {
+                /* Keep 5 ms watchdog active while SESSION_INIT is in flight (hfi_open == false). */
+                if (g_sessions[i].used && !g_sessions[i].closing) {
                     any_active = true;
                     break;
                 }
@@ -867,10 +868,10 @@ static int start_hfi_session_locked(MediaSession *s)
     venus_update_opp_for_sessions_locked();
     const bool decode_order = s->display_delay_en && (s->display_delay == 0);
     /* WORK_MODE_2 conflicts with OUTPUT_ORDER_DECODE on SM8250 Venus V6 (causes ~2s B-frame
-     * stall + zeroed NV12 green frames). Restore golden DECODE-order work_mode=1. */
+     * stall + zeroed NV12 green frames). Default to golden work_mode=1 unless enuma-venus-wm2=1. */
     uint32_t wm2_en = 0u;
     PE_parse_boot_argn("enuma-venus-wm2", &wm2_en, sizeof(wm2_en));
-    uint32_t work_mode = (!decode_order && (wm2_en != 0u || s->width * s->height > 1280u * 720u)) ? 2u : 1u;
+    uint32_t work_mode = (!decode_order && wm2_en != 0u) ? 2u : 1u;
     uint32_t cap_cnt = s->cap_count ? s->cap_count : 8u;
     if (cap_cnt < 8u) cap_cnt = 8u;
     if (enuma_venus_encode_set_u32_prop(pkt, sizeof(pkt), s->id, ENUMA_HFI_PROP_PARAM_WORK_MODE, work_mode, &plen) == 0)
@@ -992,6 +993,7 @@ int iris_media_open(unsigned device, uint32_t *session)
     ensure_rx_thread_locked();
     *session = slot->id;
     IOLockUnlock(g_media_lock);
+    if (&enuma_venus_wake_rx) enuma_venus_wake_rx();
     return 0;
 }
 

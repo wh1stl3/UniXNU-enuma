@@ -27,6 +27,8 @@
 #include "coachz_bb_pdp.h"
 #include "coachz_bb_esim.h"
 
+extern "C" void enuma_bb_request_online_recovery(void) __attribute__((weak_import));
+
 #define BB_FRAME_MAX (64u * 1024u)       // one read or write: a QMUX frame, a SAHARA packet or a READ_DATA answer
 // Frames waiting for ABM, per channel. At boot the 53 clients' registrations and indications arrive faster than ABM reads; with 64 the
 // queue overflowed every boot (5 to 22 frames), a lost VOICE answer made CommCenter reset the baseband (ATCS_TIMEOUT) and lost UIM and
@@ -1195,6 +1197,10 @@ public:
       bb_flush(CBH_SAHARA);
     }
     IOLockUnlock(bb_lock);
+    if (!result && (selector == CBC_RESET_MODEM || selector == CBC_POWERCYCLE) &&
+        &enuma_bb_request_online_recovery) {
+      enuma_bb_request_online_recovery();
+    }
     if (result == CBC_UNSUPPORTED) printf("COACHZ baseband: AppleBaseband selector %u unsupported\n", selector);
     for (uint32_t i = 0; i < nout; i++) args->scalarOutput[i] = out[i];
     args->scalarOutputCount = nout;

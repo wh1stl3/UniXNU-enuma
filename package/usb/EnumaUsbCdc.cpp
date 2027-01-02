@@ -3436,10 +3436,11 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
                     tx_enqueue_str(c, "\r\n");
                 }
             }
-            if (&enuma_baseband_get_snap_lines) {
-                char snap_buf[3072];
-                if (enuma_baseband_get_snap_lines(snap_buf, sizeof(snap_buf)) > 0) {
-                    tx_enqueue_str(c, snap_buf);
+            if (&enuma_baseband_get_probe_line) {
+                char probe_line[512];
+                if (enuma_baseband_get_probe_line(probe_line, sizeof(probe_line)) > 0) {
+                    tx_enqueue_str(c, probe_line);
+                    tx_enqueue_str(c, "\r\n");
                 }
             }
             if (&enuma_cc_get_diag_line) {
@@ -3449,11 +3450,10 @@ static void handle_command(UsbCdcContext *c, const char *cmd)
                     tx_enqueue_str(c, "\r\n");
                 }
             }
-            if (&enuma_baseband_get_probe_line) {
-                char probe_line[512];
-                if (enuma_baseband_get_probe_line(probe_line, sizeof(probe_line)) > 0) {
-                    tx_enqueue_str(c, probe_line);
-                    tx_enqueue_str(c, "\r\n");
+            if (&enuma_baseband_get_snap_lines) {
+                char snap_buf[3072];
+                if (enuma_baseband_get_snap_lines(snap_buf, sizeof(snap_buf)) > 0) {
+                    tx_enqueue_str(c, snap_buf);
                 }
             }
             if (&enuma_gnss_get_diag_line && enuma_gnss_get_diag_line(line, sizeof(line)) > 0) {

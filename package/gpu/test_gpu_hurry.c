@@ -29,8 +29,8 @@ int main(void) {
     assert(enuma_gpu_hurry_active(&st, t0 + 500000000ULL, true));
     /* D7 thermal gate blocks hurry boost when overheated. */
     assert(!enuma_gpu_hurry_active(&st, t0 + 500000000ULL, false));
-    /* Expires cleanly after 5 s. */
-    assert(!enuma_gpu_hurry_active(&st, t0 + 5416000000ULL, true));
+    /* Expires cleanly after 2 s. */
+    assert(!enuma_gpu_hurry_active(&st, t0 + 2416000000ULL, true));
 
     /* Overflow safety near UINT64_MAX. */
     assert(!enuma_gpu_hurry_note_frame(&st, UINT64_MAX - 10ULL, 0ULL, true) ||

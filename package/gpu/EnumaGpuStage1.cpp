@@ -2267,10 +2267,12 @@ void gpu_stage1_thread(void *, wait_result_t) {
                                 /* #77/Wave9: Keep 3s scroll inertia unthrottled; only suppress untouched steady video. */
                                 const bool suppress_video_boost = gpu_venus_playing && !touch_grace_3s;
                                 const bool allow_heavy_video_boost = (busy_permille >= 650u);
-                                const bool miss_boost_active = (!suppress_video_boost || allow_heavy_video_boost) && (
+                                const bool gpu_actually_busy = (busy_permille >= 150u) ||
+                                    (inflight > 0u && busy_permille >= 80u);
+                                const bool miss_boost_active = gpu_actually_busy &&
+                                    (!suppress_video_boost || allow_heavy_video_boost) && (
                                     wi_overrun_active ||
                                     (gpu_thermal_boost_ok && ui_ready && (last_miss_ns != 0ULL) &&
-                                    (busy_permille >= 100u || inflight > 0u) &&
                                     (cur_ns <= last_miss_ns || (cur_ns - last_miss_ns) <= gpu_miss_boost_ns)));
                                 const uint64_t act_frame_ns = (&enuma_active_frame_ns)
                                     ? __atomic_load_n(&enuma_active_frame_ns, __ATOMIC_ACQUIRE) : 0ULL;
@@ -2280,6 +2282,7 @@ void gpu_stage1_thread(void *, wait_result_t) {
                                 const uint64_t disp_wait_until_ns =
                                     __atomic_load_n(&enuma_gpu_disp_wait_ns, __ATOMIC_ACQUIRE);
                                 const bool disp_wait_boost = !suppress_video_boost &&
+                                    (busy_permille >= 100u || inflight > 0u) &&
                                     gpu_thermal_boost_ok && (disp_wait_until_ns != 0ULL) && (cur_ns < disp_wait_until_ns);
                                 if (boot_boost_active || (legacy_touch_l6 ? touch_boost_active : (scroll_active || drag_boost_active)) ||
                                     launch_keep_awake || miss_boost_active || disp_wait_boost) {
@@ -2319,7 +2322,8 @@ void gpu_stage1_thread(void *, wait_result_t) {
                                 } else if (delta_flips > 0u) {
                                     (void)enuma_gpu_hurry_note_frames(&hurry_st, cur_ns, delta_flips, false);
                                 }
-                                const bool hurry_boost_active = (!suppress_video_boost || allow_heavy_video_boost) &&
+                                const bool hurry_boost_active = gpu_actually_busy &&
+                                    (!suppress_video_boost || allow_heavy_video_boost) &&
                                     enuma_gpu_hurry_active(&hurry_st, cur_ns, gpu_thermal_boost_ok);
 
                                 const uint64_t gpu_idle_drop_ns = static_cast<uint64_t>(gpu_idle_drop_ms) * 1000000ULL;

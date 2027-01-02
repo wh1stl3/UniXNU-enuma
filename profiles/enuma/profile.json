@@ -84,12 +84,12 @@
     },
     {
       "path": "package/gpu/EnumaGpuStage1.cpp",
-      "sha256": "d3fa5e0451f26f08915b692b4917c84c0db014ac2c0fb2ee9ee74fd2b7b1b28b",
-      "bytes": 138412
+      "sha256": "d66a6dd4d8f00527e587e92f6ba09fba68ec7230bc033beb73c46eeda9273205",
+      "bytes": 138693
     },
     {
       "path": "package/usb/EnumaUsbCdc.cpp",
-      "sha256": "43eac8c1593e13be292e978a43cd175bf778fca117f957649ae361cbba972791",
+      "sha256": "cab55d15fb0f243d61a034c4074f6c97b8a0a295ccb1dc93b18acac598f58415",
       "bytes": 230441
     },
     {
@@ -5208,7 +5208,7 @@
         },
         {
           "path": "package/gpu/EnumaGpuHurryPolicy.h",
-          "sha256": "e984f70227bfcd94c2c6ab0315b5d86f124688a6678bc262d5a9472cea08cb0f",
+          "sha256": "d5865ec759a164dee84ecb615291ab5ca57b7b836bf26f0559b5351eaa00f5fe",
           "kind": "source"
         },
         {
@@ -5339,7 +5339,7 @@
         {
           "path": "package/usb/EnumaUsbCdc.cpp",
           "kind": "source",
-          "sha256": "43eac8c1593e13be292e978a43cd175bf778fca117f957649ae361cbba972791"
+          "sha256": "cab55d15fb0f243d61a034c4074f6c97b8a0a295ccb1dc93b18acac598f58415"
         },
         {
           "path": "package/EnumaBootTiming.h",
@@ -5414,7 +5414,7 @@
         {
           "path": "package/baseband/EnumaBasebandDriver.cpp",
           "kind": "source",
-          "sha256": "792453c0c337f4226fd36c9bdea8e1784f1ead76f0fb5a3cb70b81d1a6735a2c"
+          "sha256": "f70c712d106610df07a1061cc1a9986732e2abad776742d2b9e1317986da1d28"
         },
         {
           "path": "package/baseband/Sm8250Pcie2Modem.h",
@@ -5726,7 +5726,7 @@
         {
           "path": "package/baseband/EnumaCommCenterBridge.cpp",
           "kind": "source",
-          "sha256": "971303f41a4f14d5ad806f982aa6661e0a8ef8a23c43f4516a79ebf27273a1db"
+          "sha256": "8d3489d25285b389e6b7a885b6fd3823b2215e31e759d45915a7f09bc960c431"
         },
         {
           "path": "profiles/enuma/xnu-compile-flags.py",
