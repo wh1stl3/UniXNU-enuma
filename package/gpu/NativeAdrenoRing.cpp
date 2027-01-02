@@ -508,7 +508,11 @@ IOReturn NativeAdrenoRing::idle(const NativeAdrenoRingClock *clock,uint32_t time
             if(!(status&GpuBusyIgnAhb))return kIOReturnSuccess;
         }
         if(clock->now_us(clock->cookie)-start>=timeout_us)return kIOReturnTimeout;
-        IODelay(10);
+        if(clock->idle) {
+            if(clock->idle(clock->cookie))return kIOReturnTimeout;
+        } else {
+            IODelay(10);
+        }
     }
 }
 IOReturn NativeAdrenoRing::progressState(uint32_t out[6])
@@ -637,8 +641,9 @@ NativeAdrenoRingFence NativeAdrenoRing::observeFence(uint32_t fence,
     if(!attached_ || poisoned_)return NativeAdrenoRingFencePoisoned;
     if(!fence || fence>seqno_)return NativeAdrenoRingFenceArgument;
     uint64_t start=clock && clock->now_us?clock->now_us(clock->cookie):0;
+    const size_t fence_acq_bytes=fence_bytes_<64u?fence_bytes_:64u;
     for(;;) {
-        if(cache_.acquire(cache_.cookie,fence_,fence_bytes_)) {poison();return NativeAdrenoRingFencePoisoned;}
+        if(cache_.acquire(cache_.cookie,fence_,fence_acq_bytes)) {poison();return NativeAdrenoRingFencePoisoned;}
         const uint32_t value=fence_[1];
         if(observed)*observed=value;
         if(value>seqno_) {poison();return NativeAdrenoRingFencePoisoned;}
@@ -655,8 +660,9 @@ NativeAdrenoRingFence NativeAdrenoRing::wait(uint32_t fence,const NativeAdrenoRi
     if(!attached_ || poisoned_)return NativeAdrenoRingFencePoisoned;
     if(!fence || fence>seqno_)return NativeAdrenoRingFenceArgument;
     uint64_t start=clock && clock->now_us?clock->now_us(clock->cookie):0;
+    const size_t fence_acq_bytes=fence_bytes_<64u?fence_bytes_:64u;
     for(;;) {
-        if(cache_.acquire(cache_.cookie,fence_,fence_bytes_)) {poison();return NativeAdrenoRingFencePoisoned;}
+        if(cache_.acquire(cache_.cookie,fence_,fence_acq_bytes)) {poison();return NativeAdrenoRingFencePoisoned;}
         const uint32_t value=fence_[1];
         if(observed)*observed=value;
         if(value>=fence) {if(value>seqno_) {poison();return NativeAdrenoRingFencePoisoned;}completed_=value;

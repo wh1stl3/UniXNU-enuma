@@ -1752,7 +1752,7 @@ extern "C" int enuma_venus_run_self_test(char *out_buf, int out_cap)
                             }
                         }
                     }
-                    if (!got_bufreq) IOSleep(5u);
+                    if (!got_bufreq) enuma_venus_wait_rx(5u);
                 }
             }
 
@@ -1943,7 +1943,7 @@ extern "C" int enuma_venus_run_self_test(char *out_buf, int out_cap)
                                                     }
                                                 }
                                             }
-                                            if (!got_re) IOSleep(5u);
+                                            if (!got_re) enuma_venus_wait_rx(5u);
                                         }
                                     }
                                     /* 4) Continue, queue 8 DPB + 8 OPB buffers, and flush EOS */
@@ -1961,7 +1961,7 @@ extern "C" int enuma_venus_run_self_test(char *out_buf, int out_cap)
                             }
                         }
                         if (ebd_rc != 0xFFFFFFFFu && fbd_rc != 0xFFFFFFFFu && fbd_bytes > 0u) break;
-                        IOSleep(5u);
+                        enuma_venus_wait_rx(5u);
                     }
                     venus_dcache_clean_inv(out_va, kPoolSize);
                     /* Select matching OPB slot by tag, or fall back to first non-zero slot */

@@ -696,11 +696,13 @@ static void cpufreq_worker(void *, wait_result_t)
         enuma_hyperos_cpu_floors_khz(thermal_boost_ok, powerkey_boost, drag_boost,
                                      scroll_active, tap_active, cur_dfps_hz,
                                      heavy_frame || frame_floor, &ho_floors);
-        /* #75/HyperOS: Dynamic LPDDR5/LLCC burst hold: pure tap stays MID;
-         * HIGH is reserved for boot/launch/powerkey/drag/120Hz heavy scroll/miss/rush/video. */
+        /* #75/HyperOS: Compute desired LPDDR5/LLCC tier now; issue the RPMh vote AFTER
+         * EPSS Silver/Gold/Prime + L3 frequency writes so CPU boost never waits on RPMh. */
+        static uint64_t s_ddr_hold_until_ns = 0ULL;
+        static uint32_t s_ddr_last_want = 0xFFFFFFFFu;
+        bool ddr_need_vote = false;
+        uint32_t ddr_want = ENUMA_DDR_TIER_IDLE;
         if (&enuma_ddr_bw_set_level != nullptr) {
-            static uint64_t s_ddr_hold_until_ns = 0ULL;
-            static uint32_t s_ddr_last_want = 0xFFFFFFFFu;
             const bool venus_high_bw = venus_playing && (&enuma_venus_get_cur_opp != nullptr) &&
                                        (enuma_venus_get_cur_opp() >= 2u);
             const bool ddr_burst = !ui_ready || (!screen_off && !bright_idle_drop &&
@@ -708,13 +710,9 @@ static void cpufreq_worker(void *, wait_result_t)
                  venus_high_bw || u1_pm >= 800u || u2_pm >= 800u));
             const bool ddr_high = enuma_ddr_bw_should_boost(
                 screen_off, bright_idle_drop, ddr_burst, now_ns, &s_ddr_hold_until_ns);
-            const uint32_t ddr_want = enuma_cpufreq_ddr_tier(
+            ddr_want = enuma_cpufreq_ddr_tier(
                 screen_off, bright_idle_drop, max_util_pm, ddr_high);
-            if (ddr_want != s_ddr_last_want) {
-                if (enuma_ddr_bw_set_level(ddr_want) == 0) {
-                    s_ddr_last_want = ddr_want;
-                }
-            }
+            ddr_need_vote = (ddr_want != s_ddr_last_want);
         }
 
         uint32_t want0 = 0u, want1 = 0u, want2 = 0u;
@@ -907,6 +905,12 @@ static void cpufreq_worker(void *, wait_result_t)
                     if (want_l3 > l3_cap) want_l3 = l3_cap;
                 }
                 epss_set_perf_idx(&doms[EPSS_DOM_L3], EPSS_DOM_L3, want_l3);
+            }
+        }
+
+        if (ddr_need_vote && &enuma_ddr_bw_set_level != nullptr) {
+            if (enuma_ddr_bw_set_level(ddr_want) == 0) {
+                s_ddr_last_want = ddr_want;
             }
         }
 

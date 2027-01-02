@@ -455,10 +455,13 @@ volatile uint32_t enuma_ddr_boost_active = 0u;
 
 static bool enuma_rpmh_send_ddr_vote(uint32_t mc0, uint32_t sh0, uint32_t acv, uint32_t tier,
                                      unsigned *out_id, unsigned *out_polls, uint32_t status[3]) {
-    MmioWindow rsc;
-    if (!rsc.init(0x18220000ULL, 0x10000u)) {
+    /* Serialized under g_ddr_bw_lock: map APPS_RSC once persistently to avoid hot-path
+     * IOMemoryDescriptor alloc/map/unmap + TLB shootdowns on every DDR tier change. */
+    static MmioWindow s_ddr_rsc = {};
+    if (!s_ddr_rsc.base && !s_ddr_rsc.init(0x18220000ULL, 0x10000u)) {
         return false;
     }
+    MmioWindow &rsc = s_ddr_rsc;
     auto r = [&](uint32_t off) -> uint32_t {
         uint32_t v = 0u;
         (void)rsc.read32(off, &v);
@@ -481,7 +484,6 @@ static bool enuma_rpmh_send_ddr_vote(uint32_t mc0, uint32_t sh0, uint32_t acv, u
         if (r(tcs(id, 0x18u)) != 0u) break;  // RSC_DRV_STATUS nonzero: idle
     }
     if (id == 2u || tcs_count < 2u || per_tcs < 3u) {
-        rsc.release();
         return false;
     }
     uint32_t top = 0u, acv_val = 0u;
@@ -506,8 +508,8 @@ static bool enuma_rpmh_send_ddr_vote(uint32_t mc0, uint32_t sh0, uint32_t acv, u
     w(tcs(id, 0x14u), (1u << 16) | (1u << 24));
 
     unsigned polls = 0u;
-    for (; polls < 2000u && !(r(kTcsBase + 0x04u) & (1u << id)); ++polls) {  // RSC_DRV_IRQ_STATUS
-        spin_us(5u);
+    for (; polls < 10000u && !(r(kTcsBase + 0x04u) & (1u << id)); ++polls) {  // RSC_DRV_IRQ_STATUS
+        spin_us(1u);
     }
     for (unsigned c = 0u; c < 3u; ++c) {
         status[c] = r(tcs(id, 0x3cu) + kCmdStride * c);
@@ -515,10 +517,9 @@ static bool enuma_rpmh_send_ddr_vote(uint32_t mc0, uint32_t sh0, uint32_t acv, u
     w(kTcsBase + 0x08u, 1u << id);  // RSC_DRV_IRQ_CLEAR
     w(tcs(id, 0x1cu), 0u);
     w(kTcsBase + 0x00u, r(kTcsBase + 0x00u) & ~(1u << id));
-    rsc.release();
     if (out_id) *out_id = id;
     if (out_polls) *out_polls = polls;
-    return polls < 2000u;
+    return polls < 10000u;
 }
 
 extern "C" int enuma_ddr_bw_set_level(uint32_t high) {
@@ -2070,7 +2071,6 @@ void gpu_stage1_thread(void *, wait_result_t) {
                             } else {
                                 IOSleep(sleep_ms);
                             }
-                            enuma_gpu_run_pending_purge();
                             uint64_t cur_ticks = 0ULL, cur_ns = 0ULL;
                             clock_get_uptime(&cur_ticks);
                             absolutetime_to_nanoseconds(cur_ticks, &cur_ns);
@@ -2284,6 +2284,7 @@ void gpu_stage1_thread(void *, wait_result_t) {
                             native_gpu_dcvs[2] = busy_permille;
                             native_gpu_dcvs[3] = switches_ok;
                             native_gpu_dcvs[4] = switches_err;
+                            enuma_gpu_run_pending_purge();
                             const bool gpu_screen_off = (&enuma_bl_diag != nullptr) &&
                                 (__atomic_load_n(&enuma_bl_diag[3], __ATOMIC_RELAXED) == 0u) &&
                                 (__atomic_load_n(&enuma_bl_diag[5], __ATOMIC_RELAXED) == 0u);
@@ -2381,7 +2382,7 @@ void gpu_stage1_thread(void *, wait_result_t) {
 extern "C" void enuma_gpu_dcvs_kick(void) {
     __atomic_fetch_add(&g_gpu_dcvs_kick_seq, 1u, __ATOMIC_RELEASE);
     if (__atomic_load_n(&g_gpu_dcvs_sleeping, __ATOMIC_ACQUIRE) != 0u) {
-        thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_gpu_dcvs_event)));
+        thread_wakeup_one(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_gpu_dcvs_event)));
     }
 }
 
