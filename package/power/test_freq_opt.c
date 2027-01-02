@@ -374,6 +374,45 @@ static void test_wave11_batch_b_realtime_load(void) {
     puts("PASS: test_wave11_batch_b_realtime_load");
 }
 
+static void test_wave12_ddr_async_policy(void) {
+    struct enuma_ddr_async_state st;
+    memset(&st, 0, sizeof(st));
+    const uint64_t t0 = 2000000000ULL;
+    uint32_t tier = 0u;
+    uint64_t wait_ns = 0ULL;
+
+    /* Same tier as acked -> no wakeup */
+    assert(!enuma_ddr_async_request(&st, 0u, t0));
+    assert(!enuma_ddr_async_next_tier(&st, t0, &tier, &wait_ns));
+
+    /* Upgrade dispatches immediately */
+    assert(enuma_ddr_async_request(&st, 2u, t0));
+    assert(enuma_ddr_async_next_tier(&st, t0, &tier, &wait_ns));
+    assert(tier == 2u && st.inflight == 1u);
+
+    /* Coalesce new request while inflight */
+    assert(enuma_ddr_async_request(&st, 1u, t0 + 1000000ULL));
+    assert(st.coalesced == 1u);
+    enuma_ddr_async_complete(&st, 2u, true);
+    assert(st.acked == 2u && st.inflight == 0u && st.votes == 1u);
+
+    /* Downgrade respects 40 ms hysteresis from completion observation */
+    assert(!enuma_ddr_async_next_tier(&st, t0 + 10000000ULL, &tier, &wait_ns));
+    assert(wait_ns > 0ULL && wait_ns <= ENUMA_DDR_DOWN_HYST_NS);
+    assert(enuma_ddr_async_next_tier(&st, t0 + 10000000ULL + ENUMA_DDR_DOWN_HYST_NS, &tier, &wait_ns));
+    assert(tier == 1u && st.inflight == 1u);
+    enuma_ddr_async_complete(&st, 1u, true);
+    assert(st.acked == 1u && st.votes == 2u);
+    assert(!enuma_ddr_async_next_tier(&st, t0 + 60000000ULL, &tier, &wait_ns));
+
+    /* Failed vote keeps previous acked tier and clears inflight */
+    assert(enuma_ddr_async_request(&st, 2u, t0 + 70000000ULL));
+    assert(enuma_ddr_async_next_tier(&st, t0 + 70000000ULL, &tier, &wait_ns));
+    enuma_ddr_async_complete(&st, 2u, false);
+    assert(st.acked == 1u && st.inflight == 0u && st.votes == 2u);
+    puts("PASS: test_wave12_ddr_async_policy");
+}
+
 int main(void) {
     test_gpu_dcvs_span_and_idle();
     test_ddr_bcm_votes();
@@ -383,6 +422,7 @@ int main(void) {
     test_hyperos_os1030_alignment();
     test_wave10_batch_a_policies();
     test_wave11_batch_b_realtime_load();
+    test_wave12_ddr_async_policy();
     puts("ALL FREQ OPT TESTS PASSED");
     return 0;
 }

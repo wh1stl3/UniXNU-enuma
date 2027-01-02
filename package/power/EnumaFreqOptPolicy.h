@@ -647,6 +647,91 @@ static inline uint32_t enuma_epss_rampdown_eval(uint32_t cur_idx,
     return cur_idx - 1u;
 }
 
+/* ---------- Wave 12 #11: Async DDR RPMh voting state machine ---------- */
+
+#define ENUMA_DDR_DOWN_HYST_NS 40000000ULL /* 40 ms downgrade hysteresis */
+
+struct enuma_ddr_async_state {
+    uint32_t requested;
+    uint32_t inflight;
+    uint32_t acked;
+    uint64_t down_since_ns;
+    uint32_t votes;
+    uint32_t coalesced;
+};
+
+/* Records a new desired tier; returns true if the async worker should wake. */
+static inline bool enuma_ddr_async_request(struct enuma_ddr_async_state *st,
+                                           uint32_t want_tier,
+                                           uint64_t now_ns)
+{
+    if (!st) return false;
+    const uint32_t prev_req = st->requested;
+    st->requested = want_tier;
+    if (want_tier >= st->acked) {
+        st->down_since_ns = 0ULL;
+    } else if (st->down_since_ns == 0ULL || now_ns < st->down_since_ns) {
+        st->down_since_ns = now_ns;
+    }
+    if (prev_req != want_tier && st->inflight != 0u) {
+        st->coalesced++;
+    }
+    if (want_tier == st->acked && st->inflight == 0u) {
+        return false;
+    }
+    return true;
+}
+
+/* Picks the next tier for the serial worker to send; returns false if nothing to send now.
+ * Upgrades dispatch immediately; downgrades wait ENUMA_DDR_DOWN_HYST_NS. */
+static inline bool enuma_ddr_async_next_tier(struct enuma_ddr_async_state *st,
+                                             uint64_t now_ns,
+                                             uint32_t *out_tier,
+                                             uint64_t *out_wait_ns)
+{
+    if (!st || !out_tier) return false;
+    if (out_wait_ns) *out_wait_ns = 0ULL;
+    if (st->requested == st->acked) {
+        st->down_since_ns = 0ULL;
+        return false;
+    }
+    if (st->requested > st->acked) {
+        st->down_since_ns = 0ULL;
+        *out_tier = st->requested;
+        st->inflight = 1u;
+        return true;
+    }
+    /* Downgrade path: apply 40 ms hysteresis */
+    if (st->down_since_ns == 0ULL || now_ns < st->down_since_ns) {
+        st->down_since_ns = now_ns;
+        if (out_wait_ns) *out_wait_ns = ENUMA_DDR_DOWN_HYST_NS;
+        return false;
+    }
+    const uint64_t elapsed = now_ns - st->down_since_ns;
+    if (elapsed < ENUMA_DDR_DOWN_HYST_NS) {
+        if (out_wait_ns) *out_wait_ns = ENUMA_DDR_DOWN_HYST_NS - elapsed;
+        return false;
+    }
+    *out_tier = st->requested;
+    st->inflight = 1u;
+    return true;
+}
+
+static inline void enuma_ddr_async_complete(struct enuma_ddr_async_state *st,
+                                            uint32_t sent_tier,
+                                            bool ok)
+{
+    if (!st) return;
+    st->inflight = 0u;
+    if (ok) {
+        st->acked = sent_tier;
+        st->votes++;
+        if (st->requested == st->acked) {
+            st->down_since_ns = 0ULL;
+        }
+    }
+}
+
 #ifdef __cplusplus
 }
 #endif

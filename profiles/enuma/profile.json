@@ -84,8 +84,8 @@
     },
     {
       "path": "package/gpu/EnumaGpuStage1.cpp",
-      "sha256": "ba017abe7fb831e01ee4dddf83eab30b38da3c53c46670f8b5284531b77dd2f3",
-      "bytes": 132240
+      "sha256": "2e0962b89f5ebac416cce713f6593e60db02ed7e340b005e61650391acc0535b",
+      "bytes": 136686
     },
     {
       "path": "package/usb/EnumaUsbCdc.cpp",
@@ -5203,7 +5203,7 @@
         },
         {
           "path": "package/power/EnumaFreqOptPolicy.h",
-          "sha256": "36e8cdd67e7132e0a27300b3d040520cc32d15de38ca54bfb1a2403f28be306c",
+          "sha256": "a8a1ba8dd261dae0f388dd490301f34a3e8fdfa84709aa5b2fff8980003c2133",
           "kind": "source"
         },
         {
@@ -5661,7 +5661,7 @@
         {
           "path": "package/power/EnumaSchedPolicy.h",
           "kind": "source",
-          "sha256": "8c0f38d4234df811fba47df71cf65e138788a1bcdc90c6b57f3b349ac1c7ad49"
+          "sha256": "f9913d42e0290d0c76dc61dbdd954048532f96a4dea81e6564d3a5738dd51634"
         },
         {
           "path": "package/power/EnumaThermal.h",
@@ -5745,7 +5745,7 @@
         },
         {
           "path": "package/power/EnumaFreqOptPolicy.h",
-          "sha256": "36e8cdd67e7132e0a27300b3d040520cc32d15de38ca54bfb1a2403f28be306c",
+          "sha256": "a8a1ba8dd261dae0f388dd490301f34a3e8fdfa84709aa5b2fff8980003c2133",
           "kind": "source"
         }
       ],
@@ -6156,7 +6156,7 @@
         {
           "path": "profiles/enuma/sched-prim-object.py",
           "kind": "source",
-          "sha256": "fa91e1a2de43b5cf8cc617833e897f6b00c95bdf2dbb16d0f4d32b05a903cf2c"
+          "sha256": "ca26de49677ea382b20f1df1d503fd8b7f48f1a627dc90cf3ca4ca52af723099"
         },
         {
           "path": "profiles/enuma/ipc-object.py",
@@ -6170,7 +6170,7 @@
         {
           "path": "package/power/EnumaSchedPolicy.h",
           "kind": "source",
-          "sha256": "8c0f38d4234df811fba47df71cf65e138788a1bcdc90c6b57f3b349ac1c7ad49"
+          "sha256": "f9913d42e0290d0c76dc61dbdd954048532f96a4dea81e6564d3a5738dd51634"
         },
         {
           "tree": "xnu",

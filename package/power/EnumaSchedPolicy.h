@@ -56,6 +56,8 @@ struct enuma_gpu_lease_slot {
 
 struct enuma_gpu_lease_table {
     struct enuma_gpu_lease_slot slots[ENUMA_SCHED_GPU_LEASE_SLOTS];
+    uint64_t max_expires_ns;  /* Wave 12 #12: O(1) atomic max expiry fast path */
+    uint32_t write_lock;      /* Wave 12 #12: non-blocking try-lock for diagnostic slot table */
 };
 
 static inline void enuma_gpu_lease_note(struct enuma_gpu_lease_table *tbl,
@@ -64,7 +66,23 @@ static inline void enuma_gpu_lease_note(struct enuma_gpu_lease_table *tbl,
                                         uint64_t ttl_ns)
 {
     if (!tbl || tid == 0u) return;
-    uint64_t expires = (UINT64_MAX - now_ns < ttl_ns) ? UINT64_MAX : (now_ns + ttl_ns);
+    const uint64_t expires = (UINT64_MAX - now_ns < ttl_ns) ? UINT64_MAX : (now_ns + ttl_ns);
+
+    /* Lock-free CAS-max update of the O(1) global expiry watermark. */
+    uint64_t cur_max = __atomic_load_n(&tbl->max_expires_ns, __ATOMIC_RELAXED);
+    while (expires > cur_max) {
+        if (__atomic_compare_exchange_n(&tbl->max_expires_ns, &cur_max, expires,
+                                        true, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+            break;
+        }
+    }
+
+    /* Update 8-slot diagnostic array under non-blocking try-lock to avoid multi-writer races. */
+    uint32_t expected = 0u;
+    if (!__atomic_compare_exchange_n(&tbl->write_lock, &expected, 1u,
+                                     false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+        return;
+    }
     uint32_t pick = 0u;
     uint64_t oldest = UINT64_MAX;
     for (uint32_t i = 0u; i < ENUMA_SCHED_GPU_LEASE_SLOTS; ++i) {
@@ -84,10 +102,19 @@ static inline void enuma_gpu_lease_note(struct enuma_gpu_lease_table *tbl,
     struct enuma_gpu_lease_slot *s = &tbl->slots[pick];
     uint32_t seq = s->seq;
     if ((seq & 1u) != 0u) ++seq;
-    s->seq = seq + 1u;
+    __atomic_store_n(&s->seq, seq + 1u, __ATOMIC_RELEASE);
     s->tid = tid;
     s->expires_ns = expires;
-    s->seq = seq + 2u;
+    __atomic_store_n(&s->seq, seq + 2u, __ATOMIC_RELEASE);
+    __atomic_store_n(&tbl->write_lock, 0u, __ATOMIC_RELEASE);
+}
+
+/* Wave 12 #12: O(1) lock-free global GPU lease check for scheduler hot path. */
+static inline bool enuma_gpu_lease_active_fast(const struct enuma_gpu_lease_table *tbl,
+                                               uint64_t now_ns)
+{
+    if (!tbl) return false;
+    return now_ns < __atomic_load_n(&tbl->max_expires_ns, __ATOMIC_ACQUIRE);
 }
 
 static inline bool enuma_gpu_lease_active(const struct enuma_gpu_lease_table *tbl,

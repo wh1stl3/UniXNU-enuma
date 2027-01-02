@@ -303,6 +303,38 @@ static void test_bright_idle_block_mask(void)
     printf("PASS: test_bright_idle_block_mask\n");
 }
 
+static void test_wave12_gpu_lease_o1_fastpath(void)
+{
+    struct enuma_gpu_lease_table tbl = {};
+    assert(!enuma_gpu_lease_active_fast(&tbl, 1000ULL));
+
+    /* Short lease followed by longer lease -> max watermark tracks max */
+    enuma_gpu_lease_note(&tbl, 10ULL, 1000ULL, 50000000ULL);
+    assert(enuma_gpu_lease_active_fast(&tbl, 1000ULL + 49999999ULL));
+    assert(!enuma_gpu_lease_active_fast(&tbl, 1000ULL + 50000000ULL));
+
+    enuma_gpu_lease_note(&tbl, 20ULL, 2000ULL, ENUMA_SCHED_GPU_LEASE_NS);
+    assert(enuma_gpu_lease_active_fast(&tbl, 2000ULL + ENUMA_SCHED_GPU_LEASE_NS - 1ULL));
+    assert(!enuma_gpu_lease_active_fast(&tbl, 2000ULL + ENUMA_SCHED_GPU_LEASE_NS));
+
+    /* Shorter overlapping lease must NOT shrink max_expires_ns */
+    enuma_gpu_lease_note(&tbl, 30ULL, 3000ULL, 1000ULL);
+    assert(enuma_gpu_lease_active_fast(&tbl, 2000ULL + ENUMA_SCHED_GPU_LEASE_NS - 1ULL));
+
+    /* Try-lock contention still updates the O(1) atomic watermark */
+    tbl.write_lock = 1u;
+    enuma_gpu_lease_note(&tbl, 40ULL, 500000000ULL, ENUMA_SCHED_GPU_LEASE_NS);
+    assert(enuma_gpu_lease_active_fast(&tbl, 500000000ULL + ENUMA_SCHED_GPU_LEASE_NS - 1ULL));
+    assert(!enuma_gpu_lease_active_fast(&tbl, 500000000ULL + ENUMA_SCHED_GPU_LEASE_NS));
+    tbl.write_lock = 0u;
+
+    /* Overflow safety */
+    enuma_gpu_lease_note(&tbl, 50ULL, UINT64_MAX - 5ULL, ENUMA_SCHED_GPU_LEASE_NS);
+    assert(enuma_gpu_lease_active_fast(&tbl, UINT64_MAX - 1ULL));
+
+    printf("PASS: test_wave12_gpu_lease_o1_fastpath\n");
+}
+
 int main(void)
 {
     test_dual_gate_and_panel_dark();
@@ -314,6 +346,7 @@ int main(void)
     test_ddr_bw_hold();
     test_cluster_util_and_qexp_window();
     test_bright_idle_block_mask();
+    test_wave12_gpu_lease_o1_fastpath();
     printf("ALL SCHED POLICY TESTS PASS\n");
     return 0;
 }

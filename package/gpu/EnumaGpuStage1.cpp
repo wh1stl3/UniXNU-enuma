@@ -448,9 +448,26 @@ static uint32_t g_ddr_mc0_addr = 0u;
 static uint32_t g_ddr_sh0_addr = 0u;
 static uint32_t g_ddr_acv_addr = 0u;
 static IOLock *g_ddr_bw_lock = nullptr;
+static volatile uint32_t g_ddr_vote_evt = 0u;
+static volatile uint32_t g_ddr_vote_pending = 0u;
+static volatile uint32_t g_ddr_vote_worker_started = 0u;
+static thread_t g_ddr_vote_thread = THREAD_NULL;
+static struct enuma_ddr_async_state g_ddr_async = {0u, 0u, 0u, 0ULL, 0u, 0u};
+static int g_ddr_async_enabled = -1;
 extern "C" {
 volatile uint32_t enuma_ddr_boost_votes = 0u;
 volatile uint32_t enuma_ddr_boost_active = 0u;
+}
+
+static bool enuma_ddr_is_async_enabled(void) {
+    int en = __atomic_load_n(&g_ddr_async_enabled, __ATOMIC_RELAXED);
+    if (en < 0) {
+        uint32_t v = 1u;
+        (void)PE_parse_boot_argn("enuma-ddr-async", &v, sizeof(v));
+        en = (v != 0u) ? 1 : 0;
+        __atomic_store_n(&g_ddr_async_enabled, en, __ATOMIC_RELAXED);
+    }
+    return en != 0 && __atomic_load_n(&g_ddr_vote_worker_started, __ATOMIC_ACQUIRE) != 0u;
 }
 
 static bool enuma_rpmh_send_ddr_vote(uint32_t mc0, uint32_t sh0, uint32_t acv, uint32_t tier,
@@ -522,6 +539,59 @@ static bool enuma_rpmh_send_ddr_vote(uint32_t mc0, uint32_t sh0, uint32_t acv, u
     return polls < 10000u;
 }
 
+static void enuma_ddr_vote_worker(void *, wait_result_t) {
+    for (;;) {
+        const uint32_t mc0 = __atomic_load_n(&g_ddr_mc0_addr, __ATOMIC_ACQUIRE);
+        const uint32_t sh0 = __atomic_load_n(&g_ddr_sh0_addr, __ATOMIC_ACQUIRE);
+        const uint32_t acv = __atomic_load_n(&g_ddr_acv_addr, __ATOMIC_ACQUIRE);
+        if (!mc0 || !sh0 || !acv || !g_ddr_bw_lock) {
+            assert_wait_timeout(
+                reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_ddr_vote_evt)),
+                THREAD_UNINT, 100u, NSEC_PER_MSEC);
+            thread_block(THREAD_CONTINUE_NULL);
+            continue;
+        }
+        uint32_t send_tier = 0u;
+        uint64_t wait_ns = 0ULL;
+        const uint64_t now_ns = gpu_uptime_ns();
+        IOLockLock(g_ddr_bw_lock);
+        const bool have_work = enuma_ddr_async_next_tier(&g_ddr_async, now_ns, &send_tier, &wait_ns);
+        if (have_work) {
+            unsigned id = 0u, polls = 0u;
+            uint32_t status[3] = {0u, 0u, 0u};
+            const bool ok = enuma_rpmh_send_ddr_vote(mc0, sh0, acv, send_tier, &id, &polls, status);
+            enuma_ddr_async_complete(&g_ddr_async, send_tier, ok);
+            if (ok) {
+                __atomic_store_n(&enuma_ddr_boost_active, send_tier, __ATOMIC_RELEASE);
+                __atomic_add_fetch(&enuma_ddr_boost_votes, 1u, __ATOMIC_RELAXED);
+            }
+            IOLockUnlock(g_ddr_bw_lock);
+            continue;
+        }
+        IOLockUnlock(g_ddr_bw_lock);
+
+        const uint32_t seen = __atomic_exchange_n(&g_ddr_vote_pending, 0u, __ATOMIC_SEQ_CST);
+        if (seen != 0u) continue;
+        if (wait_ns > 0ULL) {
+            uint32_t wait_us = static_cast<uint32_t>((wait_ns + 999ULL) / 1000ULL);
+            if (wait_us < 1000u) wait_us = 1000u;
+            if (wait_us > 100000u) wait_us = 100000u;
+            assert_wait_timeout(
+                reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_ddr_vote_evt)),
+                THREAD_UNINT, wait_us, NSEC_PER_USEC);
+        } else {
+            assert_wait(
+                reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_ddr_vote_evt)),
+                THREAD_UNINT);
+        }
+        if (__atomic_load_n(&g_ddr_vote_pending, __ATOMIC_SEQ_CST) != 0u) {
+            clear_wait(current_thread(), THREAD_AWAKENED);
+        } else {
+            thread_block(THREAD_CONTINUE_NULL);
+        }
+    }
+}
+
 extern "C" int enuma_ddr_bw_set_level(uint32_t high) {
     const uint32_t mc0 = __atomic_load_n(&g_ddr_mc0_addr, __ATOMIC_ACQUIRE);
     const uint32_t sh0 = __atomic_load_n(&g_ddr_sh0_addr, __ATOMIC_ACQUIRE);
@@ -538,6 +608,20 @@ extern "C" int enuma_ddr_bw_set_level(uint32_t high) {
     if (!en) return 0;
     const uint32_t want = (high >= ENUMA_DDR_TIER_HIGH) ? ENUMA_DDR_TIER_HIGH :
                           (high == ENUMA_DDR_TIER_MID ? ENUMA_DDR_TIER_MID : ENUMA_DDR_TIER_IDLE);
+    if (enuma_ddr_is_async_enabled()) {
+        if (__atomic_load_n(&g_ddr_async.requested, __ATOMIC_RELAXED) == want &&
+            __atomic_load_n(&enuma_ddr_boost_active, __ATOMIC_ACQUIRE) == want) {
+            return 0;
+        }
+        IOLockLock(g_ddr_bw_lock);
+        const bool wake = enuma_ddr_async_request(&g_ddr_async, want, gpu_uptime_ns());
+        IOLockUnlock(g_ddr_bw_lock);
+        if (wake) {
+            __atomic_store_n(&g_ddr_vote_pending, 1u, __ATOMIC_SEQ_CST);
+            thread_wakeup_one(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_ddr_vote_evt)));
+        }
+        return 0;
+    }
     if (__atomic_load_n(&enuma_ddr_boost_active, __ATOMIC_ACQUIRE) == want) return 0;
     IOLockLock(g_ddr_bw_lock);
     int rc = 0;
@@ -573,11 +657,25 @@ static void enuma_rpmh_vote_ddr(uint32_t mc0, uint32_t sh0, uint32_t acv) {
     if (ok) {
         __atomic_store_n(&enuma_ddr_boost_active, ENUMA_DDR_TIER_MID, __ATOMIC_RELEASE);
         __atomic_add_fetch(&enuma_ddr_boost_votes, 1u, __ATOMIC_RELAXED);
+        g_ddr_async.requested = ENUMA_DDR_TIER_MID;
+        g_ddr_async.acked = ENUMA_DDR_TIER_MID;
+        g_ddr_async.inflight = 0u;
+        g_ddr_async.down_since_ns = 0ULL;
+        g_ddr_async.votes = 1u;
         __atomic_store_n(&g_ddr_mc0_addr, mc0, __ATOMIC_RELEASE);
         __atomic_store_n(&g_ddr_sh0_addr, sh0, __ATOMIC_RELEASE);
         __atomic_store_n(&g_ddr_acv_addr, acv, __ATOMIC_RELEASE);
-        printf("enuma gpu: ddr vote tcs=%u polls=%u st=%x/%x/%x\n",
-               id, polls, status[0], status[1], status[2]);
+        if (__atomic_load_n(&g_ddr_vote_worker_started, __ATOMIC_RELAXED) == 0u) {
+            thread_t th = THREAD_NULL;
+            if (kernel_thread_start(enuma_ddr_vote_worker, nullptr, &th) == KERN_SUCCESS && th) {
+                g_ddr_vote_thread = th;
+                __atomic_store_n(&g_ddr_vote_worker_started, 1u, __ATOMIC_RELEASE);
+                thread_deallocate(th);
+            }
+        }
+        printf("enuma gpu: ddr vote tcs=%u polls=%u st=%x/%x/%x async=%u\n",
+               id, polls, status[0], status[1], status[2],
+               __atomic_load_n(&g_ddr_vote_worker_started, __ATOMIC_RELAXED));
     } else {
         printf("enuma gpu: ddr vote failed polls=%u\n", polls);
     }
