@@ -666,6 +666,7 @@ static void rx_dispatcher_thread(void *, wait_result_t)
             }
             continue;
         }
+        const uint32_t rx_gen = (&enuma_venus_rx_gen_snapshot) ? enuma_venus_rx_gen_snapshot() : 0u;
         uint32_t rlen = 0u;
         bool got_any = false;
         while (!enuma_venus_rx_paused() &&
@@ -816,8 +817,10 @@ static void rx_dispatcher_thread(void *, wait_result_t)
                 }
             }
             IOLockUnlock(g_media_lock);
-            if (&enuma_venus_wait_rx) {
-                /* Wave 11 #10: True event sleep (0 Hz) when idle; 5 ms watchdog while active. */
+            if (&enuma_venus_wait_rx_since) {
+                /* Wave 14 P2-8: Generation-checked event sleep (0 Hz idle; 5 ms active watchdog). */
+                enuma_venus_wait_rx_since(rx_gen, any_active ? 5u : 0u);
+            } else if (&enuma_venus_wait_rx) {
                 enuma_venus_wait_rx(any_active ? 5u : 0u);
             } else {
                 IOSleep(any_active ? 1u : 10u);

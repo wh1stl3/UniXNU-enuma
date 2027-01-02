@@ -709,7 +709,7 @@ static int load_venus_mbn_from_modem(uint8_t **out_buf, size_t *out_len)
     return 0;
 }
 
-static volatile uint32_t g_venus_rx_wake = 0u;
+static volatile uint32_t g_venus_rx_gen = 0u;
 static uint32_t g_venus_cur_opp = 0u;
 static bool g_venus_mmcx_voted = false;
 
@@ -738,8 +738,8 @@ static void venus_irq_isr(void *)
     }
     __asm__ volatile("dsb sy" : : : "memory");
     if ((st & ENUMA_VIDC_WRAPPER_INTR_A2H_BIT) != 0u) {
-        __atomic_store_n(&g_venus_rx_wake, 1u, __ATOMIC_RELEASE);
-        thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_venus_rx_wake)));
+        __atomic_fetch_add(&g_venus_rx_gen, 1u, __ATOMIC_SEQ_CST);
+        thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_venus_rx_gen)));
     }
 }
 
@@ -1282,8 +1282,8 @@ extern "C" void enuma_venus_pause_rx(int pause)
     if (pause) __atomic_fetch_add(&g_venus_rx_pause, 1, __ATOMIC_ACQ_REL);
     else {
         __atomic_fetch_sub(&g_venus_rx_pause, 1, __ATOMIC_ACQ_REL);
-        __atomic_store_n(&g_venus_rx_wake, 1u, __ATOMIC_RELEASE);
-        thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_venus_rx_wake)));
+        __atomic_fetch_add(&g_venus_rx_gen, 1u, __ATOMIC_SEQ_CST);
+        thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_venus_rx_gen)));
     }
 }
 
@@ -1292,26 +1292,35 @@ extern "C" int enuma_venus_rx_paused(void)
     return (__atomic_load_n(&g_venus_rx_pause, __ATOMIC_ACQUIRE) > 0) ? 1 : 0;
 }
 
-extern "C" void enuma_venus_wake_rx(void)
+extern "C" uint32_t enuma_venus_rx_gen_snapshot(void)
 {
-    __atomic_store_n(&g_venus_rx_wake, 1u, __ATOMIC_RELEASE);
-    thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_venus_rx_wake)));
+    return __atomic_load_n(&g_venus_rx_gen, __ATOMIC_SEQ_CST);
 }
 
-extern "C" void enuma_venus_wait_rx(uint32_t timeout_ms)
+extern "C" void enuma_venus_wake_rx(void)
+{
+    __atomic_fetch_add(&g_venus_rx_gen, 1u, __ATOMIC_SEQ_CST);
+    thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_venus_rx_gen)));
+}
+
+extern "C" void enuma_venus_wait_rx_since(uint32_t seen_gen, uint32_t timeout_ms)
 {
     if (timeout_ms == 0u) {
-        assert_wait(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_venus_rx_wake)), THREAD_UNINT);
+        assert_wait(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_venus_rx_gen)), THREAD_UNINT);
     } else {
-        assert_wait_timeout(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_venus_rx_wake)),
+        assert_wait_timeout(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_venus_rx_gen)),
                             THREAD_UNINT, timeout_ms, NSEC_PER_MSEC);
     }
-    if (__atomic_exchange_n(&g_venus_rx_wake, 0u, __ATOMIC_ACQ_REL) != 0u) {
+    if (__atomic_load_n(&g_venus_rx_gen, __ATOMIC_SEQ_CST) != seen_gen) {
         clear_wait(current_thread(), THREAD_AWAKENED);
         return;
     }
     thread_block(THREAD_CONTINUE_NULL);
-    __atomic_store_n(&g_venus_rx_wake, 0u, __ATOMIC_RELEASE);
+}
+
+extern "C" void enuma_venus_wait_rx(uint32_t timeout_ms)
+{
+    enuma_venus_wait_rx_since(enuma_venus_rx_gen_snapshot(), timeout_ms);
 }
 
 /* SM8250-AC VIDEO_PLL0 OPP table (live.dts qcom,allowed-clock-rates):

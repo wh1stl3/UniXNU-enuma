@@ -93,6 +93,12 @@ static inline uint32_t enuma_gpu_purge_clamp_batch(uint32_t avail, uint32_t max_
     return (avail > max_batch) ? max_batch : avail;
 }
 
+/* Wave 14 P2-7: Defer non-urgent purge while an interactive frame is active. */
+static inline bool enuma_gpu_purge_should_defer(bool active_frame, bool urgent)
+{
+    return active_frame && !urgent;
+}
+
 #ifdef __cplusplus
 }
 #endif

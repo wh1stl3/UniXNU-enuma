@@ -132,12 +132,21 @@ static void test_wave11_requeue_busy_bounded(void)
     assert(st.retry_count == 0u);
 }
 
+static void test_wave14_purge_should_defer(void)
+{
+    assert(!enuma_gpu_purge_should_defer(false, false));
+    assert(!enuma_gpu_purge_should_defer(false, true));
+    assert(enuma_gpu_purge_should_defer(true, false));
+    assert(!enuma_gpu_purge_should_defer(true, true));
+}
+
 int main(void)
 {
     test_null_and_zero_guards();
     test_cooldown_and_busy_skip();
     test_concurrent_cas_single_winner();
     test_wave11_requeue_busy_bounded();
+    test_wave14_purge_should_defer();
     printf("PASS: test_gpu_purge\n");
     return 0;
 }

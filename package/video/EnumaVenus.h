@@ -44,6 +44,8 @@ int enuma_venus_smmu_remap_desc(uint32_t iova, void *iomem_desc, uint32_t size);
 int enuma_venus_smmu_unmap(uint32_t iova, uint32_t size);
 void enuma_venus_pause_rx(int pause);
 int enuma_venus_rx_paused(void);
+uint32_t enuma_venus_rx_gen_snapshot(void);
+void enuma_venus_wait_rx_since(uint32_t seen_gen, uint32_t timeout_ms);
 void enuma_venus_wait_rx(uint32_t timeout_ms);
 void enuma_venus_wake_rx(void);
 int enuma_venus_set_opp(uint32_t opp);
