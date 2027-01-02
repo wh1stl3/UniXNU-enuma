@@ -452,7 +452,7 @@ static volatile uint32_t g_ddr_vote_evt = 0u;
 static volatile uint32_t g_ddr_vote_pending = 0u;
 static volatile uint32_t g_ddr_vote_worker_started = 0u;
 static thread_t g_ddr_vote_thread = THREAD_NULL;
-static struct enuma_ddr_async_state g_ddr_async = {0u, 0u, 0u, 0ULL, 0u, 0u};
+static struct enuma_ddr_async_state g_ddr_async = {0u, 0u, 0u, 0ULL, 0u, 0u, 0u, 0u, 0u, 0ULL};
 static int g_ddr_async_enabled = -1;
 extern "C" {
 volatile uint32_t enuma_ddr_boost_votes = 0u;
@@ -556,11 +556,15 @@ static void enuma_ddr_vote_worker(void *, wait_result_t) {
         const uint64_t now_ns = gpu_uptime_ns();
         IOLockLock(g_ddr_bw_lock);
         const bool have_work = enuma_ddr_async_next_tier(&g_ddr_async, now_ns, &send_tier, &wait_ns);
+        IOLockUnlock(g_ddr_bw_lock);
         if (have_work) {
+            /* Wave 13 P1-6: Never hold g_ddr_bw_lock across up to 10 ms RPMh MMIO polling! */
             unsigned id = 0u, polls = 0u;
             uint32_t status[3] = {0u, 0u, 0u};
             const bool ok = enuma_rpmh_send_ddr_vote(mc0, sh0, acv, send_tier, &id, &polls, status);
-            enuma_ddr_async_complete(&g_ddr_async, send_tier, ok);
+            const uint64_t done_ns = gpu_uptime_ns();
+            IOLockLock(g_ddr_bw_lock);
+            enuma_ddr_async_complete_at(&g_ddr_async, send_tier, ok, done_ns);
             if (ok) {
                 __atomic_store_n(&enuma_ddr_boost_active, send_tier, __ATOMIC_RELEASE);
                 __atomic_add_fetch(&enuma_ddr_boost_votes, 1u, __ATOMIC_RELAXED);
@@ -568,7 +572,6 @@ static void enuma_ddr_vote_worker(void *, wait_result_t) {
             IOLockUnlock(g_ddr_bw_lock);
             continue;
         }
-        IOLockUnlock(g_ddr_bw_lock);
 
         const uint32_t seen = __atomic_exchange_n(&g_ddr_vote_pending, 0u, __ATOMIC_SEQ_CST);
         if (seen != 0u) continue;
@@ -2104,6 +2107,8 @@ void gpu_stage1_thread(void *, wait_result_t) {
                         struct enuma_gpu_dcvs_state dcvs_policy_st = {};
                         struct enuma_gpu_hurry_state hurry_st = {};
                         uint64_t last_seen_miss_ns = 0ULL;
+                        uint32_t last_seen_flips = (&native_legacy_swapstat)
+                            ? __atomic_load_n(&native_legacy_swapstat[9], __ATOMIC_RELAXED) : 0u;
                         unsigned dcvs_min = 1u;
                         PE_parse_boot_argn("enuma-gpu-dcvs-min", &dcvs_min, sizeof(dcvs_min));
                         if (dcvs_min < 1u) dcvs_min = 1u;
@@ -2293,10 +2298,26 @@ void gpu_stage1_thread(void *, wait_result_t) {
                                 was_idle = (busy_permille < 20u && inflight == 0u);
                                 const bool wake_boost_active = !suppress_video_boost && gpu_thermal_boost_ok && (cur_ns < wake_boost_until_ns);
 
-                                if (last_miss_ns != 0ULL && last_miss_ns != last_seen_miss_ns) {
+                                /* Wave 13 P1-5: Shift 0 for normal completed frames and 1 for late frames. */
+                                const bool hurry_screen_off = (&enuma_bl_diag != nullptr) &&
+                                    (__atomic_load_n(&enuma_bl_diag[3], __ATOMIC_RELAXED) == 0u) &&
+                                    (__atomic_load_n(&enuma_bl_diag[5], __ATOMIC_RELAXED) == 0u);
+                                const uint32_t cur_flips = (&native_legacy_swapstat)
+                                    ? __atomic_load_n(&native_legacy_swapstat[9], __ATOMIC_RELAXED) : last_seen_flips;
+                                const uint32_t delta_flips = cur_flips - last_seen_flips;
+                                last_seen_flips = cur_flips;
+                                const bool miss_arrived = (last_miss_ns != 0ULL && last_miss_ns != last_seen_miss_ns);
+                                if (miss_arrived) {
                                     last_seen_miss_ns = last_miss_ns;
-                                    if (!suppress_video_boost || allow_heavy_video_boost)
-                                        (void)enuma_gpu_hurry_note_frame(&hurry_st, cur_ns, 0ULL, true);
+                                }
+                                if (hurry_screen_off || (suppress_video_boost && !allow_heavy_video_boost) ||
+                                    delta_ns > 500000000ULL) {
+                                    enuma_gpu_hurry_reset_window(&hurry_st);
+                                } else if (miss_arrived) {
+                                    (void)enuma_gpu_hurry_note_frames(
+                                        &hurry_st, cur_ns, delta_flips > 0u ? (delta_flips - 1u) : 0u, true);
+                                } else if (delta_flips > 0u) {
+                                    (void)enuma_gpu_hurry_note_frames(&hurry_st, cur_ns, delta_flips, false);
                                 }
                                 const bool hurry_boost_active = (!suppress_video_boost || allow_heavy_video_boost) &&
                                     enuma_gpu_hurry_active(&hurry_st, cur_ns, gpu_thermal_boost_ok);

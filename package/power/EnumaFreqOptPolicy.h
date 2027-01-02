@@ -726,7 +726,9 @@ static inline uint32_t enuma_epss_rampdown_eval(uint32_t cur_idx,
 
 /* ---------- Wave 12 #11: Async DDR RPMh voting state machine ---------- */
 
-#define ENUMA_DDR_DOWN_HYST_NS 40000000ULL /* 40 ms downgrade hysteresis */
+#define ENUMA_DDR_DOWN_HYST_NS    40000000ULL  /* 40 ms downgrade hysteresis */
+#define ENUMA_DDR_RETRY_BASE_NS   8000000ULL   /* 8 ms base retry backoff on RPMh error */
+#define ENUMA_DDR_RETRY_MAX_NS    128000000ULL /* 128 ms max retry backoff */
 
 struct enuma_ddr_async_state {
     uint32_t requested;
@@ -735,6 +737,10 @@ struct enuma_ddr_async_state {
     uint64_t down_since_ns;
     uint32_t votes;
     uint32_t coalesced;
+    uint32_t req_gen;
+    uint32_t fail_streak;
+    uint32_t err_count;
+    uint64_t retry_after_ns;
 };
 
 /* Records a new desired tier; returns true if the async worker should wake. */
@@ -745,6 +751,9 @@ static inline bool enuma_ddr_async_request(struct enuma_ddr_async_state *st,
     if (!st) return false;
     const uint32_t prev_req = st->requested;
     st->requested = want_tier;
+    if (prev_req != want_tier) {
+        st->req_gen++;
+    }
     if (want_tier >= st->acked) {
         st->down_since_ns = 0ULL;
     } else if (st->down_since_ns == 0ULL || now_ns < st->down_since_ns) {
@@ -760,7 +769,7 @@ static inline bool enuma_ddr_async_request(struct enuma_ddr_async_state *st,
 }
 
 /* Picks the next tier for the serial worker to send; returns false if nothing to send now.
- * Upgrades dispatch immediately; downgrades wait ENUMA_DDR_DOWN_HYST_NS. */
+ * Upgrades dispatch immediately; downgrades wait ENUMA_DDR_DOWN_HYST_NS; errors back off. */
 static inline bool enuma_ddr_async_next_tier(struct enuma_ddr_async_state *st,
                                              uint64_t now_ns,
                                              uint32_t *out_tier,
@@ -770,6 +779,10 @@ static inline bool enuma_ddr_async_next_tier(struct enuma_ddr_async_state *st,
     if (out_wait_ns) *out_wait_ns = 0ULL;
     if (st->requested == st->acked) {
         st->down_since_ns = 0ULL;
+        return false;
+    }
+    if (st->retry_after_ns != 0ULL && now_ns < st->retry_after_ns) {
+        if (out_wait_ns) *out_wait_ns = st->retry_after_ns - now_ns;
         return false;
     }
     if (st->requested > st->acked) {
@@ -794,19 +807,38 @@ static inline bool enuma_ddr_async_next_tier(struct enuma_ddr_async_state *st,
     return true;
 }
 
-static inline void enuma_ddr_async_complete(struct enuma_ddr_async_state *st,
-                                            uint32_t sent_tier,
-                                            bool ok)
+static inline void enuma_ddr_async_complete_at(struct enuma_ddr_async_state *st,
+                                               uint32_t sent_tier,
+                                               bool ok,
+                                               uint64_t now_ns)
 {
     if (!st) return;
     st->inflight = 0u;
     if (ok) {
         st->acked = sent_tier;
         st->votes++;
+        st->fail_streak = 0u;
+        st->retry_after_ns = 0ULL;
         if (st->requested == st->acked) {
             st->down_since_ns = 0ULL;
         }
+    } else {
+        st->err_count++;
+        if (st->fail_streak < 16u) st->fail_streak++;
+        const uint32_t shift = (st->fail_streak > 1u)
+            ? ((st->fail_streak - 1u < 4u) ? (st->fail_streak - 1u) : 4u)
+            : 0u;
+        uint64_t backoff = ENUMA_DDR_RETRY_BASE_NS << shift;
+        if (backoff > ENUMA_DDR_RETRY_MAX_NS) backoff = ENUMA_DDR_RETRY_MAX_NS;
+        st->retry_after_ns = (UINT64_MAX - now_ns < backoff) ? UINT64_MAX : (now_ns + backoff);
     }
+}
+
+static inline void enuma_ddr_async_complete(struct enuma_ddr_async_state *st,
+                                            uint32_t sent_tier,
+                                            bool ok)
+{
+    enuma_ddr_async_complete_at(st, sent_tier, ok, 0ULL);
 }
 
 #ifdef __cplusplus

@@ -59,20 +59,20 @@ static int g_touch_down_y = 0;
 static bool g_touch_down_valid = false;
 static bool g_touch_kicked_gpu_for_stroke = false;
 
-static volatile uint32_t g_touch_wake = 0u;
+static volatile uint32_t g_touch_irq_seq = 0u;
 static volatile uint32_t g_touch_irqs = 0u;
 
 static void touch_gpio_isr(void *)
 {
     __atomic_fetch_add(&g_touch_irqs, 1u, __ATOMIC_RELAXED);
-    __atomic_store_n(&g_touch_wake, 1u, __ATOMIC_RELEASE);
-    thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_touch_wake)));
+    __atomic_fetch_add(&g_touch_irq_seq, 1u, __ATOMIC_SEQ_CST);
+    thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_touch_irq_seq)));
 }
 
 extern "C" void enuma_touch_wake(void)
 {
-    __atomic_store_n(&g_touch_wake, 1u, __ATOMIC_RELEASE);
-    thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_touch_wake)));
+    __atomic_fetch_add(&g_touch_irq_seq, 1u, __ATOMIC_SEQ_CST);
+    thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_touch_irq_seq)));
 }
 
 static constexpr int kHidMaxX = NVT36523_HID_X_MAX - 1;
@@ -548,12 +548,12 @@ static void touch_worker(void *, wait_result_t)
             }
             // True 0 Hz while screen is off (no SPI transactions, no firmware deep-sleep so SRAM survives).
             // Woken immediately by enuma_touch_wake() from EnumaBacklight / sheng_display_standby_notify.
-            assert_wait(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_touch_wake)), THREAD_UNINT);
-            if (__atomic_exchange_n(&g_touch_wake, 0u, __ATOMIC_ACQ_REL) != 0u) {
+            const uint32_t pre_off_seq = __atomic_load_n(&g_touch_irq_seq, __ATOMIC_SEQ_CST);
+            assert_wait(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_touch_irq_seq)), THREAD_UNINT);
+            if (__atomic_load_n(&g_touch_irq_seq, __ATOMIC_SEQ_CST) != pre_off_seq) {
                 clear_wait(current_thread(), THREAD_AWAKENED);
             } else {
                 thread_block(THREAD_CONTINUE_NULL);
-                __atomic_store_n(&g_touch_wake, 0u, __ATOMIC_RELEASE);
             }
             continue;
         }
@@ -566,6 +566,7 @@ static void touch_worker(void *, wait_result_t)
             ++irq_latches;
             enuma_touch_diag[3] = (static_cast<uint32_t>(info.fw_ver) << 8) | (irq_latches & 0xFFu);
         }
+        const uint32_t pre_irq_seq = __atomic_load_n(&g_touch_irq_seq, __ATOMIC_SEQ_CST);
         unsigned cur_count = prev_count;
         int prc = nvt36523_read_point_data(&chip, pt);
         if (prc == 0) {
@@ -632,10 +633,10 @@ static void touch_worker(void *, wait_result_t)
             const uint64_t tail_ns = (now_ns >= last_active_ns) ? (now_ns - last_active_ns) : 0ULL;
             if (tail_ns < ENUMA_TOUCH_ACTIVE_TAIL_NS) {
                 is_tail = true;
-                /* Wave 11 #8: Stepped release tail backoff (4 -> 12 -> 24 ms) when IRQ is armed. */
+                /* Wave 13 P1-4: Keep 4 ms through 60 ms release tail before 12 -> 24 ms backoff. */
                 if (touch_irq_ok) {
-                    if (tail_ns < 40000000ULL) sleep_ms = ENUMA_TOUCH_POLL_ACTIVE_MS;
-                    else if (tail_ns < 120000000ULL) sleep_ms = 12u;
+                    if (tail_ns < 60000000ULL) sleep_ms = ENUMA_TOUCH_POLL_ACTIVE_MS;
+                    else if (tail_ns < 140000000ULL) sleep_ms = 12u;
                     else sleep_ms = 24u;
                 } else {
                     sleep_ms = ENUMA_TOUCH_POLL_ACTIVE_MS;
@@ -644,13 +645,12 @@ static void touch_worker(void *, wait_result_t)
         }
         if (touch_irq_ok) {
             const uint32_t wait_ms = (cur_count == 0u && !is_tail) ? 500u : sleep_ms;
-            assert_wait_timeout(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_touch_wake)),
+            assert_wait_timeout(reinterpret_cast<event_t>(const_cast<uint32_t *>(&g_touch_irq_seq)),
                                 THREAD_UNINT, wait_ms, NSEC_PER_MSEC);
-            if (__atomic_exchange_n(&g_touch_wake, 0u, __ATOMIC_ACQ_REL) != 0u) {
+            if (__atomic_load_n(&g_touch_irq_seq, __ATOMIC_SEQ_CST) != pre_irq_seq) {
                 clear_wait(current_thread(), THREAD_AWAKENED);
             } else {
                 thread_block(THREAD_CONTINUE_NULL);
-                __atomic_store_n(&g_touch_wake, 0u, __ATOMIC_RELEASE);
             }
         } else {
             IOSleep(sleep_ms);

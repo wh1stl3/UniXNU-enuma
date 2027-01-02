@@ -53,6 +53,29 @@ static inline bool enuma_gpu_hurry_note_frame(struct enuma_gpu_hurry_state *st,
     return false;
 }
 
+static inline void enuma_gpu_hurry_reset_window(struct enuma_gpu_hurry_state *st) {
+    if (!st) return;
+    st->late_mask = 0u;
+}
+
+/* Wave 13 P1-5: Shift 0 for each normal completed frame (clamped to 32), then shift 1 if late. */
+static inline bool enuma_gpu_hurry_note_frames(struct enuma_gpu_hurry_state *st,
+                                               uint64_t now_ns,
+                                               uint32_t normal_frames,
+                                               bool late_event)
+{
+    if (!st) return false;
+    if (normal_frames >= 32u) {
+        st->late_mask = 0u;
+    } else if (normal_frames > 0u) {
+        st->late_mask <<= normal_frames;
+    }
+    if (!late_event) {
+        return false;
+    }
+    return enuma_gpu_hurry_note_frame(st, now_ns, 0ULL, true);
+}
+
 static inline bool enuma_gpu_hurry_active(const struct enuma_gpu_hurry_state *st,
                                           uint64_t now_ns,
                                           bool thermal_boost_ok)

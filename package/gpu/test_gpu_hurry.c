@@ -35,6 +35,24 @@ int main(void) {
     /* Overflow safety near UINT64_MAX. */
     assert(!enuma_gpu_hurry_note_frame(&st, UINT64_MAX - 10ULL, 0ULL, true) ||
            st.boost_until_ns == UINT64_MAX);
+
+    /* Wave 13 P1-5: Sparse misses separated by normal frames must NOT trigger Hurry. */
+    memset(&st, 0, sizeof(st));
+    assert(!enuma_gpu_hurry_note_frames(&st, t0, 0u, true));
+    assert(!enuma_gpu_hurry_note_frames(&st, t0 + 200000000ULL, 20u, false));
+    assert(!enuma_gpu_hurry_note_frames(&st, t0 + 208000000ULL, 0u, true));
+    assert(!enuma_gpu_hurry_note_frames(&st, t0 + 400000000ULL, 20u, false));
+    assert(!enuma_gpu_hurry_note_frames(&st, t0 + 408000000ULL, 0u, true));
+    assert(st.trigger_count == 0u);
+
+    /* 3 misses within 32 frames DO trigger Hurry; reset clears window cleanly. */
+    memset(&st, 0, sizeof(st));
+    assert(!enuma_gpu_hurry_note_frames(&st, t0 + 420000000ULL, 0u, true));
+    assert(!enuma_gpu_hurry_note_frames(&st, t0 + 450000000ULL, 4u, true));
+    assert(enuma_gpu_hurry_note_frames(&st, t0 + 480000000ULL, 4u, true));
+    assert(st.trigger_count == 1u);
+    enuma_gpu_hurry_reset_window(&st);
+    assert(st.late_mask == 0u);
     puts("PASS: test_gpu_hurry");
     return 0;
 }

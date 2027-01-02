@@ -84,8 +84,8 @@
     },
     {
       "path": "package/gpu/EnumaGpuStage1.cpp",
-      "sha256": "2e0962b89f5ebac416cce713f6593e60db02ed7e340b005e61650391acc0535b",
-      "bytes": 136686
+      "sha256": "d3fa5e0451f26f08915b692b4917c84c0db014ac2c0fb2ee9ee74fd2b7b1b28b",
+      "bytes": 138412
     },
     {
       "path": "package/usb/EnumaUsbCdc.cpp",
@@ -5203,12 +5203,12 @@
         },
         {
           "path": "package/power/EnumaFreqOptPolicy.h",
-          "sha256": "a76cdfb7db02e37b38bb3f2c5af5264943e16563dccc47ca690aa044c45c7fa1",
+          "sha256": "61a3be9b05e1ab0c4d9709d1362cb7cdaa8a5ea6e4b6a86e6c05f100ad1a69a2",
           "kind": "source"
         },
         {
           "path": "package/gpu/EnumaGpuHurryPolicy.h",
-          "sha256": "d7e0e4046d597f68b2b8d573b284c2954479fa51d88ea4b94b1ecf04e9678875",
+          "sha256": "e984f70227bfcd94c2c6ab0315b5d86f124688a6678bc262d5a9472cea08cb0f",
           "kind": "source"
         },
         {
@@ -5745,7 +5745,7 @@
         },
         {
           "path": "package/power/EnumaFreqOptPolicy.h",
-          "sha256": "a76cdfb7db02e37b38bb3f2c5af5264943e16563dccc47ca690aa044c45c7fa1",
+          "sha256": "61a3be9b05e1ab0c4d9709d1362cb7cdaa8a5ea6e4b6a86e6c05f100ad1a69a2",
           "kind": "source"
         }
       ],

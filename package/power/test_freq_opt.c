@@ -407,9 +407,15 @@ static void test_wave12_ddr_async_policy(void) {
 
     /* Failed vote keeps previous acked tier and clears inflight */
     assert(enuma_ddr_async_request(&st, 2u, t0 + 70000000ULL));
+    assert(st.req_gen == 3u);
     assert(enuma_ddr_async_next_tier(&st, t0 + 70000000ULL, &tier, &wait_ns));
-    enuma_ddr_async_complete(&st, 2u, false);
-    assert(st.acked == 1u && st.inflight == 0u && st.votes == 2u);
+    enuma_ddr_async_complete_at(&st, 2u, false, t0 + 70000000ULL);
+    assert(st.acked == 1u && st.inflight == 0u && st.votes == 2u && st.err_count == 1u);
+    assert(!enuma_ddr_async_next_tier(&st, t0 + 74000000ULL, &tier, &wait_ns));
+    assert(wait_ns == 4000000ULL);
+    assert(enuma_ddr_async_next_tier(&st, t0 + 70000000ULL + ENUMA_DDR_RETRY_BASE_NS, &tier, &wait_ns));
+    enuma_ddr_async_complete_at(&st, 2u, true, t0 + 78000000ULL);
+    assert(st.fail_streak == 0u && st.retry_after_ns == 0ULL && st.acked == 2u);
     puts("PASS: test_wave12_ddr_async_policy");
 }
 
