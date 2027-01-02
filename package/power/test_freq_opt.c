@@ -278,6 +278,28 @@ static void test_hyperos_os1030_alignment(void) {
     assert(ENUMA_SCHED_COLOC_DOWN_MS == 400u);
     assert(ENUMA_SCHED_GOLD_MIN_CORES == 2u && ENUMA_SCHED_PRIME_MIN_CORES == 0u);
     assert(ENUMA_SCHED_CONN_TG_SLOTS == 64u);
+
+    /* Prime park integration with ho_floors.wake_prime & dfps_high */
+    struct enuma_prime_park_state park_st;
+    memset(&park_st, 0, sizeof(park_st));
+    const uint64_t t0 = 1000000000ULL;
+    assert(enuma_prime_park_update(&park_st, t0, false, true, false, false, false, false, false, 0u, 0u));
+    /* Short tap: wake_prime=false keeps Prime parked */
+    enuma_hyperos_cpu_floors_khz(true, false, false, false, true, 120u, false, &f);
+    assert(!f.wake_prime);
+    assert(enuma_prime_park_update(&park_st, t0 + 1000000ULL, false, false, false, false, false, f.wake_prime, false, 100u, 0u));
+    /* Powerkey boost: wake_prime=true immediately unparks Prime so 3187 MHz isn't clobbered */
+    enuma_hyperos_cpu_floors_khz(true, true, false, false, false, 60u, false, &f);
+    assert(f.wake_prime);
+    assert(!enuma_prime_park_update(&park_st, t0 + 2000000ULL, false, false, false, false, false, f.wake_prime, false, 100u, 0u));
+    /* Re-park Prime, then test 60 Hz light scroll (dfps_high=false gates frame_floor) */
+    assert(enuma_prime_park_update(&park_st, t0 + 3000000ULL, false, true, false, false, false, false, false, 0u, 0u));
+    enuma_hyperos_cpu_floors_khz(true, false, false, true, false, 60u, true, &f);
+    assert(!f.wake_prime);
+    const bool dfps_high_60 = false;
+    assert(enuma_prime_park_update(&park_st, t0 + 4000000ULL, false, false, false, true, dfps_high_60 && true, f.wake_prime, false, 200u, 0u));
+    /* High Gold utilization (u1_pm >= 700) still unparks Prime even at 60 Hz */
+    assert(!enuma_prime_park_update(&park_st, t0 + 5000000ULL, false, false, false, true, dfps_high_60 && true, f.wake_prime, false, 700u, 0u));
     puts("PASS: test_hyperos_os1030_alignment");
 }
 
