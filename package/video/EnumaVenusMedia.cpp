@@ -811,8 +811,8 @@ static void rx_dispatcher_thread(void *, wait_result_t)
             bool any_active = false;
             IOLockLock(g_media_lock);
             for (unsigned i = 0; i < kMaxSessions; ++i) {
-                /* Keep 5 ms watchdog active while SESSION_INIT is in flight (hfi_open == false). */
-                if (g_sessions[i].used && !g_sessions[i].closing) {
+                /* Keep 5 ms watchdog active while SESSION_INIT or SESSION_STOP/END is in flight. */
+                if (g_sessions[i].used) {
                     any_active = true;
                     break;
                 }
@@ -1016,6 +1016,7 @@ int iris_media_close(unsigned device, uint32_t session)
         size_t plen = 0u;
         if (enuma_venus_encode_session_cmd(pkt, sizeof(pkt), ENUMA_HFI_CMD_SESSION_STOP, s->id, &plen) == 0) {
             if (enuma_venus_send_cmd(pkt, static_cast<uint32_t>(plen)) == 0) {
+                if (&enuma_venus_wake_rx) enuma_venus_wake_rx();
                 const int rc = wait_sync_locked(s, ENUMA_HFI_MSG_SESSION_STOP_DONE, 1000u, nullptr, true);
                 if (rc != 0) close_ack_rc = rc;
             } else {
@@ -1024,6 +1025,7 @@ int iris_media_close(unsigned device, uint32_t session)
         }
         if (enuma_venus_encode_session_cmd(pkt, sizeof(pkt), ENUMA_HFI_CMD_SESSION_RELEASE_RES, s->id, &plen) == 0) {
             if (enuma_venus_send_cmd(pkt, static_cast<uint32_t>(plen)) == 0) {
+                if (&enuma_venus_wake_rx) enuma_venus_wake_rx();
                 const int rc = wait_sync_locked(s, ENUMA_HFI_MSG_SESSION_REL_RES_DONE, 600u, nullptr, true);
                 if (rc != 0 && close_ack_rc == 0) close_ack_rc = rc;
             } else if (close_ack_rc == 0) {
@@ -1032,6 +1034,7 @@ int iris_media_close(unsigned device, uint32_t session)
         }
         if (enuma_venus_encode_session_cmd(pkt, sizeof(pkt), ENUMA_HFI_CMD_SYS_SESSION_END, s->id, &plen) == 0) {
             if (enuma_venus_send_cmd(pkt, static_cast<uint32_t>(plen)) == 0) {
+                if (&enuma_venus_wake_rx) enuma_venus_wake_rx();
                 const int rc = wait_sync_locked(s, ENUMA_HFI_MSG_SYS_SESSION_END_DONE, 600u, nullptr, true);
                 if (rc != 0 && close_ack_rc == 0) close_ack_rc = rc;
             } else if (close_ack_rc == 0) {

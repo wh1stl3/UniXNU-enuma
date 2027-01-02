@@ -65,9 +65,10 @@ static void test_gpu_dcvs_span_and_idle(void) {
 
     in.scroll_active = true;
     in.busy_pm = 100u;
-    assert(enuma_gpu_dcvs_eval_target(&st, &in) == 1u); /* no blanket L6 lock */
+    assert(enuma_gpu_dcvs_eval_target(&st, &in) == ENUMA_GPU_DCVS_SCROLL_MIN_PERF); /* L4 (441 MHz) scroll floor, no L6/L7 soak */
+    in.cur_perf = ENUMA_GPU_DCVS_SCROLL_MIN_PERF;
     in.busy_pm = ENUMA_GPU_DCVS_MID_BUSY_PM;
-    assert(enuma_gpu_dcvs_eval_target(&st, &in) == 2u); /* 1-tick ramp! */
+    assert(enuma_gpu_dcvs_eval_target(&st, &in) == ENUMA_GPU_DCVS_SCROLL_MIN_PERF + 1u); /* 1-tick ramp! */
     in.busy_pm = 800u;
     assert(enuma_gpu_dcvs_eval_target(&st, &in) == 7u); /* 1-tick jump to L7 on heavy load */
 

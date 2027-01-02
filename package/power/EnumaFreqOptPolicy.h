@@ -24,6 +24,7 @@ extern "C" {
 #define ENUMA_GPU_DCVS_DOWN_BUSY_PM         260u
 #define ENUMA_GPU_DCVS_TOUCH_START_PERF     6u     /* Legacy A/B mode (`enuma-gpu-touch-l6=1`): L6 x 750ms */
 #define ENUMA_GPU_DCVS_DRAG_START_PERF      5u     /* HyperOS mode: optional L5 assist on large drag <= 400ms */
+#define ENUMA_GPU_DCVS_SCROLL_MIN_PERF      4u     /* 441 MHz scroll floor: avoids L1/L2 stutter without L7 soak */
 
 struct enuma_gpu_dcvs_state {
     uint32_t high_streak;
@@ -99,6 +100,9 @@ static inline uint32_t enuma_gpu_dcvs_eval_target(struct enuma_gpu_dcvs_state *s
     } else if (!in->legacy_touch_l6 && in->drag_boost && target < ENUMA_GPU_DCVS_DRAG_START_PERF) {
         st->low_ns = 0ULL;
         target = ENUMA_GPU_DCVS_DRAG_START_PERF;
+    } else if (!in->legacy_touch_l6 && in->scroll_active && target < ENUMA_GPU_DCVS_SCROLL_MIN_PERF) {
+        st->low_ns = 0ULL;
+        target = ENUMA_GPU_DCVS_SCROLL_MIN_PERF;
     } else if (in->busy_pm >= ENUMA_GPU_DCVS_TOP_BUSY_PM ||
                (in->inflight > 0u && in->busy_pm >= 600u)) {
         st->mid_streak = 0u;

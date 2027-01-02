@@ -2267,8 +2267,7 @@ void gpu_stage1_thread(void *, wait_result_t) {
                                 /* #77/Wave9: Keep 3s scroll inertia unthrottled; only suppress untouched steady video. */
                                 const bool suppress_video_boost = gpu_venus_playing && !touch_grace_3s;
                                 const bool allow_heavy_video_boost = (busy_permille >= 650u);
-                                const bool gpu_actually_busy = (busy_permille >= 150u) ||
-                                    (inflight > 0u && busy_permille >= 80u);
+                                const bool gpu_actually_busy = (busy_permille >= 40u) || (inflight > 0u);
                                 const bool miss_boost_active = gpu_actually_busy &&
                                     (!suppress_video_boost || allow_heavy_video_boost) && (
                                     wi_overrun_active ||
@@ -2359,6 +2358,11 @@ void gpu_stage1_thread(void *, wait_result_t) {
                                 dcvs_in.bcl_cap = (&enuma_bcl_gpu_cap)
                                     ? __atomic_load_n(&enuma_bcl_gpu_cap, __ATOMIC_ACQUIRE) : 0u;
                                 unsigned target_perf = enuma_gpu_dcvs_eval_target(&dcvs_policy_st, &dcvs_in);
+                                /* Cap pure hurry_boost to L6 when GPU is light (<35% busy) to avoid L7 thermal soak. */
+                                if (hurry_boost_active && !boot_boost_active && !miss_boost_active &&
+                                    !wake_boost_active && busy_permille < 350u && target_perf > 6u) {
+                                    target_perf = 6u;
+                                }
                                 /* #77/Wave9: Cap untouched steady video playback GPU to L6 (587 MHz) to avoid L7 cliff while keeping danmaku/1080p smooth. */
                                 if (suppress_video_boost && target_perf > 6u) {
                                     target_perf = 6u;
